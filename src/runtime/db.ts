@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -214,6 +214,18 @@ const MIGRATIONS: Record<number, Migration> = {
   `,
   // Polls (docs/design/autonomy.md Decision 5): a question's choices; the router sends it as a native Telegram poll.
   13: (sql) => { addColumn(sql, 'outbox', 'options_json', 'TEXT'); },
+  // Jobs (docs/design/autonomy.md Decision 18.1, src/runtime/jobs.ts): one row per queued run of a job task's
+  // command. pid/proc_start/boot_id identify the detached job shim, so a restarted dispatcher adopts it. At most one
+  // active row per task.
+  14: `
+    CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY, task_id TEXT NOT NULL, spec_json TEXT NOT NULL, sha TEXT, state TEXT NOT NULL,
+      pid INTEGER, proc_start TEXT, boot_id TEXT, not_before TEXT, queued_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+      exit_code INTEGER, signal TEXT, stop_reason TEXT, log_tail TEXT, result TEXT, attempt INTEGER NOT NULL DEFAULT 1, close_on_cancel INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task_id, queued_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_task ON jobs(task_id)
+      WHERE state IN ('queued', 'starting', 'running', 'collecting');
+  `,
 };
 
 let warningFilterInstalled = false;

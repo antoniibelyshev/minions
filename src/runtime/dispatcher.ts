@@ -24,6 +24,10 @@
 //   The dispatcher runs it through deps.verify (./verify-step.ts) instead of claiming, one run at a time, and records it
 //   with Scheduler.settleVerification. With the slot free it runs verification.periodic on the base head when due.
 //   Without deps.verify (tests of other paths) nothing is verified.
+// - Jobs (Decision 18.1, ./jobs.ts): with deps.jobs each pass watches the started jobs (collect, backstop, lost) and
+//   starts the due queued ones; no lease, no model. An exclusive job starts only on an idle machine (no lease, no
+//   verification, no integration) and, from its due time, Scheduler.next blocks new starts (EXCLUSIVE_JOB); verification
+//   waits too. recover() reattaches to the jobs a previous dispatcher started (their rows are the record).
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -41,6 +45,7 @@ import type { NextReport, NextStage, RecordResponse, Scheduler } from './schedul
 import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
+import { JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
@@ -119,6 +124,8 @@ export interface DispatcherDeps {
   procStart?(pid: number): Promise<string | null>;
   /** Runs verification commands on a commit (production: verify-step.ts worktreeVerifier). Omitted: no verify step. */
   verify?: Verifier;
+  /** Process and git effects of jobs (production: jobs.ts systemJobHost). Omitted: no job runs. */
+  jobs?: JobHost;
   now?(): Date;
   log?(line: string): void;
 }
@@ -127,6 +134,8 @@ export interface PassReport {
   started: { taskId: string; role: string; leaseId: string }[];
   /** The verification started this pass: a task id, or `periodic` for the base head. */
   verifying: string | null;
+  /** Jobs started, collected and lost this pass (deps.jobs). */
+  jobs?: JobPass;
   held: string[];
   cleared: string[];
   blocked: string | null;
@@ -145,7 +154,13 @@ export class Dispatcher {
   private readonly recording = new Set<string>();
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
-  constructor(private readonly d: DispatcherDeps) {}
+  private readonly jobs: JobRunner | null;
+  constructor(private readonly d: DispatcherDeps) {
+    this.jobs = d.jobs ? new JobRunner({
+      db: d.db, state: d.paths.state, host: d.jobs, now: () => this.now(), log: (l) => this.log(l),
+      finished: (cfg, sched, taskId, message) => this.hold(cfg, sched, { taskId, kind: 'job-finished', message: `${message} Then \`minions work autopilot resume ${taskId}\`.`, leaseId: null }),
+    }) : null;
+  }
 
   private now = () => (this.d.now ?? (() => new Date()))();
   private log = (line: string) => { try { this.d.log?.(line); } catch { /* logging never stops the loop */ } };
@@ -192,9 +207,14 @@ export class Dispatcher {
    * otherwise a submitted result is recorded as usual and a lease without one is released (worktree and branch kept:
    * the next attempt continues from the branch).
    */
-  async recover(): Promise<{ recorded: string[]; released: string[]; adopted: string[] }> {
+  async recover(): Promise<{ recorded: string[]; released: string[]; adopted: string[]; jobs?: JobPass }> {
     const records = new Map((await readRunRecords(this.d.paths.state)).map((r) => [r.leaseId, r]));
-    const out = { recorded: [] as string[], released: [] as string[], adopted: [] as string[] };
+    const out: { recorded: string[]; released: string[]; adopted: string[]; jobs?: JobPass } = { recorded: [], released: [], adopted: [] };
+    if (this.jobs) {
+      // Jobs a previous dispatcher started: a live shim is watched on, one that ended is collected, one gone is lost.
+      const cfg = await this.d.config();
+      out.jobs = await this.jobs.watch(cfg, await this.d.scheduler(cfg));
+    }
     for (const l of this.d.db.activeLeases().filter((x) => x.holder === DISPATCH_HOLDER && !this.running.has(x.id))) {
       const rec = records.get(l.id);
       if (rec && await (this.d.workerAlive?.(rec) ?? Promise.resolve(false)).catch(() => false)) {
@@ -258,9 +278,17 @@ export class Dispatcher {
     const holds = readHolds(this.d.db);
     report.held = Object.keys(holds);
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
+    if (this.jobs) {
+      // Jobs spend no tokens: budget caps never stop them; pause and drain stop new starts (startDue checks).
+      report.jobs = await this.jobs.watch(cfg, sched);
+      const machineBusy = this.d.db.activeLeases().length > 0 || this.active().length > 0 || this.recording.size > 0 || this.verifying !== null;
+      report.jobs.started = await this.jobs.startDue(cfg, sched, machineBusy);
+    }
+    const exclusiveJob = next.startsBlocked?.code === 'EXCLUSIVE_JOB';
     if (next.startsBlocked) {
-      // Verification spends no tokens: a stage held only by the daily cap is still verified (not while paused or draining).
-      if (next.caps.day.exhausted && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
+      // Verification spends no tokens: a stage held only by the daily cap is still verified (not while paused or draining,
+      // nor while an exclusive job waits for or uses the machine).
+      if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
       report.blocked = next.startsBlocked.message;
       return report;
     }

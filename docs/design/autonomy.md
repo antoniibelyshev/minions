@@ -29,7 +29,7 @@ therefore comes from an audit trail, undo and notices, not from owner confirmati
 | 5 | Thread sessions: one coordinator session per Telegram thread | built |
 | 6 | New projects: `minions setup` in an empty directory creates the repository; the coordinator does the rest | built |
 | 7 | Telegram-approved publishing: the coordinator proposes, a host publisher with its own bot pushes after the owner's tap (Decision 17) | built, not yet run live |
-| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | designed, not built |
+| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | jobs part 1 built (18.1: spec, detached run, limit, exclusive, reattach, collect, `work job`); the rest designed, not built |
 
 ## Decision 1. The autopilot dispatcher
 

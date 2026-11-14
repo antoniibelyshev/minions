@@ -1084,6 +1084,11 @@
           "type": "integer",
           "minimum": 2,
           "maximum": 600
+        },
+        "maxJobs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
         }
       },
       "additionalProperties": false

@@ -57,6 +57,7 @@ export class MemoryBacklog implements BacklogAdapter {
       priority: input.priority ?? null, dependencies: (input.dependencies ?? []).map(normalizeId), parent: input.parent ? normalizeId(input.parent) : null,
       externalLinks: input.externalLinks ?? [], labels: input.labels ?? [], authorized: false, branch: null, commits: [],
       provenance: input.provenance ?? 'user-decision', version: '', milestone: null, ...(input.workflow ? { workflow: input.workflow } : {}),
+      ...(input.job ? { job: input.job } : {}),
     };
     this.bump(task);
     this.tasks.set(id, { task, notes: [] });

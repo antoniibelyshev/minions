@@ -499,6 +499,8 @@ export const MinionsConfigSchema = z.object({
     workerTimeoutMinutes: z.number().int().min(5).max(24 * 60).optional(),
     /** Seconds between dispatcher passes (default 10). */
     tickSeconds: z.number().int().min(2).max(600).optional(),
+    /** Non-exclusive jobs (docs/design/autonomy.md Decision 18.1) running at once, apart from execution.maxActiveTasks (default 1). */
+    maxJobs: z.number().int().min(1).max(16).optional(),
   }).strict().optional(),
   /**
    * Plain (non-secret) env variables of the dispatcher's workers, which the coordinator may change

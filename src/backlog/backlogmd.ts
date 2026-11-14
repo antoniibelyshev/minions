@@ -6,6 +6,7 @@ import { exists, sha256 } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { AUTHORIZED_LABEL, cycleIfAdded, filterReady } from './ready.js';
 import { fastPathVersionOk, matchesSummary, type ParsedTaskFile, parseTaskFile } from './taskfile.js';
+import { jobSpecOf } from './job-spec.js';
 import type { BacklogAdapter, CreateTaskInput, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 
 export interface BacklogMdOptions {
@@ -206,6 +207,7 @@ export function toTask(raw: RawTask, opts: { startReady?: boolean; notes?: boole
     version: taskVersion(raw),
     milestone: raw.milestone ?? null,
     ...(typeof meta.workflow === 'string' && meta.workflow ? { workflow: meta.workflow } : {}),
+    ...(meta.job !== undefined ? { job: jobSpecOf(meta.job) } : {}),
     ...(opts.notes ? { notes: boundNotes(raw.implementationNotes) } : {}),
   };
 }
@@ -389,6 +391,7 @@ export class BacklogMdAdapter implements BacklogAdapter {
     const meta: MinionsMeta = { provenance: input.provenance ?? DEFAULT_PROVENANCE };
     if (input.externalLinks?.length) meta.externalLinks = [...input.externalLinks];
     if (input.workflow) meta.workflow = input.workflow;
+    if (input.job) meta.job = input.job;
     const args = ['task', 'create', `--description=${composeDescription(input.description ?? '', meta)}`];
     for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${ac}`);
     if (input.priority) args.push(`--priority=${input.priority}`);

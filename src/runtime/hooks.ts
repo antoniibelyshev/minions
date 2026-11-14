@@ -169,8 +169,11 @@ export function preTelegramHook(input: unknown): HookOutput {
  */
 export const PRE_BASH_HOOK_COMMAND = `i=$(cat) || exit 2; case "$i\${MINIONS_WORKER_LEASE:+\\"agent_id\\"}" in *'"agent_id"'*) if [ -z "$MINIONS_WORKER_LEASE" ]; then printf '%s' "$i" | grep -Eq 'minions[^:]|cli\\.[cm]?js|/state|/secrets|MINIONS_STATE_DIR|MINIONS_SECRETS_DIR'; m=$?; [ "$m" = 1 ] && exit 0; [ "$m" = 0 ] || exit 2; fi; printf '%s' "$i" | ${hangGuarded('minions hook pre-bash')} || exit 2;; esac`;
 
-/** The verbs a Claude subagent must never run: they start, claim or end worker leases, or run the local integrator (coordinator-only). */
-export const COORDINATOR_ONLY_WORK_VERBS = ['run', 'claim', 'release', 'integrate'] as const;
+/**
+ * The verbs a Claude subagent must never run: they start, claim or end worker leases, run the local integrator, or
+ * queue, cancel or run a long-running job (coordinator-only; docs/design/autonomy.md Decision 18.1).
+ */
+export const COORDINATOR_ONLY_WORK_VERBS = ['run', 'claim', 'release', 'integrate', 'job'] as const;
 
 /** A program word that runs the minions CLI: `minions` (any path) or its entry script (`…/dist/cli.js`). */
 const MINIONS_ENTRY = /^(minions|cli\.[cm]?js)$/;

@@ -1,3 +1,5 @@
+import type { JobSpec } from './job-spec.js';
+
 export type TaskStatus = 'idea' | 'ready' | 'implementing' | 'testing' | 'reviewing' | 'changes-requested'
   | 'awaiting-human' | 'awaiting-ci' | 'merging' | 'done' | 'delivered' | 'blocked' | 'cancelled';
 
@@ -17,6 +19,11 @@ export interface Task {
   /** Named workflow (config `workflows`) from the minions meta block; absent = the default workflow. */
   workflow?: string;
   /**
+   * A job task's spec (docs/design/autonomy.md Decision 18.1) from the minions meta block: the runtime runs the
+   * command detached; no worker stage. `null`: the meta block has a `job` entry that is not a valid spec.
+   */
+  job?: JobSpec | null;
+  /**
    * The task's implementation notes (`backlog note`, appended in order, oldest first), bounded to the most
    * recent NOTES_MAX_CHARS with a truncation marker; null when there are none. Only single-task reads
    * (`getTask`, so `backlog show` and the work brief) load it; listings and exports leave it out to stay small.
@@ -31,6 +38,8 @@ export interface CreateTaskInput {
   externalLinks?: string[];
   /** Named workflow, recorded in the minions meta block (absent = default). */
   workflow?: string;
+  /** A job task's spec, recorded in the minions meta block (validated by the caller: job-spec.ts parseJobSpec). */
+  job?: JobSpec;
 }
 
 /** Mirrors config `intake.scope`; tasks outside it are not ready. */

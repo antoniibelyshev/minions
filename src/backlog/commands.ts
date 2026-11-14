@@ -10,6 +10,7 @@ import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
 import { containerPaths } from '../core/paths.js';
 import { TASK_STATUSES } from './backlogmd.js';
+import { JOB_LABEL, parseJobSpec } from './job-spec.js';
 import { MemoryIdempotencyStore, openBacklog } from './factory.js';
 import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
@@ -95,6 +96,7 @@ function detail(t: Task): string {
   const out = [`${t.id}  ${t.title}`, `status: ${t.status}  priority: ${t.priority ?? '-'}  authorized: ${t.authorized}`,
     `labels: ${t.labels.join(', ') || '-'}  deps: ${t.dependencies.join(', ') || '-'}  parent: ${t.parent ?? '-'}`,
     `branch: ${t.branch ?? '-'}  provenance: ${t.provenance}  workflow: ${t.workflow ?? 'default'}`, `version: ${t.version}`];
+  if (t.job !== undefined) out.push(t.job ? `job: ${t.job.command} (ref ${t.job.ref}, ${t.job.wallMinutes} min${t.job.exclusive ? ', exclusive' : ''})` : 'job: (invalid spec in the meta block)');
   if (t.description) out.push('', t.description);
   if (t.acceptanceCriteria.length) out.push('', ...t.acceptanceCriteria.map((a, i) => `[${a.done ? 'x' : ' '}] #${i + 1} ${a.text}`));
   if (t.notes) out.push('', 'notes:', t.notes);
@@ -122,7 +124,7 @@ function humanGoalsList(v: GoalsView): string {
 /** Fields `--compact` keeps for `backlog list|ready` (coordinator reads without full descriptions). */
 export const COMPACT_FIELDS = ['id', 'title', 'status', 'priority', 'dependencies'] as const;
 export const TASK_FIELDS: readonly (keyof Task)[] = ['id', 'locator', 'title', 'description', 'acceptanceCriteria', 'status', 'priority',
-  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow'];
+  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow', 'job'];
 
 /** Resolves `--fields a,b` / `--compact` into a field list (undefined = full tasks). Unknown fields are an error. */
 export function selectFields(o: { fields?: string; compact?: boolean }): (keyof Task)[] | undefined {
@@ -196,22 +198,26 @@ export function register(program: Command): void {
     .option('--status <status>', 'initial status (default idea)')
     .option('--provenance <p>', PROVENANCES.join(' | '))
     .option('--workflow <name>', 'named workflow from config (default: the default workflow)')
+    .option('--job <json>', 'make it a job task: a command the runtime runs detached (no worker), e.g. \'{"command":"npm run bench","ref":"base","wallMinutes":120,"exclusive":true}\'; adds label job; queue it with `minions work job start <id>`')
     .option('--owner-approved', OWNER_APPROVED_HELP)
     .requiredOption('--key <idempotencyKey>', 'idempotency key; repeating it returns the existing task')
     .action(action(async (o: { title: string; description?: string; descriptionFile?: string; ac?: string[]; priority?: string;
-      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; key: string }, cmd: Command) => {
+      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; job?: string; key: string }, cmd: Command) => {
       requireMode('runtime');
+      const job = o.job !== undefined ? parseJobSpec(o.job) : undefined;
+      if (job && o.workflow !== undefined) throw new MinionsError('PRECONDITION', 'A job task has no workflow: use --job or --workflow, not both.');
       if (o.description !== undefined && o.descriptionFile !== undefined) throw new MinionsError('PRECONDITION', 'Use --description or --description-file, not both');
       const description = o.descriptionFile !== undefined ? await readTextFile(o.descriptionFile) : o.description;
       const input = {
-        title: o.title, description, acceptanceCriteria: o.ac, dependencies: o.dep, parent: o.parent, labels: o.label,
+        title: o.title, description, acceptanceCriteria: o.ac, dependencies: o.dep, parent: o.parent,
+        labels: job ? [...new Set([...(o.label ?? []), JOB_LABEL])] : o.label,
         priority: oneOf('priority', o.priority, PRIORITIES), status: oneOf<TaskStatus>('status', o.status, TASK_STATUSES),
         provenance: oneOf('provenance', o.provenance, PROVENANCES), idempotencyKey: o.key,
       };
       assertIntakeOpen(input, await intakePaused());
       const { cfg, backlog } = await open();
       const workflow = o.workflow !== undefined ? { workflow: checkWorkflowName(cfg, o.workflow) } : {};
-      const r = await backlog.createTask({ ...input, ...workflow });
+      const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}) });
       emit(r, { json: globalOpts(cmd).json, human: (d) => `${d.created ? 'Created' : 'Exists'} ${d.task.id}: ${d.task.title}` });
     }));
 

@@ -15,7 +15,8 @@ export const dispatchSettings = (cfg: Pick<MinionsConfig, 'dispatch'>) => ({
 });
 
 /** budget-cap: the task reached a per-task spend cap (docs/design/autonomy.md Decision 15). */
-export type HoldKind = RecordDecisionKind | 'claim-failed' | 'no-result' | 'launch-failed' | 'budget-cap';
+/** job-finished: a job task's command ended and was collected (docs/design/autonomy.md Decision 18.1): read the result. */
+export type HoldKind = RecordDecisionKind | 'claim-failed' | 'no-result' | 'launch-failed' | 'budget-cap' | 'job-finished';
 export interface DispatchHold {
   taskId: string; kind: HoldKind; message: string; leaseId: string | null; at: string;
   /** The task's status when it was held: a different status later means the coordinator acted. */
