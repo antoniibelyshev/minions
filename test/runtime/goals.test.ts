@@ -249,7 +249,7 @@ describe('runRoutinePass: planning', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: T0 });
     let s: Awaited<ReturnType<typeof collectStatus>>;
     try { s = await collectStatus({ db: t.env.db, config: t.env.config, backlog: async () => t.env.backlog, goals: () => goalsView(GOALS, empty()) }); } finally { vi.useRealTimers(); }
-    expect(s.goals).toEqual({ present: true, counts: { open: 2, done: 1, paused: 1 }, exhausted: null });
+    expect(s.goals).toEqual({ present: true, counts: { open: 2, done: 1, paused: 1 }, exhausted: null, idle: { current: null, last7d: {} } });
     const h = humanStatus(s);
     expect(h).toContain('goals: 2 open, 1 done, 1 paused');
     expect(h).toMatch(/plan wakes: last .*today 1\/4/);

@@ -39,6 +39,7 @@ import {
   type CoordinatorView, type PlanFacts, type RoutineLast, type RoutineTrigger,
 } from './routine.js';
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
+import { humanIdle, idleStatus } from './idle.js';
 import { goalsView, humanGoals, QUEUED_STATUSES, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
 import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
@@ -404,7 +405,10 @@ export interface StatusReport {
   /** The unattended routine (task-68.2): settings, the last pass and the next one (src/runtime/routine.ts). */
   routine?: RoutineLast;
   /** Standing goals (Decision 16): counts and whether planning found nothing worthwhile left. */
-  goals?: Pick<GoalsView, 'present' | 'counts' | 'exhausted'>;
+  goals?: Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & {
+    /** Idle with open goals (Decision 18.3): the current interval and the minutes per reason over the last 7 days. */
+    idle?: ReturnType<typeof idleStatus>;
+  };
   /** The owner digest (task-68.5): its times, the last one and whether it was sent, held items. */
   digest?: DigestStatus;
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
@@ -465,6 +469,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { report.spend = spendReport({ db: d, config: cfg }); } catch { /* status never fails on the tally */ }
   try { report.routine = routineLast(d, cfg); } catch { /* status never fails on the routine */ }
   try { if (deps.goals) { const { present, counts, exhausted } = deps.goals(); report.goals = { present, counts, exhausted }; } } catch { /* status never fails on the goals */ }
+  try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
     const st = deps.state !== undefined ? { state: deps.state } : {};
@@ -511,6 +516,7 @@ export function humanStatus(s: StatusReport): string {
     ...(s.contextReset?.enabled ? [humanContextReset(s.contextReset)] : []),
     ...(s.routine ? [humanRoutine(s.routine)] : []),
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
+    ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.digest ? [humanDigestStatus(s.digest)] : []),
     ...(s.integration ? humanIntegration(s.integration) : []),
   ];
@@ -967,6 +973,16 @@ export function register(program: Command): void {
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
         verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
+        idleFacts: async () => {
+          const cfg = await loadRuntimeConfig();
+          const first = runtimeGoals(paths, null, d, cfg);
+          const openGoals = first.goals.filter((g) => g.status === 'open').map((g) => g.id);
+          const tasks = openGoals.length ? await (await getBacklog()).listTasks() : [];
+          // With the tasks, a block whose job task ended no longer applies (Decision 18.2).
+          const goals = openGoals.length ? runtimeGoals(paths, tasks, d, cfg) : first;
+          const blocked = Object.fromEntries(goals.blocked.map((b) => [b.goalId, b.reason]));
+          return { openGoals, exhausted: !!goals.exhausted, blocked, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length };
+        },
         log,
       });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `dispatcher: ${x.exit} (${x.passes} passes)` });

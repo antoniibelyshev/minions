@@ -87,6 +87,7 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
     expect(retro).toMatch(/minions itself .* digest for the owner/);
     expect(retro).toContain('minions control set verification.periodic');
     expect(retro).toContain('`minions backlog goals record retro');
+    expect(retro).toMatch(/`idle` in `minions backlog goals --json` \(minutes per reason since the last retrospective/);
   });
 
   it('the general session (sessions on) knows the routine\'s plan message', () => {
