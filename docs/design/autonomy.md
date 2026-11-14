@@ -29,6 +29,7 @@ therefore comes from an audit trail, undo and notices, not from owner confirmati
 | 5 | Thread sessions: one coordinator session per Telegram thread | built |
 | 6 | New projects: `minions setup` in an empty directory creates the repository; the coordinator does the rest | built |
 | 7 | Telegram-approved publishing: the coordinator proposes, a host publisher with its own bot pushes after the owner's tap (Decision 17) | built, not yet run live |
+| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | designed, not built |
 
 ## Decision 1. The autopilot dispatcher
 
@@ -504,6 +505,302 @@ trusted host process does the push, out of every agent's reach.
   --remove`). One bot per machine: a second machine needs its own bot. A publish of agent changes to `.minions/`
   config or other sensitive paths is approved like any other range (those paths still need the signed merge approval
   before they land on the base, Decision 11), and the checkout fast-forward then brings them into the owner's tree.
+
+## Decision 18. Long-running jobs, blocked planning, idle metrics (owner, Telegram thread 542, 2026-11-14)
+
+Status: **design only.** Implementation tasks are filed separately and depend on this one.
+
+What happened: on the chess bot, a plan pass found all five open goals "nothing worthwhile left" because the remaining
+work was long compute (SPRTs, gauntlets: hours each). A worker cannot run that (`dispatch.workerTimeoutMinutes`, and it
+would spend tokens while waiting), the Decision 16 skill had no word for "worthwhile but needs hours of machine
+time", so it recorded `idle`. The team then sat with open goals and nobody was told. Three parts fix it: a way to run
+the compute (jobs), a planning outcome that says so (blocked), and a measure of how long the team idles with open
+goals and why (idle intervals).
+
+### 18.1 Jobs: a work kind `job`
+
+A job is a task whose single stage is a command the runtime runs, not a model. No tokens are spent while it runs.
+
+**Data model.**
+
+- **The spec lives on the task** in the minions meta block of the task file (next to `workflow`, src/backlog/taskfile.ts),
+  so it is reviewable and travels with the backlog: `job: { command, ref, wallMinutes, exclusive, resultFile?, restartable? }`.
+  - `command`: one shell line (run as `sh -c`, as verification commands are), at most 4 KB, no NUL.
+  - `ref`: what it runs on: `base` (the base head when it starts) or `task:<id>` (that task's approved head, for an
+    experiment's branch; the job task depends on it). Resolved to a full SHA at start and recorded.
+  - `wallMinutes`: the wall-time limit, 5 to 2880 (48 h); required, no default (hours are an explicit choice).
+  - `exclusive`: needs an idle machine (benchmarks, SPRTs where load skews the numbers). Default false.
+  - `resultFile`: a path relative to the job's cwd the command may write (JSON or text, at most 64 KB) as the job's
+    result; read by collect. The env also carries `MINIONS_JOB_RESULT` with the absolute path.
+  - The log path is not part of what the coordinator chooses: it is always `<state>/run/jobs/<jobId>/output.log`
+    (shown in the spec as `log` once started), so a spec can never make the runtime write outside the state dir.
+  - `restartable` (default true): may a `lost` job run again from the start.
+- **Task shape.** `kind: 'job'` next to `task` and `qa-sweep` on `NextStage` / `ClaimBrief` (src/runtime/scheduler.ts).
+  A task with a `job` spec gets the stage list `["job"]` regardless of `workflows.default`; `job` is a reserved
+  pseudo-role (like `ci` / `merge`), not a config role. Label `job` is added on create for listings. Created with
+  `minions backlog create ... --job '<json>'` (validated by a zod schema in src/config/schema.ts style), so
+  idempotency keys, dependencies, `goal:<id>` labels and provenance work as for any task.
+- **Run state** in the runtime DB, new table `jobs` (SCHEMA_VERSION 13 -> 14, inline in src/runtime/db.ts; there is no
+  migrations directory): `id` (`job-<rand>`), `task_id`, `spec_json` (the spec as started), `sha`, `state`, `pid`,
+  `proc_start`, `boot_id`, `not_before` (schedule), `started_at`, `ended_at`, `exit_code`, `signal`, `stop_reason`
+  (`timeout | cancel | lost`), `log_tail` (last 4 KB), `result` (at most 64 KB), `attempt`. One active job per task.
+
+**State machine** (per `jobs` row; the task status follows in brackets):
+
+```
+queued [ready] --dispatcher pass: due (not_before), deps done, slot free--> starting [implementing]
+queued --exclusive: no worker, verify or integration running--> starting
+starting --shim spawned, pid recorded--> running
+running --exit.json written--> collecting --recorded--> succeeded [done] | failed [blocked]
+running --past wallMinutes--> stopping --group gone--> collecting (stop_reason timeout) -> failed [blocked]
+running --`work job cancel`--> stopping -> collecting (stop_reason cancel) -> cancelled [blocked, or cancelled with --close]
+running --process gone, no exit.json (container restart, reboot)--> lost -> queued once (attempt 2) | failed [blocked]
+```
+
+- **Start.** The dispatcher pass (src/runtime/dispatcher.ts) treats a runnable `job` stage like the verify step: no
+  claim of a worker lease, no model. It creates a detached worktree at `sha` under `<state>/run/jobs/<jobId>/tree`
+  (the verify step's prepare path, src/runtime/integrator.ts `prepareIntegrationWorktree`), then spawns the
+  **job shim** `minions work job exec <jobId>` (hidden) with `setsid`/`detached`, stdio to the log file. The shim
+  is the job's session leader: it runs the command in its own process group, enforces `wallMinutes` (SIGTERM to the
+  group, 15 s grace, SIGKILL; runner/supervise.ts timing), polls a cancel mark, and on exit writes
+  `<state>/run/jobs/<jobId>/exit.json` atomically (`code`, `signal`, `stopReason`, `endedAt`). It touches nothing else.
+- **Waiting costs nothing.** The dispatcher only checks the shim's pid identity (pid + start time + boot id,
+  src/runtime/runner/record.ts `procIdentity`) and `exit.json` each pass. It also enforces the limit as a backstop
+  (wallMinutes + 5 min: identity-checked SIGKILL of the group, `stop_reason timeout`).
+- **Collect** (deterministic, in the dispatcher): reads `exit.json`, the last 4 KB of the log and the result file,
+  writes the `jobs` row, adds one backlog note to the task (`job <jobId> on <sha12>: exit <code> after <h:mm>;
+  result: …; log tail: …`, secrets masked like the process runner's output), stores `job` evidence, moves the task
+  (`done` on exit 0, `blocked` otherwise), removes the job worktree (the log stays until the task is closed + 7 days),
+  and **wakes the coordinator once**: a `job-finished` wake reason (src/runtime/routine.ts `collectWakeReasons`), or
+  `/minions:orchestrate plan` to the general session with sessions on. The wake counts against the normal wake limits;
+  a finished job also lifts its goal's `blocked` record (18.2), so the plan wake that follows reads the result.
+- **Exclusive jobs.** Start only when the dispatcher runs no worker, no verification, and the integrator holds no
+  lock. From the moment an exclusive job is due (queued and `not_before` passed), `Scheduler.next` reports
+  `startsBlocked: { code: 'EXCLUSIVE_JOB', message: 'waiting for an idle machine for job <id> (task <t>)' }`, so running
+  workers finish and nothing new starts; while it runs the same block holds, verification and the periodic run wait
+  too. At most one exclusive job at a time; non-exclusive jobs run beside workers within `dispatch.maxJobs`
+  (default 1, counted separately from `execution.maxActiveTasks`).
+- **Pause, drain, budget.** `pause --starts` and a drain stop new job starts; running jobs keep running (they spend
+  no tokens, so budget caps do not stop them). A drain (src/runtime/drain.ts) does not wait for jobs on the host
+  runtime, where they survive; in Docker, where an upgrade recreates the container, the host upgrade treats a running
+  job like an active lease and reports it (`draining: job <id>, ends by <time>`); the owner can `work job cancel` it.
+
+**Restart and recovery.**
+
+- The shim is detached from the dispatcher and the supervisor, so restarting either (self-update, crash, the
+  orphan stop of src/host/helper-orphans.ts, which must match only `work dispatch` / `coordinator supervise` and never
+  `work job exec`) leaves the job running. A new dispatcher's `recover()` reads `running` rows: identity alive ->
+  adopt and keep watching; `exit.json` present -> collect; neither -> `lost`.
+- `lost` (container restart, host reboot, OOM kill of the shim) is re-queued once (`attempt` 2, a note says why) when
+  the spec allows (`restartable`, default true; an SPRT just reruns), otherwise `failed` with a blocker notice.
+- Every write is atomic (row update in one transaction; `exit.json` via atomicWrite), so a crash between collect
+  steps repeats the step: the note is keyed by job id, the status update is version-checked.
+
+**Surface** (folded into `work`; no new top-level command, src/surface.ts unchanged):
+
+- `minions work job start <taskId> [--now|--overnight]`: queue the task's job (coordinator, or runtime on a poll
+  answer); refused for workers (hooks.ts `COORDINATOR_ONLY_WORK_VERBS` gains `job` for every verb but `status`/`log`).
+- `minions work job status [<jobId|taskId>]`: state, sha, elapsed / limit, eta, exclusive, last log line.
+- `minions work job log <jobId|taskId> [--tail N]`: the log (masked), for the coordinator and the owner.
+- `minions work job cancel <jobId|taskId> [--close]`: the cancel mark plus SIGTERM to the group.
+- hidden `minions work job exec <jobId>`: the shim.
+- `minions status` gains `jobs` (running, queued, scheduled for tonight); `work autopilot status` lists them.
+
+**Security.** A job command is written by the coordinator (a model) and runs unattended for hours, so it gets
+**worker-level trust, never more**:
+
+- Same boundary as a worker: in Docker the container; on the host runtime the shim runs the command under the same
+  sandbox a worker gets (the minions-sandbox wrapper / host runtime sandbox rules of src/runtime/sandbox/rules.ts:
+  writes only to the job dir and the state's job dir, no `~/.ssh`, no Unix sockets, the worker network rules).
+- **cwd**: the job's own detached worktree at the recorded SHA, never the owner's checkout, the integrator's tree or
+  a lease worktree. Artefacts other than the log and the result file are discarded with the worktree.
+- **env**: the verification allowlist (src/runtime/integrator.ts `verifyEnv`: PATH, LANG, TZ, CI=1, tool paths) plus
+  the coordinator's plain `env` (Decision 4) plus `MINIONS_JOB_ID`, `MINIONS_JOB_RESULT`. No owner secrets by default;
+  a job gets them only through an explicit grant to the reserved `job` role (Decision 4 grants), shown in the poll.
+- **Who may start one.** A new capability `job.start` (src/config/capabilities.ts): `allow` in independent mode,
+  `ask` in supervised. Exclusive jobs and jobs over `jobs.askAboveMinutes` (default 120) always go through the
+  owner's poll (18.2) unless the owner already answered "run now" or "overnight" for that spec.
+- The log and result are task data: the collect note quotes them, the coordinator reads them as data (worker rule).
+
+### 18.2 Planning: a `blocked` outcome
+
+A plan pass now ends each open goal in one of four outcomes: **planned** (tasks filed), **met** (marked done),
+**blocked** (worthwhile next step exists but cannot start: reason `compute | owner | other`), or **exhausted** (nothing
+worthwhile left). Only exhausted means "nothing to do".
+
+**Data model** (`<state>/goals.json`, src/runtime/goals.ts `GoalsState`):
+
+```ts
+blocked: Record<goalId, {
+  reason: 'compute' | 'owner' | 'other'; detail: string; at: string;
+  /** Goal identity when recorded: the record lapses when the goal's text or status changes. */
+  goalHash: string;
+  /** compute: the drafted job (18.1 spec plus title and acceptance) and its fingerprint (sha of command+ref kind). */
+  job?: { spec: JobSpec; title: string; fingerprint: string };
+  /** compute: the poll's outbox key and the owner's choice once answered. */
+  poll?: { key: string; askedAt: string; choice?: 'run-now' | 'overnight' | 'skip'; answeredAt?: string };
+  /** The job task created from the choice, which lifts the record when it ends. */
+  taskId?: string;
+}>;
+/** Declined compute: never asked again for this goal and fingerprint while the goal is unchanged. */
+skips: { goalId: string; fingerprint: string; goalHash: string; at: string }[];
+```
+
+- `exhausted` keeps its hash, but `goalsView` (and `humanGoals`, `backlog goals`, status, digest) only call goals
+  exhausted that have no applying `blocked` record: **a blocked goal is never reported exhausted**.
+  `backlog goals record idle` records exhausted for the open goals that are not blocked, and its output names the
+  blocked ones.
+- **CLI** (folded into `backlog goals`; workers refused as today): `minions backlog goals record blocked <goalId>
+  --reason compute|owner|other --detail <text> [--job '<json spec>' --job-title <text>]`. For `compute` a job spec
+  is required. `minions backlog goals answer <goalId> run-now|overnight|skip` applies a choice (the coordinator uses
+  it when an answer reaches it as text; the gateway applies poll votes itself, below).
+- **The planReason** (src/runtime/routine.ts `planReason`): open goals minus exhausted minus blocked. When none is
+  left, no plan wake (`why`: "all open goals are blocked (compute 2, owner 1) or exhausted"). A blocked record lapses
+  (the goal becomes plannable again) when the goal's text or status changes, when its job task ends (`done`,
+  `blocked`, `cancelled`), when the owner answers an `owner` question for it (answered outbox item), or after
+  `routine.blockedRecheckHours` (default 24) for `other`.
+
+**Blocked on compute: the poll.**
+
+- Recording `blocked compute` makes the runtime (not the model) enqueue one `question` outbox item, key
+  `compute:<goalId>:<fingerprint>`, text "Goal <title>: the next step is <job title>, about <wallMinutes/60> h of
+  machine time<, exclusive>. Run it?" with options **Run now / Schedule overnight / Skip**, held per the owner's holds
+  (questions: digest by default). Not enqueued again while the same key exists, and **never when a `skips` entry
+  matches** (goal id, fingerprint, unchanged goal hash): then the record is `blocked compute (skipped by owner)` and
+  the pass treats the goal as exhausted for that job only (the skill must find another step or record the goal
+  exhausted with that reason).
+- The **digest** (src/runtime/digest.ts `composeDigest`) gains a section "Blocked on compute" between blockers and
+  questions: one line per blocked goal with the job, its size and the state (asked / scheduled for <time> / running,
+  eta / skipped), plus a line for `owner` / `other` blocks under "Waiting for you".
+- **Applying the answer** without a model turn: the gateway (src/runtime/gateway.ts, where a poll vote is matched
+  to its question via `questionOf`) recognises the `compute:` prefix and calls the same function as
+  `backlog goals answer`, then forwards the vote to the session as today (for its context). With the single
+  coordinator (no gateway) the vote arrives as `[poll answer] …`, and the coordinator prompt says to run
+  `backlog goals answer`.
+  - **run-now**: create the job task from the draft (key `compute:<goalId>:<fingerprint>`, labels `job`,
+    `goal:<id>`, provenance `user-decision`, status `ready` even in supervised mode, since the owner just decided)
+    and `work job start --now`.
+  - **overnight**: the same task, queued with `not_before` = the next overnight window start.
+  - **skip**: append to `skips`, keep the record as skipped; the goal is not re-asked for that job.
+
+**How schedule-overnight works.**
+
+- New setting `routine.overnight: "HH:MM-HH:MM"` in `routine.timezone` (default `"01:00-07:00"`; owner-only like the
+  other routine keys). `not_before` is the next window start (tonight, or now when inside a window).
+- From `not_before` the job is due: an exclusive job blocks new starts (18.1) so the machine drains, then starts;
+  a non-exclusive one starts at the next pass. A job that has not started by window end (the machine never drained,
+  a long worker ran) moves to the next night; after 3 missed nights it is held for the coordinator with a notice.
+  A started job is not stopped at window end: `wallMinutes` is the only limit (the poll shows it).
+- The morning digest reports the result (the collect note), and the plan wake after collect continues the goal.
+
+**Planning rules and skill text to change** (exact places):
+
+- `templates/plugin/skills/orchestrate/SKILL.md`, section "4. Plan":
+  - step 4: add "A worthwhile next step that needs more machine time than a worker has
+    (`dispatch.workerTimeoutMinutes`), e.g. an SPRT or a gauntlet, is a job: record the goal blocked on compute with
+    the job spec (below), never as nothing worthwhile."
+  - replace step 5 ("**Nothing worthwhile left** (the goals are met as far as you can measure, every next step needs
+    the owner, or what remains costs more than it brings): …") with two steps: **5. Blocked** (the next step needs
+    long compute: `minions backlog goals record blocked <id> --reason compute --job '<spec>' --job-title <t> --json`,
+    the runtime asks the owner; it needs an owner decision or input: `--reason owner` plus one `question` item;
+    anything else outside your reach: `--reason other`) and **6. Nothing worthwhile left** keeping only "the goals are
+    met as far as you can measure, or what remains costs more than it brings" (the clause "every next step needs the
+    owner" moves to Blocked/owner), with "Never record a goal exhausted when its next step is known but blocked".
+    Old step 6 becomes 7.
+  - section "Experiments", last bullet ("A measurement too long for a worker (`dispatch.workerTimeoutMinutes`) is
+    split, or run on the owner's hosts where the policy allows it."): replace with "split it: the engineer task
+    implements behind the toggle and writes the job spec in its record; a `job` task (`ref: task:<id>`, exclusive
+    for timing-sensitive measurements) runs it; a small follow-up engineer task writes the verdict into the record
+    from the job's result."
+  - section "Retrospective": add a bullet reading `idle` in `minions backlog goals --json` (18.3).
+- `src/plugin/generate.ts` `goalsGuidance`, the **Planning** bullet: "…, and record when nothing worthwhile is left
+  instead of inventing filler work." becomes "…; a goal whose next step needs long compute or the owner is recorded
+  blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted." Plus a new
+  **Jobs** bullet (`work job status|log|cancel`, `job-finished` wakes).
+- `templates/plugin/agents/engineer.md` Experiments bullet: "a measurement that does not fit your turn and time
+  limits: do not shorten it; write the job spec (command, wallMinutes, exclusive, resultFile) in the record and say so
+  in findings."
+- `src/backlog/commands.ts` `goals record` description ("Record `idle` (planning found nothing worthwhile left…)") and
+  human output; `src/runtime/goals.ts` header comment and `humanGoals`.
+
+### 18.3 Metrics: idle intervals with open goals
+
+- **What is recorded.** An interval during which the team is **idle with open goals**: at least one open goal, no
+  task queued or in a stage (`QUEUED_STATUSES`), no lease, no verification, and no job running or queued. Reason, in
+  this precedence: `paused` (starts or intake paused, a drain, or a budget cap stopping starts) > `blocked-compute`
+  > `blocked-owner` > `blocked-other` > `exhausted` > `pending` (none of the above: a plan wake is due or held back
+  by its limits). Reasons `blocked-*` and `exhausted` apply when every open goal is covered by such a record; mixed
+  goals take the highest-precedence reason and keep the per-goal split in `detail`.
+- **Where.** The dispatcher pass already runs every `dispatch.tickSeconds` with no model, so it evaluates the condition
+  (cheap: goals copy, goals.json, the scheduler report it already has) and writes only on change: new table
+  `idle_intervals(id, started_at, ended_at, reason, detail_json, open_goals)` in the same schema bump as `jobs`. A
+  reason change closes the interval and opens a new one; a dispatcher restart closes an open interval at the last
+  recorded pass (`meta idle_last_seen`) and starts fresh, so downtime is not counted as idle. Rows older than 90 days are
+  pruned.
+- **Shown in status.** `minions status` (src/runtime/commands.ts status `goals`): "idle with 5 open goals for 3h12m
+  (blocked-compute: elo-gain, nps)", and `idle7d` totals per reason. JSON: `goals.idle { current, last7d: {reason:
+  minutes} }`.
+- **Shown in the retrospective.** `backlog goals --json` gains `idle: { since: <last retro at>, minutes: { reason:
+  n } , intervals: <last 10> }`; the Retrospective section of the skill says: idle time with open goals is a
+  finding; blocked-compute dominating -> propose overnight runs or a bigger machine to the owner; exhausted with goals
+  still open -> ask the owner whether the goals are current (a `question`); pending -> the plan wake limits may be
+  too tight (a digest note for the owner, minions' own problem). The digest's spend section gets one line "idle with
+  open goals since the last digest: <h> (<top reason>)".
+
+### Files the implementation touches
+
+- Runtime: `src/runtime/dispatcher.ts` (job start/watch/collect, exclusive gate, idle evaluation),
+  `src/runtime/dispatch-state.ts`, new `src/runtime/jobs.ts` (spec schema, state machine, shim), `src/runtime/db.ts`
+  (schema 14: `jobs`, `idle_intervals`), `src/runtime/scheduler.ts` (`kind: 'job'`, `EXCLUSIVE_JOB` start block,
+  stage list for job tasks), `src/runtime/routine.ts` (`planReason`, `job-finished` wake reason), `src/runtime/goals.ts`
+  (`blocked`, `skips`, view, idle summary), `src/runtime/digest.ts`, `src/runtime/gateway.ts` (compute poll answers),
+  `src/runtime/commands.ts` (`work job …`, status), `src/runtime/hooks.ts` (worker refusal of `work job`),
+  `src/runtime/drain.ts`, `src/runtime/sandbox/rules.ts` (job profile), `src/host/helper-orphans.ts` (never match
+  the shim), `src/host/upgrade-host.ts` (Docker: wait for running jobs).
+- Backlog and config: `src/backlog/taskfile.ts` and `src/backlog/types.ts` (`job` meta), `src/backlog/commands.ts`
+  (`create --job`, `goals record blocked`, `goals answer`), `src/config/schema.ts` (`dispatch.maxJobs`,
+  `jobs.askAboveMinutes`, `routine.overnight`, `routine.blockedRecheckHours`), `src/config/capabilities.ts`
+  (`job.start`), `src/config/setting-classes.ts` (owner-only keys), `schema/` (regenerated).
+- Prompts: `templates/plugin/skills/orchestrate/SKILL.md`, `templates/plugin/agents/engineer.md`,
+  `src/plugin/generate.ts` (`goalsGuidance`).
+- Docs: `docs/guide.md` (standing goals paragraph, a Jobs paragraph), `docs/cli.md` (`work job`, `backlog goals`), this
+  document's phase table.
+- **Sensitive paths: none.** Nothing under `.claude/**`, `.minions/**`, `CLAUDE.md`, `AGENTS.md`, `.github/**` or a
+  `migrations/` directory needs to change: the plugin and skills are generated from `templates/` into the run dir,
+  the schema change is inline in `src/runtime/db.ts`, and a project's `.minions/goals.md` keeps its format (blocked
+  and skip records are runtime state in `goals.json`, not in the owner's file). If an implementer finds a reason to
+  touch one (for example documenting `routine.overnight` in this repo's `.minions/config.json`), that change needs
+  the owner's approval before delivery.
+
+### Test plan (unit tier unless noted; fakes, no sleeps)
+
+- Jobs: spec validation (limits, `ref`, unknown keys refused); the state machine with a fake launcher and fake
+  process facts (`test/runtime/fake-process-facts.ts`): start, collect on exit 0 / non-zero, timeout by the shim
+  and by the backstop, cancel, `lost` -> one re-queue -> failed; `recover()` adopting a live shim after a
+  dispatcher restart and collecting one that ended while it was down; collect idempotent when repeated.
+- Exclusive: no start while a worker, verify or integration runs; `startsBlocked EXCLUSIVE_JOB` from due time; no
+  worker start while it runs; only one at a time.
+- Shim: a real short `sh -c` in the scratch dir (integration tier): exit.json contents, group kill on timeout, log
+  written, no write outside its dirs on the host sandbox (sandbox tests).
+- Security: env is the allowlist (no owner secrets without a grant), cwd is the job worktree; workers refused for
+  `work job start|cancel|exec` (pre-bash hook tests); orphan stop ignores the shim.
+- Planning: `record blocked` per reason; blocked goals never counted exhausted (`goalsView`, `humanGoals`,
+  `planReason`); lapse rules (goal edit, job task ends, owner answer, recheck hours); compute poll enqueued once with
+  the three options; skip remembered (same fingerprint and goal hash: no new poll; changed goal: asked again);
+  `answer run-now|overnight` creates one task idempotently; gateway applies a vote to a `compute:` question.
+- Overnight: `not_before` computation across time zones and DST (zoned-time), window already open, missed nights
+  counter and the hold after three.
+- Metrics: interval open/close on transitions, reason precedence, restart closes at last seen, pruning; status and
+  `backlog goals --json` summaries; digest line.
+- Prompts: `test/plugin` snapshot assertions that the skill has the Blocked step and no longer lists "every next step
+  needs the owner" under nothing worthwhile.
+
+### Left out / open
+
+- Jobs on remote hosts (`coordinator.sshHosts`): local machine only for now.
+- Resuming a job from a checkpoint after `lost`: it reruns from the start.
+- A job never changes code or lands anything; a job whose result should change code feeds a follow-up engineer task.
+- Priority between several queued exclusive jobs: oldest first.
 
 ## Reversed decisions
 
