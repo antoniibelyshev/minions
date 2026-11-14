@@ -24,6 +24,9 @@
 //   The dispatcher runs it through deps.verify (./verify-step.ts) instead of claiming, one run at a time, and records it
 //   with Scheduler.settleVerification. With the slot free it runs verification.periodic on the base head when due.
 //   Without deps.verify (tests of other paths) nothing is verified.
+// - Idle metrics (Decision 18.3): after each pass the dispatcher records whether the team idles with open goals and
+//   why (./idle.ts), from deps.idleFacts plus what it knows itself (leases, verification, start blocks). It writes only
+//   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -44,6 +47,7 @@ import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
 import { headOf } from './worktree.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
+import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -119,6 +123,8 @@ export interface DispatcherDeps {
   procStart?(pid: number): Promise<string | null>;
   /** Runs verification commands on a commit (production: verify-step.ts worktreeVerifier). Omitted: no verify step. */
   verify?: Verifier;
+  /** The goals and the queue for the idle metrics (Decision 18.3). Omitted: no idle intervals are recorded. */
+  idleFacts?(): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
   now?(): Date;
   log?(line: string): void;
 }
@@ -145,6 +151,8 @@ export class Dispatcher {
   private readonly recording = new Set<string>();
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
+  /** Whether this dispatcher has evaluated idleness yet (the first evaluation closes a leftover interval). */
+  private idleSeen = false;
   constructor(private readonly d: DispatcherDeps) {}
 
   private now = () => (this.d.now ?? (() => new Date()))();
@@ -246,8 +254,29 @@ export class Dispatcher {
     }
   }
 
-  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits. */
+  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
+    const report = await this.runPass();
+    await this.observeIdle(report);
+    return report;
+  }
+
+  /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
+  private async observeIdle(report: PassReport): Promise<void> {
+    if (!this.d.idleFacts) return;
+    try {
+      if (!this.idleSeen) { closeStaleIdle(this.d.db); this.idleSeen = true; }
+      const f = await this.d.idleFacts();
+      const intake = this.d.db.paused().intake;
+      const cur = idleNow({
+        ...f, activeLeases: this.d.db.activeLeases().length, verifying: this.verifying !== null || this.recording.size > 0,
+        paused: report.blocked ?? (intake ? 'intake paused' : null),
+      });
+      recordIdle(this.d.db, cur, this.now());
+    } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
+  }
+
+  private async runPass(): Promise<PassReport> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);

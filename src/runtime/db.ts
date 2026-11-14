@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -214,6 +214,14 @@ const MIGRATIONS: Record<number, Migration> = {
   `,
   // Polls (docs/design/autonomy.md Decision 5): a question's choices; the router sends it as a native Telegram poll.
   13: (sql) => { addColumn(sql, 'outbox', 'options_json', 'TEXT'); },
+  // Idle with open goals (docs/design/autonomy.md Decision 18.3, src/runtime/idle.ts): one row per interval, written
+  // by the dispatcher pass on change; ended_at NULL while it lasts.
+  14: `
+    CREATE TABLE IF NOT EXISTS idle_intervals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, reason TEXT NOT NULL,
+      detail_json TEXT, open_goals INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS idle_intervals_ended ON idle_intervals(ended_at);
+  `,
 };
 
 let warningFilterInstalled = false;
