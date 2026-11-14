@@ -2,7 +2,7 @@
 // owner's compute poll (Run now / Schedule overnight / Skip) and applying its answer, without a model turn.
 //
 // - `record blocked compute` makes the runtime (not the model) enqueue one `question` outbox item, key
-//   `compute:<goalId>:<fingerprint>`, held per the owner's holds (questions: the digest by default). Never asked again
+//   `compute:<goalId>:<fingerprint>.<goal hash>`, held per the owner's holds (questions: the digest by default). Never asked again
 //   while the key exists, and never when the owner already skipped the same job for the unchanged goal.
 // - `answer run-now|overnight` creates the job task once (idempotency key = the poll key, labels `job` and
 //   `goal:<id>`, provenance user-decision), records the choice and, for overnight, the next window start; `skip`
@@ -141,7 +141,7 @@ export async function recordBlocked(d: BlockDeps, input: RecordBlockedInput): Pr
     if (input.job === undefined || !input.jobTitle?.trim()) throw new MinionsError('PRECONDITION', 'A compute block needs the job: --job \'<json spec>\' and --job-title <text>.');
     const spec = parseJobDraft(input.job);
     const fingerprint = jobFingerprint(spec);
-    const key = computeKey(g.id, fingerprint);
+    const key = computeKey(g.id, fingerprint, goalHash);
     const job = { spec, title: input.jobTitle.trim().slice(0, 200), fingerprint };
     record.job = job;
     skipped = state.skips.some((s) => s.goalId === g.id && s.fingerprint === fingerprint && s.goalHash === goalHash);
@@ -194,7 +194,7 @@ export async function answerCompute(d: BlockDeps & { backlog: () => Promise<Back
   if (!rec || rec.reason !== 'compute' || !rec.job) throw new MinionsError('NOT_FOUND', `Goal "${g.id}" is not blocked on compute.`, 'Record it first: `minions backlog goals record blocked <id> --reason compute --job …`.');
   if (rec.goalHash !== goalHashOf(g)) throw new MinionsError('CONFLICT', `The goal "${g.id}" changed since it was blocked: the record lapsed.`, 'Plan it again.');
   if (fingerprint && fingerprint !== rec.job.fingerprint) throw new MinionsError('CONFLICT', `That poll was for an earlier job of goal "${g.id}".`, 'The current job is asked separately.');
-  const key = computeKey(g.id, rec.job.fingerprint);
+  const key = computeKey(g.id, rec.job.fingerprint, rec.goalHash);
   const poll = { ...(rec.poll ?? { key, askedAt: at }), choice, answeredAt: at };
   let task: AnswerResult['task'] = null;
   let created = false;
@@ -226,8 +226,8 @@ export async function answerCompute(d: BlockDeps & { backlog: () => Promise<Back
   return { goalId: g.id, choice, record: rec, task, created };
 }
 
-/** A poll key `compute:<goalId>:<fingerprint>`, else null. */
+/** A poll key `compute:<goalId>:<fingerprint>.<goal hash>`, else null. */
 export function parseComputeKey(key: string): { goalId: string; fingerprint: string } | null {
-  const m = /^compute:(.+):([0-9a-f]{16})$/.exec(key);
+  const m = /^compute:(.+):([0-9a-f]{16})\.[0-9a-f]{8}$/.exec(key);
   return m ? { goalId: m[1]!, fingerprint: m[2]! } : null;
 }

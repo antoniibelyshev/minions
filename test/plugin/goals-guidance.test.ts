@@ -33,6 +33,7 @@ describe('coordinator prompt: goals, planning, experiments, retrospectives', () 
     expect(s).toMatch(/the routine wakes you to plan \(`plan` among the wake reasons, or the message `\/minions:orchestrate plan`; at most 4 a day, 120 min apart\)/);
     expect(s).toMatch(/\*\*Experiments\.\*\* .*label `experiment`.*hypothesis, measurement command, acceptance threshold/);
     expect(s).toMatch(/\*\*Retrospectives\.\*\* .*`retro.due`/);
+    expect(s).toContain('a goal whose next step needs long compute or the owner is recorded blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted');
     expect(coord).not.toMatch(/\{\{\w+\}\}/);
   });
 
@@ -65,7 +66,18 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
     expect(plan).toContain('`minions backlog goals set <id> done --reason "<the measurement>" --json`');
     expect(plan).toContain('`minions backlog goals record idle --reason "<why>" --json`');
     expect(plan).toMatch(/Never file filler work/);
+    // Blocked (Decision 18.2): long compute or the owner is a block, never "nothing worthwhile left".
+    expect(plan).toMatch(/needs more machine time than a worker has .* is a job: record the goal blocked on compute with the job spec \(step 5\), never as nothing worthwhile/);
+    const blocked = plan.slice(plan.indexOf('5. **Blocked**'), plan.indexOf('6. **Nothing worthwhile left**'));
+    expect(blocked).toContain('`minions backlog goals record blocked <id> --reason compute');
+    expect(blocked).toMatch(/--reason owner/);
+    expect(blocked).toMatch(/--reason other/);
+    expect(blocked).toContain('`minions backlog goals answer <id> run-now|overnight|skip --json`');
+    const nothing = plan.slice(plan.indexOf('6. **Nothing worthwhile left**'), plan.indexOf('7. Stop.'));
+    expect(nothing).not.toMatch(/every next step needs the owner/);
+    expect(nothing).toContain('Never record a goal exhausted when its next step is known but blocked');
     const exp = section(orch, '## Experiments', '## Retrospective');
+    expect(exp).toMatch(/a `job` task \(`ref: task:<id>`, exclusive for timing-sensitive measurements\) runs it/);
     expect(exp).toMatch(/\*\*Hypothesis\*\*; \*\*Measurement\*\*.*\*\*Threshold\*\*.*\*\*Record\*\*/);
     expect(exp).toMatch(/Records directory\*\*: choose it once per project/);
     expect(exp).toMatch(/only the record/);
@@ -84,6 +96,7 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
   it('engineer and reviewer know the experiment label', async () => {
     const r = await gen(defaults('independent'));
     expect(await r('agents/engineer.md')).toMatch(/\*\*Experiments\*\* \(label `experiment`\).*baseline run on the base branch is part of the task.*Threshold missed: revert the change/);
+    expect(await r('agents/engineer.md')).toMatch(/does not fit your turn and time limits: do not shorten it; write the job spec/);
     expect(await r('agents/reviewer.md')).toMatch(/\*\*Experiments\*\* \(label `experiment`\).*a missed threshold lands only the record/);
   });
 });
@@ -98,6 +111,9 @@ describe('config: the planning keys', () => {
     expect(() => validateConfig(bad, 'test')).toThrow(/minPlanGapMinutes/);
     expect(classifyKey('routine.planWhenIdle')).toMatchObject({ class: 'live', hostOwned: true });
     expect(classifyKey('routine.maxPlanWakesPerDay')).toMatchObject({ class: 'live', hostOwned: false });
+    expect(classifyKey('routine.overnight')).toMatchObject({ class: 'live', hostOwned: true });
+    expect(() => validateConfig({ ...c, routine: { overnight: '22:00-06:00', blockedRecheckHours: 12 } }, 'test')).not.toThrow();
+    expect(() => validateConfig({ ...c, routine: { overnight: '1am-7am' } }, 'test')).toThrow(/overnight/);
     const def = settingDef('routine.planWhenIdle')!;
     const ctx = (mode: 'independent' | 'supervised') => ({ config: defaults(mode) }) as unknown as SettingsContext;
     expect(currentValue(def, ctx('independent'))).toBe(true);

@@ -79,8 +79,11 @@ export type JobDraft = z.infer<typeof JobDraftSchema>;
 export const jobFingerprint = (j: Pick<JobDraft, 'command' | 'ref'>): string => sha256(`${j.command}\0${j.ref === 'base' ? 'base' : 'task'}`).slice(0, 16);
 /** The goal's identity for a block or a skip: a record lapses when the goal's text or status changes. */
 export const goalHashOf = (g: Pick<Goal, 'id' | 'title' | 'status' | 'body'>): string => sha256(`${g.id}\0${g.title}\0${g.status}\0${g.body}`).slice(0, 16);
-/** The outbox key of a compute poll. */
-export const computeKey = (goalId: string, fingerprint: string): string => `compute:${goalId}:${fingerprint}`;
+/**
+ * The outbox key of a compute poll (and the job task's idempotency key): `compute:<goalId>:<fingerprint>.<goal hash>`,
+ * so the same job for an edited goal is a new question and a new task.
+ */
+export const computeKey = (goalId: string, fingerprint: string, goalHash: string): string => `compute:${goalId}:${fingerprint}.${goalHash.slice(0, 8)}`;
 
 export interface BlockRecord {
   reason: BlockReason; detail: string; at: string;
