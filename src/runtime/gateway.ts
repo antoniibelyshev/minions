@@ -26,6 +26,8 @@ import type { RuntimeDb, SessionRow } from './db.js';
 import { digestStatus, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
+import { choiceOfVote } from './goal-blocks.js';
+import type { ComputeChoice } from './goals.js';
 import { ack, fail, pending } from './outbox.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
@@ -54,6 +56,8 @@ export interface GatewayDeps {
   /** Whether a Telegram user id is the paired owner (access.json allowFrom); without it `/budget` changes are refused. */
   isOwner?: (userId: string | undefined) => Promise<boolean>;
   billing?: Billing;
+  /** Applies the owner's answer to a compute poll (`compute:<goal>:<fingerprint>`, Decision 18.2) before it is forwarded. */
+  computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -93,6 +97,11 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
     body = `(minions: ${route.why}.${list ? ` It may continue: ${list}. If so, hand it over: \`minions coordinator handover <key> --json\`.` : ''})\n${body}`;
   }
   const answers = route.question ?? (vote && replyTo ? questionOf(d.db, replyTo) : null);
+  // A compute poll's answer is applied here, without a model turn; the session still gets the vote for its context.
+  const choice = answers?.startsWith('compute:') && d.computeAnswer ? choiceOfVote(text, vote ? n.meta.option_ids ?? '' : undefined) : null;
+  if (choice) {
+    try { await d.computeAnswer!(answers!, choice); } catch (e) { d.log(`minions gateway: applying ${choice} to ${answers} failed: ${(e as Error).message}`); }
+  }
   const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, quote: n.meta.quote === 'partial' ? 'partial' as const : 'full' as const } : null;
   sendToSession(d.db, cfg, { key, text: body, state: d.state, messageId, reply, answers, meta: { via: 'gateway' }, now });
   return { key, rule };

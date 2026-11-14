@@ -83,6 +83,27 @@ describe('backlog goals', () => {
     expect(readGoalsState(state).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
   });
 
+  it('record blocked compute asks the owner once; record idle never covers the blocked goal; answer applies the choice', async () => {
+    writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n\n## Docs\n');
+    const job = JSON.stringify({ command: 'scripts/sprt.sh', ref: 'base', wallMinutes: 240, exclusive: true });
+    const r = await cli(['backlog', 'goals', 'record', 'blocked', 'elo-gain', '--reason', 'compute', '--detail', 'a 4 h SPRT', '--job', job, '--job-title', 'SPRT']);
+    expect(r.code, r.out).toBe(0);
+    expect(r.body.data).toMatchObject({ goalId: 'elo-gain', reason: 'compute', skipped: false, poll: { created: true } });
+    expect((await cli(['backlog', 'goals', 'record', 'blocked', 'elo-gain', '--reason', 'compute', '--detail', 'x'])).out).toMatch(/needs the job/);
+    expect((await cli(['backlog', 'goals', 'record', 'blocked', 'elo-gain', '--reason', 'later', '--detail', 'x'])).out).toMatch(/Invalid reason/);
+
+    const idle = await cli(['backlog', 'goals', 'record', 'idle', '--reason', 'docs are fine']);
+    expect(idle.body.data).toMatchObject({ exhausted: ['docs'], blocked: ['elo-gain'] });
+    const v = (await cli(['backlog', 'goals'])).body.data as { exhaustedGoals: string[]; blocked: { goalId: string }[] };
+    expect(v.exhaustedGoals).toEqual(['docs']);
+    expect(v.blocked.map((b) => b.goalId)).toEqual(['elo-gain']);
+
+    const a = await cli(['backlog', 'goals', 'answer', 'elo-gain', 'run-now']);
+    expect(a.code, a.out).toBe(0);
+    expect(a.body.data).toMatchObject({ choice: 'run-now', created: true, task: { status: 'idea' } });
+    expect((await cli(['backlog', 'goals', 'answer', 'elo-gain', 'later'])).out).toMatch(/Invalid choice/);
+  });
+
   it('idle with open goals: per reason since the last retrospective (intervals clipped to it), newest first, and the human line', async () => {
     // Before the retrospective just recorded: entirely excluded from the window.
     writeIdle([['paused', new Date('2024-01-01T00:00:00Z')], ['exhausted', new Date('2024-01-01T01:30:00Z')], [null, new Date('2024-01-01T02:15:00Z')]]);

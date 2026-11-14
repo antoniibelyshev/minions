@@ -101,7 +101,7 @@ describe('summaries: status and the retrospective', () => {
   it('minions status carries goals.idle and prints the idle line', async () => {
     const env = makeDbEnv();
     recordIdle(env.db, idleNow({ ...base, exhausted: true }), new Date(Date.now() - 65 * 60_000));
-    const state: GoalsState = { marks: {}, exhausted: null, retro: null, log: [] };
+    const state: GoalsState = { marks: {}, exhausted: null, blocked: {}, skips: [], retro: null, log: [] };
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
     let s: Awaited<ReturnType<typeof collectStatus>>;
     try { s = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog, goals: () => goalsView('## Elo\n\n## Nps\n', state) }); } finally { vi.useRealTimers(); }

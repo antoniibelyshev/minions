@@ -79,6 +79,8 @@ const branchName = z.string().regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, 'must b
 const port = z.number().int().min(1).max(65535);
 /** A local clock time "HH:MM" (routine.digestAt). */
 export const DIGEST_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+/** A local time window "HH:MM-HH:MM" (routine.overnight); it may cross midnight. */
+export const OVERNIGHT_WINDOW = /^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** Whether Intl knows this IANA time zone (no dependency: the runtime's ICU data). */
 export function isTimeZone(tz: string): boolean {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
@@ -486,6 +488,13 @@ export const MinionsConfigSchema = z.object({
     maxPlanWakesPerDay: z.number().int().min(0).optional(),
     /** Minimum minutes between two planning wakes (default 120). */
     minPlanGapMinutes: z.number().int().min(1).optional(),
+    /**
+     * The overnight window "HH:MM-HH:MM" in `timezone` (default "01:00-07:00"; docs/design/autonomy.md Decision 18.2):
+     * a compute job the owner schedules overnight may start from the next window start. Owner-only.
+     */
+    overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
+    /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
+    blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
     /** Legacy: the removed auto-promotion caps (task-130). Accepted so old configs still load, and ignored. */
     autoPromote: z.record(z.string(), z.unknown()).optional(),
   }).strict().optional(),
