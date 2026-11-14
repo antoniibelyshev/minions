@@ -3,7 +3,7 @@ import { staleConfigGuard } from './helper-staleness.js';
 import { spawn as nodeSpawn } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { Option, type Command } from 'commander';
-import { setIdempotencyStore, setIntakePausedContext, setReadyContext } from '../backlog/commands.js';
+import { setGoalsDbContext, setIdempotencyStore, setIntakePausedContext, setReadyContext } from '../backlog/commands.js';
 import { openBacklog, writeBacklogConfig } from '../backlog/factory.js';
 import type { BacklogAdapter, IdempotencyStore, Task } from '../backlog/types.js';
 import { validateConfig } from '../config/resolve.js';
@@ -38,6 +38,7 @@ import {
   humanRoutine, humanRoutineReport, PLAN_PROMPT, ROUTINE_TRIGGERS, routineLast, routineSettings, runRoutinePass, startRoutineClock,
   type CoordinatorView, type PlanFacts, type RoutineLast, type RoutineTrigger,
 } from './routine.js';
+import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { goalsView, humanGoals, QUEUED_STATUSES, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
 import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
@@ -210,7 +211,7 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     upgradeInProgress: () => upgradeInProgress(d),
     digestDue: (now) => digestStatus(d, cfg, now).due,
     holdBack: (now) => reholdExpired(d, cfg, now),
-    planFacts: async () => planFacts(d, paths, await getBacklog(), sessionsSettings(cfg).enabled),
+    planFacts: async () => planFacts(d, cfg, paths, await getBacklog(), sessionsSettings(cfg).enabled),
     planSession: async () => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
       enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, PLAN_PROMPT);
@@ -225,15 +226,25 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
 /** Inbox source of the routine's planning message to the general session. */
 const PLAN_INBOX_SOURCE = 'routine';
 
-/** The goals as the runtime sees them: the host's copy next to the config and the coordinator's marks. */
-export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null): GoalsView {
-  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks);
+/**
+ * The goals as the runtime sees them: the host's copy next to the config, the coordinator's marks and planning's
+ * records; with the DB and config, a blocked goal's lapse rules (answered questions, recheck hours) apply too.
+ */
+export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null, db?: RuntimeDb | null, cfg?: MinionsConfig | null): GoalsView {
+  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null));
 }
 
-/** What the routine pass needs to decide on planning (Decision 16). */
-async function planFacts(d: RuntimeDb, paths: ReturnType<typeof runtimePaths>, b: BacklogAdapter, sessionsOn: boolean): Promise<PlanFacts> {
-  const goals = runtimeGoals(paths);
-  const tasks = goals.counts.open ? await b.listTasks() : [];
+/** The goals view for the digest's blocked-goal lines; null when it cannot be read. */
+function digestGoals(tasks: Task[] | null, d: RuntimeDb, cfg: MinionsConfig): GoalsView | null {
+  try { return runtimeGoals(runtimePaths(), tasks, d, cfg); } catch { return null; }
+}
+
+/** What the routine pass needs to decide on planning (Decision 16; blocked goals, Decision 18.2). */
+async function planFacts(d: RuntimeDb, cfg: MinionsConfig, paths: ReturnType<typeof runtimePaths>, b: BacklogAdapter, sessionsOn: boolean): Promise<PlanFacts> {
+  const first = runtimeGoals(paths, null, d, cfg);
+  const tasks = first.counts.open ? await b.listTasks() : [];
+  // With the backlog: a block whose job task ended lapses.
+  const goals = first.counts.open ? runtimeGoals(paths, tasks, d, cfg) : first;
   const pending = sessionsOn ? pendingInbox(d, 'general').length : 0;
   return {
     goals, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length, ideas: tasks.filter((t) => t.status === 'idea').length,
@@ -634,6 +645,7 @@ export function register(program: Command): void {
       return { leased: new Set(d.activeLeases().map((l) => l.task_id)), paused: d.paused().starts };
     });
     setIntakePausedContext(() => getDb().paused().intake);
+    setGoalsDbContext(getDb);
   }
 
   // session (docs/design/autonomy.md Decision 13): extra interactive coordinators in the terminal
@@ -1040,7 +1052,7 @@ export function register(program: Command): void {
       try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
       let spend: SpendReport | null = null;
       try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-      const r = prepareDigest(d, cfg, { tasks, runnable, spend });
+      const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg) });
       emit(r, { json: globalOpts(cmd).json, human: humanDigest });
     }));
   notify.command('ack <keys...>').description('Mark notifications delivered (after the send succeeded); repeating it is a no-op')
@@ -1359,8 +1371,15 @@ export function register(program: Command): void {
           try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
           let spend: SpendReport | null = null;
           try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-          const r = prepareDigest(d, cfg, { tasks, runnable, spend });
+          const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg) });
           return { text: r.text, keys: r.keys };
+        },
+        // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
+        computeAnswer: async (key, choice) => {
+          const k = parseComputeKey(key);
+          if (!k) return;
+          const paths = runtimePaths();
+          await answerCompute({ db: getDb(), cfg: await getConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)), backlog: getBacklog }, k.goalId, choice, k.fingerprint);
         },
       });
     }));
@@ -1513,7 +1532,7 @@ export function register(program: Command): void {
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
         gatewayLaunch: async () => { const rec = await readLaunchRecord(); return !!rec && isGatewayLaunch(cfg, rec.telegram); },
-        goals: () => runtimeGoals() });
+        goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: humanStatus });
     }));
   const pauseLike = (name: 'pause' | 'resume') => {

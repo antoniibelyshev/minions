@@ -11,8 +11,14 @@
 // - The coordinator cannot edit the file. Its marks (`minions backlog goals set`), the "nothing worthwhile left"
 //   record that stops planning wakes, and the last retrospective live in `<state>/goals.json`. A mark applies while the
 //   goal's own status line is what it was when the mark was made: an owner edit of that line wins.
+// - A plan pass ends each open goal planned, met, blocked or exhausted (Decision 18.2). A `blocked` record (reason
+//   compute | owner | other) says a worthwhile next step exists but cannot start; a blocked goal is never reported
+//   exhausted, and only exhausted means "nothing to do". A record lapses when the goal's text or status changes, when
+//   its job task ends, when the owner answers its question, or (`other`) after routine.blockedRecheckHours. A compute
+//   step the owner declined (`skips`) is never asked again for the same goal and job.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { z } from 'zod';
 import type { Task, TaskStatus } from '../backlog/types.js';
 import { atomicWrite, sha256 } from '../core/fsutil.js';
 
@@ -46,16 +52,68 @@ export interface Goal {
 
 export interface GoalMark { status: GoalStatus; fileStatus: GoalStatus; at: string; reason: string }
 
+export const BLOCK_REASONS = ['compute', 'owner', 'other'] as const;
+export type BlockReason = (typeof BLOCK_REASONS)[number];
+export const COMPUTE_CHOICES = ['run-now', 'overnight', 'skip'] as const;
+export type ComputeChoice = (typeof COMPUTE_CHOICES)[number];
+/** The compute poll's options, in this order. */
+export const COMPUTE_OPTIONS: Readonly<Record<ComputeChoice, string>> = { 'run-now': 'Run now', overnight: 'Schedule overnight', skip: 'Skip' };
+/** Default hours after which an `other` block lapses (routine.blockedRecheckHours). */
+export const BLOCKED_RECHECK_HOURS = 24;
+
+/**
+ * The job a compute block drafts (Decision 18.1 spec): the command, what it runs on, its wall-time limit. The job
+ * runner (`work job`) owns running it; here it is only validated, fingerprinted and shown to the owner.
+ */
+export const JobDraftSchema = z.object({
+  command: z.string().min(1).max(4096).refine((c) => !c.includes('\0'), 'must not contain NUL'),
+  ref: z.string().regex(/^(?:base|task:[A-Za-z0-9][A-Za-z0-9.-]{0,63})$/, 'must be "base" or "task:<id>"'),
+  wallMinutes: z.number().int().min(5).max(2880),
+  exclusive: z.boolean().default(false),
+  resultFile: z.string().min(1).max(500).optional(),
+  restartable: z.boolean().optional(),
+}).strict();
+export type JobDraft = z.infer<typeof JobDraftSchema>;
+
+/** The job's identity for skips and the poll key: its command and the kind of its ref (base or a task head). */
+export const jobFingerprint = (j: Pick<JobDraft, 'command' | 'ref'>): string => sha256(`${j.command}\0${j.ref === 'base' ? 'base' : 'task'}`).slice(0, 16);
+/** The goal's identity for a block or a skip: a record lapses when the goal's text or status changes. */
+export const goalHashOf = (g: Pick<Goal, 'id' | 'title' | 'status' | 'body'>): string => sha256(`${g.id}\0${g.title}\0${g.status}\0${g.body}`).slice(0, 16);
+/** The outbox key of a compute poll. */
+export const computeKey = (goalId: string, fingerprint: string): string => `compute:${goalId}:${fingerprint}`;
+
+export interface BlockRecord {
+  reason: BlockReason; detail: string; at: string;
+  goalHash: string;
+  /** compute: the drafted job and its fingerprint. */
+  job?: { spec: JobDraft; title: string; fingerprint: string };
+  /** compute: the poll's outbox key and the owner's choice once answered (overnight: when it may start). */
+  poll?: { key: string; askedAt: string; choice?: ComputeChoice; answeredAt?: string; notBefore?: string };
+  /** owner: the outbox key of the question asked; the block lapses once it is answered. */
+  question?: string;
+  /** compute: the owner declined this job (a matching `skips` entry): the goal is plannable again, never re-asked. */
+  skipped?: boolean;
+  /** The job task created from the owner's choice: the block lapses when it ends. */
+  taskId?: string;
+}
+
+export interface GoalSkip { goalId: string; fingerprint: string; goalHash: string; at: string }
+
 export interface GoalsState {
   marks: Record<string, GoalMark>;
-  /** Planning found nothing worthwhile for the goals as they were (hash): no plan wake until they change. */
-  exhausted: { hash: string; at: string; reason: string } | null;
+  /**
+   * Planning found nothing worthwhile for the goals as they were (hash): no plan wake until they change. `goals`: the
+   * open goals it covered (not the blocked ones); a record without the list covers every open goal not blocked.
+   */
+  exhausted: { hash: string; at: string; reason: string; goals?: string[] } | null;
+  blocked: Record<string, BlockRecord>;
+  skips: GoalSkip[];
   /** The last retrospective, with the done-task count at the time. */
   retro: { at: string; done: number; summary: string } | null;
   log: { at: string; what: string; id?: string; reason: string }[];
 }
 
-const EMPTY_STATE: GoalsState = { marks: {}, exhausted: null, retro: null, log: [] };
+const EMPTY_STATE: GoalsState = { marks: {}, exhausted: null, blocked: {}, skips: [], retro: null, log: [] };
 
 const STATUS_WORDS: Record<string, GoalStatus> = {
   open: 'open', active: 'open', todo: 'open', 'in-progress': 'open', ongoing: 'open',
@@ -129,7 +187,9 @@ export function readGoalsState(state: string): GoalsState {
     const raw = JSON.parse(readFileSync(goalsStatePath(state), 'utf8')) as Partial<GoalsState>;
     return {
       marks: raw.marks && typeof raw.marks === 'object' ? raw.marks : {},
-      exhausted: raw.exhausted ?? null, retro: raw.retro ?? null, log: Array.isArray(raw.log) ? raw.log : [],
+      exhausted: raw.exhausted ?? null,
+      blocked: raw.blocked && typeof raw.blocked === 'object' ? raw.blocked : {}, skips: Array.isArray(raw.skips) ? raw.skips : [],
+      retro: raw.retro ?? null, log: Array.isArray(raw.log) ? raw.log : [],
     };
   } catch { return structuredClone(EMPTY_STATE); }
 }
@@ -140,24 +200,80 @@ export async function writeGoalsState(state: string, s: GoalsState): Promise<voi
 
 // ---------------------------------------------------------------- the view
 
+export interface BlockedGoal {
+  goalId: string; title: string; reason: BlockReason; detail: string; at: string;
+  job?: { title: string; wallMinutes: number; exclusive: boolean; fingerprint: string };
+  poll?: BlockRecord['poll'];
+  taskId?: string;
+}
+
 export interface GoalsView {
   /** Whether the runtime has a goals file (the host copies it at start). */
   present: boolean;
   goals: Goal[];
   counts: Record<GoalStatus, number>;
   hash: string | null;
-  /** The "nothing worthwhile left" record, when it still applies (the goals are unchanged since). */
+  /** The "nothing worthwhile left" record, when it still applies to at least one open goal that is not blocked. */
   exhausted: GoalsState['exhausted'];
+  /** The open goals the exhausted record covers: never a blocked one. */
+  exhaustedGoals: string[];
+  /** Open goals blocked (compute, owner, other) by a record that still applies: not plannable, never exhausted. */
+  blocked: BlockedGoal[];
+  /** Compute steps the owner skipped: the goal is plannable again (another step, or exhausted), the job never re-asked. */
+  skipped: BlockedGoal[];
   retro: { last: GoalsState['retro']; doneSince: number; goalsDoneSince: number; due: boolean } | null;
 }
 
-/** Goals, counts and the planning records; `tasks` (the backlog) adds the retrospective check. */
-export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<Task, 'status'>[] | null): GoalsView {
+/** What decides whether a block still applies beyond the goal itself (the view's callers know what they can). */
+export interface BlockContext {
+  now?: Date;
+  recheckHours?: number;
+  /** Whether an outbox question was answered (owner blocks). */
+  answered?: (key: string) => boolean;
+}
+
+/** Task statuses that end a block's job task. */
+const ENDED: ReadonlySet<TaskStatus> = new Set(['done', 'delivered', 'blocked', 'cancelled']);
+
+/** Whether a block record still applies to the goal (see the header for the lapse rules). */
+export function blockApplies(rec: BlockRecord, goal: Goal | undefined, tasks: Pick<Task, 'status'>[] | null | undefined, ctx: BlockContext = {}): boolean {
+  if (!goal || goal.status !== 'open' || goalHashOf(goal) !== rec.goalHash) return false;
+  if (rec.taskId) {
+    const t = (tasks as (Pick<Task, 'status'> & { id?: string })[] | null | undefined)?.find((x) => x.id === rec.taskId);
+    if (t && ENDED.has(t.status)) return false;
+  }
+  if (rec.reason === 'owner' && rec.question && ctx.answered?.(rec.question)) return false;
+  if (rec.reason === 'other') {
+    const hours = ((ctx.now ?? new Date()).getTime() - Date.parse(rec.at)) / 3600_000;
+    if (hours >= (ctx.recheckHours ?? BLOCKED_RECHECK_HOURS)) return false;
+  }
+  return true;
+}
+
+const blockedOf = (g: Goal, r: BlockRecord): BlockedGoal => ({
+  goalId: g.id, title: g.title, reason: r.reason, detail: r.detail, at: r.at,
+  ...(r.job ? { job: { title: r.job.title, wallMinutes: r.job.spec.wallMinutes, exclusive: r.job.spec.exclusive, fingerprint: r.job.fingerprint } } : {}),
+  ...(r.poll ? { poll: r.poll } : {}), ...(r.taskId ? { taskId: r.taskId } : {}),
+});
+
+/** Goals, counts and the planning records; `tasks` (the backlog) adds the retrospective check and the job-task lapse. */
+export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<Task, 'status'>[] | null, ctx: BlockContext = {}): GoalsView {
   const goals = text === null ? [] : effectiveGoals(parseGoals(text), state);
   const counts = { open: 0, done: 0, paused: 0 };
   for (const g of goals) counts[g.status]++;
   const hash = text === null ? null : goalsHash(text, goals);
-  const exhausted = state.exhausted && state.exhausted.hash === hash ? state.exhausted : null;
+  const blocked: BlockedGoal[] = [];
+  const skipped: BlockedGoal[] = [];
+  for (const g of goals) {
+    const r = state.blocked?.[g.id];
+    if (!r || !blockApplies(r, g, tasks, ctx)) continue;
+    (r.skipped ? skipped : blocked).push(blockedOf(g, r));
+  }
+  const isBlocked = new Set(blocked.map((b) => b.goalId));
+  const rec = state.exhausted && state.exhausted.hash === hash ? state.exhausted : null;
+  // A blocked goal is never exhausted: only the open goals the record covered that are not blocked now.
+  const exhaustedGoals = rec ? goals.filter((g) => g.status === 'open' && !isBlocked.has(g.id) && (!rec.goals || rec.goals.includes(g.id))).map((g) => g.id) : [];
+  const exhausted = exhaustedGoals.length ? rec : null;
   let retro: GoalsView['retro'] = null;
   if (tasks) {
     const done = tasks.filter((t) => t.status === 'done').length;
@@ -165,11 +281,17 @@ export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<T
     const goalsDoneSince = goals.filter((g) => g.status === 'done' && g.mark && (!state.retro || g.mark.at > state.retro.at)).length;
     retro = { last: state.retro, doneSince, goalsDoneSince, due: doneSince >= RETRO_EVERY_DONE || goalsDoneSince > 0 };
   }
-  return { present: text !== null, goals, counts, hash, exhausted, retro };
+  return { present: text !== null, goals, counts, hash, exhausted, exhaustedGoals, blocked, skipped, retro };
+}
+
+/** "compute 2, owner 1": the blocked goals by reason. */
+export function blockedSummary(blocked: Pick<BlockedGoal, 'reason'>[]): string {
+  return BLOCK_REASONS.map((r) => [r, blocked.filter((b) => b.reason === r).length] as const).filter(([, n]) => n).map(([r, n]) => `${r} ${n}`).join(', ');
 }
 
 /** One status line: the goal counts. */
-export function humanGoals(v: Pick<GoalsView, 'present' | 'counts' | 'exhausted'>): string {
+export function humanGoals(v: Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & Partial<Pick<GoalsView, 'blocked'>>): string {
   if (!v.present) return 'goals: none (no goals file)';
-  return `goals: ${v.counts.open} open, ${v.counts.done} done, ${v.counts.paused} paused${v.exhausted ? `; planning found nothing worthwhile left (${v.exhausted.at})` : ''}`;
+  const blocked = v.blocked?.length ? `; ${v.blocked.length} blocked (${blockedSummary(v.blocked)})` : '';
+  return `goals: ${v.counts.open} open, ${v.counts.done} done, ${v.counts.paused} paused${blocked}${v.exhausted ? `; planning found nothing worthwhile left (${v.exhausted.at})` : ''}`;
 }
