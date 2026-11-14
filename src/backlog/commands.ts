@@ -121,7 +121,7 @@ function retroIdle(v: GoalsView): Omit<IdleSummary, 'current'> | null {
   } catch { return null; } finally { db?.close(); }
 }
 
-function humanGoalsList(v: GoalsView & { idle?: Omit<IdleSummary, 'current'> | null }): string {
+export function humanGoalsList(v: GoalsView & { idle?: Omit<IdleSummary, 'current'> | null }): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
   const out = v.goals.map((g) => `${g.id.padEnd(24)} ${g.status.padEnd(7)}${g.mark ? ' (marked)' : '         '} ${g.title}${g.measure ? `\n${' '.repeat(34)}measure: ${g.measure}` : ''}`);
   if (v.exhausted) out.push(`planning found nothing worthwhile left at ${v.exhausted.at}: ${v.exhausted.reason}`);

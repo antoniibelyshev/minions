@@ -5,7 +5,11 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { humanGoalsList } from '../../src/backlog/commands.js';
+import { openDb } from '../../src/runtime/db.js';
 import { readGoalsState } from '../../src/runtime/goals.js';
+import { recordIdle, type IdleState } from '../../src/runtime/idle.js';
+import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 import { runCli as cli } from './harness.js';
 
@@ -27,12 +31,20 @@ afterAll(() => {
   rmSync(state, { recursive: true, force: true });
 });
 
-type View = { present: boolean; path: string; goals: { id: string; status: string; fileStatus: string; measure: string | null; body: string }[]; counts: Record<string, number>; exhausted: unknown; retro: { due: boolean; doneSince: number } | null };
+type View = { present: boolean; path: string; goals: { id: string; status: string; fileStatus: string; measure: string | null; body: string }[]; counts: Record<string, number>; exhausted: unknown; retro: { due: boolean; doneSince: number; last?: { at: string } | null } | null; idle: Idle | null };
+type Idle = { since: string; minutes: Record<string, number>; intervals: { startedAt: string; endedAt: string | null; reason: string; minutes: number }[] };
+const MIN = 60_000;
+const idle = (reason: IdleState['reason']): IdleState => ({ reason, openGoals: 1, detail: { goals: { 'win-more-games': reason === 'paused' ? 'pending' : reason as never } } });
+/** Writes idle transitions into the runtime DB at the given times (null closes the open interval). */
+const writeIdle = (steps: [IdleState['reason'] | null, Date][]) => {
+  const db = openDb(runtimePaths().db);
+  try { for (const [r, at] of steps) recordIdle(db, r ? idle(r) : null, at); } finally { db.close(); }
+};
 const view = async () => { const r = await cli(['backlog', 'goals']); expect(r.code, r.out).toBe(0); return r.body.data as View; };
 
 describe('backlog goals', () => {
   it('without a goals file: present false, and idle cannot be recorded', async () => {
-    expect(await view()).toMatchObject({ present: false, goals: [], path: join(state, 'goals.md') });
+    expect(await view()).toMatchObject({ present: false, goals: [], path: join(state, 'goals.md'), idle: null });
     const r = await cli(['backlog', 'goals', 'record', 'idle', '--reason', 'x']);
     expect(r.code).not.toBe(0);
     expect(r.out).toMatch(/no goals file/);
@@ -69,5 +81,46 @@ describe('backlog goals', () => {
     expect((await cli(['backlog', 'goals', 'record', 'retro', '--reason', 'two flaky tests filed'])).code).toBe(0);
     expect((await view()).retro).toMatchObject({ doneSince: 0, due: false });
     expect(readGoalsState(state).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
+  });
+
+  it('idle with open goals: per reason since the last retrospective (intervals clipped to it), newest first, and the human line', async () => {
+    // Before the retrospective just recorded: entirely excluded from the window.
+    writeIdle([['paused', new Date('2024-01-01T00:00:00Z')], ['exhausted', new Date('2024-01-01T01:30:00Z')], [null, new Date('2024-01-01T02:15:00Z')]]);
+    const retroAt = readGoalsState(state).retro!.at;
+    const t = Date.parse(retroAt);
+    // pending spans the retrospective (30 min before, 20 after): only the 20 after count; then 75 min blocked-owner
+    // (closed, so the wall clock does not matter).
+    writeIdle([['pending', new Date(t - 30 * MIN)], ['blocked-owner', new Date(t + 20 * MIN)], [null, new Date(t + 95 * MIN)]]);
+    const v = await view();
+    expect(v.retro?.last?.at).toBe(retroAt);
+    expect(v.idle!.since).toBe(retroAt);
+    expect(v.idle!.minutes).toEqual({ pending: 20, 'blocked-owner': 75 });
+    expect(v.idle!.intervals.map((i) => [i.reason, i.minutes])).toEqual([['blocked-owner', 75], ['pending', 20]]);
+    expect(humanGoalsList(v as never)).toContain('idle with open goals since the last retrospective: blocked-owner 1h15m, pending 0h20m');
+  });
+});
+
+describe('backlog goals idle before any retrospective', () => {
+  it('counts from the epoch: every interval, per reason', async () => {
+    // A fresh state dir with a goals file and no retrospective.
+    const prev = process.env.MINIONS_STATE_DIR;
+    const fresh = mkdtempSync(join(tmpdir(), 'minions-goals-idle-'));
+    process.env.MINIONS_STATE_DIR = fresh;
+    try {
+      writeFileSync(join(fresh, 'goals.md'), '## Win more games\n');
+      writeIdle([['paused', new Date('2024-01-01T00:00:00Z')], ['exhausted', new Date('2024-01-01T01:30:00Z')], [null, new Date('2024-01-01T02:15:00Z')]]);
+      const v = await view();
+      expect(v.retro?.last ?? null).toBeNull();
+      expect(v.idle!.since).toBe(new Date(0).toISOString());
+      expect(v.idle!.minutes).toEqual({ paused: 90, exhausted: 45 });
+      expect(v.idle!.intervals.map((i) => [i.reason, i.startedAt, i.endedAt])).toEqual([
+        ['exhausted', '2024-01-01T01:30:00.000Z', '2024-01-01T02:15:00.000Z'],
+        ['paused', '2024-01-01T00:00:00.000Z', '2024-01-01T01:30:00.000Z'],
+      ]);
+      expect(humanGoalsList(v as never)).toContain('idle with open goals since the last retrospective: paused 1h30m, exhausted 0h45m');
+    } finally {
+      process.env.MINIONS_STATE_DIR = prev;
+      rmSync(fresh, { recursive: true, force: true });
+    }
   });
 });
