@@ -475,6 +475,8 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { report.routine = routineLast(d, cfg); } catch { /* status never fails on the routine */ }
   let retroAt: string | null = null;
   try { if (deps.goals) { const { present, counts, exhausted, retro } = deps.goals(); report.goals = { present, counts, exhausted }; retroAt = retro?.last?.at ?? null; } } catch { /* status never fails on the goals */ }
+  // The goals view carries the retro only when given the backlog; the state file has it either way.
+  try { if (!retroAt && deps.state !== undefined) retroAt = readGoalsState(deps.state).retro?.at ?? null; } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }

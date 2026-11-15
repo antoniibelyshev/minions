@@ -9,7 +9,7 @@ import { humanOutcomes, outcomeAggregate, outcomeLine, outcomesStatus, recordOut
 import { composeDigest, type DigestInput } from '../../src/runtime/digest.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { humanGoalsList } from '../../src/backlog/commands.js';
-import { goalsView } from '../../src/runtime/goals.js';
+import { goalsView, readGoalsState, writeGoalsState } from '../../src/runtime/goals.js';
 import { makeDbEnv, tmp } from './fixtures.js';
 
 const at = (min: number) => new Date(Date.parse('2026-11-01T00:00:00Z') + min * 60_000);
@@ -143,6 +143,19 @@ describe('aggregates since the last retrospective', () => {
     expect(s.outcomes?.recent).toHaveLength(4);
     expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
     expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
+  });
+
+  it('minions status counts only the outcomes after the retro recorded in goals.json (the CLI passes no backlog to the goals view)', async () => {
+    const env = makeDbEnv();
+    three(env.db);
+    const state = join(env.root, 'state');
+    const before = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog, goals: () => goalsView('## Elo\n', readGoalsState(state), undefined) });
+    expect(before.outcomes?.sinceRetro.count).toBe(4);
+    await writeGoalsState(state, { ...readGoalsState(state), retro: { at: iso(50), done: 0, summary: 'r' } });
+    const s = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog, goals: () => goalsView('## Elo\n', readGoalsState(state), undefined) });
+    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
+    const noGoals = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog });
+    expect(noGoals.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
   });
 
   it('backlog goals shows the retro aggregates; the digest gets one line only when a task landed', () => {
