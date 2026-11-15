@@ -177,6 +177,10 @@ as packages here: comment density (7,457 comment lines, 18% of `src/`; trimming 
 mechanisms (single coordinator with context resets, `context-reset.ts` + `handoff.ts`, ~790 lines, next to headless
 sessions with the supervisor, ~1,900 lines with gateway and router), which needs its own design task.
 
+The coordinator's context mechanisms are designed in [one-coordinator-context.md](one-coordinator-context.md)
+(task-152): keeping headless sessions only saves about 470 lines (1.1%), keeping the single coordinator only about
+2,150 (5.1%); the owner picks in its poll.
+
 ## Poll for the owner
 
 1. **Dead code and internal duplicates** (inventory A plus the stale design docs) - ~310 lines (0.8%), no CLI or

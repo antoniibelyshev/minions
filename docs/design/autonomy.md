@@ -938,6 +938,16 @@ the publisher's launchd service (an `autostart` registry mark, one start pass pe
 observation with a redacted evidence bundle into the project marked as the intake. No top-level command, no model on
 the host (Decision 9 stands); about 1,000 non-test lines in all, nine cap-sized tasks.
 
+## Decision 22. One coordinator context mechanism (design)
+
+Status: **design only (task-152), awaiting the owner's poll.** [one-coordinator-context.md](one-coordinator-context.md)
+compares the two coordinator context mechanisms as built: the single interactive coordinator that restarts itself to
+reset its context (and is restarted by routine wakes and crash starts), and the headless sessions under the supervisor
+with the Telegram gateway (Decisions 6 and 7). It recommends keeping headless sessions only: sessions always on, the
+`minions start` attach becomes an interactive terminal session, no claude is restarted to reset or wake (about 470
+non-test lines and 3 settings keys). The poll also offers the single coordinator only (about 2,150 lines, reverses
+Decision 6) and a smaller union; five cap-sized packages.
+
 ## Reversed decisions
 
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
