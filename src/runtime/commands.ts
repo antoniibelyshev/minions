@@ -19,6 +19,7 @@ import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime } from '../host/delegate.js';
 import { applyDoctorExit, formatDoctor, runDoctor } from '../host/doctor.js';
 import { formatRestartRequired, hostStatus, parseErrorEnvelope } from '../host/restart-required.js';
+import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
 import { readTelegramAccess } from '../telegram/access.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
@@ -1571,9 +1572,19 @@ export function register(program: Command): void {
     }));
 
   // status / pause / resume (host mode delegates to the container)
-  program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --check: host health checks (same as `doctor`)')
+  program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --check: host health checks (same as `doctor`); --all: every project on this machine (host)')
     .option('--check', 'run the host health checks (tools, Docker, container, Claude auth, configuration) instead; same as `minions doctor`')
-    .action(action(async (o: { check?: boolean }, cmd: Command) => {
+    .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
+    .action(action(async (o: { check?: boolean; all?: boolean }, cmd: Command) => {
+      if (o.all) {
+        if (o.check) throw new MinionsError('PRECONDITION', '`minions status --all` and `--check` cannot be combined.');
+        if (runtimeMode() !== 'host') {
+          throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions status --all` runs only in the host CLI: it reports every project on the machine.',
+            'Run it from your own terminal; inside a runtime use `minions status` for this project.');
+        }
+        emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
+        return;
+      }
       if (o.check) {
         requireMode('host');
         const r = await runDoctor({ cwd: process.cwd() });
