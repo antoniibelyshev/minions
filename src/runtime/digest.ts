@@ -244,6 +244,19 @@ export function parsePoll(text: string): { question: string; options: string[] }
   return { question: oneLine(q.join(' '), 600), options: kept.length ? [...kept, 'Other'] : [] };
 }
 
+/**
+ * A question item as a poll: its structured options (`notify enqueue --option`) when it has them, else parsePoll on
+ * the text. Structured options are numbered 1..n with "Other" after them, except the compute poll (key `compute:`):
+ * its answer is one of its three choices (choiceOfVote: `Q1 1` Run now, `Q1 2` Schedule overnight, `Q1 3` Skip).
+ */
+function pollOf(x: OutboxItem): { question: string; options: string[] } {
+  if (!x.options?.length) return parsePoll(x.text);
+  const options = x.options.map((o) => oneLine(o, 200));
+  if (x.key.startsWith('compute:')) return { question: oneLine(x.text, 600), options };
+  const kept = options.filter((o) => !/^other\b/i.test(o));
+  return { question: oneLine(x.text, 600), options: [...kept, 'Other'] };
+}
+
 const kTok = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /**
@@ -260,7 +273,7 @@ export function composeDigest(i: DigestInput): Digest {
   const items = [...i.items].filter((x) => x.kind !== 'digest').sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : byId(a.key, b.key)));
   const ofKind = (...k: string[]) => items.filter((x) => k.includes(x.kind));
   const heldDelivered = new Set(ofKind('delivered').map((x) => x.taskId).filter(Boolean));
-  const questions = ofKind('question').map((x, n): DigestQuestion => ({ n: n + 1, key: x.key, taskId: x.taskId, ...parsePoll(x.text) }));
+  const questions = ofKind('question').map((x, n): DigestQuestion => ({ n: n + 1, key: x.key, taskId: x.taskId, ...pollOf(x) }));
   const qOf = new Map(questions.filter((q) => q.taskId).map((q) => [q.taskId!, q.n]));
 
   // Each line carries the outbox key it covers (null: from state, no ack needed).
