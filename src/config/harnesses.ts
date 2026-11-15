@@ -73,14 +73,7 @@ export const HARNESSES: Readonly<Record<HarnessId, HarnessInfo>> = {
 };
 
 export const isHarnessId = (v: unknown): v is HarnessId => typeof v === 'string' && (HARNESS_IDS as readonly string[]).includes(v);
-export const harnessInfo = (id: HarnessId): HarnessInfo => HARNESSES[id];
 export const isProcessHarness = (id: HarnessId): id is ProcessHarnessId => HARNESSES[id].capabilities.launch === 'process';
-
-/** The harness's value for a minions effort level, or null when the harness has no effort control. */
-export function nativeEffort(id: HarnessId, effort: Effort): string | null {
-  const info = HARNESSES[id];
-  return info.capabilities.effort && info.effortMap ? info.effortMap[effort] : null;
-}
 
 type HarnessCfg = Partial<Pick<MinionsConfig, 'harnesses'>> & Pick<MinionsConfig, 'models'>;
 

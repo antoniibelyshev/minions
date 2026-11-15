@@ -15,8 +15,6 @@ export type RequiredMode = 'host' | 'container' | 'runtime';
 export const runtimeMode = (env: NodeJS.ProcessEnv = process.env): RuntimeMode =>
   env.MINIONS_RUNTIME === 'container' ? 'container' : env.MINIONS_RUNTIME === 'host' ? 'host-runtime' : 'host';
 
-/** True inside an agent runtime (container or host runtime). */
-export const isAgentRuntime = (env: NodeJS.ProcessEnv = process.env) => runtimeMode(env) !== 'host';
 
 export function requireMode(mode: RequiredMode): void {
   const actual = runtimeMode();

@@ -279,10 +279,6 @@ export async function imageId(tag: string, runner: Runner = run): Promise<string
   return r.code === 0 && v.startsWith('sha256:') ? v : null;
 }
 
-export async function imageExists(tag: string, runner: Runner = run): Promise<boolean> {
-  return (await imageBuildLabel(tag, runner)) !== null;
-}
-
 /** The image's `minions.build` label ('' when unlabeled), or null when the image is missing. */
 export async function imageBuildLabel(tag: string, runner: Runner = run): Promise<string | null> {
   const r = await runner('docker', ['image', 'inspect', '--format', `{{index .Config.Labels "${BUILD_LABEL}"}}`, tag], { allowFailure: true, timeoutMs: 30_000 });
@@ -388,8 +384,3 @@ export async function ensureAptImage(baseTag: string, pkgs: readonly string[] | 
   return true;
 }
 
-/** The base image, then the project's apt-derived image (container.aptPackages in project.json). True if either was built. */
-export async function ensureRuntimeImage(p: Pick<ProjectJson, 'imageTag' | 'container'>, opts: { runner?: Runner; root?: string; onBuild?: (msg: string) => void } = {}): Promise<boolean> {
-  const built = await ensureImage(p.imageTag, opts);
-  return (await ensureAptImage(p.imageTag, p.container.aptPackages, opts)) || built;
-}

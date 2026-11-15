@@ -11,8 +11,6 @@ export const SANDBOX_RULES_VERSION = 1;
 /** Landlock ABI 6 (Linux 6.12): first with signal and abstract-socket scoping (D4). */
 export const SANDBOX_MIN_ABI = 6;
 export const DEFAULT_TCP_CONNECT_PORTS: readonly number[] = [443];
-/** Helper exit statuses that are not the harness's own: sandbox setup failed / not executable / not found. */
-export const SANDBOX_EXIT = { setup: 125, notExecutable: 126, notFound: 127 } as const;
 
 export type FsAccess = 'read' | 'write' | 'execute';
 export interface FsRule { path: string; access: FsAccess[]; optional?: boolean }

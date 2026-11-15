@@ -28,8 +28,6 @@ import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, st
 import { enqueue as enqueueNotice } from './outbox.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
 
-export const LEASE_ROLES: readonly BuiltinLeaseRole[] = ['engineer', 'tester', 'reviewer'];
-
 /** Backlog statuses a role may be claimed from. */
 export const ROLE_STATUSES: Record<BuiltinLeaseRole, TaskStatus[]> = {
   engineer: ['ready', 'changes-requested'],

@@ -3,7 +3,6 @@ import { ROLE_CONTRACTS, type RoleContract } from '../config/schema.js';
 import type { BuiltinLeaseRole } from './db.js';
 
 export const RESULT_STATUSES = ['complete', 'needs_changes', 'blocked', 'needs_split', 'partial'] as const;
-export type ResultStatus = (typeof RESULT_STATUSES)[number];
 
 const text = z.string().trim().min(1);
 

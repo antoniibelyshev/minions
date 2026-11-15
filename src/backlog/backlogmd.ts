@@ -73,14 +73,6 @@ function lastMeta(text: string): { index: number; length: number; json: string }
 /** Neutralises meta markers in user content (`<!-- minions:meta` -> `&lt;!-- minions:meta`). */
 const neutralizeMetaMarkers = (text: string) => text.replace(/<!--(\s*)minions:meta/gi, '&lt;!--$1minions:meta');
 
-/**
- * Neutralises every HTML comment opener in untrusted text (`<!--` -> `&lt;!--`; renders the same in
- * Markdown), so imported content can never carry a minions meta block or hide text in a comment.
- */
-export function neutralizeComments(text: string): string {
-  return text.replace(/<!--/g, '&lt;!--');
-}
-
 /** Splits a Backlog.md description into user content and the (last) minions meta block. */
 export function parseDescription(raw: string | null | undefined): { user: string; meta: MinionsMeta; hasMeta: boolean } {
   const text = raw ?? '';

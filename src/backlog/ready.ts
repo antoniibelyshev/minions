@@ -82,37 +82,6 @@ export function sortByPriority<T extends Pick<Task, 'priority' | 'id'>>(tasks: T
 }
 
 /**
- * Finds a dependency cycle in `graph` (id -> dependency ids). Returns the cycle path with the
- * start repeated at the end (e.g. ["task-1","task-2","task-1"]), or null.
- */
-export function findCycle(graph: ReadonlyMap<string, readonly string[]>): string[] | null {
-  const state = new Map<string, 1 | 2>(); // 1 = on stack, 2 = finished
-  const stack: string[] = [];
-  const visit = (n: string): string[] | null => {
-    state.set(n, 1);
-    stack.push(n);
-    for (const m of graph.get(n) ?? []) {
-      const s = state.get(m);
-      if (s === 1) return [...stack.slice(stack.indexOf(m)), m];
-      if (s === undefined) {
-        const c = visit(m);
-        if (c) return c;
-      }
-    }
-    stack.pop();
-    state.set(n, 2);
-    return null;
-  };
-  for (const n of [...graph.keys()].sort(compareIds)) {
-    if (state.get(n) === undefined) {
-      const c = visit(n);
-      if (c) return c;
-    }
-  }
-  return null;
-}
-
-/**
  * Cycle that adding the edge `from -> to` would create, or null. The path starts at `from`
  * and ends at `from` (e.g. ["task-1","task-2","task-1"]).
  */

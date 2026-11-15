@@ -85,7 +85,6 @@ export function projectPaths(projectId: string) {
     hostDir: join(dir, 'host'),
   };
 }
-export type ProjectPaths = ReturnType<typeof projectPaths>;
 
 /**
  * Host runtime layout (`runtime: "host"` in project.json). The agents never work in the user's
@@ -122,7 +121,6 @@ export function hostRuntimePaths(projectId: string) {
     tmuxSocket: `minions-${shortId(projectId)}`,
   };
 }
-export type HostRuntimePaths = ReturnType<typeof hostRuntimePaths>;
 
 /** Shared-install files inside the repository. */
 export function repoPaths(repoPath: string) {

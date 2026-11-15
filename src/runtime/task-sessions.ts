@@ -20,12 +20,9 @@ import { parseSessionKey, sessionsSettings, threadSettings } from './sessions.js
 
 /** Statuses that close a task session (decision 4); `awaiting-human` closes after the session's handoff. */
 export const CLOSING_STATUSES: readonly TaskStatus[] = ['delivered', 'done', 'cancelled', 'blocked'];
-/** Inbox source of the supervisor's messages (kickoff, recovery). */
-export const TASK_SESSION_SOURCE = 'supervisor';
 export const SESSION_CLOSE_EVENT = 'session-close';
 export const SESSION_RECOVER_EVENT = 'session-recover';
 
-export const taskSessionKey = (taskId: string): string => parseSessionKey(`task:${taskId}`).key;
 /** The kickoff message of a task session: the task skill. */
 export const taskKickoff = (taskId: string, why: string): string => `/minions:task ${taskId}\n\nminions supervisor: ${why}`;
 

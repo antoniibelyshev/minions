@@ -447,8 +447,6 @@ export const CredentialsJsonSchema = z.object({
   }).strict().optional(),
 }).strict();
 export type CredentialsJson = z.infer<typeof CredentialsJsonSchema>;
-export type TelegramCredentialRef = NonNullable<CredentialsJson['telegram']>;
-export type CodexCredentialRef = NonNullable<CredentialsJson['codex']>;
 
 export async function loadCredentialRefs(projectId: string): Promise<CredentialsJson> {
   return (await readJsonIfExists(projectPaths(projectId).credentialsJson, CredentialsJsonSchema)) ?? { version: 1 };

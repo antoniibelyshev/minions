@@ -68,7 +68,6 @@ export function upgradeTimeout(raw: string | undefined, now: boolean): number {
 export const UPGRADE_RELEASE_REASON = 'interrupted by minions upgrade --now (container recreated); re-dispatch on recovery';
 
 export type UpgradeStepId = 'sync' | 'cli' | 'preflight' | 'pause' | 'drain' | 'files' | 'image' | 'secrets' | 'recreate' | 'shim' | 'workspace' | 'import' | 'helpers' | 'resume' | 'coordinator' | 'helpers-check';
-export const UPGRADE_STEPS: readonly UpgradeStepId[] = ['sync', 'cli', 'preflight', 'pause', 'drain', 'files', 'image', 'secrets', 'recreate', 'shim', 'workspace', 'import', 'helpers', 'resume', 'coordinator', 'helpers-check'];
 /**
  * The steps of a host-runtime upgrade (no image, container or origin step; `shim` takes the recreate's place; the
  * detached helpers are stopped before the resume and checked after the coordinator restart).
