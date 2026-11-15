@@ -29,7 +29,7 @@ const aggregate = (landed: number, cancelled: number, blocked: number) => ({
 
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: '' }) as RunResult;
 const statusOf = (o: { landed: number; cancelled: number; blocked: number; today: number; total: number }) => ok({
-  paused: { intake: false, starts: false }, queue: { ready: 2, 'in-progress': 1 },
+  paused: { intake: false, starts: false }, queue: { ready: 2, implementing: 1, done: 40, cancelled: 3, idea: 5, blocked: 1 },
   activeLeases: [{ id: 'l1' }, { id: 'l2' }],
   outcomes: { recent: [], sinceRetro: aggregate(o.landed, o.cancelled, o.blocked) },
   spend: { billing: 'subscription', total: { tokens: o.total, attempts: 3 }, today: { tokens: o.today, attempts: 1, since: 'x' }, perTask: [{ taskId: 't', tokens: 1, attempts: 1 }] },

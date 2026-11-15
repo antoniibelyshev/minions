@@ -11,6 +11,8 @@
 import { basename } from 'node:path';
 import type { RunResult } from '../core/exec.js';
 import { displayText } from '../core/control-chars.js';
+import type { TaskStatus } from '../backlog/types.js';
+import { QUEUED_STATUSES } from '../runtime/goals.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson } from './project.js';
@@ -33,7 +35,7 @@ export interface StatusAllRow {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host'; reachable: boolean;
   outcomes: OutcomesStatus | null;
   spend: StatusAllSpend | null;
-  /** Queued tasks (sum of the runtime's queue counts) and active leases, when the status had them. */
+  /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
   queue?: number;
   activeWorkers?: number;
   error?: string;
@@ -69,7 +71,8 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const sp = s.spend as { billing?: unknown; today?: unknown; total?: unknown } | undefined;
   const spend = sp && typeof sp === 'object'
     ? { ...(typeof sp.billing === 'string' ? { billing: sp.billing } : {}), today: figures(sp.today), total: figures(sp.total) } : null;
-  const queue = s.queue && typeof s.queue === 'object' ? Object.values(s.queue as Record<string, unknown>).reduce<number>((a, v) => a + num(v), 0) : undefined;
+  const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
+    .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
   return { ...base, reachable: true, outcomes, spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
 }
