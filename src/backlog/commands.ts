@@ -17,6 +17,7 @@ import { withControl } from '../runtime/control.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
+import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
 import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
 import {
   BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readGoalsState, readGoalsText, runtimeGoalsPath, writeGoalsState,
@@ -140,7 +141,18 @@ function retroIdle(v: GoalsView): Omit<IdleSummary, 'current'> | null {
   } catch { return null; } finally { db?.close(); }
 }
 
-export function humanGoalsList(v: GoalsView & { idle?: Omit<IdleSummary, 'current'> | null }): string {
+/** Task outcome aggregates since the last retrospective (Decision 19); null without the runtime DB. */
+function retroOutcomes(v: GoalsView): OutcomeAggregate | null {
+  let db: ReturnType<typeof openDb> | null = null;
+  try {
+    db = openDb(runtimePaths().db);
+    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString());
+  } catch { return null; } finally { db?.close(); }
+}
+
+type GoalsListView = Omit<GoalsView, 'retro'> & { retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
+
+export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
   const out = v.goals.map((g) => `${g.id.padEnd(24)} ${g.status.padEnd(7)}${g.mark ? ' (marked)' : '         '} ${g.title}${g.measure ? `\n${' '.repeat(34)}measure: ${g.measure}` : ''}`);
   for (const b of v.blocked) out.push(blockLine(b, false));
@@ -149,6 +161,8 @@ export function humanGoalsList(v: GoalsView & { idle?: Omit<IdleSummary, 'curren
   if (v.retro) out.push(`retrospective: ${v.retro.due ? 'due' : 'not due'} (${v.retro.doneSince} task(s) done${v.retro.goalsDoneSince ? `, ${v.retro.goalsDoneSince} goal(s) done` : ''} since ${v.retro.last?.at ?? 'the start'})`);
   const idle = v.idle ? IDLE_REASONS.filter((r) => v.idle!.minutes[r]).map((r) => `${r} ${formatMinutes(v.idle!.minutes[r]!)}`) : [];
   if (idle.length) out.push(`idle with open goals since the last retrospective: ${idle.join(', ')}`);
+  const outcomes = v.retro?.outcomes ? outcomeLine(v.retro.outcomes) : null;
+  if (outcomes) out.push(`task outcomes since the last retrospective: ${outcomes}`);
   return out.join('\n') || '(no goals)';
 }
 
@@ -300,7 +314,7 @@ export function register(program: Command): void {
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const g = await loadGoals();
-      const v = { ...g, idle: g.present ? retroIdle(g) : null };
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)

@@ -71,6 +71,19 @@ describe('dispatcher: the automatic flow', () => {
     expect(readHolds(env.db)).toEqual({});
   });
 
+  it('records the task outcome once the task reaches a terminal status, once (Decision 19)', async () => {
+    let env!: Env;
+    const { env: e, disp } = setup((i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {}), undefined, undefined,
+      { terminalTasks: async () => (await env.backlog.listTasks()).map((t) => ({ id: t.id, status: t.status })) });
+    env = e;
+    env.backlog.add({ id: 'task-1' });
+    env.backlog.add({ id: 'task-9', status: 'done' }); // done before the runtime saw it: no record
+    await drive(disp);
+    await disp.pass();
+    const rows = env.db.all<{ task_id: string; outcome: string; attempts: number; tokens: number }>('SELECT task_id, outcome, attempts, tokens FROM task_outcomes');
+    expect(rows).toEqual([{ task_id: 'task-1', outcome: 'landed', attempts: 1, tokens: expect.any(Number) }]);
+  });
+
   it('a workflow change applies to the next stage: dropping the tester while the engineer runs', async () => {
     let env!: Env;
     const { env: e, disp, launches } = setup((i) => {

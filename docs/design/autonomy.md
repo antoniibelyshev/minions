@@ -802,6 +802,29 @@ skips: { goalId: string; fingerprint: string; goalHash: string; at: string }[];
 - A job never changes code or lands anything; a job whose result should change code feeds a follow-up engineer task.
 - Priority between several queued exclusive jobs: oldest first.
 
+## Decision 19. Task outcome records (owner goal "Observations from real use", 2026-11-15)
+
+Every task that reaches a terminal backlog status gets one outcome record, so `minions status`, the retrospective and
+the digest can say how work went (src/runtime/outcomes.ts, following the idle-interval pattern of 18.3).
+
+- **Table.** `task_outcomes` (schema 15): `task_id` PK, `outcome` (`landed` for done or delivered, `cancelled`,
+  `blocked`), `recorded_at`, `started_at`, `ended_at`, `wall_ms`, `tokens`, `attempts`, `repair_cycles`, `holds`,
+  `questions`, `integration_retries`, `model` (the engineer's, from its usage figures) and a small `data_json` (the
+  backlog status, the lease count). One row per task, written the first time a dispatcher pass sees the task terminal;
+  later passes never rewrite it (a blocked task that later lands stays recorded as blocked).
+- **Facts.** Tokens: the latest usage figure per lease (as the spend tally counts it), summed over the task's leases.
+  Wall time: first lease start (else the first event) to the last activity on the task (lease end, event, integration
+  end), at most the recording time. Attempts: the highest engineer attempt. Holds: `dispatch-decision` events; questions:
+  outbox rows of kind `question` with the task id; integration retries: integration rows minus one.
+- **Cheap pass.** The dispatcher gets the backlog's terminal tasks (deps.terminalTasks) and one query picks those without
+  a row that have at least one lease or event; a task done before the runtime saw it (an imported backlog) is skipped.
+- **Read side.** Aggregates are computed on read over rows recorded since a time: count by outcome, median and max of
+  tokens and wall time, repair cycles and repair rate (share of tasks with one), holds, questions and the intervention
+  rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
+  one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
+  line over the window since the previous digest when at least one task landed.
+- **Left out.** Manual fixes by the owner, bugs found after landing and the cross-project host command (separate tasks).
+
 ## Decision 20. Goals from the owner's raw ideas (owner goal `goal-intake`, 2026-11-15)
 
 Status: **design only.** Implementation tasks are filed separately and depend on this one.

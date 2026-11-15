@@ -27,6 +27,8 @@
 // - Idle metrics (Decision 18.3): after each pass the dispatcher records whether the team idles with open goals and
 //   why (./idle.ts), from deps.idleFacts plus what it knows itself (leases, verification, start blocks). It writes only
 //   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
+// - Outcome records (Decision 19): after each pass the dispatcher records one row per task it first sees in a terminal
+//   status (./outcomes.ts), from deps.terminalTasks; a row is never rewritten.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -48,6 +50,7 @@ import { headOf } from './worktree.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
+import { recordOutcomes } from './outcomes.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -125,6 +128,8 @@ export interface DispatcherDeps {
   verify?: Verifier;
   /** The goals and the queue for the idle metrics (Decision 18.3). Omitted: no idle intervals are recorded. */
   idleFacts?(): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
+  /** The backlog's tasks with their status, for the outcome records (Decision 19). Omitted: no records. */
+  terminalTasks?(): Promise<{ id: string; status: string }[]>;
   now?(): Date;
   log?(line: string): void;
 }
@@ -258,7 +263,17 @@ export class Dispatcher {
   async pass(): Promise<PassReport> {
     const report = await this.runPass();
     await this.observeIdle(report);
+    await this.observeOutcomes();
     return report;
+  }
+
+  /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
+  private async observeOutcomes(): Promise<void> {
+    if (!this.d.terminalTasks) return;
+    try {
+      const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(), this.now());
+      if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
+    } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
   }
 
   /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */

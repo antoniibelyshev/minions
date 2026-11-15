@@ -40,6 +40,7 @@ import {
 } from './routine.js';
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { humanIdle, idleStatus } from './idle.js';
+import { humanOutcomes, outcomesStatus, TERMINAL_OUTCOME, type OutcomesStatus } from './outcomes.js';
 import { goalsView, humanGoals, QUEUED_STATUSES, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
 import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
@@ -409,6 +410,8 @@ export interface StatusReport {
     /** Idle with open goals (Decision 18.3): the current interval and the minutes per reason over the last 7 days. */
     idle?: ReturnType<typeof idleStatus>;
   };
+  /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
+  outcomes?: OutcomesStatus;
   /** The owner digest (task-68.5): its times, the last one and whether it was sent, held items. */
   digest?: DigestStatus;
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
@@ -447,7 +450,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   /** True in a gateway launch (isGatewayLaunch on the running coordinator's launch record): sessions reset themselves. */
   gatewayLaunch?: () => Promise<boolean>;
   /** The goals view (the CLI passes runtimeGoals); omitted: no goals line. */
-  goals?: () => Pick<GoalsView, 'present' | 'counts' | 'exhausted'> }): Promise<StatusReport> {
+  goals?: () => Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & Partial<Pick<GoalsView, 'retro'>> }): Promise<StatusReport> {
   const { db: d, config: cfg } = deps;
   const leases = d.activeLeases();
   const report: StatusReport = {
@@ -468,8 +471,10 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch { /* an older DB without change requests: omit */ }
   try { report.spend = spendReport({ db: d, config: cfg }); } catch { /* status never fails on the tally */ }
   try { report.routine = routineLast(d, cfg); } catch { /* status never fails on the routine */ }
-  try { if (deps.goals) { const { present, counts, exhausted } = deps.goals(); report.goals = { present, counts, exhausted }; } } catch { /* status never fails on the goals */ }
+  let retroAt: string | null = null;
+  try { if (deps.goals) { const { present, counts, exhausted, retro } = deps.goals(); report.goals = { present, counts, exhausted }; retroAt = retro?.last?.at ?? null; } } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
+  try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
     const st = deps.state !== undefined ? { state: deps.state } : {};
@@ -517,6 +522,7 @@ export function humanStatus(s: StatusReport): string {
     ...(s.routine ? [humanRoutine(s.routine)] : []),
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
+    ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),
     ...(s.digest ? [humanDigestStatus(s.digest)] : []),
     ...(s.integration ? humanIntegration(s.integration) : []),
   ];
@@ -983,6 +989,7 @@ export function register(program: Command): void {
           const blocked = Object.fromEntries(goals.blocked.map((b) => [b.goalId, b.reason]));
           return { openGoals, exhausted: !!goals.exhausted, blocked, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length };
         },
+        terminalTasks: async () => (await (await getBacklog()).listTasks()).filter((t) => t.status in TERMINAL_OUTCOME).map((t) => ({ id: t.id, status: t.status })),
         log,
       });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `dispatcher: ${x.exit} (${x.passes} passes)` });
