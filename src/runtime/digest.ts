@@ -20,6 +20,7 @@ import { MinionsError } from '../core/errors.js';
 import { sessionStates, totalOf, lastOwnerMessageAt } from './coordinator-usage.js';
 import type { RuntimeDb } from './db.js';
 import type { GoalsView } from './goals.js';
+import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from './outcomes.js';
 import { isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type NotificationKind, type OutboxItem } from './outbox.js';
 import { OWNER_ACTIVE_MINUTES, routineSettings, WAKE_EVENT, type RoutineSettings } from './routine.js';
 import { spendSince, type SpendReport } from './spend.js';
@@ -196,6 +197,8 @@ export interface DigestInput {
    * and where the owner's poll stands), owner and other ones a line under "Waiting for you". Absent: none.
    */
   goalBlocks?: DigestGoalBlock[];
+  /** Task outcome records since `since` (Decision 19): one line when at least one task landed. Absent: none. */
+  outcomes?: OutcomeAggregate;
 }
 
 export interface DigestGoalBlock {
@@ -288,6 +291,8 @@ export function composeDigest(i: DigestInput): Digest {
   const integ = [...new Map([...(i.integration ?? [])].sort((a, b) => (a.at < b.at ? -1 : 1)).map((x) => [`${x.taskId}:${x.outcome === 'flaky' ? 'flaky' : 'fail'}`, x])).values()]
     .sort((a, b) => byId(a.taskId, b.taskId) || a.outcome.localeCompare(b.outcome));
   add('Integration', integ.map((x) => ({ text: `- ${title(x.taskId)}: ${x.outcome === 'flaky' ? 'merged, but a test passed only on its rerun (flaky; follow-up)' : x.outcome === 'transient' ? 'integration failed twice (transient), blocked' : `integration ${x.outcome}, sent back for a repair`}${x.detail ? ` - ${oneLine(x.detail, 160)}` : ''}`, key: null })));
+  const outcomes = i.outcomes?.byOutcome.landed ? outcomeLine(i.outcomes) : null;
+  if (outcomes) add('Task outcomes', [{ text: `- ${outcomes}`, key: null }]);
   add('Updates', ofKind('delivered', 'feature', 'status', 'goal-ack', 'other').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })));
   if (i.spend) {
     const s = i.spend;
@@ -442,8 +447,10 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
     };
   }
   const goalBlocks = digestGoalBlocks(src.goals);
+  let outcomes: OutcomeAggregate | null = null;
+  try { outcomes = outcomeAggregate(db, since); } catch { /* an older DB without task_outcomes: no line */ }
   return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable,
-    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}) };
+    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}), ...(outcomes?.byOutcome.landed ? { outcomes } : {}) };
 }
 
 /** Meta prefix of a digest's question numbers (`digest_questions:<digest key>` = [{n, key}]). */

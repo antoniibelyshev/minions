@@ -1,0 +1,158 @@
+// Task outcome records (docs/design/autonomy.md Decision 19): the row the dispatcher writes once per terminal task, and
+// the aggregates status, the retrospective and the digest read. A fixed clock; no subprocess.
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RuntimeDb } from '../../src/runtime/db.js';
+import { enqueue } from '../../src/runtime/outbox.js';
+import { recordLeaseUsage } from '../../src/runtime/spend.js';
+import { humanOutcomes, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
+import { composeDigest, type DigestInput } from '../../src/runtime/digest.js';
+import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
+import { humanGoalsList } from '../../src/backlog/commands.js';
+import { goalsView } from '../../src/runtime/goals.js';
+import { makeDbEnv, tmp } from './fixtures.js';
+
+const at = (min: number) => new Date(Date.parse('2026-11-01T00:00:00Z') + min * 60_000);
+const iso = (min: number) => at(min).toISOString();
+/** Events and outbox rows take the fake clock's time. */
+const clock = (min: number) => vi.setSystemTime(at(min));
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'], now: at(0) }); });
+afterEach(() => { vi.useRealTimers(); });
+const db = () => new RuntimeDb(join(tmp('minions-outcomes-'), 'minions.db'));
+
+let n = 0;
+function lease(d: RuntimeDb, taskId: string, role: string, attempt: number, start: number, end: number | null): string {
+  const id = `lease-${++n}`;
+  d.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, config_revision, started_at, ended_at, status)
+    VALUES (?, ?, ?, ?, 'dispatcher', 1, ?, ?, ?)`, id, taskId, role, attempt, iso(start), end === null ? null : iso(end), end === null ? 'active' : 'completed');
+  return id;
+}
+const integration = (d: RuntimeDb, taskId: string, outcome: string, end: number) =>
+  d.exec(`INSERT INTO integrations (task_id, branch, head_sha, phase, queued_at, ended_at, outcome) VALUES (?, 'b', 'h', ?, ?, ?, ?)`, taskId, outcome, iso(end - 1), iso(end), outcome);
+const row = (d: RuntimeDb, id: string) => d.get<Record<string, unknown>>('SELECT * FROM task_outcomes WHERE task_id = ?', id);
+
+/** task-1: landed after a repair, one owner question, one hold and one integration retry. */
+function landedWithRepair(d: RuntimeDb): void {
+  const e1 = lease(d, 'task-1', 'engineer', 1, 0, 30);
+  clock(30);
+  recordLeaseUsage(d, e1, { tokens: 100_000, model: 'opus', source: 'record' });
+  recordLeaseUsage(d, e1, { tokens: 150_000, model: 'opus', source: 'record' }); // cumulative: the latest counts
+  const r1 = lease(d, 'task-1', 'reviewer', 1, 31, 40);
+  clock(40);
+  recordLeaseUsage(d, r1, { tokens: 50_000, model: 'sonnet', source: 'record' });
+  d.incrementRepairs('task-1');
+  const e2 = lease(d, 'task-1', 'engineer', 2, 41, 60);
+  clock(60);
+  recordLeaseUsage(d, e2, { tokens: 200_000, model: 'opus', source: 'record' });
+  enqueue(d, { key: 'question:task-1:1', kind: 'question', taskId: 'task-1', text: 'Which schema?' });
+  enqueue(d, { key: 'status:task-1', kind: 'status', taskId: 'task-1', text: 'not a question' });
+  d.addEvent('dispatch-decision', 'task-1', { kind: 'invalid' }, iso(45));
+  integration(d, 'task-1', 'conflict', 70);
+  integration(d, 'task-1', 'landed', 90);
+}
+
+describe('recordOutcomes: one row per terminal task', () => {
+  it('records a landed task with its tokens, wall time, attempts, repair, hold, question and integration retry', () => {
+    const d = db();
+    landedWithRepair(d);
+    expect(recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100))).toEqual(['task-1']);
+    expect(row(d, 'task-1')).toEqual({
+      task_id: 'task-1', outcome: 'landed', recorded_at: iso(100), started_at: iso(0), ended_at: iso(90), wall_ms: 90 * 60_000,
+      tokens: 400_000, attempts: 2, repair_cycles: 1, holds: 1, questions: 1, integration_retries: 1, model: 'opus',
+      data_json: JSON.stringify({ status: 'done', leases: 3 }),
+    });
+  });
+
+  it('records a cancelled task; skips tasks the runtime never saw and tasks that are not terminal', () => {
+    const d = db();
+    lease(d, 'task-2', 'engineer', 1, 0, 10);
+    lease(d, 'task-3', 'engineer', 1, 0, null);
+    const got = recordOutcomes(d, [
+      { id: 'task-2', status: 'cancelled' }, { id: 'task-3', status: 'implementing' }, { id: 'task-old', status: 'done' },
+    ], at(20));
+    expect(got).toEqual(['task-2']);
+    expect(row(d, 'task-2')).toMatchObject({ outcome: 'cancelled', tokens: 0, attempts: 1, repair_cycles: 0, holds: 0, questions: 0, integration_retries: 0, wall_ms: 10 * 60_000, model: null });
+    expect(row(d, 'task-3')).toBeUndefined();
+    expect(row(d, 'task-old')).toBeUndefined();
+  });
+
+  it('a task seen only through events counts from its first event; wall time never runs past the recording', () => {
+    const d = db();
+    d.addEvent('claim-refused', 'task-4', null, iso(5));
+    recordOutcomes(d, [{ id: 'task-4', status: 'blocked' }], at(8));
+    expect(row(d, 'task-4')).toMatchObject({ outcome: 'blocked', started_at: iso(5), ended_at: iso(5), wall_ms: 0 });
+  });
+
+  it('is idempotent: later passes neither rewrite nor duplicate the row', () => {
+    const d = db();
+    landedWithRepair(d);
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    const first = row(d, 'task-1');
+    d.incrementRepairs('task-1');
+    d.addEvent('dispatch-decision', 'task-1', { kind: 'late' }, iso(120));
+    expect(recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(130))).toEqual([]);
+    expect(recordOutcomes(d, [{ id: 'task-1', status: 'cancelled' }], at(140))).toEqual([]);
+    expect(row(d, 'task-1')).toEqual(first);
+    expect(d.get<{ n: number }>('SELECT COUNT(*) AS n FROM task_outcomes')!.n).toBe(1);
+  });
+});
+
+describe('aggregates since the last retrospective', () => {
+  function three(d: RuntimeDb): void {
+    lease(d, 'task-0', 'engineer', 1, 0, 5);
+    recordOutcomes(d, [{ id: 'task-0', status: 'done' }], at(10)); // before the retro
+    landedWithRepair(d);
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    const e = lease(d, 'task-2', 'engineer', 1, 100, 130);
+    clock(130);
+    recordLeaseUsage(d, e, { tokens: 600_000, model: 'opus', source: 'record' });
+    recordOutcomes(d, [{ id: 'task-2', status: 'done' }, { id: 'task-5', status: 'cancelled' }], at(140));
+    lease(d, 'task-5', 'engineer', 1, 130, 135);
+    recordOutcomes(d, [{ id: 'task-5', status: 'cancelled' }], at(150));
+  }
+
+  it('counts by outcome, medians and maxima, repair and intervention rates over the rows since the retro', () => {
+    const d = db();
+    three(d);
+    const a = outcomeAggregate(d, iso(50));
+    expect(a).toEqual({
+      since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
+      tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
+      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, interventionRate: 0.33,
+    });
+    expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 0.4M tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(outcomeAggregate(d, iso(0)).count).toBe(4);
+    expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
+  });
+
+  it('status: the last records newest first and the aggregate since the retro', () => {
+    const d = db();
+    three(d);
+    const s = outcomesStatus(d, iso(50));
+    expect(s.recent.map((r) => r.taskId)).toEqual(['task-5', 'task-2', 'task-1', 'task-0']);
+    expect(s.sinceRetro.count).toBe(3);
+    expect(humanOutcomes(s)).toBe('task outcomes since the last retrospective: 2 landed, 1 cancelled, median 0.4M tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(outcomesStatus(d, null).sinceRetro.count).toBe(4);
+  });
+
+  it('minions status carries the outcomes block (since the goals retro) and prints its line', async () => {
+    const env = makeDbEnv();
+    three(env.db);
+    const goals = { ...goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []) };
+    const s = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog, goals: () => goals });
+    expect(s.outcomes?.recent).toHaveLength(4);
+    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
+    expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
+  });
+
+  it('backlog goals shows the retro aggregates; the digest gets one line only when a task landed', () => {
+    const d = db();
+    three(d);
+    const g = goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []);
+    const outcomes = outcomeAggregate(d, iso(50));
+    expect(humanGoalsList({ ...g, retro: { ...g.retro!, outcomes } })).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
+    const base: DigestInput = { now: at(200), timezone: 'UTC', key: 'digest:x', since: iso(50), items: [], tasks: [], merged: [], approvals: [], spend: null, runnable: [] };
+    expect(composeDigest({ ...base, outcomes }).text).toContain('Task outcomes:\n- 2 landed, 1 cancelled, median 0.4M tokens');
+    expect(composeDigest({ ...base, outcomes: outcomeAggregate(d, iso(145)) }).text).not.toContain('Task outcomes');
+  });
+});
