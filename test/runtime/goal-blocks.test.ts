@@ -12,6 +12,7 @@ import { routeInbound, type GatewayDeps } from '../../src/runtime/gateway.js';
 import {
   answerCompute, blockContext, choiceOfVote, computePollText, nextOvernightStart, parseComputeKey, recordBlocked, type BlockDeps,
 } from '../../src/runtime/goal-blocks.js';
+import { activeJobOf, jobsOfTask, queueJob } from '../../src/runtime/jobs.js';
 import { goalHashOf, goalsView, humanGoals, readGoalsState, writeGoalsState, type ComputeChoice, type GoalsState } from '../../src/runtime/goals.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { planReason } from '../../src/runtime/routine.js';
@@ -163,15 +164,19 @@ describe('the compute poll', () => {
 });
 
 describe('answers', () => {
-  it('run-now creates the job task once (key, labels, provenance) and keeps the goal blocked until it ends', async () => {
+  it('run-now creates the job task once (key, labels, provenance, job spec), queues its job due now and keeps the goal blocked until it ends', async () => {
     await compute();
     const a = await answerCompute(deps(), 'elo-gain', 'run-now');
-    expect(a).toMatchObject({ choice: 'run-now', created: true, task: { status: 'idea' } });
+    expect(a).toMatchObject({ choice: 'run-now', created: true, task: { status: 'ready' } });
     expect(backlog.creates[0]).toMatchObject({ labels: ['job', 'goal:elo-gain'], provenance: 'user-decision', idempotencyKey: a.record.poll!.key });
     expect(backlog.creates[0]!.description).toContain('"command": "scripts/sprt.sh --games 20000"');
+    // The task is a job task: its spec is on the task, so the job runner accepts it.
+    expect(backlog.tasks.get(a.task!.id)!.job).toEqual({ ...SPEC, restartable: true });
+    expect(activeJobOf(db, a.task!.id)).toMatchObject({ state: 'queued', not_before: null, queued_at: T0.toISOString() });
     const b = await answerCompute(deps(), 'elo-gain', 'run-now');
     expect(b).toMatchObject({ created: false, task: { id: a.task!.id } });
     expect(backlog.tasks.size).toBe(1);
+    expect(jobsOfTask(db, a.task!.id)).toHaveLength(1); // answered twice, queued once
     expect(view().blocked[0]).toMatchObject({ goalId: 'elo-gain', taskId: a.task!.id, poll: { choice: 'run-now' } });
     // Recording the same job again keeps the owner's choice: no new poll.
     expect((await compute()).poll).toBeNull();
@@ -181,8 +186,36 @@ describe('answers', () => {
     await compute();
     const o = await answerCompute(deps(), 'elo-gain', 'overnight');
     expect(o.record.poll).toMatchObject({ choice: 'overnight', notBefore: '2026-11-15T00:00:00.000Z' }); // 01:00 Berlin
+    // The job is queued for the window: the dispatcher starts it no earlier than the window start.
+    expect(activeJobOf(db, o.task!.id)).toMatchObject({ state: 'queued', not_before: '2026-11-15T00:00:00.000Z' });
     await expect(answerCompute(deps(), 'elo-gain', 'run-now', 'f'.repeat(16))).rejects.toThrow(/earlier job/);
     await expect(answerCompute(deps(), 'faster-search', 'skip')).rejects.toThrow(/not blocked on compute/);
+  });
+
+  it('a job task from an answer is a real job task: work job start accepts it once its earlier job ended', async () => {
+    await compute();
+    const a = await answerCompute(deps(), 'elo-gain', 'run-now');
+    const job = activeJobOf(db, a.task!.id)!;
+    await expect(queueJob(db, backlog, a.task!.id)).rejects.toThrow(/already has job/);
+    db.exec("UPDATE jobs SET state = 'failed' WHERE id = ?", job.id);
+    await expect(queueJob(db, backlog, a.task!.id, { now: T0 })).resolves.toMatchObject({ task_id: a.task!.id, state: 'queued' });
+  });
+
+  it('changing the answer moves a queued job; a skip cancels a job that has not started', async () => {
+    await compute();
+    const n = await answerCompute(deps(), 'elo-gain', 'run-now');
+    await answerCompute(deps(), 'elo-gain', 'overnight');
+    expect(jobsOfTask(db, n.task!.id)).toMatchObject([{ state: 'queued', not_before: '2026-11-15T00:00:00.000Z' }]);
+    await answerCompute(deps(), 'elo-gain', 'run-now');
+    expect(jobsOfTask(db, n.task!.id)).toMatchObject([{ state: 'queued', not_before: null }]);
+    await answerCompute(deps(), 'elo-gain', 'skip');
+    expect(jobsOfTask(db, n.task!.id)).toMatchObject([{ state: 'cancelled' }]);
+    expect(activeJobOf(db, n.task!.id)).toBeNull();
+    expect(backlog.tasks.get(n.task!.id)!.status).toBe('blocked');
+    // The owner changes their mind again: the job is queued anew.
+    await answerCompute(deps(), 'elo-gain', 'run-now');
+    expect(activeJobOf(db, n.task!.id)).toMatchObject({ state: 'queued' });
+    expect(backlog.tasks.get(n.task!.id)!.status).toBe('ready');
   });
 
   it('the overnight window: next start, inside the window, a window across midnight, another zone', () => {

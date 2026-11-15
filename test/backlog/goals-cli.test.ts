@@ -100,7 +100,7 @@ describe('backlog goals', () => {
 
     const a = await cli(['backlog', 'goals', 'answer', 'elo-gain', 'run-now']);
     expect(a.code, a.out).toBe(0);
-    expect(a.body.data).toMatchObject({ choice: 'run-now', created: true, task: { status: 'idea' } });
+    expect(a.body.data).toMatchObject({ choice: 'run-now', created: true, task: { status: 'ready' } });
     expect((await cli(['backlog', 'goals', 'answer', 'elo-gain', 'later'])).out).toMatch(/Invalid choice/);
   });
 
