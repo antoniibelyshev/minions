@@ -10,6 +10,8 @@ import {
   MAX_DIGEST_WAKES_PER_SLOT, type DigestInput,
 } from '../../src/runtime/digest.js';
 import { ack, enqueue, isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type OutboxItem } from '../../src/runtime/outbox.js';
+import { choiceOfVote } from '../../src/runtime/goal-blocks.js';
+import { COMPUTE_OPTIONS } from '../../src/runtime/goals.js';
 import { spendReport } from '../../src/runtime/spend.js';
 import { routineSettings, runRoutinePass, WAKE_EVENT, type CoordinatorView, type RoutinePassDeps, type RoutineSettings } from '../../src/runtime/routine.js';
 import { localDayStart, localStamp, zonedParts, zonedTimeToUtc } from '../../src/runtime/zoned-time.js';
@@ -412,6 +414,23 @@ describe('composeDigest (deterministic)', () => {
     expect(shown).toBeGreaterThan(10);
     expect(d.text).toContain(`${d.omitted} more item(s): send /status`);
     expect(d.omitted).toBeGreaterThanOrEqual(80 - shown);
+  });
+
+  it('a question with structured options (--option) renders them numbered, then Other', () => {
+    const d = composeDigest(input({ items: [item({ key: 'question:task-2:1', kind: 'question', taskId: 'task-2', text: 'Which schema?', options: ['Postgres', 'SQLite'] })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.questions.map((q) => [q.question, q.options])).toEqual([['Which schema?', ['Postgres', 'SQLite', 'Other']]]);
+    expect(d.text).toContain(['Questions:', 'Q1 (task-2) Which schema?', '  1. Postgres', '  2. SQLite', '  3. Other'].join('\n'));
+    expect(d.text).not.toContain('<answer>');
+  });
+
+  it('the compute poll renders its three choices, numbered as choiceOfVote reads them', () => {
+    const options = Object.values(COMPUTE_OPTIONS);
+    const text = 'Goal Speed: the next step is Benchmark, about 3 h of machine time. Run it?';
+    const d = composeDigest(input({ items: [item({ key: 'compute:g1:abc.12345678', kind: 'question', text, options })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.questions[0]!.options).toEqual(['Run now', 'Schedule overnight', 'Skip']);
+    expect(d.text).toContain([`Q1 ${text}`, '  1. Run now', '  2. Schedule overnight', '  3. Skip'].join('\n'));
+    expect(d.text).not.toContain('4. Other');
+    expect([1, 2, 3].map((k) => choiceOfVote(`Q1 ${k}`))).toEqual(['run-now', 'overnight', 'skip']);
   });
 
   it('parsePoll: options from numbered or bulleted lines; "Other" always last, never twice', () => {
