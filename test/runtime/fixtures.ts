@@ -76,7 +76,7 @@ export class FakeBacklog implements BacklogAdapter {
   }
   async getTask(id: string) { return structuredClone(this.must(id)); }
   async createTask(input: CreateTaskInput) {
-    const t = this.add({ id: `task-${this.tasks.size + 1}`, title: input.title, status: input.status ?? 'idea', ...(input.workflow ? { workflow: input.workflow } : {}),
+    const t = this.add({ id: `task-${this.tasks.size + 1}`, title: input.title, status: input.status ?? 'idea', ...(input.workflow ? { workflow: input.workflow } : {}), ...(input.job ? { job: input.job } : {}),
       ...(input.labels ? { labels: input.labels } : {}), ...(input.description ? { description: input.description } : {}) });
     return { task: t, created: true };
   }

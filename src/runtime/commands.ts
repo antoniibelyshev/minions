@@ -81,6 +81,7 @@ import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarg
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { worktreeVerifier } from './verify-step.js';
+import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
@@ -979,6 +980,7 @@ export function register(program: Command): void {
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
         verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
+        jobs: systemJobHost({ repo: paths.repo }),
         idleFacts: async () => {
           const cfg = await loadRuntimeConfig();
           const first = runtimeGoals(paths, null, d, cfg);
@@ -993,6 +995,49 @@ export function register(program: Command): void {
         log,
       });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `dispatcher: ${x.exit} (${x.passes} passes)` });
+    }));
+  // Jobs (docs/design/autonomy.md Decision 18.1, ./jobs.ts): a job task's command runs detached under the dispatcher,
+  // with no worker and no tokens. Workers are refused every `work job` verb (hooks.ts COORDINATOR_ONLY_WORK_VERBS).
+  const job = work.command('job').description('Long-running jobs: a job task\'s command runs detached (no worker, no tokens) with a wall-time limit; queue, watch, read and cancel them');
+  job.command('start <taskId>').description('Queue the job of a job task (created with `backlog create --job`); the dispatcher starts it when due (exclusive: on an idle machine)')
+    .action(action(async (taskId: string, _o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const { db: d, backlog: b } = await context();
+      const row = await queueJob(d, b, taskId);
+      emit(await jobStatus(runtimePaths().state, row), { json: globalOpts(cmd).json, human: (x: JobStatus) => `${x.id} queued for ${x.taskId} (limit ${x.wallMinutes} min${x.exclusive ? ', exclusive' : ''}); the dispatcher starts it.` });
+    }));
+  job.command('status [ref]').description('Jobs (a job id or task id; default: active and recent): state, commit, elapsed / limit, ends by, exclusive, last log line')
+    .action(action(async (ref: string | undefined, _o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const d = getDb();
+      const state = runtimePaths().state;
+      const rows = ref ? [findJob(d, ref)] : [...new Map([...activeJobs(d), ...recentJobs(d, 10)].map((r) => [r.id, r])).values()];
+      const jobs = await Promise.all(rows.map((r) => jobStatus(state, r)));
+      emit({ jobs }, { json: globalOpts(cmd).json, human: (x: { jobs: JobStatus[] }) => humanJobStatus(x.jobs) });
+    }));
+  job.command('log <ref>').description('The output log of a job (a job id or task id), secrets masked')
+    .option('--tail <n>', 'only the last n lines')
+    .action(action(async (ref: string, o: { tail?: string }, cmd: Command) => {
+      requireMode('runtime');
+      const tail = o.tail === undefined ? undefined : Number(o.tail);
+      if (tail !== undefined && (!Number.isInteger(tail) || tail < 1)) throw new MinionsError('PRECONDITION', '--tail must be a positive integer.');
+      const row = findJob(getDb(), ref);
+      const log = await jobLog(runtimePaths().state, row, tail);
+      emit({ id: row.id, taskId: row.task_id, state: row.state, log }, { json: globalOpts(cmd).json, human: (x: { log: string }) => x.log });
+    }));
+  job.command('cancel <ref>').description('Cancel a job (a job id or task id): a queued one ends now, a running one is stopped (its process group); the task becomes blocked, or cancelled with --close')
+    .option('--close', 'cancel the task too')
+    .action(action(async (ref: string, o: { close?: boolean }, cmd: Command) => {
+      requireMode('runtime');
+      const { db: d, backlog: b } = await context();
+      const row = await cancelJob(d, runtimePaths().state, b, findJob(d, ref), !!o.close);
+      emit(await jobStatus(runtimePaths().state, row), { json: globalOpts(cmd).json, human: (x: JobStatus) => x.state === 'cancelled' ? `${x.id} cancelled.` : `${x.id}: stop requested; the dispatcher records it once its process group ended.` });
+    }));
+  job.command('exec <jobId>', { hidden: true }).description('Internal: the detached job shim the dispatcher starts; runs the command with the wall-time limit and writes exit.json')
+    .action(action(async (jobId: string, _o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const exit = await runJobShim(runtimePaths().state, jobId);
+      emit(exit, { json: globalOpts(cmd).json, human: (x: typeof exit) => `minions job ${jobId}: exit ${x.code ?? x.signal ?? '?'}${x.stopReason ? ` (${x.stopReason})` : ''}` });
     }));
   const autopilot = work.command('autopilot').description('The autopilot dispatcher: what it runs, which tasks wait for your decision, and resume a task after you handled it');
   autopilot.command('status').description('The dispatcher process, its running workers and the held tasks (each with the decision it needs)')

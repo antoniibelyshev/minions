@@ -228,7 +228,7 @@ describe('queue and helpers', () => {
 
 describe('schema 12: integrations (after 57.12 schema 11), then 13: poll options', () => {
   it('a schema-11 database (the 57.12 router schema) migrates to 12: integrations is added, the 11 data is kept', () => {
-    expect(SCHEMA_VERSION).toBe(15);
+    expect(SCHEMA_VERSION).toBe(16);
     const file = join(tmp('minions-integrator-db-'), 'v11.db');
     const v11 = new RuntimeDb(file);
     v11.sql.exec('DROP TABLE integrations;');
