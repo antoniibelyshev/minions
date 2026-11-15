@@ -925,6 +925,16 @@ at every start); this keeps that rule: the coordinator drafts, only the owner's 
 3. Prompts and docs: router-prompt thread/general text, intake skill, `goalsGuidance`, `docs/guide.md` and
    `docs/cli.md`.
 
+## Decision 21. One owner, many projects (design)
+
+Status: **design only (task-149), awaiting the owner's poll.** [multi-project.md](multi-project.md) designs five parts
+the owner picks from: `doctor --all` and `upgrade --all` on the existing commands; one shared daily token cap pushed
+by the host into each runtime's derived config dir and enforced by `spendCaps`; a cross-project view on the publisher
+bot (renamed the host bot) while conversation stays one bot per project; teams that come back after a reboot through
+the publisher's launchd service (an `autostart` registry mark, one start pass per boot); and `/observe` filing an
+observation with a redacted evidence bundle into the project marked as the intake. No top-level command, no model on
+the host (Decision 9 stands); about 1,000 non-test lines in all, nine cap-sized tasks.
+
 ## Reversed decisions
 
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
