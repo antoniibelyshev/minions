@@ -7,13 +7,17 @@
 // - `answer run-now|overnight` creates the job task once (idempotency key = the poll key, labels `job` and
 //   `goal:<id>`, provenance user-decision), records the choice and, for overnight, the next window start; `skip`
 //   remembers the skip. The gateway applies poll votes through the same function as `backlog goals answer`.
-// - Until the job runner (`minions work job`, Decision 18.1) exists, the job task is created as an `idea` whose
-//   description carries the spec: a `ready` task would hand hours of compute to a model worker.
+// - The job task is created `ready` with the job spec in its meta block (a job task never goes to a model worker)
+//   and its job is queued at once (`minions work job`, Decision 18.1): run-now is due now, overnight carries the
+//   window start as not_before, so the dispatcher starts it in the window. A repeated answer queues nothing twice;
+//   a changed choice moves a still-queued job's not_before, and a later skip cancels a job that has not started.
+import { JOB_LABEL, parseJobSpec } from '../backlog/job-spec.js';
 import type { BacklogAdapter, Task } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import type { RuntimeDb } from './db.js';
 import { holdFor } from './digest.js';
+import { activeJobOf, cancelJob, queueJob } from './jobs.js';
 import {
   COMPUTE_OPTIONS, computeKey, goalHashOf, goalsView, jobFingerprint, JobDraftSchema, readGoalsState, writeGoalsState,
   type BlockContext, type BlockReason, type BlockRecord, type ComputeChoice, type GoalsState, type JobDraft,
@@ -177,7 +181,7 @@ function jobDescription(goalId: string, rec: BlockRecord, choice: ComputeChoice,
   return [
     `Compute job for goal ${goalId}, approved by the owner (${choice === 'run-now' ? 'run now' : `overnight, not before ${notBefore}`}).`,
     '', rec.detail, '', 'Job spec:', '```json', JSON.stringify(rec.job!.spec, null, 2), '```', '',
-    'Run it with the job runner (`minions work job start`), never as a model worker: it needs more machine time than a worker has.',
+    'The job runner (`minions work job`) runs it, never a model worker: it needs more machine time than a worker has.',
   ].join('\n');
 }
 
@@ -204,17 +208,29 @@ export async function answerCompute(d: BlockDeps & { backlog: () => Promise<Back
     if (!state.skips.some((s) => s.goalId === g.id && s.fingerprint === rec.job!.fingerprint && s.goalHash === rec.goalHash)) {
       state.skips.push({ goalId: g.id, fingerprint: rec.job.fingerprint, goalHash: rec.goalHash, at });
     }
+    // A skip after run-now/overnight: a job that has not started yet does not run (one already running is left alone).
+    const queued = rec.taskId ? activeJobOf(d.db, rec.taskId) : null;
+    if (queued?.state === 'queued') await cancelJob(d.db, d.state, await d.backlog(), queued, false, now);
   } else {
     delete rec.skipped;
     state.skips = state.skips.filter((s) => !(s.goalId === g.id && s.fingerprint === rec.job!.fingerprint));
     if (choice === 'overnight') { const s = routineSettings(d.cfg); poll.notBefore = nextOvernightStart(now, s.overnight, s.timezone).toISOString(); } else delete poll.notBefore;
+    const spec = parseJobSpec(rec.job.spec);
     const b = await d.backlog();
     const r = await b.createTask({
-      title: rec.job.title, description: jobDescription(g.id, rec, choice, poll.notBefore), labels: ['job', `goal:${g.id}`],
-      provenance: 'user-decision', status: 'idea', idempotencyKey: key,
+      title: rec.job.title, description: jobDescription(g.id, rec, choice, poll.notBefore), labels: [JOB_LABEL, `goal:${g.id}`],
+      provenance: 'user-decision', status: 'ready', idempotencyKey: key, job: spec,
       ...(rec.job.spec.ref.startsWith('task:') ? { dependencies: [rec.job.spec.ref.slice('task:'.length)] } : {}),
       acceptanceCriteria: [`The job ran on ${rec.job.spec.ref} within ${rec.job.spec.wallMinutes} min and its result is recorded`],
     });
+    // Queue the job (the dispatcher starts it when due); a repeated answer only moves a still-queued job's start.
+    const notBefore = poll.notBefore ? new Date(poll.notBefore) : null;
+    const active = activeJobOf(d.db, r.task.id);
+    if (active) {
+      if (active.state === 'queued') d.db.exec('UPDATE jobs SET not_before = ? WHERE id = ? AND state = ?', notBefore?.toISOString() ?? null, active.id, 'queued');
+    } else if ((r.task.status === 'ready' || r.task.status === 'blocked') && r.task.job) {
+      await queueJob(d.db, b, r.task.id, { now, notBefore });
+    }
     task = { id: r.task.id, title: r.task.title, status: r.task.status };
     created = r.created;
     rec.taskId = r.task.id;
