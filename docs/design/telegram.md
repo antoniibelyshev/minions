@@ -292,7 +292,7 @@ Implemented in `src/runtime/outbox.ts` (transport-agnostic) with the `minions no
 
 ## Restart survival (context resets)
 
-Routine context resets (task-45, [bootstrap.md](bootstrap.md#coordinator-context-resets)) restart the coordinator
+Routine context resets (task-45, [bootstrap.md](autonomy.md#removed-designs)) restart the coordinator
 often, so the pairing, inbound messages and queued notifications must survive a restart. Evidence:
 
 - Pairing and access: `access.json`, `approved/` and `inbox/` live in the Telegram state dir under `/state`, which

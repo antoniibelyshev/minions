@@ -12,7 +12,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import type { MinionsError } from '../../src/core/errors.js';
 import { scheduleDetachedRestart } from '../../src/runtime/coordinator.js';
 import { claimWithBrief } from '../../src/runtime/handoff.js';
-import { fakeAdapter } from '../../src/runtime/runner/adapter.js';
+import { fakeAdapter } from './fake-adapter.js';
 import { hasRunMarker, sweepEscapees } from '../../src/runtime/runner/escapees.js';
 import {
   acquireOwner, createRunRecord, hostIdentity, isAlive, openRunsSync, ownerLockPath, ownerToken, procIdentity, readOwner, readRunRecord, runDir, runRecordPath,

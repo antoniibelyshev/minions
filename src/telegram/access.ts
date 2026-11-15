@@ -51,17 +51,6 @@ export function evaluateAccess(raw: unknown | null, opts: { host?: boolean } = {
   return { ...base, state: 'ok', detail: 'paired with one owner; DM policy allowlist; unpaired senders are dropped' };
 }
 
-/**
- * The plugin's documented inbound gate for direct messages, as minions relies on it: only a sender
- * listed in `allowFrom` reaches the coordinator; everyone else is dropped (under `pairing` they only
- * receive a pairing code from the plugin itself). Used by tests and status; never by the transport.
- */
-export function senderCanControl(raw: unknown | null, senderId: string | number): boolean {
-  if (!isObj(raw)) return false;
-  if (raw.dmPolicy === 'disabled') return false;
-  return ids(raw.allowFrom).includes(String(senderId));
-}
-
 /** Reads `<stateDir>/access.json` (read-only). */
 export async function readTelegramAccess(stateDir: string, readText: (p: string) => Promise<string> = (p) => readFile(p, 'utf8'), opts: { host?: boolean } = {}): Promise<TelegramAccessStatus> {
   let text: string;

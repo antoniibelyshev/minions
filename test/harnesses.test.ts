@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CURRENT_PHASE, HARNESSES, HARNESS_IDS, PHASE1_PROCESS_PRODUCER_CAP, PHASE_RULES, harnessModels, isProcessHarness, nativeEffort, phaseAllows,
+  CURRENT_PHASE, HARNESSES, HARNESS_IDS, PHASE1_PROCESS_PRODUCER_CAP, PHASE_RULES, harnessModels, isProcessHarness, phaseAllows,
 } from '../src/config/harnesses.js';
-import { launchFor, runCommand } from '../src/config/launch.js';
+import { launchFor } from '../src/config/launch.js';
 import { suggestModel } from '../src/config/models.js';
 import { resolve, validateConfig } from '../src/config/resolve.js';
 import { harnessConfigIssues, harnessRoleEffort, roleRegistry, workerRole } from '../src/config/roles.js';
@@ -204,12 +204,6 @@ describe('harness registry', () => {
 });
 
 describe('-deep effort mapping onto the harness (D8)', () => {
-  it('maps the minions scale onto each harness, clamped to its strongest level', () => {
-    expect(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => nativeEffort('codex', e as 'low'))).toEqual(['low', 'medium', 'high', 'xhigh', 'xhigh']);
-    expect(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => nativeEffort('junie', e as 'low'))).toEqual(['low', 'medium', 'high', 'high', 'high']);
-    expect(nativeEffort('claude', 'max')).toBe('max');
-  });
-
   it('engineer-deep on a process harness: same harness and model, engineerDeepEffort mapped (option a)', () => {
     const cfg = raw({ harnesses: { codex: { ...CODEX, effort: 'medium' }, junie: JUNIE }, roles: { engineer: { harness: 'codex' } } });
     const eng = workerRole(cfg, 'engineer')!;
@@ -264,6 +258,5 @@ describe('model suggestion and launch per harness', () => {
     expect(launchFor(cfg, codex, { model: 'gpt-6.1-sol', agentModel: null, deep: false, rule: 'default' }))
       .toEqual({ kind: 'run', command: 'minions work run <leaseId> --json', harness: 'codex', model: 'gpt-6.1-sol', effort: 'medium', deep: false });
     expect(launchFor(cfg, codex, { model: 'gpt-6.1-sol', agentModel: null, deep: true, rule: 'risk-high' })).toMatchObject({ kind: 'run', effort: 'high', deep: true });
-    expect(runCommand('lease-0123456789ab')).toBe('minions work run lease-0123456789ab --json');
   });
 });

@@ -2,7 +2,7 @@
 
 Status: **agreed** (task-67, design only, nothing built). The owner approved the direction on Telegram (msg 326,
 option 1: own server, start with the spike). Build tasks are filed as task-67.1 to 67.5 (67.1 is the spike).
-It replaces the shipping plan of [telegram-decisions.md](telegram-decisions.md) (task-35, patched fork) and keeps
+It replaces the shipping plan of [telegram-decisions.md](autonomy.md#removed-designs) (task-35, patched fork) and keeps
 that design's UX choice (tap buttons, numbered text as fallback). Facts about the official plugin come from
 [telegram.md](telegram.md) and telegram-decisions.md (both read from `telegram@claude-plugins-official` 0.0.7).
 Facts marked **unknown** are listed in [Unknowns](#unknowns). For this design only `claude --version` and

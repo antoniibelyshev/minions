@@ -190,3 +190,45 @@ sessions with the supervisor, ~1,900 lines with gateway and router), which needs
 5. **Drop the Codex process harness** (E) - ~2,600 lines (6.4%), Claude Code becomes the only agent runtime.
 6. **One runtime** (F: host only, ~3,000 lines, 7.3%; or Docker only, ~2,300 lines, 5.6%) - the largest single cut;
    the owner picks which runtime stays.
+
+## Removals (package 1)
+
+Decision record of package 1 (task-144.1): inventory A plus the stale design docs, no CLI or settings change. One
+commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of the commit).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| A1 | Deleted `findCycle`, `matchControl` (and its private matcher), `senderCanControl`, `nativeEffort`, `harnessInfo`, `runCommand`, `neutralizeComments`, `imageExists`, `ensureRuntimeImage`, `isAgentRuntime`, `taskSessionKey`, `TASK_SESSION_SOURCE`, `LEASE_ROLES`, `UPGRADE_STEPS`, `SANDBOX_EXIT` and 8 unused types (`ProjectPaths`, `HostRuntimePaths`, `TelegramCredentialRef`, `CodexCredentialRef`, `BuiltinRole`, `HarnessesConfig`, `KeySource`, `ResultStatus`); the tests that only exercised them | backlog/ready.ts, backlog/backlogmd.ts, runtime/controls.ts, telegram/access.ts, config/harnesses.ts, config/launch.ts, config/schema.ts, host/docker.ts, host/credentials.ts, host/auth.ts, host/upgrade.ts, core/cli-helpers.ts, core/paths.ts, runtime/task-sessions.ts, runtime/scheduler.ts, runtime/results.ts, runtime/sandbox/rules.ts | -119 |
+| A2 | Deleted the deprecated `delegateToContainer` alias | host/delegate.ts | -3 |
+| A3 | Moved `fakeAdapter` to `test/runtime/fake-adapter.ts`; production still registers only Codex (runner/adapters.ts) | runtime/runner/adapter.ts, runtime/runner/adapters.ts | -38 (+40 in test/) |
+| A4 | Deleted `ROUTER_SESSION`, the `router` scope kind, `ROUTER_CONTEXT_TOKENS` and the `router` checks; `MINIONS_SESSION=router` is now refused like any other non-session key, and the hint of that error no longer offers `router` | runtime/session-scope.ts, runtime/context-reset.ts, runtime/commands.ts | -9 |
+| A5 | Migration 6 no longer creates `role_proposals` (it is a no-op; old databases keep their table, no DROP; db-open-upgrade covers an old DB with the table and a row); deleted the `github-token` cleanup (`LEGACY_SECRET_FILES`) and `MINIONS_GIT_CREDENTIAL_HELPER` from the session env allow list | runtime/db.ts, host/credentials.ts, runtime/sessions.ts | -10 |
+| A6 | One `HELPER_LOCKS` table (kind, lock key, command) and `helperLock()` next to `ProcessLockKey` in runtime/db.ts; one liveness check, `helperAlive` in runtime/state-backup.ts, used by the host upgrade too. `HelperKind` is defined once (upgrade.ts re-exports it) | runtime/db.ts, host/helper-orphans.ts, host/upgrade-host.ts, host/upgrade.ts, runtime/state-backup.ts | 0 (34 lines replaced) |
+| A7 | Kept (see below) | - | 0 |
+| Docs | Deleted host-manager.md, host-manager-assistant.md, bootstrap.md, unattended-delivery.md, telegram-decisions.md (3,111 lines); "Removed designs" in autonomy.md; links in docs/ point there | docs/design/ | 0 in src/ |
+
+Total: **-179** non-test lines under `src/`.
+
+**Kept:**
+
+- `readTelegramToken` and `readCodexKey` (host/credentials.ts, A1): no production caller, but 14 assertions in 6 test
+  files (setup, setup-harness, telegram, codex-credential, credentials, hardening) read back the stored credential
+  through them; they are test fixtures of the storage, not tested for their own sake.
+- A6 liveness in db.ts: `supervisorAlive` and `dispatcherAlive` live in runtime/supervisor.ts and dispatcher.ts, which
+  import db.ts, so the table in db.ts cannot hold them without an import cycle. The one liveness check is
+  `helperAlive` in state-backup.ts instead. The human labels (`HELPER_LABEL`/`HELPER_WATCH` in upgrade.ts, `helperName`
+  in state-backup.ts) are user-visible messages and stay as they are.
+- A7 (`fastForwardHost` in host/upgrade-source.ts and `fastForwardBase` in host/pull.ts): not merged. They share the
+  helpers that are actually common (`HOST_GIT`, `TRACKED_STATUS`, `untrackedInTheWay`), but the rest differs in
+  behaviour, not just in form: `fastForwardHost` throws PRECONDITION/CONFLICT errors, moves a branch that is not
+  checked out with `update-ref`, and checks the clean tree of whichever worktree has the branch; `fastForwardBase`
+  never throws, only moves the branch checked out in `repo` (`merge --ff-only`) and returns an `ffDecision` with the
+  skip reasons `minions pull` prints. One implementation would need a shared fact-gathering core plus two
+  message layers, about as long as today and a change to the upgrade flow, which the brief says to skip.
+- `docs/cli.md` still links to bootstrap.md and unattended-delivery.md (lines 68 and 85): out of scope here; it
+  changes with the CLI packages.
+
+**Re-measured** on the branch of task-144.1 (base `8c39b293`, whose own count is 41,139 lines in 154 files; the
+40,848 above is from `dfd4aff3`): command 1 gives **40,960** non-test lines in 154 files (-179, -0.4%). Command 5
+still finds one alias (`down` = `stop`), the settings key count (command 6) is still 124, and `minions help --all`
+and `help --all --json` are byte-identical to the base build.

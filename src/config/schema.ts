@@ -28,7 +28,6 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Built-in role names (coordinator + the three built-in workers). Project roles extend this set (src/config/roles.ts). */
 export const ROLES = ['coordinator', 'engineer', 'tester', 'reviewer'] as const;
-export type BuiltinRole = (typeof ROLES)[number];
 /**
  * A role name: a built-in or a project role from `roles` (docs/design/roles-and-workflows.md D8). Any string
  * type-checks; runtime boundaries validate it against the registry (`isRegisteredRole`; `can()` denies unknown roles).
@@ -214,7 +213,6 @@ export const HarnessesSchema = z.object({
     tcpConnectPorts: z.array(port).min(1, 'must list at least one port (the harness itself needs 443)'),
   }).strict().optional(),
 }).strict();
-export type HarnessesConfig = z.infer<typeof HarnessesSchema>;
 
 /**
  * One workflow stage (D5): a role name, or `{ role, model? }`; `model` is a model hint validated against the

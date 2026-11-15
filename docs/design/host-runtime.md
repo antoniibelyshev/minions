@@ -7,9 +7,9 @@ Owner context: TG 506/508, option 3. Design a first-class host runtime first, th
 it. The owner found today's host setup confusing. The host path must be simple and must fold into `setup`, `upgrade`
 and `status`. A new top-level command needs the owner's approval first.
 
-Related: [bootstrap.md, Host runtime](bootstrap.md#host-runtime) (today's decision record),
+Related: [bootstrap.md, Host runtime](autonomy.md#removed-designs) (today's decision record),
 [coordinator-self-update.md](coordinator-self-update.md), [telegram-channel.md](telegram-channel.md) (task-67),
-[host-manager.md](host-manager.md), [coordinator-sessions.md](coordinator-sessions.md),
+[host-manager.md](autonomy.md#removed-designs), [coordinator-sessions.md](coordinator-sessions.md),
 [cli-surface.md](cli-surface.md), [local-auto-integration.md](local-auto-integration.md) (task-82),
 guide [Running without Docker](../guide.md#running-without-docker).
 

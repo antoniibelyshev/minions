@@ -159,7 +159,7 @@ async function restartWorkers(d: RuntimeDb, o: { exceptSessions?: boolean } = {}
   return leaseBlockers(d, all, o);
 }
 
-/** `notify enqueue --session`, else MINIONS_SESSION (a task or the general session; the router and none record null). */
+/** `notify enqueue --session`, else MINIONS_SESSION (a task or the general session; none records null). */
 function notifySession(explicit: string | undefined): string | null {
   if (explicit !== undefined) {
     const k = sessionKeyOf(explicit);
@@ -167,7 +167,7 @@ function notifySession(explicit: string | undefined): string | null {
     return k;
   }
   const scope = sessionScope();
-  return scope && scope.kind !== 'router' && scope.kind !== 'interactive' ? scope.key : null;
+  return scope && scope.kind !== 'interactive' ? scope.key : null;
 }
 
 /**
@@ -1353,7 +1353,7 @@ export function register(program: Command): void {
     .action(action(async (text: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
       const scope = sessionScope();
-      if (!scope || scope.kind === 'router' || scope.kind === 'interactive') throw new MinionsError('PRECONDITION', 'Only a coordinator session has a topic (MINIONS_SESSION is not a session key).');
+      if (!scope || scope.kind === 'interactive') throw new MinionsError('PRECONDITION', 'Only a coordinator session has a topic (MINIONS_SESSION is not a session key).');
       const r = { key: scope.key, topic: setSessionTopic(getDb(), scope.key, text) };
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `${x.key}: ${x.topic}` });
     }));

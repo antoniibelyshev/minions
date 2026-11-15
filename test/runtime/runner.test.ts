@@ -10,7 +10,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import type { MinionsError } from '../../src/core/errors.js';
 import { requestDrain } from '../../src/runtime/drain.js';
 import { recordSubmitted, submissionPath } from '../../src/runtime/handoff.js';
-import { fakeAdapter } from '../../src/runtime/runner/adapter.js';
+import { fakeAdapter } from './fake-adapter.js';
 import { createRunRecord, ownerLockPath, readOwner, readRunRecord, runRecordPath, type RunRecord } from '../../src/runtime/runner/record.js';
 import { reapRun, runLease, type RunnerDeps } from '../../src/runtime/runner/run.js';
 import type { SuperviseTiming } from '../../src/runtime/runner/supervise.js';

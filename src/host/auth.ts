@@ -48,7 +48,6 @@ export const KeySourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('keychain'), service: z.string().min(1), account: z.string().min(1) }).strict(),
   z.object({ type: z.literal('env'), name: envName }).strict(),
 ]);
-export type KeySource = z.infer<typeof KeySourceSchema>;
 
 export const ClaudeAuthSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('login'), ...common }).strict(),

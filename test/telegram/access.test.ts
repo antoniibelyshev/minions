@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { evaluateAccess, readTelegramAccess, senderCanControl } from '../../src/telegram/access.js';
+import { evaluateAccess, readTelegramAccess } from '../../src/telegram/access.js';
 import { tmp } from '../runtime/fixtures.js';
 
 const OWNER = '111111111';
@@ -21,15 +21,6 @@ describe('Telegram access policy', () => {
     expect(evaluateAccess({ dmPolicy: 'allowlist', allowFrom: [OWNER, STRANGER] })).toMatchObject({ state: 'open', detail: expect.stringMatching(/2 senders are allowlisted.*approve tool-permission prompts/) });
     expect(evaluateAccess({ dmPolicy: 'allowlist', allowFrom: [OWNER], groups: { '-100123': { requireMention: true } } }).state).toBe('open');
     expect(evaluateAccess([1, 2]).state).toBe('invalid');
-  });
-
-  it('unpaired senders cannot control the coordinator; only the paired owner can', () => {
-    expect(senderCanControl(locked, OWNER)).toBe(true);
-    expect(senderCanControl(locked, Number(OWNER))).toBe(true);
-    expect(senderCanControl(locked, STRANGER)).toBe(false); // pending pairing code does not grant access
-    expect(senderCanControl({ dmPolicy: 'pairing', allowFrom: [] }, STRANGER)).toBe(false);
-    expect(senderCanControl({ dmPolicy: 'disabled', allowFrom: [OWNER] }, OWNER)).toBe(false);
-    expect(senderCanControl(null, OWNER)).toBe(false);
   });
 
   it('status never reveals pending codes or sender ids', async () => {

@@ -9,10 +9,9 @@
 import { readlinkSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from '../core/exec.js';
-import { readProcessLocks, type ProcessLockKey, type SupervisorLock } from '../runtime/db.js';
+import { helperLock, readProcessLocks, type HelperKind, type ProcessLockKey, type SupervisorLock } from '../runtime/db.js';
 import { parsePsLine, PS_BIN, psArgs } from '../runtime/process-facts.js';
 
-export type HelperKind = 'supervisor' | 'dispatcher';
 /** A running helper process: `startTime` as the lock records it (epoch seconds from ps, /proc ticks), null when unknown. */
 export interface HelperProcess { pid: number; kind: HelperKind; startTime: string | null; cwd: string | null; cmdline: string }
 interface Check { name: string; status: 'ok' | 'warn'; detail: string; hint?: string }
@@ -21,8 +20,6 @@ const HELPER_CMDLINES: [HelperKind, RegExp][] = [
   ['supervisor', /(^|[\s/])coordinator\s+supervise(\s|$)/],
   ['dispatcher', /(^|[\s/])work\s+dispatch(\s|$)/],
 ];
-const LOCK_OF: Record<HelperKind, ProcessLockKey> = { supervisor: 'supervisor_lock', dispatcher: 'dispatcher_lock' };
-const COMMAND_OF: Record<HelperKind, string> = { supervisor: 'coordinator supervise', dispatcher: 'work dispatch' };
 
 export const helperKindOf = (cmdline: string): HelperKind | null => HELPER_CMDLINES.find(([, re]) => re.test(cmdline))?.[0] ?? null;
 
@@ -38,7 +35,7 @@ const inStateDir = (procs: HelperProcess[], state: string): HelperProcess[] => {
 
 /** Helpers whose cwd is `state` and which do not hold their lock in `locks`. */
 export const findOrphans = (procs: HelperProcess[], state: string, locks: Record<ProcessLockKey, SupervisorLock | null>): HelperProcess[] =>
-  inStateDir(procs, state).filter((p) => !isHolder(p, locks[LOCK_OF[p.kind]]));
+  inStateDir(procs, state).filter((p) => !isHolder(p, locks[helperLock(p.kind).key]));
 
 /**
  * The `helpers.orphans` check: helpers whose cwd is `state` but which do not hold their lock in the live DB
@@ -50,7 +47,7 @@ export function orphanHelperCheck(procs: HelperProcess[], state: string, locks: 
   if (!locks) return { name, status: 'ok', detail: `${mine.length} supervisor/dispatcher process(es) in this project's state dir; lock holders not readable, nothing checked` };
   const orphans = findOrphans(procs, state, locks);
   if (!orphans.length) return { name, status: 'ok', detail: `no orphaned \`coordinator supervise\` / \`work dispatch\` process (${mine.length} running, all lock holders)` };
-  const list = orphans.map((p) => `\`${COMMAND_OF[p.kind]}\` pid ${p.pid}`).join(', ');
+  const list = orphans.map((p) => `\`${helperLock(p.kind).command}\` pid ${p.pid}`).join(', ');
   return {
     name, status: 'warn',
     detail: `${orphans.length} orphaned helper process(es) of this project not holding their lock: ${list} (left over from a state restore? they keep running on a replaced database)`,
@@ -169,6 +166,6 @@ export const stopStateDirOrphans = (state: string, db: string, kinds?: HelperKin
 
 /** One line per stopped or surviving orphan, for a log or the terminal. */
 export const orphanStopLines = (r: OrphanStop): string[] => [
-  ...r.stopped.map((p) => `stopped orphaned \`${COMMAND_OF[p.kind]}\` pid ${p.pid} (not the lock holder of this project's runtime DB)`),
-  ...r.failed.map((p) => `orphaned \`${COMMAND_OF[p.kind]}\` pid ${p.pid} did not exit after SIGTERM; stop it with \`kill ${p.pid}\``),
+  ...r.stopped.map((p) => `stopped orphaned \`${helperLock(p.kind).command}\` pid ${p.pid} (not the lock holder of this project's runtime DB)`),
+  ...r.failed.map((p) => `orphaned \`${helperLock(p.kind).command}\` pid ${p.pid} did not exit after SIGTERM; stop it with \`kill ${p.pid}\``),
 ];

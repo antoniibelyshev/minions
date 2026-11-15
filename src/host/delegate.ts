@@ -27,6 +27,3 @@ export async function delegateToRuntime(args: string[], opts: { json: boolean; c
   // --json stdout must stay byte-exact for parsers; the JSON emitter already escapes all control characters.
   return compose.execInherit(argv, { tty: !!opts.tty, rawStdout: argv.includes('--json') });
 }
-
-/** @deprecated name kept for existing callers; delegates to the configured runtime. */
-export const delegateToContainer = delegateToRuntime;

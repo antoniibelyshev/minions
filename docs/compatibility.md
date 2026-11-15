@@ -195,7 +195,7 @@ Design for the open ownership cases (not implemented; needs live validation):
 
 `minions upgrade` (Docker runtime) moves a running project onto the installed minions package. The host
 runtime has no image or container: install the new CLI, wait for no active workers, then run
-`minions down && minions start`. Contract: [design/bootstrap.md](design/bootstrap.md#upgrade).
+`minions down && minions start`. Contract: [design/bootstrap.md](design/autonomy.md#removed-designs).
 
 Flags: `--timeout <seconds>` (default 1800; 0 with `--now`), `--now`, `--from-container [branch]`,
 `--rebuild-cli`, `--dry-run` (lists the steps, changes nothing), and the global `--json` (the result

@@ -144,13 +144,8 @@ const MIGRATIONS: Record<number, Migration> = {
       task_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, stages_json TEXT NOT NULL,
       position INTEGER NOT NULL, updated_at TEXT NOT NULL);
   `,
-  // Role proposals (D2; removed, the table stays in old databases).
-  6: `
-    CREATE TABLE IF NOT EXISTS role_proposals (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL,
-      state TEXT NOT NULL, updated_at TEXT NOT NULL, applied_revision INTEGER);
-    CREATE INDEX IF NOT EXISTS role_proposals_name ON role_proposals(name, state);
-  `,
+  // Role proposals (D2; removed by Decision 8): new databases no longer create the table; old ones keep it.
+  6: '',
   // The harness a lease was claimed on (docs/design/agent-runtimes.md D9): the phase 1 process-producer cap counts
   // leases by it, not by the current config. Older rows stay NULL and count as claude.
   7: `
@@ -301,6 +296,17 @@ export const DISPATCH_HOLDER = 'dispatcher';
 
 /** Meta rows of the deterministic background processes' locks (same liveness rules): the session supervisor and the dispatcher. */
 export type ProcessLockKey = 'supervisor_lock' | 'dispatcher_lock';
+/**
+ * The detached runtime helpers: their lock row and the `minions` command that runs them (doctor's orphan check, the
+ * host upgrade and state restore use this one table). Their liveness check is state-backup.ts helperAlive.
+ */
+export type HelperKind = 'supervisor' | 'dispatcher';
+export interface HelperLock { kind: HelperKind; key: ProcessLockKey; command: string }
+export const HELPER_LOCKS: readonly HelperLock[] = [
+  { kind: 'supervisor', key: 'supervisor_lock', command: 'coordinator supervise' },
+  { kind: 'dispatcher', key: 'dispatcher_lock', command: 'work dispatch' },
+];
+export const helperLock = (kind: HelperKind): HelperLock => HELPER_LOCKS.find((h) => h.kind === kind)!;
 /** The routine pass lock: holder pid, its process start time (null when unreadable) and when it was taken. */
 export interface RoutineLock { pid: number; start: string | null; at: string }
 
