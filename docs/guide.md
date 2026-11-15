@@ -564,7 +564,7 @@ Everything goes to the host-only `config.local.json` and is validated before it 
 
 **Terminal** is the baseline for setup and recovery, and it always works.
 
-**Telegram** uses the official Claude Code channel plugin (a research preview) with your own bot. Only paired senders can control the coordinator; unpaired senders are dropped. Pair only yourself, because allowlisted senders can also approve tool-permission prompts. If Telegram is unavailable, the coordinator starts in terminal mode and says why. Each bot can be polled by only one coordinator at a time, so use a separate bot for each project you run at the same time.
+**Telegram** uses the official Claude Code channel plugin (a research preview) with your own bot. Only paired senders can control the coordinator; unpaired senders are dropped. Pair only yourself, because allowlisted senders can also approve tool-permission prompts. If Telegram is unavailable, the coordinator starts in terminal mode and says why. Each bot can be polled by only one coordinator at a time, so use a separate bot for each project you run at the same time. Managing several projects together (check and upgrade all, a shared budget, one view, restart after a reboot) is designed in [docs/design/multi-project.md](design/multi-project.md), not built yet.
 
 `communication.channel` takes three values:
 
