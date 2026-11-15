@@ -58,13 +58,12 @@ async function submitFor(env: Env, brief: TaskBrief, over: Record<string, unknow
 }
 
 describe('session keys (MINIONS_SESSION)', () => {
-  it('unset or empty is the single coordinator; router, general and task:<id> parse; anything else is refused', () => {
+  it('unset or empty is the single coordinator; general and task:<id> parse; anything else is refused', () => {
     expect(sessionScope({})).toBeNull();
     expect(sessionScope({ MINIONS_SESSION: '' })).toBeNull();
-    expect(parseScope('router')).toEqual({ key: 'router', kind: 'router', taskId: null });
     expect(parseScope('general')).toEqual({ key: 'general', kind: 'general', taskId: null });
     expect(parseScope('task:task-57.10')).toEqual({ key: 'task:task-57.10', kind: 'task', taskId: 'task-57.10' });
-    for (const bad of ['task:', 'task:../x', 'Task:1', 'general ', 'task:a/b']) {
+    for (const bad of ['router', 'task:', 'task:../x', 'Task:1', 'general ', 'task:a/b']) {
       expect(() => sessionScope({ MINIONS_SESSION: bad })).toThrow(/not a session key/);
       expect(hookScope({ MINIONS_SESSION: bad })).toEqual({ scope: null, invalid: true });
     }
@@ -153,19 +152,6 @@ describe('two sessions on one DB', () => {
     const out = await stopHook(stopInput('claude-x', transcript('x', 70_000)), loader(env), sessionEnv('task:../../etc'));
     expect(out).toEqual({ reason: 'allow: MINIONS_SESSION is not a session key (nothing recorded)' });
     expect(env.db.all("SELECT key FROM meta WHERE key LIKE 'coordinator_transcript%' OR key LIKE 'coordinator_usage%' OR key LIKE 'stop_guard%'")).toEqual([]);
-  });
-});
-
-describe('the router (phase 8)', () => {
-  it('resets at 25k, below contextTokens, and a task session\'s active lease does not block it', async () => {
-    const env = scopeEnv();
-    await inSession('task:task-1', () => claimWithBrief(env.sched, paths(env), 'task-1', 'engineer'));
-    const r1 = transcript('router-a', 30_000);
-    await stopHook(stopInput('claude-r1', r1), loader(env), sessionEnv('router'));
-    expect(contextResetCheck({ db: env.db, config: env.config, session: parseScope('router') })).toMatchObject({ due: true, triggers: ['context'], blockers: [] });
-    // The general session at the same context is below its threshold (contextTokens, default 60k).
-    await stopHook(stopInput('claude-g1', transcript('general-a', 30_000)), loader(env), sessionEnv('general'));
-    expect(contextResetCheck({ db: env.db, config: env.config, session: parseScope('general') })).toMatchObject({ due: false, triggers: [] });
   });
 });
 
