@@ -823,7 +823,10 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
   rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
-- **Left out.** Manual fixes by the owner, bugs found after landing and the cross-project host command (separate tasks).
+- **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
+  its `minions status --json`, one after another (never opening another project's DB, never starting a runtime), and
+  shows the `sinceRetro` line, tokens today and total, queue and workers per project plus totals; unreachable is a row.
+- **Left out.** Manual fixes by the owner and bugs found after landing (separate tasks).
 
 ## Decision 20. Goals from the owner's raw ideas (owner goal `goal-intake`, 2026-11-15)
 

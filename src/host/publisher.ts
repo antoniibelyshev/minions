@@ -351,10 +351,10 @@ export class PublisherCore {
 
 const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 'settings requests'); } catch { return null; } };
 
-interface RuntimeHandle { exec(args: string[]): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
+export interface RuntimeHandle { exec(args: string[]): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
 
 /** The project's runtime when it can be reached (host runtime prepared, or the container running); null otherwise. */
-async function runtimeHandle(project: ProjectJson): Promise<RuntimeHandle | null> {
+export async function runtimeHandle(project: ProjectJson): Promise<RuntimeHandle | null> {
   if (runtimeOf(project) === 'host') {
     const host = new HostRuntime(project);
     if (!(await host.prepared().catch(() => false))) return null;
