@@ -21,10 +21,8 @@ import type { ProjectJson } from './project.js';
 import { agentWritableDirs, agentWritableHit, defaultShimTarget, prepareHostRuntime, type HostRuntime, type ShimTarget } from './runtime.js';
 import { detectInstalled, type InstalledCli } from './upgrade-source.js';
 import type { HostHelperControl, HostUpgradeTarget, LiveHelper } from './upgrade.js';
-import { readProcessLocks, type ProcessLockKey, type SupervisorLock } from '../runtime/db.js';
-import { dispatcherAlive } from '../runtime/dispatcher.js';
-import { DB_NAME, stopHelperProcess } from '../runtime/state-backup.js';
-import { supervisorAlive } from '../runtime/supervisor.js';
+import { HELPER_LOCKS, helperLock, readProcessLocks, type ProcessLockKey, type SupervisorLock } from '../runtime/db.js';
+import { DB_NAME, helperAlive, stopHelperProcess } from '../runtime/state-backup.js';
 
 export { agentWritableDirs };
 
@@ -56,20 +54,16 @@ export interface HelperControlDeps {
   pollMs?: number;
 }
 
-const HELPER_KEYS: [LiveHelper['kind'], ProcessLockKey][] = [['supervisor', 'supervisor_lock'], ['dispatcher', 'dispatcher_lock']];
-const keyOf = (kind: LiveHelper['kind']): ProcessLockKey => (kind === 'supervisor' ? 'supervisor_lock' : 'dispatcher_lock');
-const defaultAlive = (key: ProcessLockKey, l: SupervisorLock): boolean => (key === 'dispatcher_lock' ? dispatcherAlive(l) : supervisorAlive(l));
-
 /** The supervisor and dispatcher of the runtime DB `db` (the host runtime's <state>/minions.db). */
 export function hostHelperControl(db: string, o: HelperControlDeps = {}): HostHelperControl {
-  const alive = o.alive ?? defaultAlive;
+  const alive = o.alive ?? helperAlive;
   return {
     live: () => {
       const locks = (o.locks ?? readProcessLocks)(db);
       if (!locks) return null;
-      return HELPER_KEYS.flatMap(([kind, key]) => { const l = locks[key]; return l && alive(key, l) ? [{ kind, lock: l }] : []; });
+      return HELPER_LOCKS.flatMap(({ kind, key }) => { const l = locks[key]; return l && alive(key, l) ? [{ kind, lock: l }] : []; });
     },
-    stop: (h) => stopHelperProcess(keyOf(h.kind), h.lock, { alive, ...(o.kill ? { kill: o.kill } : {}), timeoutMs: o.timeoutMs ?? UPGRADE_HELPER_STOP_TIMEOUT_MS, ...(o.pollMs ? { pollMs: o.pollMs } : {}) }),
+    stop: (h) => stopHelperProcess(helperLock(h.kind).key, h.lock, { alive, ...(o.kill ? { kill: o.kill } : {}), timeoutMs: o.timeoutMs ?? UPGRADE_HELPER_STOP_TIMEOUT_MS, ...(o.pollMs ? { pollMs: o.pollMs } : {}) }),
   };
 }
 

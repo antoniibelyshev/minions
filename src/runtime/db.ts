@@ -284,6 +284,17 @@ export const DISPATCH_HOLDER = 'dispatcher';
 
 /** Meta rows of the deterministic background processes' locks (same liveness rules): the session supervisor and the dispatcher. */
 export type ProcessLockKey = 'supervisor_lock' | 'dispatcher_lock';
+/**
+ * The detached runtime helpers: their lock row and the `minions` command that runs them (doctor's orphan check, the
+ * host upgrade and state restore use this one table). Their liveness check is state-backup.ts helperAlive.
+ */
+export type HelperKind = 'supervisor' | 'dispatcher';
+export interface HelperLock { kind: HelperKind; key: ProcessLockKey; command: string }
+export const HELPER_LOCKS: readonly HelperLock[] = [
+  { kind: 'supervisor', key: 'supervisor_lock', command: 'coordinator supervise' },
+  { kind: 'dispatcher', key: 'dispatcher_lock', command: 'work dispatch' },
+];
+export const helperLock = (kind: HelperKind): HelperLock => HELPER_LOCKS.find((h) => h.kind === kind)!;
 /** The routine pass lock: holder pid, its process start time (null when unreadable) and when it was taken. */
 export interface RoutineLock { pid: number; start: string | null; at: string }
 

@@ -55,7 +55,7 @@ import { aptImageTag, buildFingerprint, ensureAptImage, ensureImage, imageBuildL
 import { parseEnvelope, type ImportResult } from './transfer.js';
 import type { CliCheck, SourcePhase, SourceStop, SyncResult } from './upgrade-source.js';
 import { isChangeRequestId } from '../runtime/change-requests.js';
-import type { SupervisorLock } from '../runtime/db.js';
+import type { HelperKind, SupervisorLock } from '../runtime/db.js';
 
 export const DEFAULT_UPGRADE_TIMEOUT_SEC = 1800;
 /** --timeout <seconds>: a whole number >= 0 (empty is refused); default DEFAULT_UPGRADE_TIMEOUT_SEC, or 0 with --now. */
@@ -75,7 +75,7 @@ export type UpgradeStepId = 'sync' | 'cli' | 'preflight' | 'pause' | 'drain' | '
 export const HOST_UPGRADE_STEPS: readonly UpgradeStepId[] = ['sync', 'cli', 'preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check'];
 
 /** A detached runtime helper of the host runtime: the live holder of its lock in the runtime DB. */
-export type HelperKind = 'supervisor' | 'dispatcher';
+export type { HelperKind };
 export interface LiveHelper { kind: HelperKind; lock: SupervisorLock }
 /** The host runtime's supervisor and dispatcher (src/host/upgrade-host.ts hostHelperControl; faked in tests). */
 export interface HostHelperControl {
