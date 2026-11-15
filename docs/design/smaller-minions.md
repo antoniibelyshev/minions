@@ -211,7 +211,7 @@ Total: **-179** non-test lines under `src/`.
 
 **Kept:**
 
-- `readTelegramToken` and `readCodexKey` (host/credentials.ts, A1): no production caller, but 15 assertions in 7 test
+- `readTelegramToken` and `readCodexKey` (host/credentials.ts, A1): no production caller, but 14 assertions in 6 test
   files (setup, setup-harness, telegram, codex-credential, credentials, hardening) read back the stored credential
   through them; they are test fixtures of the storage, not tested for their own sake.
 - A6 liveness in db.ts: `supervisorAlive` and `dispatcherAlive` live in runtime/supervisor.ts and dispatcher.ts, which
