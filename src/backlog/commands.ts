@@ -16,7 +16,14 @@ import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 import { withControl } from '../runtime/control.js';
 import { runtimePaths } from '../runtime/paths.js';
-import { GOAL_STATUSES, goalsView, readGoalsState, readGoalsText, runtimeGoalsPath, writeGoalsState, type GoalStatus, type GoalsView } from '../runtime/goals.js';
+import { openDb, type RuntimeDb } from '../runtime/db.js';
+import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
+import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
+import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
+import {
+  BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readGoalsState, readGoalsText, runtimeGoalsPath, writeGoalsState,
+  type BlockedGoal, type BlockReason, type ComputeChoice, type GoalStatus, type GoalsView,
+} from '../runtime/goals.js';
 
 // ---------------------------------------------------------------- hooks set by the runtime
 
@@ -31,6 +38,13 @@ export function setReadyContext(fn: () => ReadyHookState | Promise<ReadyHookStat
 export function setIdempotencyStore(store: IdempotencyStore): void { idempotencyStore = store; }
 /** Runtime installs this at startup: paused_intake from the DB (`backlog create` refuses new intake while set). */
 export function setIntakePausedContext(fn: () => boolean | Promise<boolean>): void { intakePaused = fn; }
+let goalsDb: (() => RuntimeDb) | null = null;
+/** Runtime installs this at startup: the DB for goal blocks (the compute poll in the outbox, answered questions). */
+export function setGoalsDbContext(fn: () => RuntimeDb): void { goalsDb = fn; }
+function requireGoalsDb(): RuntimeDb {
+  if (!goalsDb) throw new MinionsError('PRECONDITION', 'The runtime DB is not available here.', 'Run it inside the runtime.');
+  return goalsDb();
+}
 
 
 // ---------------------------------------------------------------- config + adapter
@@ -108,14 +122,49 @@ async function loadGoals(tasks?: Task[] | null): Promise<GoalsView & { path: str
   const paths = runtimePaths();
   const path = runtimeGoalsPath(paths.configJson);
   const text = readGoalsText(path);
-  return { path, ...goalsView(text, readGoalsState(paths.state), tasks ?? (text === null ? null : await (await open()).backlog.listTasks())) };
+  const cfg = await loadRuntimeConfig();
+  const list = tasks ?? (text === null ? null : await openBacklog(cfg, { idempotency: idempotencyStore }).listTasks());
+  return { path, ...goalsView(text, readGoalsState(paths.state), list, blockContext(goalsDb?.() ?? null, cfg)) };
 }
 
-function humanGoalsList(v: GoalsView): string {
+function blockLine(b: BlockedGoal, skipped: boolean): string {
+  const poll = b.poll?.choice === 'overnight' ? `scheduled overnight from ${b.poll.notBefore}` : b.poll?.choice === 'run-now' ? 'approved to run now' : b.poll ? 'owner asked' : '';
+  const job = b.job ? `: ${b.job.title} (~${Math.round(b.job.wallMinutes / 6) / 10} h${b.job.exclusive ? ', exclusive' : ''}${poll ? `; ${poll}` : ''}${b.taskId ? `; ${b.taskId}` : ''})` : '';
+  return `${b.goalId.padEnd(24)} blocked ${b.reason}${skipped ? ' (skipped by owner)' : ''}${job} - ${b.detail}`;
+}
+
+/** Idle time with open goals since the last retrospective (Decision 18.3), for the retrospective; null without the runtime DB. */
+function retroIdle(v: GoalsView): Omit<IdleSummary, 'current'> | null {
+  let db: ReturnType<typeof openDb> | null = null;
+  try {
+    db = openDb(runtimePaths().db);
+    const { current: _c, ...s } = idleSummary(db, v.retro?.last?.at ?? new Date(0).toISOString(), new Date());
+    return s;
+  } catch { return null; } finally { db?.close(); }
+}
+
+/** Task outcome aggregates since the last retrospective (Decision 19); null without the runtime DB. */
+function retroOutcomes(v: GoalsView): OutcomeAggregate | null {
+  let db: ReturnType<typeof openDb> | null = null;
+  try {
+    db = openDb(runtimePaths().db);
+    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString());
+  } catch { return null; } finally { db?.close(); }
+}
+
+type GoalsListView = Omit<GoalsView, 'retro'> & { retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
+
+export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
   const out = v.goals.map((g) => `${g.id.padEnd(24)} ${g.status.padEnd(7)}${g.mark ? ' (marked)' : '         '} ${g.title}${g.measure ? `\n${' '.repeat(34)}measure: ${g.measure}` : ''}`);
-  if (v.exhausted) out.push(`planning found nothing worthwhile left at ${v.exhausted.at}: ${v.exhausted.reason}`);
+  for (const b of v.blocked) out.push(blockLine(b, false));
+  for (const b of v.skipped) out.push(blockLine(b, true));
+  if (v.exhausted) out.push(`planning found nothing worthwhile left at ${v.exhausted.at} for ${v.exhaustedGoals.join(', ')}: ${v.exhausted.reason}`);
   if (v.retro) out.push(`retrospective: ${v.retro.due ? 'due' : 'not due'} (${v.retro.doneSince} task(s) done${v.retro.goalsDoneSince ? `, ${v.retro.goalsDoneSince} goal(s) done` : ''} since ${v.retro.last?.at ?? 'the start'})`);
+  const idle = v.idle ? IDLE_REASONS.filter((r) => v.idle!.minutes[r]).map((r) => `${r} ${formatMinutes(v.idle!.minutes[r]!)}`) : [];
+  if (idle.length) out.push(`idle with open goals since the last retrospective: ${idle.join(', ')}`);
+  const outcomes = v.retro?.outcomes ? outcomeLine(v.retro.outcomes) : null;
+  if (outcomes) out.push(`task outcomes since the last retrospective: ${outcomes}`);
   return out.join('\n') || '(no goals)';
 }
 
@@ -270,7 +319,8 @@ export function register(program: Command): void {
   const goals = bl.command('goals').description('The owner\'s standing goals (goals.md next to the project config, copied in by the host) with your marks, and whether a retrospective is due')
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
-      const v = await loadGoals();
+      const g = await loadGoals();
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)
@@ -288,24 +338,52 @@ export function register(program: Command): void {
       await writeGoalsState(runtimePaths().state, state);
       emit({ id, status: st, fileStatus: g.fileStatus }, { json: globalOpts(cmd).json, human: () => `Goal ${id}: ${st}${st !== g.fileStatus ? ` (the goals file says ${g.fileStatus}; tell the owner)` : ''}` });
     }));
-  goals.command('record <what>').description('Record `idle` (planning found nothing worthwhile left: no planning wake until the goals change) or `retro` (a retrospective ran)')
-    .requiredOption('--reason <text>', 'idle: why nothing is left; retro: a one-line summary')
-    .action(action(async (what: string, o: { reason: string }, cmd: Command) => {
+  goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip) or `retro` (a retrospective ran)')
+    .requiredOption('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other')
+    .option('--detail <text>', 'blocked: what the step is and why it cannot start')
+    .option('--job <json>', 'blocked compute: the job spec {command, ref: base|task:<id>, wallMinutes, exclusive, resultFile?, restartable?}')
+    .option('--job-title <text>', 'blocked compute: the job in a few words (shown to the owner)')
+    .option('--question <key>', 'blocked owner: the outbox key of the question you asked (the block lapses once it is answered)')
+    .action(action(async (what: string, goalId: string | undefined, o: { reason: string; detail?: string; job?: string; jobTitle?: string; question?: string }, cmd: Command) => {
       requireMode('runtime');
-      const kind = oneOf('record', what, ['idle', 'retro'] as const)!;
+      const kind = oneOf('record', what, ['idle', 'retro', 'blocked'] as const)!;
+      if (kind === 'blocked') {
+        if (!goalId) throw new MinionsError('PRECONDITION', 'Name the goal: `minions backlog goals record blocked <goalId> --reason compute|owner|other --detail <text>`.');
+        const reason = oneOf<BlockReason>('reason', o.reason, BLOCK_REASONS)!;
+        if (!o.detail?.trim()) throw new MinionsError('PRECONDITION', 'A block needs --detail: the next step and why it cannot start.');
+        const paths = runtimePaths();
+        const r = await recordBlocked({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)) },
+          { goalId, reason, detail: o.detail, job: o.job, jobTitle: o.jobTitle, question: o.question, session: process.env.MINIONS_SESSION?.trim() || null });
+        emit(r, { json: globalOpts(cmd).json, human: (d) => `Recorded: goal ${d.goalId} blocked (${d.reason}).${d.skipped ? ' The owner already skipped this job for the goal as it is: find another step, or record the goal exhausted.' : d.poll ? (d.poll.created ? ` Asked the owner (${d.poll.key}${d.poll.heldUntil ? `, held for the digest at ${d.poll.heldUntil}` : ''}).` : ` The owner was already asked (${d.poll.key}).`) : ''}` });
+        return;
+      }
+      if (goalId) throw new MinionsError('PRECONDITION', `\`record ${kind}\` takes no goal id.`);
       const { backlog } = await open();
       const tasks = kind === 'retro' ? await backlog.listTasks() : null;
       const v = await loadGoals(tasks);
       const state = readGoalsState(runtimePaths().state);
       const at = new Date().toISOString();
       const reason = o.reason.slice(0, 500);
+      const blocked = v.blocked.map((b) => b.goalId);
       if (kind === 'idle') {
         if (!v.hash) throw new MinionsError('PRECONDITION', 'There is no goals file: nothing to plan for.', 'The owner adds goals.md next to the project config and runs `minions start`.');
-        state.exhausted = { hash: v.hash, at, reason };
+        // Only the open goals that are not blocked: a blocked goal is never recorded exhausted.
+        state.exhausted = { hash: v.hash, at, reason, goals: v.goals.filter((g) => g.status === 'open' && !blocked.includes(g.id)).map((g) => g.id) };
       } else state.retro = { at, done: tasks!.filter((t) => t.status === 'done').length, summary: reason };
       state.log.push({ at, what: `record ${kind}`, reason });
       await writeGoalsState(runtimePaths().state, state);
-      emit({ recorded: kind, at }, { json: globalOpts(cmd).json, human: () => (kind === 'idle' ? 'Recorded: nothing worthwhile left; no planning wake until the goals change.' : 'Recorded the retrospective.') });
+      const goalsOut = kind === 'idle' ? { exhausted: state.exhausted!.goals!, blocked } : {};
+      emit({ recorded: kind, at, ...goalsOut }, { json: globalOpts(cmd).json, human: () => (kind === 'idle'
+        ? `Recorded: nothing worthwhile left for ${state.exhausted!.goals!.join(', ') || 'no goal'}; no planning wake for them until the goals change.${blocked.length ? ` Blocked (not exhausted): ${blocked.join(', ')}.` : ''}`
+        : 'Recorded the retrospective.') });
+    }));
+  goals.command('answer <goalId> <choice>').description(`Apply the owner's answer to a goal's compute poll: ${COMPUTE_CHOICES.join(' | ')} (run-now and overnight create the job task once; skip is remembered and the job never asked again for the goal as it is)`)
+    .action(action(async (goalId: string, choice: string, _o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const c = oneOf<ComputeChoice>('choice', choice, COMPUTE_CHOICES)!;
+      const paths = runtimePaths();
+      const r = await answerCompute({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)), backlog: async () => (await open()).backlog }, goalId, c);
+      emit(r, { json: globalOpts(cmd).json, human: (d) => `Goal ${d.goalId}: ${d.choice}${d.task ? ` -> ${d.task.id} (${d.created ? 'created' : 'exists'})${d.record.poll?.notBefore ? `, not before ${d.record.poll.notBefore}` : ''}` : ' (remembered: not asked again)'}` });
     }));
 
   bl.command('export').description('Export all tasks as JSON')

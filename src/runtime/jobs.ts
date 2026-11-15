@@ -6,7 +6,7 @@
 //   running --shim gone, no exit.json--> lost --> queued once (attempt 2, restartable) | failed [blocked]
 //
 // Architecture decisions:
-// - The spec lives on the task (src/backlog/job-spec.ts); the run state is the `jobs` table (schema 14). The row is the
+// - The spec lives on the task (src/backlog/job-spec.ts); the run state is the `jobs` table (schema 16). The row is the
 //   run record: a restarted dispatcher re-reads `running` rows and checks the shim's identity (pid + start time + boot
 //   id), collects an `exit.json` written while it was down, or declares the job lost. Nothing else needs adopting.
 // - The job shim (`minions work job exec <jobId>`, runJobShim) is started detached (its own session, stdio to the job

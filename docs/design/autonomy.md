@@ -29,7 +29,7 @@ therefore comes from an audit trail, undo and notices, not from owner confirmati
 | 5 | Thread sessions: one coordinator session per Telegram thread | built |
 | 6 | New projects: `minions setup` in an empty directory creates the repository; the coordinator does the rest | built |
 | 7 | Telegram-approved publishing: the coordinator proposes, a host publisher with its own bot pushes after the owner's tap (Decision 17) | built, not yet run live |
-| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | jobs part 1 built (18.1: spec, detached run, limit, exclusive, reattach, collect, `work job`); the rest designed, not built |
+| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | jobs part 1 built (18.1: spec, detached run, limit, exclusive, reattach, collect, `work job`); blocked planning and the compute poll built (18.2; the job task is still created as an `idea`); idle metrics built (18.3) |
 
 ## Decision 1. The autopilot dispatcher
 
@@ -801,6 +801,129 @@ skips: { goalId: string; fingerprint: string; goalHash: string; at: string }[];
 - Resuming a job from a checkpoint after `lost`: it reruns from the start.
 - A job never changes code or lands anything; a job whose result should change code feeds a follow-up engineer task.
 - Priority between several queued exclusive jobs: oldest first.
+
+## Decision 19. Task outcome records (owner goal "Observations from real use", 2026-11-15)
+
+Every task that reaches a terminal backlog status gets one outcome record, so `minions status`, the retrospective and
+the digest can say how work went (src/runtime/outcomes.ts, following the idle-interval pattern of 18.3).
+
+- **Table.** `task_outcomes` (schema 15): `task_id` PK, `outcome` (`landed` for done or delivered, `cancelled`,
+  `blocked`), `recorded_at`, `started_at`, `ended_at`, `wall_ms`, `tokens`, `attempts`, `repair_cycles`, `holds`,
+  `questions`, `integration_retries`, `model` (the engineer's, from its usage figures) and a small `data_json` (the
+  backlog status, the lease count). One row per task, written the first time a dispatcher pass sees the task terminal;
+  later passes never rewrite it (a blocked task that later lands stays recorded as blocked).
+- **Facts.** Tokens: the latest usage figure per lease (as the spend tally counts it), summed over the task's leases.
+  Wall time: first lease start (else the first event) to the last activity on the task (lease end, event, integration
+  end), at most the recording time. Attempts: the highest engineer attempt. Holds: `dispatch-decision` events; questions:
+  outbox rows of kind `question` with the task id; integration retries: integration rows minus one.
+- **Cheap pass.** The dispatcher gets the backlog's terminal tasks (deps.terminalTasks) and one query picks those without
+  a row that have at least one lease or event; a task done before the runtime saw it (an imported backlog) is skipped.
+- **Read side.** Aggregates are computed on read over rows recorded since a time: count by outcome, median and max of
+  tokens and wall time, repair cycles and repair rate (share of tasks with one), holds, questions and the intervention
+  rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
+  one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
+  line over the window since the previous digest when at least one task landed.
+- **Left out.** Manual fixes by the owner, bugs found after landing and the cross-project host command (separate tasks).
+
+## Decision 20. Goals from the owner's raw ideas (owner goal `goal-intake`, 2026-11-15)
+
+Status: **design only.** Implementation tasks are filed separately and depend on this one.
+
+The owner sends a raw idea ("goal: faster openings") and the coordinator turns it into a well-formed goal that the
+runtime plans from, with no file editing. Decision 16 lets only the owner write goals (`goals.md`, copied in by the host
+at every start); this keeps that rule: the coordinator drafts, only the owner's vote adds.
+
+- **Flow.** (1) A message starting `goal:` (or one the session reads as a new standing objective) reaches a thread
+  session (Decision 6). (2) The coordinator reads `minions backlog goals --json`; if the idea fits an existing goal it
+  says so and drafts a replacement of that goal instead (`--replaces <id>`). (3) It drafts 2 or 3 formulations: a title
+  (at most 60 characters), 2-4 lines of text, a `Measure:` line, and runs `minions backlog goals propose --draft
+  '<json>' --draft '<json>' [--replaces <id>] --session <key> --json`. (4) The **runtime** (not the model) validates the
+  drafts, stores the proposal, and enqueues two outbox items into the thread: a `status` message with the full drafts,
+  numbered, and one `question` (key `goal:<proposalId>`) "Which goal should I add?" whose options are the numbered
+  titles plus a fixed last option **None of these**. (5) The owner's vote returns through the gateway, which adopts the
+  chosen draft (below), acks in the thread ("Added goal <title>; planning picks it up from the next pass"), and still
+  forwards `[poll answer] …` to the session for its context.
+- **Storage (recommended: option 1 below).** `<state>/goals-adopted.json`, a list of adopted records: `{ id (slug of
+  the title), title, text, measure, replaces?, proposalId, vote: { pollId, messageId, userId, optionId, at },
+  adoptedAt, exportedAt? }`. Proposals live in `goals.json` (`proposals: Record<proposalId, { drafts, replaces?,
+  session, questionKey, at, closed? }>`, at most 5 open, older ones closed and their polls stopped with `close_poll`).
+  `goalsView` (and so `backlog goals`, `humanGoals`, `planReason`, status, digest) merges the adopted goals that the
+  file does not yet contain (by id) after the file's goals, status open, tagged `source: adopted`; a `replaces` record
+  hides the replaced goal. The exhausted and blocked hashes include adopted goals, so an adoption lifts `exhausted`
+  and makes a plan wake possible at the next pass.
+- **Reaching the owner's goals.md.** The host appends every adopted record without `exportedAt` to the owner's goals
+  source (`goalsSourcePath`: `.minions/goals.md` in a shared install, `<project dir>/goals.md` in a private one) at
+  `minions pull` and `minions start` (before `refreshDerived` copies the file in): a `## <title>` block with the text,
+  `Status: open`, `Measure: …` and `<!-- added from Telegram <date>, poll <pollId> -->`; a `replaces` record rewrites
+  that goal's block in place. Never committed: the owner sees it in `git status` and commits it (the command prints
+  "goals.md: 1 goal added from Telegram, commit it"). Then it marks the record `exportedAt` (through the runtime, as
+  `settings requests mark` does), so a goal the owner later deletes from the file is never added back. The file is
+  the source of truth from then on; until then the view's merge keeps the goal alive across restarts.
+- **Owner-only guarantee.** The adopted record is written only by `adoptGoal(voteRef)`, which requires a **vote row**:
+  new table `poll_votes(id, poll_id, message_id, user_id, option_ids, at)`, inserted only by the gateway when the
+  channel delivers a `poll_answer` whose sender passes `isOwner` (access.json `allowFrom`). The check: the row exists;
+  its `message_id` is a `tg_messages` row whose `outbox_key` is the proposal's `goal:<proposalId>` question, sent by
+  the runtime; the proposal is open; the option index is a draft (not None of these). The draft adopted is the one
+  stored at `propose` time, never text from the vote or the session. `minions backlog goals adopt <voteRef>` exists only
+  to re-apply a vote whose apply failed (idempotent per vote and proposal); it takes no title or text. What the
+  coordinator and workers cannot do with minions commands: add or change a goal without an owner vote row, adopt a
+  draft other than the one voted, reuse a vote for another proposal, or vote (a poll answer is the owner's Telegram
+  account). Workers are refused `goals propose|adopt` like every `backlog goals` write. **Limit:** the coordinator
+  shares the runtime's uid and can write the DB with raw tools (Known limits); the host export is the backstop: it
+  lists each goal it appends with its poll id, and the owner sees the diff. Option 2 closes this gap fully.
+- **Single coordinator (sessions off).** Votes go straight to the coordinator's channel and no vote row exists, so
+  `propose` is refused: "Goals from Telegram need thread sessions (coordinator.sessions.enabled)". On by default with
+  Telegram (Decision 6).
+- **Failure modes.**
+  - **None of these:** the proposal closes; the runtime acks "Tell me in your own words what you want" and the
+    session's next `propose` (with the owner's wording as one draft) starts a new poll. A free-text reply instead of
+    a vote adopts nothing: the coordinator answers with a new `propose`.
+  - **Duplicates:** `propose` refuses a draft whose id equals a goal in the file or an adopted one unless `--replaces`
+    names it; two drafts of one proposal with the same id are refused. Semantic overlap is the prompt's job (step 2).
+    A second vote on the same poll (the owner changes the answer) replaces the adopted record while it is not exported;
+    after export it is a new proposal.
+  - **Owner edits later:** after export the file wins (the record is hidden by id or `exportedAt`); an edit before
+    export (the owner writes the same `## title` by hand) also wins by id. Marks (`goals set`) apply to adopted goals
+    as to file goals, with `fileStatus` = open. The owner can change a goal from Telegram the same way (`goal: change
+    <goal> …` -> `propose --replaces`).
+  - **Adopted while a plan wake runs:** the running pass does not see it (it read the view at its start); the
+    adoption changes the goals hash, so the next routine pass may plan again within `minPlanGapMinutes` and the daily
+    cap. Writes to `goals.json` and `goals-adopted.json` are atomic (`writeGoalsState` pattern) and adopt takes the
+    same lock as `goals record`, so a concurrent `record idle` cannot cover a goal it never saw (its hash differs).
+  - **Proposal expired** (7 days, or superseded): a late vote is ignored with an ack "That poll is closed".
+- **CLI** (folded into `backlog goals`, no new command): `goals propose --draft <json>... [--replaces <id>] --session
+  <key>`, `goals adopt <voteRef>`, `goals proposals [--json]` (open proposals, for the session's handoff note).
+  `backlog goals --json` gains `source` per goal and `proposals`.
+- **Prompts** (the follow-up task changes them; not this one): `src/runtime/router-prompt.ts` thread and general
+  session text: "A raw goal idea (`goal: …`): check the existing goals, draft 2-3 formulations (title, 2-4 lines,
+  Measure), run `backlog goals propose`; never write goals.md, never enqueue the goal poll yourself; on None of these
+  ask for the owner's words and propose again." `templates/plugin/skills/intake/SKILL.md`: a `goal:` message is not a
+  task; `src/plugin/generate.ts` `goalsGuidance`: goals come from the file or an owner vote.
+- **Test plan** (unit tier, fakes): propose validation (2-3 drafts, lengths, duplicate ids, `--replaces` unknown id,
+  sessions off refused, workers refused); outbox items and options (None of these last); gateway: an owner vote adopts,
+  a non-owner vote, a vote on another question and a None vote adopt nothing; `adopt` without a vote row, with a row for
+  another proposal, and twice (idempotent); `goalsView` merge, `replaces` hiding, file-by-id wins; the exhausted hash
+  lifts on adoption; host export appends once, rewrites a replaced block, never re-adds after the owner deletes it,
+  keeps the owner's other text byte for byte; prompt snapshot assertions for the new text.
+
+**Poll for the owner** (where the chosen goal lives):
+
+1. **(Recommended)** State file `goals-adopted.json`, merged into the goals view at once, appended to the owner's
+   goals.md by the host at `pull`/`start` for the owner to commit. Works with one bot and no remote; the residual risk
+   is a coordinator forging state with raw writes, visible in the owner's diff.
+2. Host publisher bot (Decision 17) asks the goal poll and, on the owner's tap, appends to goals.md and refreshes the
+   runtime copy. Unforgeable, but needs the publisher installed (a git remote), and the poll comes from a second bot,
+   outside the thread.
+3. A task branch edits `.minions/goals.md` and lands with the host-signed approval of a sensitive path. Reuses
+   existing gates, but goals arrive only after review and merge, and private installs (no goals.md in git) are left out.
+
+**Implementation tasks:**
+
+1. Runtime: proposals, `poll_votes`, `goals propose|adopt|proposals`, gateway apply, `goalsView` merge and hashes,
+   with the unit tests above.
+2. Host: export adopted goals into the owner's goals source at `pull`/`start`, mark `exportedAt`, with tests.
+3. Prompts and docs: router-prompt thread/general text, intake skill, `goalsGuidance`, `docs/guide.md` and
+   `docs/cli.md`.
 
 ## Reversed decisions
 

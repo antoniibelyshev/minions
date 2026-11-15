@@ -71,6 +71,19 @@ describe('dispatcher: the automatic flow', () => {
     expect(readHolds(env.db)).toEqual({});
   });
 
+  it('records the task outcome once the task reaches a terminal status, once (Decision 19)', async () => {
+    let env!: Env;
+    const { env: e, disp } = setup((i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {}), undefined, undefined,
+      { terminalTasks: async () => (await env.backlog.listTasks()).map((t) => ({ id: t.id, status: t.status })) });
+    env = e;
+    env.backlog.add({ id: 'task-1' });
+    env.backlog.add({ id: 'task-9', status: 'done' }); // done before the runtime saw it: no record
+    await drive(disp);
+    await disp.pass();
+    const rows = env.db.all<{ task_id: string; outcome: string; attempts: number; tokens: number }>('SELECT task_id, outcome, attempts, tokens FROM task_outcomes');
+    expect(rows).toEqual([{ task_id: 'task-1', outcome: 'landed', attempts: 1, tokens: expect.any(Number) }]);
+  });
+
   it('a workflow change applies to the next stage: dropping the tester while the engineer runs', async () => {
     let env!: Env;
     const { env: e, disp, launches } = setup((i) => {
@@ -397,6 +410,60 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     await drive(disp);
     expect(periodic()).toHaveLength(2);
     expect([...env.backlog.tasks.values()].filter((t) => t.labels.includes('verify:periodic'))).toHaveLength(1);
+  });
+});
+
+describe('dispatcher: idle with open goals (docs/design/autonomy.md Decision 18.3)', () => {
+  type Row = { started_at: string; ended_at: string | null; reason: string; open_goals: number };
+  const rows = (env: Env) => env.db.all<Row>('SELECT started_at, ended_at, reason, open_goals FROM idle_intervals ORDER BY id');
+
+  it('opens an interval when nothing runs with open goals, switches on a pause, and closes it once work runs', async () => {
+    let now = new Date('2026-01-01T00:00:00Z');
+    const facts = { openGoals: ['elo', 'nps'], exhausted: false, queued: 0 };
+    const { env, disp } = setup((i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {}), undefined, undefined, { now: () => now, idleFacts: async () => facts });
+    await disp.pass();
+    expect(rows(env)).toEqual([{ started_at: '2026-01-01T00:00:00.000Z', ended_at: null, reason: 'pending', open_goals: 2 }]);
+    now = new Date('2026-01-01T00:10:00Z');
+    await disp.pass(); // unchanged: no new row
+    expect(rows(env)).toHaveLength(1);
+    env.db.setPaused({ starts: true });
+    await disp.pass();
+    expect(rows(env).map((r) => [r.reason, r.ended_at])).toEqual([['pending', '2026-01-01T00:10:00.000Z'], ['paused', null]]);
+    env.db.setPaused({ starts: false });
+    env.backlog.add({ id: 'task-1' });
+    facts.queued = 1;
+    now = new Date('2026-01-01T00:20:00Z');
+    expect((await disp.pass()).started.map((s) => s.taskId)).toEqual(['task-1']);
+    await disp.settled();
+    expect(rows(env).map((r) => [r.reason, r.ended_at])).toEqual([['pending', '2026-01-01T00:10:00.000Z'], ['paused', '2026-01-01T00:20:00.000Z']]);
+  });
+
+  it('a new dispatcher closes the interval its predecessor left open at the last pass it saw (downtime is not idle)', async () => {
+    let now = new Date('2026-01-01T00:00:00Z');
+    const idleFacts = async () => ({ openGoals: ['elo'], exhausted: true, queued: 0 });
+    const { env, disp } = setup(() => ({}), undefined, undefined, { now: () => now, idleFacts });
+    await disp.pass();
+    now = new Date('2026-01-01T00:05:00Z');
+    await disp.pass();
+    // The dispatcher stops; a new one starts an hour later.
+    now = new Date('2026-01-01T01:05:00Z');
+    const next = new Dispatcher({ db: env.db, paths: paths(env), config: async () => structuredClone(env.config),
+      scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths(env) }),
+      launch: async () => { throw new Error('no launch'); }, taskStatus: async () => null, notify: () => undefined, now: () => now, idleFacts });
+    await next.pass();
+    expect(rows(env)).toEqual([
+      { started_at: '2026-01-01T00:00:00.000Z', ended_at: '2026-01-01T00:05:00.000Z', reason: 'exhausted', open_goals: 1 },
+      { started_at: '2026-01-01T01:05:00.000Z', ended_at: null, reason: 'exhausted', open_goals: 1 },
+    ]);
+  });
+
+  it('records nothing without idleFacts, and a failing idleFacts never fails the pass', async () => {
+    const { env, disp } = setup(() => ({}));
+    await disp.pass();
+    const broken = setup(() => ({}), undefined, undefined, { idleFacts: async () => { throw new Error('no goals'); } });
+    await expect(broken.disp.pass()).resolves.toMatchObject({ started: [] });
+    expect(rows(env)).toEqual([]);
+    expect(rows(broken.env)).toEqual([]);
   });
 });
 

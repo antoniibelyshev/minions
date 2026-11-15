@@ -19,7 +19,7 @@ import { makeDbEnv, tmp } from './fixtures.js';
 const T0 = new Date('2026-11-13T12:00:00.000Z');
 const ago = (min: number, from = T0) => new Date(from.getTime() - min * 60_000).toISOString();
 const later = (min: number) => new Date(T0.getTime() + min * 60_000);
-const empty = (): GoalsState => ({ marks: {}, exhausted: null, retro: null, log: [] });
+const empty = (): GoalsState => ({ marks: {}, exhausted: null, blocked: {}, skips: [], retro: null, log: [] });
 
 const GOALS = `# Chess bot goals
 
@@ -132,7 +132,7 @@ describe('planReason (pure)', () => {
   });
 });
 
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120 };
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
 const running = (): CoordinatorView => ({ running: true, lockAcquiredAt: ago(300), staleLock: false, exit: null, lastRestartAt: null });
 const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
 const digest: WakeReason = { kind: 'digest', detail: 'digest 09:00 due' };
@@ -249,7 +249,7 @@ describe('runRoutinePass: planning', () => {
     vi.useFakeTimers({ toFake: ['Date'], now: T0 });
     let s: Awaited<ReturnType<typeof collectStatus>>;
     try { s = await collectStatus({ db: t.env.db, config: t.env.config, backlog: async () => t.env.backlog, goals: () => goalsView(GOALS, empty()) }); } finally { vi.useRealTimers(); }
-    expect(s.goals).toEqual({ present: true, counts: { open: 2, done: 1, paused: 1 }, exhausted: null });
+    expect(s.goals).toEqual({ present: true, counts: { open: 2, done: 1, paused: 1 }, exhausted: null, idle: { current: null, last7d: {} } });
     const h = humanStatus(s);
     expect(h).toContain('goals: 2 open, 1 done, 1 paused');
     expect(h).toMatch(/plan wakes: last .*today 1\/4/);

@@ -28,6 +28,11 @@
 //   starts the due queued ones; no lease, no model. An exclusive job starts only on an idle machine (no lease, no
 //   verification, no integration) and, from its due time, Scheduler.next blocks new starts (EXCLUSIVE_JOB); verification
 //   waits too. recover() reattaches to the jobs a previous dispatcher started (their rows are the record).
+// - Idle metrics (Decision 18.3): after each pass the dispatcher records whether the team idles with open goals and
+//   why (./idle.ts), from deps.idleFacts plus what it knows itself (leases, verification, start blocks). It writes only
+//   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
+// - Outcome records (Decision 19): after each pass the dispatcher records one row per task it first sees in a terminal
+//   status (./outcomes.ts), from deps.terminalTasks; a row is never rewritten.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -49,6 +54,8 @@ import { JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
+import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
+import { recordOutcomes } from './outcomes.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -126,6 +133,10 @@ export interface DispatcherDeps {
   verify?: Verifier;
   /** Process and git effects of jobs (production: jobs.ts systemJobHost). Omitted: no job runs. */
   jobs?: JobHost;
+  /** The goals and the queue for the idle metrics (Decision 18.3). Omitted: no idle intervals are recorded. */
+  idleFacts?(): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
+  /** The backlog's tasks with their status, for the outcome records (Decision 19). Omitted: no records. */
+  terminalTasks?(): Promise<{ id: string; status: string }[]>;
   now?(): Date;
   log?(line: string): void;
 }
@@ -155,6 +166,8 @@ export class Dispatcher {
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
   private readonly jobs: JobRunner | null;
+  /** Whether this dispatcher has evaluated idleness yet (the first evaluation closes a leftover interval). */
+  private idleSeen = false;
   constructor(private readonly d: DispatcherDeps) {
     this.jobs = d.jobs ? new JobRunner({
       db: d.db, state: d.paths.state, host: d.jobs, now: () => this.now(), log: (l) => this.log(l),
@@ -266,8 +279,39 @@ export class Dispatcher {
     }
   }
 
-  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits. */
+  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
+    const report = await this.runPass();
+    await this.observeIdle(report);
+    await this.observeOutcomes();
+    return report;
+  }
+
+  /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
+  private async observeOutcomes(): Promise<void> {
+    if (!this.d.terminalTasks) return;
+    try {
+      const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(), this.now());
+      if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
+    } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
+  }
+
+  /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
+  private async observeIdle(report: PassReport): Promise<void> {
+    if (!this.d.idleFacts) return;
+    try {
+      if (!this.idleSeen) { closeStaleIdle(this.d.db); this.idleSeen = true; }
+      const f = await this.d.idleFacts();
+      const intake = this.d.db.paused().intake;
+      const cur = idleNow({
+        ...f, activeLeases: this.d.db.activeLeases().length, verifying: this.verifying !== null || this.recording.size > 0,
+        paused: report.blocked ?? (intake ? 'intake paused' : null),
+      });
+      recordIdle(this.d.db, cur, this.now());
+    } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
+  }
+
+  private async runPass(): Promise<PassReport> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);

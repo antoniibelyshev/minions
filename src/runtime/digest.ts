@@ -19,6 +19,8 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { sessionStates, totalOf, lastOwnerMessageAt } from './coordinator-usage.js';
 import type { RuntimeDb } from './db.js';
+import type { GoalsView } from './goals.js';
+import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from './outcomes.js';
 import { isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type NotificationKind, type OutboxItem } from './outbox.js';
 import { OWNER_ACTIVE_MINUTES, routineSettings, WAKE_EVENT, type RoutineSettings } from './routine.js';
 import { spendSince, type SpendReport } from './spend.js';
@@ -190,6 +192,21 @@ export interface DigestInput {
    */
   spend: { window: SpendWindow; tokens: number; usd?: number; budget: { percent: number; text: string; exhausted: boolean } | null; wakes: number; wakeTokens: number } | null;
   runnable: { taskId: string; role: string }[];
+  /**
+   * Goals blocked by planning (Decision 18.2): compute ones get the "Blocked on compute" section (the job, its size
+   * and where the owner's poll stands), owner and other ones a line under "Waiting for you". Absent: none.
+   */
+  goalBlocks?: DigestGoalBlock[];
+  /** Task outcome records since `since` (Decision 19): one line when at least one task landed. Absent: none. */
+  outcomes?: OutcomeAggregate;
+}
+
+export interface DigestGoalBlock {
+  goalId: string; title: string; reason: 'compute' | 'owner' | 'other'; detail: string;
+  job?: { title: string; wallMinutes: number; exclusive: boolean };
+  /** compute: asked | approved (run now) | scheduled | skipped. */
+  state?: 'asked' | 'approved' | 'scheduled' | 'skipped';
+  notBefore?: string; taskId?: string;
 }
 
 export type SpendWindow = 'last-digest' | 'week' | 'day';
@@ -230,7 +247,8 @@ export function parsePoll(text: string): { question: string; options: string[] }
 const kTok = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /**
- * The digest text, deterministic for the same input: sections in a fixed order (waiting for you, blockers, merged,
+ * The digest text, deterministic for the same input: sections in a fixed order (waiting for you, blockers, blocked on
+ * compute, merged,
  * delivered, updates, spend, next up, questions), lines sorted, empty sections left out, questions
  * numbered Q1.. as polls. The whole text is at most MAX_TEXT_LENGTH. When everything does not fit, approvals and
  * blockers are kept first, then questions, then the rest; lines are never cut in half, and every line left out is
@@ -250,6 +268,7 @@ export function composeDigest(i: DigestInput): Digest {
   const sections: { title: string; lines: Line[] }[] = [];
   const add = (t: string, lines: Line[]) => { if (lines.length) sections.push({ title: t, lines }); };
   const all = [...tasks.values()].sort((a, b) => byId(a.id, b.id));
+  const blocks = [...(i.goalBlocks ?? [])].sort((a, b) => byId(a.goalId, b.goalId));
 
   const merged = [...new Map([...i.merged].sort((a, b) => (a.at < b.at ? -1 : 1)).map((m) => [m.taskId, m])).values()].sort((a, b) => byId(a.taskId, b.taskId));
   const approvals = [...i.approvals].sort((a, b) => byId(a.taskId, b.taskId));
@@ -259,17 +278,21 @@ export function composeDigest(i: DigestInput): Digest {
     ...approvals.map((a) => ({ text: `- ${title(a.taskId)}: merge approval, on the host: minions work approve ${a.taskId} --head ${a.head}`, key: null })),
     ...all.filter((t) => t.status === 'awaiting-human').map((t) => ({ text: `- ${title(t.id)}: needs your answer${qOf.has(t.id) ? ` (Q${qOf.get(t.id)})` : ''}`, key: null })),
     ...ofKind('approval').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })),
+    ...blocks.filter((b) => b.reason !== 'compute').map((b) => ({ text: `- goal ${oneLine(b.title, 80)}: ${b.reason === 'owner' ? 'blocked until you decide' : 'blocked'} - ${oneLine(b.detail, 200)}`, key: null })),
   ]);
   add('Blockers', [
     ...all.filter((t) => t.status === 'blocked').map((t) => ({ text: `- ${title(t.id)} (blocked)`, key: null })),
     ...ofKind('blocker').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })),
   ]);
+  add('Blocked on compute', blocks.filter((b) => b.reason === 'compute' && b.job).map((b) => ({ text: `- goal ${oneLine(b.title, 80)}: ${oneLine(b.job!.title, 120)}, ~${hours(b.job!.wallMinutes)} h${b.job!.exclusive ? ', exclusive' : ''} - ${computeState(b, i.timezone)}`, key: null })));
   add('Merged', merged.map((m) => ({ text: `- ${title(m.taskId)}`, key: null })));
   add('Delivered, waiting for a merge', all.filter((t) => ['delivered', 'awaiting-ci', 'merging'].includes(t.status) && !heldDelivered.has(t.id))
     .map((t) => ({ text: `- ${title(t.id)}${t.status !== 'delivered' ? ` (${t.status})` : ''}`, key: null })));
   const integ = [...new Map([...(i.integration ?? [])].sort((a, b) => (a.at < b.at ? -1 : 1)).map((x) => [`${x.taskId}:${x.outcome === 'flaky' ? 'flaky' : 'fail'}`, x])).values()]
     .sort((a, b) => byId(a.taskId, b.taskId) || a.outcome.localeCompare(b.outcome));
   add('Integration', integ.map((x) => ({ text: `- ${title(x.taskId)}: ${x.outcome === 'flaky' ? 'merged, but a test passed only on its rerun (flaky; follow-up)' : x.outcome === 'transient' ? 'integration failed twice (transient), blocked' : `integration ${x.outcome}, sent back for a repair`}${x.detail ? ` - ${oneLine(x.detail, 160)}` : ''}`, key: null })));
+  const outcomes = i.outcomes?.byOutcome.landed ? outcomeLine(i.outcomes) : null;
+  if (outcomes) add('Task outcomes', [{ text: `- ${outcomes}`, key: null }]);
   add('Updates', ofKind('delivered', 'feature', 'status', 'goal-ack', 'other').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })));
   if (i.spend) {
     const s = i.spend;
@@ -293,7 +316,7 @@ export function composeDigest(i: DigestInput): Digest {
   sections.forEach((s, k) => { for (const l of s.lines) units.push({ section: k, lines: [l.text], key: l.key }); });
   const QSECTION = sections.length;
   for (const b of qBlocks) units.push({ section: QSECTION, lines: b.lines, key: b.q.key, q: b.q });
-  const actionable = new Set(['Waiting for you', 'Blockers']);
+  const actionable = new Set(['Waiting for you', 'Blockers', 'Blocked on compute']);
   const rank = (u: Unit) => (u.section < QSECTION && actionable.has(sections[u.section]!.title) ? 0 : u.section === QSECTION ? 1 : 2);
   const order = units.map((u, k) => k).sort((a, b) => rank(units[a]!) - rank(units[b]!) || a - b);
 
@@ -333,6 +356,28 @@ export function composeDigest(i: DigestInput): Digest {
   return { key: i.key, text, keys: [i.key, ...covered], left, omitted, questions: shownQ, sections: kept };
 }
 
+const hours = (min: number) => { const h = Math.round((min / 60) * 10) / 10; return Number.isInteger(h) ? String(h) : h.toFixed(1); };
+function computeState(b: DigestGoalBlock, tz: string): string {
+  if (b.state === 'skipped') return 'skipped by you';
+  if (b.state === 'scheduled') return `scheduled for ${b.notBefore ? localLabel(new Date(b.notBefore), tz) : 'tonight'}${b.taskId ? ` (${b.taskId})` : ''}`;
+  if (b.state === 'approved') return `approved to run now${b.taskId ? ` (${b.taskId})` : ''}`;
+  return 'asked: Run now / Schedule overnight / Skip';
+}
+
+/** The digest's goal-block lines from the goals view (blocked, and compute steps the owner skipped). */
+export function digestGoalBlocks(v: Pick<GoalsView, 'blocked' | 'skipped'> | null | undefined): DigestGoalBlock[] {
+  if (!v) return [];
+  return [...v.blocked, ...v.skipped].map((b) => {
+    const choice = b.poll?.choice;
+    const state = choice === 'skip' || v.skipped.includes(b) ? 'skipped' : choice === 'overnight' ? 'scheduled' : choice === 'run-now' ? 'approved' : 'asked';
+    return {
+      goalId: b.goalId, title: b.title, reason: b.reason, detail: b.detail,
+      ...(b.job ? { job: { title: b.job.title, wallMinutes: b.job.wallMinutes, exclusive: b.job.exclusive }, state } : {}),
+      ...(b.poll?.notBefore ? { notBefore: b.poll.notBefore } : {}), ...(b.taskId ? { taskId: b.taskId } : {}),
+    } satisfies DigestGoalBlock;
+  });
+}
+
 const prio = (t: DigestTask) => (t.priority === 'high' ? 0 : t.priority === 'medium' ? 1 : t.priority === 'low' ? 2 : 3);
 
 // ---------------------------------------------------------------- inputs from the runtime state
@@ -344,6 +389,8 @@ export interface DigestSources {
   tasks: DigestTask[] | null;
   runnable: { taskId: string; role: string }[];
   spend: SpendReport | null;
+  /** The goals view (blocked goals); absent or null: no goal lines. */
+  goals?: Pick<GoalsView, 'blocked' | 'skipped'> | null;
 }
 
 /** The key of the digest to compose now: the latest time's, or (already delivered: an extra digest) now's. */
@@ -399,7 +446,11 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
       wakes, wakeTokens,
     };
   }
-  return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable, ...(integration.length ? { integration } : {}) };
+  const goalBlocks = digestGoalBlocks(src.goals);
+  let outcomes: OutcomeAggregate | null = null;
+  try { outcomes = outcomeAggregate(db, since); } catch { /* an older DB without task_outcomes: no line */ }
+  return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable,
+    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}), ...(outcomes?.byOutcome.landed ? { outcomes } : {}) };
 }
 
 /** Meta prefix of a digest's question numbers (`digest_questions:<digest key>` = [{n, key}]). */

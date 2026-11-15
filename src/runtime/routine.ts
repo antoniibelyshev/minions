@@ -18,11 +18,11 @@ import { lastOwnerMessageAt } from './coordinator-usage.js';
 import { TRANSCRIPT_META } from './context-reset.js';
 import { localDayStart } from './zoned-time.js';
 import { readHolds } from './dispatch-state.js';
-import type { GoalsView } from './goals.js';
+import { blockedSummary, type GoalsView } from './goals.js';
 
 export const ROUTINE_DEFAULTS = {
   tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'] as readonly string[], timezone: 'Europe/Berlin',
-  maxPlanWakesPerDay: 4, minPlanGapMinutes: 120,
+  maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24,
 } as const;
 /** The main transcript must be idle this long before a wake (the prompt cache has expired by then). */
 export const IDLE_MINUTES = 10;
@@ -53,6 +53,10 @@ export interface RoutineSettings {
   planWhenIdle: boolean;
   maxPlanWakesPerDay: number;
   minPlanGapMinutes: number;
+  /** The overnight window "HH:MM-HH:MM" in `timezone` (Decision 18.2): when an overnight compute job may start. */
+  overnight: string;
+  /** Hours after which an `other` goal block lapses. */
+  blockedRecheckHours: number;
 }
 
 /** Effective routine settings: unset = off, every unset field its default (planWhenIdle: by the mode). */
@@ -68,6 +72,8 @@ export function routineSettings(cfg: Pick<MinionsConfig, 'routine'> & { mode?: M
     planWhenIdle: r.planWhenIdle ?? cfg.mode === 'independent',
     maxPlanWakesPerDay: r.maxPlanWakesPerDay ?? ROUTINE_DEFAULTS.maxPlanWakesPerDay,
     minPlanGapMinutes: r.minPlanGapMinutes ?? ROUTINE_DEFAULTS.minPlanGapMinutes,
+    overnight: r.overnight ?? ROUTINE_DEFAULTS.overnight,
+    blockedRecheckHours: r.blockedRecheckHours ?? ROUTINE_DEFAULTS.blockedRecheckHours,
   };
 }
 
@@ -198,7 +204,7 @@ function planCapBlock(i: WakeInputs): string | null {
 
 /** What the pass knows for planning (the CLI reads the goals copy, the goals state and the backlog). */
 export interface PlanFacts {
-  goals: Pick<GoalsView, 'present' | 'counts' | 'exhausted'>;
+  goals: Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & Partial<Pick<GoalsView, 'exhaustedGoals' | 'blocked'>>;
   /** Tasks the team is busy with: ready, in a stage, waiting for CI or merging (goals.ts QUEUED_STATUSES). */
   queued: number;
   /** `idea` tasks: a planning pass promotes worthwhile ones before inventing new work. */
@@ -209,8 +215,9 @@ export interface PlanFacts {
 }
 
 /**
- * The plan reason (pure): the queue is empty, a goal is open, intake is open, and planning has not recorded that
- * nothing worthwhile is left for the goals as they are. Returns the reason, or why there is none.
+ * The plan reason (pure): the queue is empty, intake is open, and an open goal is neither blocked (Decision 18.2) nor
+ * covered by planning's record that nothing worthwhile is left for the goals as they are. Returns the reason, or why
+ * there is none.
  */
 export function planReason(f: PlanFacts): { reason: WakeReason | null; why: string } {
   const no = (why: string) => ({ reason: null, why });
@@ -218,10 +225,17 @@ export function planReason(f: PlanFacts): { reason: WakeReason | null; why: stri
   if (!f.goals.counts.open) return no(`no open goal (${f.goals.counts.done} done, ${f.goals.counts.paused} paused)`);
   if (f.queued) return no(`${f.queued} task(s) ready or in flight`);
   if (f.intakePaused) return no('intake is paused');
-  if (f.goals.exhausted) return no(`planning found nothing worthwhile left at ${f.goals.exhausted.at} (until the goals change)`);
+  const blocked = f.goals.blocked ?? [];
+  const exhausted = f.goals.exhaustedGoals?.length ?? (f.goals.exhausted ? f.goals.counts.open - blocked.length : 0);
+  const plannable = f.goals.counts.open - blocked.length - exhausted;
+  if (plannable <= 0) {
+    if (!blocked.length) return no(`planning found nothing worthwhile left at ${f.goals.exhausted?.at ?? '?'} (until the goals change)`);
+    return no(`all open goals are blocked (${blockedSummary(blocked)})${exhausted ? ' or exhausted' : ''}`);
+  }
   if (f.sessionBusy) return no(f.sessionBusy);
   const ideas = f.ideas ? `; ${f.ideas} idea task(s) to weigh first` : '';
-  return { reason: { kind: 'plan', detail: `the queue is empty and ${f.goals.counts.open} goal(s) are open${ideas}: plan the next tasks` }, why: 'plan due' };
+  const others = [blocked.length ? `${blocked.length} blocked` : '', exhausted ? `${exhausted} exhausted` : ''].filter(Boolean).join(', ');
+  return { reason: { kind: 'plan', detail: `the queue is empty and ${plannable} goal(s) are open${others ? ` (${others} not counted)` : ''}${ideas}: plan the next tasks` }, why: 'plan due' };
 }
 
 // ---------------------------------------------------------------- reasons
