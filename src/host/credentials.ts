@@ -178,9 +178,6 @@ export const PUBLISHER_CREDENTIAL: StoreKind = {
   label: 'publisher bot token', keychainService: 'minions.publisher', keychainLabel: 'minions-publisher-bot-token',
   fileName: 'publisher-bot-token', check: (raw) => checkTelegramTokenFormat(raw).token, command: 'minions auth publisher',
 };
-/** Materialized copies of removed kinds (the GitHub token): deleted from the secrets directory, never written. */
-const LEGACY_SECRET_FILES = ['github-token'];
-
 // ---------------------------------------------------------------- storage backends
 
 export const BACKENDS = ['keychain', 'secret-service', 'file'] as const;
@@ -680,7 +677,6 @@ export type Materialized = Record<CredentialKind['name'], boolean>;
 export async function materializeSecrets(projectId: string, runner: Runner = run, access: SecretsAccess = probeSecretsAccess()): Promise<Materialized> {
   await prepareSecretsDir(projectPaths(projectId).secretsDir, access);
   const out = { telegram: false, codex: false, claude: false } as Materialized;
-  for (const f of LEGACY_SECRET_FILES) await rm(join(projectPaths(projectId).secretsDir, f), { force: true });
   let failure: unknown;
   for (const kind of CREDENTIAL_KINDS) {
     const file = secretFile(projectId, kind);
@@ -697,7 +693,6 @@ export async function materializeSecrets(projectId: string, runner: Runner = run
 /** Removes materialized secrets (container stopped / uninstall). Keeps the directory for the mount. */
 export async function clearSecrets(projectId: string): Promise<void> {
   for (const kind of CREDENTIAL_KINDS) await rm(secretFile(projectId, kind), { force: true });
-  for (const f of LEGACY_SECRET_FILES) await rm(join(projectPaths(projectId).secretsDir, f), { force: true });
 }
 
 // ---------------------------------------------------------------- status (doctor)

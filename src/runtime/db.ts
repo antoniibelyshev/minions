@@ -144,13 +144,8 @@ const MIGRATIONS: Record<number, Migration> = {
       task_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, stages_json TEXT NOT NULL,
       position INTEGER NOT NULL, updated_at TEXT NOT NULL);
   `,
-  // Role proposals (D2; removed, the table stays in old databases).
-  6: `
-    CREATE TABLE IF NOT EXISTS role_proposals (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL,
-      state TEXT NOT NULL, updated_at TEXT NOT NULL, applied_revision INTEGER);
-    CREATE INDEX IF NOT EXISTS role_proposals_name ON role_proposals(name, state);
-  `,
+  // Role proposals (D2; removed by Decision 8): new databases no longer create the table; old ones keep it.
+  6: '',
   // The harness a lease was claimed on (docs/design/agent-runtimes.md D9): the phase 1 process-producer cap counts
   // leases by it, not by the current config. Older rows stay NULL and count as claude.
   7: `
