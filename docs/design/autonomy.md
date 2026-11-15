@@ -945,6 +945,19 @@ at every start); this keeps that rule: the coordinator drafts, only the owner's 
   push or hold a push credential, and the rest of Decision 8 stands (no CI awareness or CI gate, no GitHub intake, no
   `git.push` / `pr.*` capabilities, no pre-claim sync from origin).
 
+## Removed designs
+
+Design documents of removed features were deleted (task-144.1); git keeps their text, and the decisions above say
+what replaced them:
+
+- `host-manager.md` and `host-manager-assistant.md`: the host manager and its setup assistant, removed by Decision 9.
+- `bootstrap.md`: GitHub delivery, CI gates and the original bootstrap plan, removed by Decision 8 (its init profiles
+  were replaced by Decision 11).
+- `unattended-delivery.md`: PR and CI sync, GitHub intake and `work advance`, removed by Decisions 8 and 10 (the
+  routine pass and the digest it designed are still built; see src/runtime/routine.ts and digest.ts).
+- `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
+  (its D2 "buttons over polls" was reversed by Decision 5).
+
 ## Known limits (review of the build, 2026-10-31)
 
 - **Secrets in Docker.** Workers run as the same user as the coordinator: a worker's env is readable through

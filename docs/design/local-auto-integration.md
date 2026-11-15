@@ -5,13 +5,13 @@ before the build starts. The build phases are in [Phases](#phases), and the open
 [Decisions for the owner](#decisions-for-the-owner).
 
 Build: phases 1-4 are implemented (task-82.1 to 82.4); the surface decisions are recorded in
-[bootstrap.md](bootstrap.md#automatic-local-integration-surface).
+[bootstrap.md](autonomy.md#removed-designs).
 
 Owner request (TG 392/395, 2026-10-27): use `delivery.mode: local` instead of GitHub PRs, but merging an approved
 branch must be **deterministic and done by the runtime**, with no coordinator steps.
 
 Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host gate, self-update trigger),
-[bootstrap.md](bootstrap.md) ("CI-gated auto-merge", "Base update and derived approval"),
+[bootstrap.md](autonomy.md#removed-designs) ("CI-gated auto-merge", "Base update and derived approval"),
 [agent-runtimes.md](agent-runtimes.md) (D3b process runs, reap rules), [cli-surface.md](cli-surface.md).
 
 ## Summary (for Telegram)
