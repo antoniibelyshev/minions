@@ -8,7 +8,7 @@ A small Claude Code development team for your Git project. A **coordinator** tak
 
 ## Install
 
-Requires macOS, git, Docker Desktop (running), Node.js 22.13+ and a Claude account. Telegram is optional: without it you talk to the team in the terminal.
+Requires macOS, git, Node.js 22.13+ and a Claude account, plus Docker Desktop (running) for the default Docker runtime. `supervised` mode runs on the host instead and needs tmux, the Claude Code CLI and Backlog.md ([host runtime tools](docs/guide.md#running-without-docker)). Telegram is optional: without it you talk to the team in the terminal.
 
 ```sh
 npm install -g github:antoniibelyshev/minions

@@ -147,6 +147,16 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
+  it('`setup --help` and `init --help` give the mode-dependent --runtime default (host for supervised)', async () => {
+    for (const cmd of ['setup', 'init']) {
+      const { out, code } = await run([cmd, '--help']);
+      expect(code, cmd).toBe(0);
+      const flat = out.replace(/\s+/g, ' ');
+      expect(flat, cmd).toContain('default: host for supervised mode, docker otherwise');
+      expect(flat, cmd).not.toContain('docker (default)');
+    }
+  });
+
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
     // Runtime-only commands run on the host fail closed inside their action with INCOMPATIBLE_RUNTIME.
     for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'run', 'lease-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {

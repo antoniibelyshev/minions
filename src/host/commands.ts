@@ -344,7 +344,7 @@ export function register(program: Command): void {
     .option('--dry-run', 'show the plan without writing anything')
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
-    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker (default) or host (no Docker, less safe; prints a warning)').choices([...RUNTIMES]))
+    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
     .action(action(async (path: string | undefined, o: { mode?: Mode; profile?: Mode; private?: boolean; shared?: boolean; yes?: boolean; config?: string; dryRun?: boolean; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
@@ -377,7 +377,7 @@ export function register(program: Command): void {
     .option('--config <file>', 'use a validated config file instead of the init wizard (skips the questions it covers)')
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
-    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker (default) or host (no Docker, less safe; prints a warning)').choices([...RUNTIMES]))
+    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
     .option('--no-attach-coordinator', 'do not offer to attach the coordinator at the end')
     .action(action(async (path: string | undefined, o: { mode?: Mode; profile?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind; attachCoordinator: boolean }, cmd: Command) => {
       requireMode('host');
