@@ -509,9 +509,7 @@ Tightening permissions suspends the affected external actions immediately. A wor
   "projectId": "3f1c…",
   "mode": "independent",
   "visibility": "shared",
-  "backlog": { "backend": "backlogmd", "ownership": "direct" },
   "intake": {
-    "sources": ["user", "milestone"],
     "startReady": true,
     "scope": { "requiredLabels": ["minions:ready"], "allowedPaths": ["**"] }
   },
