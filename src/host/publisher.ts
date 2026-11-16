@@ -354,15 +354,16 @@ const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 
 export interface RuntimeHandle { exec(args: string[]): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
 
 /** The project's runtime when it can be reached (host runtime prepared, or the container running); null otherwise. */
-export async function runtimeHandle(project: ProjectJson): Promise<RuntimeHandle | null> {
+export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: number } = {}): Promise<RuntimeHandle | null> {
+  const timeoutMs = opts.timeoutMs ?? 120_000;
   if (runtimeOf(project) === 'host') {
     const host = new HostRuntime(project);
     if (!(await host.prepared().catch(() => false))) return null;
-    return { exec: (args) => host.exec(args, { allowFailure: true, timeoutMs: 120_000 }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
+    return { exec: (args) => host.exec(args, { allowFailure: true, timeoutMs }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
   }
   const compose = new Compose(project.projectId);
   if (!(await compose.isRunning().catch(() => false))) return null;
-  return { exec: (args) => compose.exec(args, { allowFailure: true, timeoutMs: 120_000 }), exportTarget: { repoPath: project.repoPath, compose } };
+  return { exec: (args) => compose.exec(args, { allowFailure: true, timeoutMs }), exportTarget: { repoPath: project.repoPath, compose } };
 }
 
 /** Project config for publishing: mode and deploy key from the host's project and local config (never the overlay). */

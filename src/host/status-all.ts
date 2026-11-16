@@ -4,8 +4,10 @@
 // Architecture decisions:
 // - Each project is asked through its own runtime (`minions status --json` via the publisher's runtimeHandle, Docker
 //   or host), never by opening its database: the runtime owns its DB and its schema version.
-// - One project after another, with the handle's exec timeout; a runtime that is not running is reported, never
-//   started, and a bad answer becomes `reachable: false` with a short error (the command still exits 0).
+// - Projects are asked in parallel (at most STATUS_ALL_CONCURRENCY at a time), each with a short timeout
+//   (STATUS_ALL_TIMEOUT_MS), so hung runtimes cost about one timeout, not one each; a runtime that is not running is
+//   reported, never started, and a bad or late answer becomes `reachable: false` with a short error (exit 0).
+// - project.json is loaded once per project (in projects()) and reused for the status call.
 // - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to billing, today
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
 import { basename } from 'node:path';
@@ -15,13 +17,21 @@ import type { TaskStatus } from '../backlog/types.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
-import { loadProjectJson } from './project.js';
+import { loadProjectJson, type ProjectJson } from './project.js';
 import { runtimeHandle } from './publisher.js';
 import { loadRegistry } from './registry.js';
 import { runtimeOf } from './runtime.js';
 import { parseEnvelope } from './transfer.js';
 
-export interface StatusAllProject { projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host'; error?: string }
+export interface StatusAllProject {
+  projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host'; error?: string;
+  /** The loaded project.json (real ops), reused by status() so it is read once per project. */
+  project?: ProjectJson;
+}
+
+/** Per-project answer limit and parallelism of `status --all`. */
+export const STATUS_ALL_TIMEOUT_MS = 15_000;
+export const STATUS_ALL_CONCURRENCY = 8;
 
 export interface StatusAllOps {
   projects(): Promise<StatusAllProject[]>;
@@ -77,17 +87,38 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   return { ...base, reachable: true, outcomes, spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
 }
 
-/** Asks every registered project's runtime, one after another. */
-export async function collectStatusAll(ops: StatusAllOps = realStatusAllOps()): Promise<StatusAllReport> {
-  const projects: StatusAllRow[] = [];
-  for (const p of await ops.projects()) {
-    let r: RunResult | null = null;
-    let error: string | undefined;
-    if (!p.error) {
-      try { r = await ops.status(p); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+/** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
+async function statusWithin(ops: StatusAllOps, p: StatusAllProject, timeoutMs: number): Promise<RunResult | null> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s (timed out)`)), timeoutMs);
+  });
+  try { return await Promise.race([ops.status(p), late]); } finally { clearTimeout(timer); }
+}
+
+/** Asks every registered project's runtime, in parallel (bounded), each within timeoutMs; rows keep the registry order. */
+export async function collectStatusAll(
+  ops: StatusAllOps = realStatusAllOps(),
+  opts: { timeoutMs?: number; concurrency?: number } = {},
+): Promise<StatusAllReport> {
+  const timeoutMs = opts.timeoutMs ?? STATUS_ALL_TIMEOUT_MS;
+  const list = await ops.projects();
+  const projects: StatusAllRow[] = new Array(list.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const i = next++;
+      const p = list[i]!;
+      let r: RunResult | null = null;
+      let error: string | undefined;
+      if (!p.error) {
+        try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+      }
+      projects[i] = statusRow(error ? { ...p, error } : p, r);
     }
-    projects.push(statusRow(error ? { ...p, error } : p, r));
-  }
+  };
+  const n = Math.max(1, Math.min(opts.concurrency ?? STATUS_ALL_CONCURRENCY, list.length));
+  await Promise.all(Array.from({ length: n }, worker));
   const by = (o: Outcome) => projects.reduce((a, p) => a + num(p.outcomes?.sinceRetro.byOutcome?.[o]), 0);
   const [landed, cancelled, blocked] = OUTCOMES.map(by) as [number, number, number];
   return {
@@ -108,12 +139,12 @@ export function realStatusAllOps(): StatusAllOps {
       for (const [id, e] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
         if (!pj) { out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'docker', error: 'project.json missing or unreadable' }); continue; }
-        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: runtimeOf(pj) === 'host' ? 'host' : 'docker' });
+        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: runtimeOf(pj) === 'host' ? 'host' : 'docker', project: pj });
       }
       return out;
     },
     async status(p) {
-      const h = await runtimeHandle(await loadProjectJson(p.projectId));
+      const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS });
       return h ? h.exec(['minions', 'status', '--json']) : null;
     },
   };
