@@ -984,17 +984,16 @@ export function register(program: Command): void {
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
         verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
         jobs: systemJobHost({ repo: paths.repo }),
-        idleFacts: async () => {
+        // Both get the pass's task list (the dispatcher lists the backlog once per pass).
+        idleFacts: async (tasks) => {
           const cfg = await loadRuntimeConfig();
-          const first = runtimeGoals(paths, null, d, cfg);
-          const openGoals = first.goals.filter((g) => g.status === 'open').map((g) => g.id);
-          const tasks = openGoals.length ? await (await getBacklog()).listTasks() : [];
           // With the tasks, a block whose job task ended no longer applies (Decision 18.2).
-          const goals = openGoals.length ? runtimeGoals(paths, tasks, d, cfg) : first;
+          const goals = runtimeGoals(paths, [...tasks], d, cfg);
+          const openGoals = goals.goals.filter((g) => g.status === 'open').map((g) => g.id);
           const blocked = Object.fromEntries(goals.blocked.map((b) => [b.goalId, b.reason]));
-          return { openGoals, exhausted: !!goals.exhausted, blocked, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length };
+          return { openGoals, exhausted: !!goals.exhausted, blocked, queued: openGoals.length ? tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length : 0 };
         },
-        terminalTasks: async () => (await (await getBacklog()).listTasks()).filter((t) => t.status in TERMINAL_OUTCOME).map((t) => ({ id: t.id, status: t.status })),
+        terminalTasks: async (tasks) => tasks.filter((t) => t.status in TERMINAL_OUTCOME).map((t) => ({ id: t.id, status: t.status })),
         log,
       });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `dispatcher: ${x.exit} (${x.passes} passes)` });

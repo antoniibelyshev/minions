@@ -74,7 +74,7 @@ describe('dispatcher: the automatic flow', () => {
   it('records the task outcome once the task reaches a terminal status, once (Decision 19)', async () => {
     let env!: Env;
     const { env: e, disp } = setup((i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {}), undefined, undefined,
-      { terminalTasks: async () => (await env.backlog.listTasks()).map((t) => ({ id: t.id, status: t.status })) });
+      { terminalTasks: async (tasks) => tasks.map((t) => ({ id: t.id, status: t.status })) });
     env = e;
     env.backlog.add({ id: 'task-1' });
     env.backlog.add({ id: 'task-9', status: 'done' }); // done before the runtime saw it: no record
@@ -82,6 +82,27 @@ describe('dispatcher: the automatic flow', () => {
     await disp.pass();
     const rows = env.db.all<{ task_id: string; outcome: string; attempts: number; tokens: number }>('SELECT task_id, outcome, attempts, tokens FROM task_outcomes');
     expect(rows).toEqual([{ task_id: 'task-1', outcome: 'landed', attempts: 1, tokens: expect.any(Number) }]);
+  });
+
+  it('lists the backlog once per pass and shares the fresh list with the scheduler, the idle metrics and the outcomes', async () => {
+    const seen: { idle: string[][]; terminal: string[][] } = { idle: [], terminal: [] };
+    const { env, disp, launches } = setup(() => null, undefined, undefined, {
+      idleFacts: async (tasks) => { seen.idle.push(tasks.map((t) => t.id)); return { openGoals: [], exhausted: false, queued: 0 }; },
+      terminalTasks: async (tasks) => { seen.terminal.push(tasks.map((t) => t.id)); return []; },
+    });
+    const list = vi.spyOn(env.backlog, 'listTasks');
+    env.backlog.add({ id: 'task-1' });
+    await disp.pass(); await disp.settled();
+    // The pass's one listing, plus the claim's own (capacity and dependencies are re-read at claim time).
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(launches.map((l) => l.stage.taskId)).toEqual(['task-1']); // the scheduler worked from the shared list
+    env.backlog.add({ id: 'task-2', status: 'done' });
+    list.mockClear();
+    await disp.pass(); await disp.settled();
+    expect(list).toHaveBeenCalledTimes(1);
+    // Each pass sees the backlog as it is at that tick.
+    expect(seen.idle).toEqual([['task-1'], ['task-1', 'task-2']]);
+    expect(seen.terminal).toEqual(seen.idle);
   });
 
   it('a workflow change applies to the next stage: dropping the tester while the engineer runs', async () => {

@@ -544,11 +544,12 @@ export class Scheduler {
    * (stagePlan, with a changed workflow's reset previewed), in dispatch order: tasks already under way first,
    * then priority. Capacity is applied greedily in that order (`runnable` fits together; the rest is
    * `waiting` with the limit). Pauses, a drain and the owner budget move everything to `waiting`. Tasks in a
-   * stage status that no stage can be claimed from are `stuck` (recover them). Read-only.
+   * stage status that no stage can be claimed from are `stuck` (recover them). Read-only. `listed`: the backlog's tasks, when the caller listed them already.
    */
-  async next(): Promise<NextReport> {
+  async next(listed?: Task[]): Promise<NextReport> {
     const cfg = this.config;
-    const tasks = await this.backlog.listTasks();
+    // A caller that already listed the backlog (the dispatcher's pass) passes its list.
+    const tasks = listed ?? await this.backlog.listTasks();
     const leases = this.db.activeLeases();
     const leased = new Set(leases.map((l) => l.task_id));
     const byId = new Map(tasks.map((t) => [t.id, t]));
