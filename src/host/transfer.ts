@@ -56,14 +56,27 @@ export function composeTarget(compose: Compose): TransferTarget {
 }
 
 interface Envelope<T> { ok: boolean; data?: T; error?: { code: string; message: string; hint?: string; details?: unknown } }
-/** Data of the last `{ok,data}` JSON line printed by a container-side `minions … --json` command. */
-export function parseEnvelope<T>(stdout: string, what: string): T {
+/** The exit code and a short stderr tail of a failed runtime command (empty for a clean exit without stderr). */
+function runDetail(r: RunResult): string {
+  const err = r.stderr.replace(/\s+/g, ' ').trim();
+  const tail = err.length > 120 ? '…' + err.slice(-120) : err;
+  const parts = [...(r.code !== 0 ? [`exit ${r.code}${r.timedOut ? ', timed out' : ''}`] : []), ...(tail ? [tail] : [])];
+  return parts.length ? ` (${parts.join(': ')})` : '';
+}
+/**
+ * Data of the last `{ok,data}` JSON line printed by a runtime-side (container or host) `minions … --json` command.
+ * Given the whole run, an unusable answer names its exit code and stderr tail.
+ */
+export function parseEnvelope<T>(out: string | RunResult, what: string): T {
+  const stdout = typeof out === 'string' ? out : out.stdout;
   const line = stdout.trim().split('\n').filter(Boolean).at(-1) ?? '';
   let env: Envelope<T>;
   try { env = JSON.parse(line) as Envelope<T>; } catch {
-    throw new MinionsError('INTERNAL', `${what}: unexpected output from the container.`, undefined, { stdout: stdout.slice(-500) });
+    const detail = typeof out === 'string' ? '' : runDetail(out);
+    throw new MinionsError('INTERNAL', `${what}: unexpected output from the runtime${detail}.`, undefined,
+      { stdout: stdout.slice(-500), ...(typeof out === 'string' ? {} : { code: out.code, stderr: out.stderr.slice(-500) }) });
   }
-  if (!env.ok) throw new MinionsError('INTERNAL', `${what} failed in the container: ${env.error?.message ?? 'unknown error'}`, env.error?.hint, env.error);
+  if (!env.ok) throw new MinionsError('INTERNAL', `${what} failed in the runtime: ${env.error?.message ?? 'unknown error'}`, env.error?.hint, env.error);
   return env.data as T;
 }
 
@@ -105,7 +118,7 @@ export async function importRepo(project: ProjectJson, opts: { runner?: Runner; 
     await rm(tmp, { recursive: true, force: true });
   }
   const r = await target.exec(['minions', 'workspace', 'import', `${target.dirs.import}/${file}`, '--base', base, '--json'], { allowFailure: true, timeoutMs: 600_000 });
-  const data = parseEnvelope<ImportResult['container']>(r.stdout, 'workspace import');
+  const data = parseEnvelope<ImportResult['container']>(r, 'workspace import');
   return { bundle: file, commit, baseBranch: base, warnings, container: data ?? {} };
 }
 
