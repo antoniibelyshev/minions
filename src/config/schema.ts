@@ -521,11 +521,6 @@ export const MinionsConfigSchema = z.object({
       else if (RESERVED_ENV.test(n)) ctx.addIssue({ code: 'custom', path: [n], message: 'is reserved (minions sets it, or it changes what programs run)' });
     }
   }).optional(),
-  /**
-   * Legacy coordinator permission mode. Only "default" is still honoured (as a stricter choice) when
-   * coordinator.permissionMode is unset; "acceptEdits" and "auto" mean the default (auto).
-   */
-  permissionMode: z.enum(['default', 'acceptEdits', 'auto']).optional(),
 }).strict();
 
 export type MinionsConfig = z.infer<typeof MinionsConfigSchema>;

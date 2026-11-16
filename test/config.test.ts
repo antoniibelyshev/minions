@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { modeDefaults } from '../src/config/modes.js';
-import { applyControl, resolve, validateConfig } from '../src/config/resolve.js';
+import { applyControl, isRemovedKey, REMOVED_KEYS, resolve, validateConfig } from '../src/config/resolve.js';
 import { CAPABILITIES } from '../src/config/schema.js';
 import { MinionsError } from '../src/core/errors.js';
 import { ctx, defaults } from './helpers.js';
@@ -63,19 +63,32 @@ describe('modes', () => {
     expect(c.capabilities['deploy.execute']).toBe('deny');
     expect(c.sensitivePaths).toContain('**/migrations/**');
   });
+});
 
-  it('loads configs written with the old profiles: profile becomes mode, external.* capabilities are dropped', () => {
+describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', () => {
+  const setPath = (o: Record<string, unknown>, key: string, v: unknown) => {
+    const segs = key.split('.');
+    let cur = o;
+    for (const s of segs.slice(0, -1)) cur = (cur[s] ??= {}) as Record<string, unknown>;
+    cur[segs.at(-1)!] = v;
+  };
+
+  it('a config holding every removed key loads: each one is dropped silently, nothing else changes', () => {
+    const raw = structuredClone(defaults()) as unknown as Record<string, unknown>;
+    for (const key of REMOVED_KEYS) setPath(raw, key, 'left by an earlier minions');
+    expect(validateConfig(raw)).toEqual(validateConfig(defaults()));
+    const project: Record<string, unknown> = {};
+    for (const key of REMOVED_KEYS) setPath(project, key, 'left by an earlier minions');
+    const { config, provenance } = resolve({ defaults: defaults(), project, local: project });
+    expect(config).toEqual(validateConfig(defaults()));
+    expect(Object.keys(provenance).filter(isRemovedKey)).toEqual([]);
+    expect(applyControl(defaults(), project)).toEqual(validateConfig(defaults()));
+  });
+
+  it('the old-config shims are gone: profile is an unknown field, not a mode', () => {
     const { mode: _m, ...raw } = defaults();
-    for (const [profile, mode] of [['project-owner', 'independent'], ['personal-work', 'supervised'], ['supervised', 'supervised']] as const) {
-      const old = { ...raw, profile, capabilities: { ...raw.capabilities, 'external.read': 'allow', 'external.comment': 'ask', 'external.changeStatus': 'deny', 'external.create': 'ask' } };
-      const c = validateConfig(old);
-      expect(c.mode).toBe(mode);
-      expect(c).not.toHaveProperty('profile');
-      expect(Object.keys(c.capabilities).some((k) => k.startsWith('external.'))).toBe(false);
-    }
-    // An explicit mode wins over a leftover profile.
-    expect(validateConfig({ ...raw, mode: 'supervised', profile: 'project-owner' }).mode).toBe('supervised');
-    expect(fail(() => validateConfig({ ...raw, profile: 'other' })).message).toContain('mode');
+    expect(fail(() => validateConfig({ ...raw, profile: 'project-owner' })).message).toContain('profile: unknown field');
+    expect(fail(() => resolve({ defaults: defaults(), project: { delivery: { provider: 'github' } } })).message).toContain('delivery.provider: unknown field');
   });
 });
 
@@ -125,35 +138,6 @@ describe('validation', () => {
     expect(e.message).toContain(path);
   });
 
-  it('accepts and drops the keys of the removed GitHub delivery (docs/design/autonomy.md Decision 8)', () => {
-    const legacy = {
-      backlog: { backend: 'github', repository: null },
-      intake: { github: { enabled: true, repository: null, labels: [], assignee: null, milestone: null, state: 'open' } },
-      delivery: { provider: 'github', mode: 'pull-request', merge: 'auto-when-eligible', method: 'squash', deleteMergedBranches: true,
-        identityMode: 'git-identity', requireIndependentApproval: true, requiredChecksConfigured: true },
-      verification: { ciAuthority: 'github', ciPendingTimeoutMinutes: 30 },
-      capabilities: { 'git.push': 'allow', 'pr.create': 'allow', 'pr.review': 'allow', 'pr.merge': 'ask' },
-    };
-    const { config } = resolve({ defaults: defaults(), project: legacy });
-    // GitHub auto-merge never turns into local integration.
-    expect(config.delivery).toEqual({ merge: 'disabled' });
-    expect(config.backlog).toEqual({ backend: 'backlogmd', ownership: 'direct' });
-    expect(config.intake).not.toHaveProperty('github');
-    expect(config.verification).not.toHaveProperty('ciAuthority');
-    expect(Object.keys(config.capabilities).sort()).toEqual([...CAPABILITIES].sort());
-    // Local delivery keeps its switch; the never-implemented "manual" is off.
-    expect(resolve({ defaults: defaults(), local: { delivery: { mode: 'local', provider: 'none', merge: 'auto-when-eligible' } } }).config.delivery.merge).toBe('auto-when-eligible');
-    expect(resolve({ defaults: defaults(), project: { delivery: { merge: 'manual' } } }).config.delivery.merge).toBe('disabled');
-    expect(fail(() => resolve({ defaults: defaults(), project: { delivery: { merge: 'sometimes' } } })).message).toContain('delivery.merge');
-  });
-
-  it('accepts and drops dispatch.mode and the context-reset barrier (Decision 10: the autopilot always runs)', () => {
-    const legacy = { dispatch: { mode: 'coordinator', tickSeconds: 5 }, coordinator: { contextReset: { enabled: true, barrierTokens: 120_000 } } };
-    const { config } = resolve({ defaults: defaults(), project: legacy, local: { dispatch: { mode: 'auto' } } });
-    expect(config.dispatch).toEqual({ tickSeconds: 5 });
-    expect(config.coordinator?.contextReset).toEqual({ enabled: true });
-    expect(applyControl(defaults(), { dispatch: { mode: 'auto' } }).dispatch).toEqual({});
-  });
 });
 
 describe('layering and provenance', () => {

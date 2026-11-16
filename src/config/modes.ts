@@ -8,13 +8,9 @@ export interface ModeContext {
   packageVersion: string;
 }
 
-/** The init profiles before the two modes: personal-work and supervised both meant an owner who merges. */
-const LEGACY_PROFILES: Record<string, Mode> = { 'project-owner': 'independent', 'personal-work': 'supervised', supervised: 'supervised' };
-
-/** A mode name, or the mode an old profile name maps to; undefined otherwise. */
+/** A mode name; undefined otherwise. */
 export function toMode(v: unknown): Mode | undefined {
-  if ((MODES as readonly unknown[]).includes(v)) return v as Mode;
-  return typeof v === 'string' && Object.hasOwn(LEGACY_PROFILES, v) ? LEGACY_PROFILES[v] : undefined;
+  return (MODES as readonly unknown[]).includes(v) ? v as Mode : undefined;
 }
 
 /** Explicit config values of a mode (docs/design/autonomy.md Decision 11). */

@@ -1110,14 +1110,6 @@
       "additionalProperties": {
         "$ref": "#/$defs/__schema23"
       }
-    },
-    "permissionMode": {
-      "type": "string",
-      "enum": [
-        "default",
-        "acceptEdits",
-        "auto"
-      ]
     }
   },
   "required": [

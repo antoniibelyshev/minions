@@ -230,7 +230,6 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
   const method = deps.method ?? runtimeAuthMethod(env);
   const onHost = deps.hostRuntime ?? runtimeMode(env) === 'host-runtime';
   if (deps.resume !== undefined && !SESSION_ID.test(deps.resume)) throw new MinionsError('INVALID_CONFIG', 'Not a Claude session id for --resume.');
-  // Throws when the legacy strict mode is unavailable.
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
 
   const plan = await prepareHeadlessCredential(method, paths, deps.readText);

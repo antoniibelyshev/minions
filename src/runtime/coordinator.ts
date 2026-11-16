@@ -25,7 +25,7 @@ import {
 import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../telegram/channel/server.js';
 import { seedOwnerAccess } from '../telegram/channel/access-cli.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
-import { claudePermissionModes, parsePermissionModes, strictPermissionModeArg } from './permission-modes.js';
+import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
 
@@ -396,84 +396,55 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
 // ---------------------------------------------------------------- permission mode
 
 /** Claude Code permission modes the coordinator may run in (bypassPermissions only from config.local.json). Never dontAsk. */
-export type CoordinatorPermissionMode = 'auto' | 'acceptEdits' | 'bypassPermissions' | 'default';
-/** Value passed to `claude --permission-mode`: the mode, with "default" under its newer name `manual` where the CLI lists only that. */
-export type PermissionModeArg = CoordinatorPermissionMode | 'manual';
-type PermCfg = Pick<MinionsConfig, 'permissionMode' | 'coordinator'>;
+export type CoordinatorPermissionMode = 'auto' | 'acceptEdits' | 'bypassPermissions';
+type PermCfg = Pick<MinionsConfig, 'coordinator'>;
 
-/**
- * Mode the config asks for. coordinator.permissionMode wins; unset = "auto". The legacy top-level
- * `permissionMode` is honoured only for "default" (a stricter explicit choice): its "acceptEdits" was the
- * old profile default and cannot be told apart from an opt-out, so it no longer selects anything.
- */
+/** Mode the config asks for: coordinator.permissionMode; unset = "auto". */
 export function configuredPermissionMode(cfg: PermCfg): CoordinatorPermissionMode {
-  if (cfg.coordinator?.permissionMode) return cfg.coordinator.permissionMode;
-  return cfg.permissionMode === 'default' ? 'default' : 'auto';
+  return cfg.coordinator?.permissionMode ?? 'auto';
 }
 
 export interface PermissionModeDecision {
   configured: CoordinatorPermissionMode;
-  /** Value passed to `claude --permission-mode` (`manual` = default on a Claude Code that lists only that name). */
-  mode: PermissionModeArg;
+  /** Value passed to `claude --permission-mode`. */
+  mode: CoordinatorPermissionMode;
   /** Auto was configured but this Claude Code does not offer it (or its --help could not be read). */
   fallback: boolean;
   reason: string;
 }
 
-// The --help choice parser and the strict-mode mapping live in ./permission-modes.ts; re-exported here for
-// existing callers.
+// The --help choice parser lives in ./permission-modes.ts; re-exported here for existing callers.
 export { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 
 /**
- * Whether the launch depends on the installed Claude Code's --permission-mode choices: auto (it may be
- * missing) and the strict mode (legacy "default": passed as `default` or `manual`, whichever this Claude
- * Code lists). acceptEdits and bypassPermissions need no check.
+ * Whether the launch depends on the installed Claude Code's --permission-mode choices: only auto (it may be
+ * missing). acceptEdits and bypassPermissions need no check.
  */
 export function permissionModesNeeded(cfg: PermCfg): boolean {
-  const m = configuredPermissionMode(cfg);
-  return m === 'auto' || m === 'default';
-}
-
-/** The strict mode's argv value for `modes`; fails closed (never another mode) when this Claude Code lists neither name. */
-function strictMode(modes: readonly string[] | null | undefined, where: string): { mode: PermissionModeArg; note: string } {
-  const r = strictPermissionModeArg(modes);
-  if (!r.ok) {
-    throw new MinionsError('INCOMPATIBLE_RUNTIME', `${where}: the coordinator must run in permission mode default, but ${r.reason}. It is not started in a looser mode.`,
-      'Install a Claude Code version that offers --permission-mode default (or manual, its newer name); see docs/compatibility.md.');
-  }
-  return { mode: r.mode, note: r.mode === 'manual' ? ' (passed as manual, the name this Claude Code lists for it)' : '' };
+  return configuredPermissionMode(cfg) === 'auto';
 }
 
 /**
  * The coordinator's launch permission mode, the same in both runtimes: the configured mode (bypassPermissions only
- * reaches here from config.local.json, src/config/resolve.ts). The legacy "default" is passed as `manual` when `modes`
- * lists only that name, and throws INCOMPATIBLE_RUNTIME when `modes` lists neither (fail closed). "auto" falls back to
- * "acceptEdits" when `modes` (the installed Claude Code's choices) lacks it or is null. `modes` undefined = not
- * checked: the configured mode. Only the mode changes: coordinatorSettings emits the same deny rules in every mode.
+ * reaches here from config.local.json, src/config/resolve.ts). "auto" falls back to "acceptEdits" when `modes` (the
+ * installed Claude Code's choices) lacks it or is null. `modes` undefined = not checked: the configured mode. Only the
+ * mode changes: coordinatorSettings emits the same deny rules in every mode.
  */
 export function decidePermissionMode(cfg: PermCfg, opts: { modes?: readonly string[] | null } = {}): PermissionModeDecision {
   const configured = configuredPermissionMode(cfg);
-  // Legacy top-level "acceptEdits" (the old default) no longer opts out; say so wherever the mode is reported.
-  const legacy = cfg.permissionMode === 'acceptEdits' && !cfg.coordinator?.permissionMode
-    ? '; legacy permissionMode "acceptEdits" is ignored; set coordinator.permissionMode "acceptEdits" to opt out'
-    : '';
-  if (configured === 'default') {
-    const s = strictMode(opts.modes, 'permissionMode "default"');
-    return { configured, mode: s.mode, fallback: false, reason: `coordinator permission mode default${s.note}` };
-  }
   if (configured !== 'auto' || opts.modes === undefined || opts.modes?.includes('auto')) {
-    return { configured, mode: configured, fallback: false, reason: `coordinator permission mode ${configured}${legacy}` };
+    return { configured, mode: configured, fallback: false, reason: `coordinator permission mode ${configured}` };
   }
   const why = opts.modes === null
     ? 'could not read the --permission-mode choices from `claude --help`'
     : `the installed Claude Code does not offer --permission-mode auto (choices: ${opts.modes.join(', ')})`;
   return {
     configured, mode: 'acceptEdits', fallback: true,
-    reason: `${why}; falling back to permission mode acceptEdits (Bash outside the allow list asks). Update Claude Code to get auto, or set coordinator.permissionMode "acceptEdits".${legacy}`,
+    reason: `${why}; falling back to permission mode acceptEdits (Bash outside the allow list asks). Update Claude Code to get auto, or set coordinator.permissionMode "acceptEdits".`,
   };
 }
 
-/** The `--permission-mode` argv value (argv `manual` for the legacy "default" where only that is listed). */
+/** The `--permission-mode` argv value. */
 export const effectivePermissionMode = (cfg: PermCfg, modes?: readonly string[] | null) =>
   decidePermissionMode(cfg, { modes }).mode;
 
@@ -821,8 +792,7 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
     }
   } else if (intended) log(`minions: Telegram disabled for this session: ${decision.reason}. Terminal mode is active.`);
   else if (cfg.communication.channel === 'auto') log(`minions: terminal mode (${decision.reason}).`);
-  // Auto mode only where this Claude Code offers it; otherwise acceptEdits with a clear message. The
-  // strict mode (host runtime, legacy "default") is passed under the name this Claude Code lists.
+  // Auto mode only where this Claude Code offers it; otherwise acceptEdits with a clear message.
   const permissionModes = permissionModesNeeded(cfg)
     ? await (deps.permissionModes ?? (() => claudePermissionModes()))().catch(() => null) : undefined;
   if (cancelled() !== null) return cancelled()!;
@@ -1566,10 +1536,8 @@ export interface RuntimeProbe {
 /**
  * Verifies the installed Claude Code and tmux support what the launcher needs, and which permission
  * mode the launch will use (auto falls back to acceptEdits when this Claude Code lacks it; not an error).
- * The strict mode (host runtime, legacy "default") maps to `manual` where only that is listed and is an
- * INCOMPATIBLE_RUNTIME error when neither name is listed.
  */
-export async function probeRuntime(cfg?: Pick<MinionsConfig, 'models' | 'permissionMode' | 'coordinator'>, opts: { runner?: Runner } = {}): Promise<RuntimeProbe> {
+export async function probeRuntime(cfg?: Pick<MinionsConfig, 'models' | 'coordinator'>, opts: { runner?: Runner } = {}): Promise<RuntimeProbe> {
   const exec = opts.runner ?? run;
   const onHost = runtimeMode() === 'host-runtime';
   const ver = await exec('claude', ['--version'], { allowFailure: true, timeoutMs: 30_000 });

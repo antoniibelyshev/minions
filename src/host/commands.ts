@@ -2,7 +2,6 @@ import { join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Option, type Command } from 'commander';
 import { MODES, type Mode } from '../config/schema.js';
-import { toMode } from '../config/modes.js';
 import { action, globalOpts, requireMode, runtimeMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
@@ -311,13 +310,6 @@ async function importStateCommand(file: string, o: { force: boolean; json: boole
     ...d.container.warnings.map((w) => `warning: ${w}`)].join('\n') });
 }
 
-/** `--profile` (before the two modes): the old names, read as the mode they map to. */
-function legacyProfile(v: string): Mode {
-  const m = toMode(v);
-  if (!m) throw new MinionsError('INVALID_CONFIG', `Unknown profile "${v}".`, 'Use --mode independent or --mode supervised.');
-  return m;
-}
-
 export function register(program: Command): void {
   const auth = registerAuth(program, async (plan) => { process.stderr.write(plan + '\n'); return confirm('Apply? (y/n)'); }, {
     // `auth set login --headless-token` (task-96): the token is read only here, from the host terminal (no echo) or a pipe; never from argv.
@@ -336,7 +328,6 @@ export function register(program: Command): void {
   program.command('init [path]')
     .description('Inspect a Git repository, propose an install plan, apply it, and verify the runtime')
     .addOption(new Option('--mode <mode>', 'independent (the agents run the project) or supervised (you review and merge all code); asked first when omitted').choices([...MODES]))
-    .addOption(new Option('--profile <profile>').hideHelp().argParser(legacyProfile))
     .option('--private', 'private install: nothing is written into the repository')
     .option('--shared', 'shared install: writes .minions/config.json and .minions/README.md')
     .option('-y, --yes', 'accept defaults without prompting')
@@ -345,7 +336,7 @@ export function register(program: Command): void {
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
     .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
-    .action(action(async (path: string | undefined, o: { mode?: Mode; profile?: Mode; private?: boolean; shared?: boolean; yes?: boolean; config?: string; dryRun?: boolean; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind }, cmd: Command) => {
+    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; config?: string; dryRun?: boolean; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (o.private && o.shared) throw new MinionsError('INVALID_CONFIG', '--private and --shared are mutually exclusive.');
@@ -356,7 +347,7 @@ export function register(program: Command): void {
       const io = interactive ? readlineIO() : undefined;
       try {
         const r = await runInit({
-          path: resolvePath(path ?? '.'), mode: o.mode ?? o.profile, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
+          path: resolvePath(path ?? '.'), mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, configFile: o.config ? resolvePath(o.config) : undefined, dryRun: o.dryRun,
           attach: o.attach, newIdentity: o.newIdentity, io, runtime: o.runtime,
         });
@@ -367,7 +358,6 @@ export function register(program: Command): void {
   program.command('setup [path]')
     .description('Guided end-to-end setup: init wizard, local integration, Telegram, runtime start, import, coordinator')
     .addOption(new Option('--mode <mode>', 'independent (the agents run the project) or supervised (you review and merge all code); asked first when omitted').choices([...MODES]))
-    .addOption(new Option('--profile <profile>').hideHelp().argParser(legacyProfile))
     .option('--private', 'private install: nothing is written into the repository')
     .option('--shared', 'shared install: writes .minions/config.json and .minions/README.md')
     .option('-y, --yes', 'non-interactive: accept defaults (optional integrations off unless a token is piped)')
@@ -379,7 +369,7 @@ export function register(program: Command): void {
     .option('--new-identity', 'create a new project identity for this repository')
     .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
     .option('--no-attach-coordinator', 'do not offer to attach the coordinator at the end')
-    .action(action(async (path: string | undefined, o: { mode?: Mode; profile?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind; attachCoordinator: boolean }, cmd: Command) => {
+    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind; attachCoordinator: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (o.private && o.shared) throw new MinionsError('INVALID_CONFIG', '--private and --shared are mutually exclusive.');
@@ -396,7 +386,7 @@ export function register(program: Command): void {
       const io = interactive ? readlineIO() : undefined;
       try {
         const r = await runSetup({
-          path: target, mode: o.mode ?? o.profile, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
+          path: target, mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, dryRun: o.dryRun, io, tokens, runtime: setupRuntime(json, target),
           configFile: o.config ? resolvePath(o.config) : undefined, attach: o.attach, newIdentity: o.newIdentity, runtimeKind: o.runtime,
         });

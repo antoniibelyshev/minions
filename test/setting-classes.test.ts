@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { validateConfig } from '../src/config/resolve.js';
+import { isRemovedKey, validateConfig } from '../src/config/resolve.js';
 import { MinionsConfigSchema, type MinionsConfig } from '../src/config/schema.js';
 import { KEY_CLASSES, SETTING_CLASSES, classifyKey, schemaKeyPaths } from '../src/config/setting-classes.js';
 import { SETTINGS, getPath, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
@@ -26,10 +26,15 @@ describe('schema walk', () => {
     for (const k of ['schemaVersion', 'execution.maxActiveTasks', 'execution.maxByRole', 'verification.commands', 'models.effortByRole.coordinator',
       'container.cpus', 'container.mountDockerSocket', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
       'coordinator.contextReset.enabled', 'coordinator.contextReset.contextTokens', 'intake.scope.allowedPaths',
-      'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'permissionMode', 'budgets.dailyUsd']) {
+      'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'budgets.dailyUsd']) {
       expect(paths, k).toContain(k);
     }
     expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it('holds none of the removed keys (REMOVED_KEYS), so writing one is an unknown key', () => {
+    expect(paths.filter(isRemovedKey)).toEqual([]);
+    expect(KEY_CLASSES.map((e) => e.key).filter(isRemovedKey)).toEqual([]);
   });
 
   it('reports a key added to the schema as unclassified', () => {
@@ -70,7 +75,7 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
       'coordinator.toolSearch']) expect([cls(k), owned(k)], k).toEqual(['restart', false]);
     for (const k of ['communication.channel', 'capabilities.base.merge', 'sensitivePaths', 'architecture', 'intake.startReady',
       'delivery.merge', 'verification.reviewerRequired', 'coordinator.permissionMode',
-      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'permissionMode', 'roles.engineer.tools', 'roles.researcher', 'workflows',
+      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'roles.engineer.tools', 'roles.researcher', 'workflows',
       'harnesses.default']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
     for (const k of ['git.identity.email', 'container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', false]);

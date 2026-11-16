@@ -127,15 +127,6 @@ describe('launch wrapper: same decision on every path', () => {
     expect(modeOf(calls2[0]!)).toBe('auto');
   });
 
-  it('legacy permissionMode "default" launches in default when the choices cannot be read', async () => {
-    const paths = pluginPaths();
-    const calls: string[][] = []; const logs: string[] = [];
-    const cfg = terminal(validateConfig({ ...defaults(), permissionMode: 'default' }));
-    await runCoordinator(cfg, { paths, spawn: fakeSpawn(calls), env: {}, log: (l) => logs.push(l), permissionModes: async () => { throw new Error('must not check'); } });
-    expect(modeOf(calls[0]!)).toBe('default');
-    expect(logs).toEqual([]);
-  });
-
   it('waits for a slow permission-mode check and uses its answer', async () => {
     const paths = pluginPaths();
     const calls: string[][] = [];

@@ -1,7 +1,6 @@
 import { MinionsError, invalidConfig, zodIssues, type ConfigIssue } from '../core/errors.js';
 import { CAPABILITIES, can, ruleEffects, stricter, strictness } from './capabilities.js';
 import { autoMergeConfigReasons } from './delivery.js';
-import { toMode } from './modes.js';
 import { ENGINEER_ROLE, harnessConfigIssues, registeredRoleNames, roleConfigIssues, roleLimit } from './roles.js';
 import { workflowConfigIssues } from './workflows.js';
 import { MinionsConfigSchema, CapabilityRuleSchema, type Capability, type CapabilityRule, type MinionsConfig } from './schema.js';
@@ -54,68 +53,33 @@ function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
 }
 
 /**
- * Removed keys, accepted in any layer and dropped: the GitHub delivery and issue capabilities (docs/design/autonomy.md
- * Decision 8), the dispatch mode (Decision 10; `coordinator.contextReset.barrierTokens` below) and risk-based testing
- * (Decision 12).
+ * Settings keys removed from the schema (docs/design/smaller-minions.md, "Removals (package 2)"): dotted paths that a
+ * loaded config may still hold (written by an earlier minions or its setup). They are dropped before the strict parse,
+ * so such a config still loads; nothing is renamed or remapped. A write of one is refused as an unknown key.
  */
-const LEGACY_KEYS: Record<string, readonly string[]> = {
-  backlog: ['repository'],
-  intake: ['github'],
-  delivery: ['provider', 'mode', 'method', 'deleteMergedBranches', 'identityMode', 'requireIndependentApproval', 'requiredChecksConfigured'],
-  verification: ['ciAuthority', 'ciPendingTimeoutMinutes', 'testerRequired', 'qaLabels'],
-  capabilities: ['git.push', 'pr.create', 'pr.review', 'pr.merge', 'external.read', 'external.comment', 'external.changeStatus', 'external.create'],
-  dispatch: ['mode'],
-};
+export const REMOVED_KEYS: readonly string[] = [
+  'permissionMode',
+];
 
-/**
- * A copy of a config (or a layer of one) without the legacy keys. delivery.merge "manual" (never implemented) becomes
- * "disabled", and so does an "auto-when-eligible" that meant GitHub auto-merge (delivery.mode branch or pull-request):
- * it never switches local integration on by itself. The old `profile` becomes `mode` (Decision 11). Anything that is
- * not an object is returned as is.
- */
-export function stripLegacyKeys(raw: unknown): unknown {
+/** Whether `key` (dotted) is a removed key or lies below one. */
+export const isRemovedKey = (key: string) => REMOVED_KEYS.some((k) => key === k || key.startsWith(k + '.'));
+
+/** A copy of a config (or a layer of one) without REMOVED_KEYS. Anything that is not an object is returned as is. */
+export function dropRemovedKeys(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
-  const out: Obj = { ...raw };
-  if ('profile' in out) {
-    const { profile, ...rest } = out;
-    return stripLegacyKeys(rest.mode === undefined ? { ...rest, mode: toMode(profile) ?? profile } : rest);
-  }
-  for (const [section, keys] of Object.entries(LEGACY_KEYS)) {
-    const sec = out[section];
-    if (!isObj(sec) || !(keys.some((k) => k in sec) || (section === 'delivery' && sec.merge === 'manual'))) continue;
-    const next: Obj = { ...sec };
-    for (const k of keys) delete next[k];
-    if (section === 'delivery' && (next.merge === 'manual' || (next.merge === 'auto-when-eligible' && typeof sec.mode === 'string' && sec.mode !== 'local'))) next.merge = 'disabled';
-    out[section] = next;
-  }
-  // `{ role, when: "qa" }` stages (risk-based testing) are dropped: the verify step replaced them.
-  if (isObj(out.workflows)) {
-    out.workflows = Object.fromEntries(Object.entries(out.workflows).map(([name, list]) =>
-      [name, Array.isArray(list) ? list.filter((x) => !(isObj(x) && x.when === 'qa')) : list]));
-  }
-  if (isObj(out.backlog) && out.backlog.backend === 'github') out.backlog = { ...out.backlog, backend: 'backlogmd' };
-  const reset = isObj(out.coordinator) ? out.coordinator.contextReset : undefined;
-  if (isObj(reset) && 'barrierTokens' in reset) {
-    const { barrierTokens: _b, ...rest } = reset;
-    out.coordinator = { ...(out.coordinator as Obj), contextReset: rest };
-  }
-  // Project roles name capabilities too: their policy column and `requires`.
-  const legacyCap = (c: unknown) => LEGACY_KEYS.capabilities!.includes(c as string);
-  if (isObj(out.roles)) {
-    out.roles = Object.fromEntries(Object.entries(out.roles).map(([name, r]) => {
-      if (!isObj(r)) return [name, r];
-      const next: Obj = { ...r };
-      if (isObj(r.capabilities)) next.capabilities = Object.fromEntries(Object.entries(r.capabilities).filter(([c]) => !legacyCap(c)));
-      if (Array.isArray(r.requires)) next.requires = r.requires.filter((c) => !legacyCap(c));
-      return [name, next];
-    }));
+  const out = structuredClone(raw);
+  for (const key of REMOVED_KEYS) {
+    const segs = key.split('.');
+    let cur: unknown = out;
+    for (const s of segs.slice(0, -1)) cur = isObj(cur) ? cur[s] : undefined;
+    if (isObj(cur)) delete cur[segs.at(-1)!];
   }
   return out;
 }
 
-/** Strict schema parse (after stripLegacyKeys) + cross-field checks. Throws INVALID_CONFIG listing dotted paths. */
+/** Strict schema parse (after dropRemovedKeys) + cross-field checks. Throws INVALID_CONFIG listing dotted paths. */
 export function validateConfig(raw: unknown, source?: string): MinionsConfig {
-  const r = MinionsConfigSchema.safeParse(stripLegacyKeys(raw));
+  const r = MinionsConfigSchema.safeParse(dropRemovedKeys(raw));
   if (!r.success) throw invalidConfig(zodIssues(r.error.issues), source);
   const issues = crossFieldIssues(r.data);
   if (issues.length) throw invalidConfig(issues, source);
@@ -145,9 +109,10 @@ function walk(v: unknown, path: string[], fn: (path: string[], v: unknown) => vo
 }
 
 /** Deep merge; arrays and capability entries replace. Records provenance for overlay leaves. */
-function overlay(base: Obj, layer: unknown, source: Source, prov: Record<string, Source>, label: string): Obj {
-  if (layer === undefined) return base;
-  if (!isObj(layer)) throw invalidConfig([{ path: '', message: 'must be a JSON object' }], label);
+function overlay(base: Obj, raw: unknown, source: Source, prov: Record<string, Source>, label: string): Obj {
+  if (raw === undefined) return base;
+  if (!isObj(raw)) throw invalidConfig([{ path: '', message: 'must be a JSON object' }], label);
+  const layer = dropRemovedKeys(raw) as Obj;
   const out = structuredClone(base);
   walk(layer, [], (path, v) => {
     let cur: Obj = out;

@@ -89,16 +89,6 @@ describe('minions defaults', () => {
   });
 });
 
-describe('project.json from before the modes', () => {
-  it('reads profile as the mode it maps to', async () => {
-    const { projectId } = await initFromTemplate(env.root);
-    const file = projectPaths(projectId).projectJson;
-    const { mode: _m, ...rest } = readJson(file);
-    writeFileSync(file, JSON.stringify({ ...rest, profile: 'personal-work' }));
-    expect((await loadProjectJson(projectId)).mode).toBe('supervised');
-  });
-});
-
 describe('Telegram owner from the defaults', () => {
   it('allowlists the owner on a bot without access.json, and never touches an existing one', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'minions-owner-'));
