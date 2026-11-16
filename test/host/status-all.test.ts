@@ -112,6 +112,48 @@ describe('minions status --all', () => {
     expect(r.projects[0]).toMatchObject({ name: 'alpha', reachable: false, error: expect.stringContaining('project.json') });
   });
 
+  it('hung runtimes are asked in parallel and time out as unreachable rows: the total time is about one timeout', async () => {
+    await register([[A, '/repos/alpha'], [B, '/repos/beta'], [C, '/repos/gamma']]);
+    const o = ops({});
+    let hung = 0;
+    o.status = (p) => {
+      if (p.projectId === B) return Promise.resolve(statusOf({ landed: 1, cancelled: 0, blocked: 0, today: 1, total: 2 }));
+      hung++;
+      return new Promise<RunResult>(() => {}); // never answers
+    };
+    const t0 = Date.now();
+    const r = await collectStatusAll(o, { timeoutMs: 200 });
+    const took = Date.now() - t0;
+    expect(took).toBeLessThan(2 * 200 + 300); // sequential would be at least 2 x 200 ms
+    expect(hung).toBe(2);
+    expect(r.projects.map((p) => [p.projectId, p.reachable])).toEqual([[A, false], [B, true], [C, false]]);
+    expect(r.projects[0]!.error).toMatch(/timed out/);
+    expect(r.projects[2]!.error).toMatch(/timed out/);
+    expect(r.totals).toMatchObject({ projects: 3, reachable: 1, landed: 1 });
+  });
+
+  it('the concurrency bound caps the runtimes asked at once and keeps the registry order', async () => {
+    await register([[A, '/repos/alpha'], [B, '/repos/beta'], [C, '/repos/gamma']]);
+    const o = ops({});
+    let inFlight = 0;
+    let maxInFlight = 0;
+    o.status = async (p) => {
+      inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((res) => setTimeout(res, p.projectId === A ? 30 : 5));
+      inFlight--;
+      return null;
+    };
+    const r = await collectStatusAll(o, { concurrency: 2 });
+    expect(maxInFlight).toBe(2);
+    expect(r.projects.map((p) => p.projectId)).toEqual([A, B, C]);
+  });
+
+  it('projects() loads project.json once and hands it to status()', async () => {
+    await register([[A, '/repos/alpha', 'host']]);
+    const [p] = await realStatusAllOps().projects();
+    expect(p!.project).toMatchObject({ projectId: A, repoPath: '/repos/alpha', runtime: 'host' });
+  });
+
   it('zero registered projects: empty list, zero totals, a plain line', async () => {
     const r = await collectStatusAll(ops({}));
     expect(r).toEqual({ projects: [], totals: { projects: 0, reachable: 0, landed: 0, cancelled: 0, blocked: 0, tokensToday: 0, tokensTotal: 0 } });
