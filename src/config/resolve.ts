@@ -6,7 +6,6 @@ import { workflowConfigIssues } from './workflows.js';
 import { MinionsConfigSchema, CapabilityRuleSchema, type Capability, type CapabilityRule, type MinionsConfig } from './schema.js';
 
 export const SUPPORTED = {
-  backlog: ['backlogmd'],
   communication: ['terminal', 'telegram', 'auto'],
 } as const;
 
@@ -22,7 +21,6 @@ export interface Unavailable { path: string; value: unknown; reason: string }
 export function listUnavailable(config: MinionsConfig): Unavailable[] {
   const out: Unavailable[] = [];
   const has = (list: readonly string[], v: string) => list.includes(v);
-  if (!has(SUPPORTED.backlog, config.backlog.backend)) out.push({ path: 'backlog.backend', value: config.backlog.backend, reason: 'only Backlog.md is supported in v0.1' });
   if (!has(SUPPORTED.communication, config.communication.channel)) out.push({ path: 'communication.channel', value: config.communication.channel, reason: 'this communication channel is not supported in v0.1' });
   if (config.communication.channel === 'telegram' && config.container.network === 'none') {
     out.push({ path: 'communication.channel', value: 'telegram', reason: 'Telegram needs outbound network (api.telegram.org, and the npm registry for the plugin\'s dependencies) but container.network is none; the coordinator runs terminal-only' });
@@ -36,7 +34,6 @@ export function listUnavailable(config: MinionsConfig): Unavailable[] {
 
 function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
   const issues: ConfigIssue[] = [];
-  if (!(SUPPORTED.backlog as readonly string[]).includes(c.backlog.backend)) issues.push({ path: 'backlog.backend', message: `"${c.backlog.backend}" is not supported by this build (supported: ${SUPPORTED.backlog.join(', ')})` });
   if (!(SUPPORTED.communication as readonly string[]).includes(c.communication.channel)) issues.push({ path: 'communication.channel', message: `"${c.communication.channel}" is not supported by this build (supported: ${SUPPORTED.communication.join(', ')})` });
   if (!c.models.allowed.includes(c.models.default)) issues.push({ path: 'models.default', message: `"${c.models.default}" is not in models.allowed [${c.models.allowed.join(', ')}]` });
   if (c.models.coordinator !== undefined && !c.models.allowed.includes(c.models.coordinator)) issues.push({ path: 'models.coordinator', message: `"${c.models.coordinator}" is not in models.allowed [${c.models.allowed.join(', ')}]` });
@@ -60,6 +57,8 @@ export const REMOVED_KEYS: readonly string[] = [
   'permissionMode',
   'models.router',
   'routine.autoPromote',
+  // backlog.backend and backlog.ownership, the only keys of the section.
+  'backlog',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */

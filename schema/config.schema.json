@@ -34,30 +34,6 @@
         "private"
       ]
     },
-    "backlog": {
-      "type": "object",
-      "properties": {
-        "backend": {
-          "type": "string",
-          "enum": [
-            "backlogmd"
-          ]
-        },
-        "ownership": {
-          "type": "string",
-          "enum": [
-            "direct",
-            "personal",
-            "assigned"
-          ]
-        }
-      },
-      "required": [
-        "backend",
-        "ownership"
-      ],
-      "additionalProperties": false
-    },
     "intake": {
       "type": "object",
       "properties": {
@@ -1109,7 +1085,6 @@
     "packageVersion",
     "mode",
     "visibility",
-    "backlog",
     "intake",
     "container",
     "execution",

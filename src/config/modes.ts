@@ -23,7 +23,6 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     packageVersion: ctx.packageVersion,
     mode,
     visibility: independent ? 'shared' : 'private',
-    backlog: { backend: 'backlogmd', ownership: independent ? 'direct' : 'assigned' },
     intake: {
       sources: independent ? ['user', 'milestone'] : ['user'],
       startReady: true,
@@ -60,7 +59,7 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
  * USD caps: the token caps are unset in every mode and stay the owner's (docs/design/autonomy.md Decision 15).
  */
 export const MODE_KEYS = [
-  'mode', 'backlog.ownership', 'intake.sources', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
+  'mode', 'intake.sources', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
   'delivery.merge', 'communication.channel', 'budgets.taskUsd', 'budgets.dailyUsd', 'capabilities', 'sensitivePaths', 'architecture',
   'coordinator.sessions', 'routine',
 ] as const;

@@ -236,10 +236,6 @@ export const MinionsConfigSchema = z.object({
   packageVersion: nonEmpty,
   mode: z.enum(MODES),
   visibility: z.enum(['shared', 'private']),
-  backlog: z.object({
-    backend: z.enum(['backlogmd']),
-    ownership: z.enum(['direct', 'personal', 'assigned']),
-  }).strict(),
   intake: z.object({
     sources: z.array(z.enum(['user', 'milestone', 'external'])).min(1),
     startReady: z.boolean(),

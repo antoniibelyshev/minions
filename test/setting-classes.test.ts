@@ -81,7 +81,7 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
       expect([cls(k), owned(k)], k).toEqual(['recreate', false]);
     for (const k of ['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', true]);
-    for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'backlog.backend',
+    for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility',
       'git.baseBranch', 'container.required', 'container.workspace', 'execution.oneActiveStagePerTask']) expect(cls(k), k).toBe('fixed');
     // The most specific entry wins: git.identity (recreate) under git, effortByRole.coordinator (launch) next to the worker roles.
     expect(classifyKey('git.identity.name')?.key).toBe('git.identity');

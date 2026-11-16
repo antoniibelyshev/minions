@@ -17,7 +17,6 @@ describe('modes', () => {
     expect(c).toMatchObject({
       schemaVersion: 1, configRevision: 1, projectId: ctx.projectId, packageVersion: '0.1.0',
       mode: 'independent', visibility: 'shared', architecture: 'decide',
-      backlog: { backend: 'backlogmd', ownership: 'direct' },
       intake: { sources: ['user', 'milestone'], startReady: true },
       delivery: { merge: 'auto-when-eligible' },
       communication: { channel: 'auto' },
