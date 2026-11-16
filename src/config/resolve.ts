@@ -94,6 +94,12 @@ export function stripLegacyKeys(raw: unknown): unknown {
       [name, Array.isArray(list) ? list.filter((x) => !(isObj(x) && x.when === 'qa')) : list]));
   }
   if (isObj(out.backlog) && out.backlog.backend === 'github') out.backlog = { ...out.backlog, backend: 'backlogmd' };
+  // coordinator.sessions.enabled is gone: sessions are always on (task-152.1).
+  const sessions = isObj(out.coordinator) ? out.coordinator.sessions : undefined;
+  if (isObj(sessions) && 'enabled' in sessions) {
+    const { enabled: _e, ...rest } = sessions;
+    out.coordinator = { ...(out.coordinator as Obj), sessions: rest };
+  }
   const reset = isObj(out.coordinator) ? out.coordinator.contextReset : undefined;
   if (isObj(reset) && 'barrierTokens' in reset) {
     const { barrierTokens: _b, ...rest } = reset;

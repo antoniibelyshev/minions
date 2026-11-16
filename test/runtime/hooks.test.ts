@@ -16,33 +16,18 @@ const decision = (o: { stdout?: string }) => (o.stdout ? JSON.parse(o.stdout) : 
 
 const hold = (taskId: string, at = '2026-10-31T00:00:00.000Z'): DispatchHold => ({ taskId, kind: 'blocked', message: `${taskId} is blocked`, leaseId: null, at, status: 'blocked' });
 
-describe('stop hook (autonomy Decision 10: only held decisions keep the coordinator going)', () => {
-  it('blocks while the dispatcher holds a decision, then allows the stop after repeated no-progress', async () => {
-    const env = makeEnv();
-    writeHolds(env.db, { 'task-1': hold('task-1') });
-    const a = await stopHook({ hook_event_name: 'Stop' }, loader(env));
-    expect(decision(a)).toMatchObject({ decision: 'block' });
-    expect(decision(a).reason).toMatch(/the dispatcher holds 1 task\(s\) for your decision: task-1 \(blocked\)/);
-    expect(decision(await stopHook({ stop_hook_active: true }, loader(env)))?.decision).toBe('block');
-    const c = await stopHook({ stop_hook_active: true }, loader(env));
-    expect(c.stdout).toBeUndefined();
-    expect(env.db.guard().last_reason).toBe('no-progress');
-    expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
-    // A new hold is progress.
-    writeHolds(env.db, { 'task-1': hold('task-1'), 'task-2': hold('task-2') });
-    expect(decision(await stopHook({}, loader(env)))?.decision).toBe('block');
-  });
+describe('stop hook (autonomy Decision 10: held decisions go to their task sessions)', () => {
 
   it('allows the stop with runnable work and no hold: the dispatcher runs it', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1' });
     env.backlog.add({ id: 'task-2', status: 'testing' });
     expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
-    expect(env.db.guard().last_reason).toBe('no-holds');
+    expect(env.db.guard().last_reason).toBe('sessions-on');
   });
 
-  it('allows the stop with coordinator sessions on (holds go to their task sessions), for a headless worker, and on unavailable state', async () => {
-    const env = makeEnv((c) => { c.coordinator = { sessions: { enabled: true } }; });
+  it('allows the stop with a hold (it goes to its task session), for a headless worker, and on unavailable state', async () => {
+    const env = makeEnv();
     writeHolds(env.db, { 'task-1': hold('task-1') });
     expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
     expect(env.db.guard().last_reason).toBe('sessions-on');
@@ -76,8 +61,7 @@ describe('runHook', () => {
     const writes: string[] = [];
     vi.spyOn(process.stdout, 'write').mockImplementation((s: string | Uint8Array) => { writes.push(String(s)); return true; });
     await runHook('stop', loader(env), '{"hook_event_name":"Stop"}');
-    expect(JSON.parse(writes.join(''))).toEqual({ decision: 'block', reason: expect.any(String) });
-    writes.length = 0;
+    expect(writes).toEqual([]);
     await runHook('pre-agent', loader(env), 'not json sk-ant-api03-abcdefghijklmnop');
     expect(JSON.parse(writes.join('')).hookSpecificOutput.permissionDecision).toBe('deny');
     writes.length = 0;

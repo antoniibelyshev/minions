@@ -18,7 +18,7 @@ let state: string;
 beforeEach(() => { state = tmp('minions-gateway-'); db = new RuntimeDb(join(state, 'minions.db')); });
 afterEach(() => db.close());
 
-const cfg = (): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { enabled: true } }; return c; };
+const cfg = (): MinionsConfig => defaults();
 const T0 = new Date('2026-10-31T10:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 
@@ -195,9 +195,8 @@ describe('gateway: sessions index, topics and handover', () => {
   });
 
   it('the gateway replaces the router only with the minions channel server', () => {
-    expect(isGatewayLaunch(cfg(), { enabled: true, server: 'minions' })).toBe(true);
-    expect(isGatewayLaunch(cfg(), { enabled: true, server: 'official' })).toBe(false);
-    expect(isGatewayLaunch(cfg(), { enabled: false, server: 'minions' })).toBe(false);
-    expect(isGatewayLaunch(defaults(), { enabled: true, server: 'minions' })).toBe(false);
+    expect(isGatewayLaunch({ enabled: true, server: 'minions' })).toBe(true);
+    expect(isGatewayLaunch({ enabled: true, server: 'official' })).toBe(false);
+    expect(isGatewayLaunch({ enabled: false, server: 'minions' })).toBe(false);
   });
 });

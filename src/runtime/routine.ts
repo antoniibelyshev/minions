@@ -7,8 +7,8 @@
 //      detached restart with the constant wake prompt (never with force), or the separate crash start (recover);
 //   3. a `routine` event with the counts, the decision and the reasons (`--last` reads it back).
 // The autopilot dispatcher runs every stage (docs/design/autonomy.md Decision 10), so the only work a wake is for is its
-// held decisions and the digest. With coordinator.sessions.enabled a hold goes to its task session instead, and only
-// the digest still wakes the coordinator.
+// held decisions and the digest. A hold goes to its task session instead, so only the digest still wakes the
+// coordinator.
 // Every external effect (restart, clock, process table, files) is an injected dependency, so tests run it with a
 // fake clock and a fake restart.
 import { statSync } from 'node:fs';
@@ -125,7 +125,7 @@ export interface WakeInputs {
 
 export type WakeDecision =
   | { action: 'none'; why: string }
-  /** plan: the wake is (also) for planning; with sessions on it goes to the general session instead of a restart. */
+  /** plan: the wake is (also) for planning; it goes to the general session instead of a restart. */
   | { action: 'wake'; why: string; digest: boolean; plan: boolean }
   | { action: 'crash-start'; why: string };
 
@@ -367,13 +367,12 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     const c = await deps.coordinator();
     report.coordinator = coordinatorLine(c);
     const since = c.running ? coordinatorIdleSince(deps.db, c, deps.mtime) : null;
-    // Sessions on: holds go to their task sessions; nothing but the digest wakes the coordinator.
-    const sessionsOn = deps.config.coordinator?.sessions?.enabled === true;
-    const reasons = settings.enabled && c.running && !sessionsOn ? collectWakeReasons(deps.db) : [];
+    // Holds go to their task sessions; nothing but the digest wakes the coordinator.
+    const reasons: WakeReason[] = [];
     report.plan = await planCheck(deps, settings, c, reasons);
     const digest = settings.enabled ? deps.digestDue?.(deps.now()) ?? null : null;
-    // Sessions on and the router running: its background `coordinator wait` returns for the digest, so no restart.
-    if (digest && !(sessionsOn && c.running)) reasons.push({ kind: 'digest', detail: digest });
+    // The router running: its background `coordinator wait` returns for the digest, so no restart.
+    if (digest && !c.running) reasons.push({ kind: 'digest', detail: digest });
     const day = localDayStart(deps.now(), settings.timezone);
     const wakes = deps.db.eventsOfKindSince(WAKE_EVENT, day);
     const lastWake = deps.db.lastEventOfKind(WAKE_EVENT);
@@ -387,8 +386,8 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     report.decision = decision;
     if (decision.action === 'wake') {
       try {
-        // Sessions on: only planning reaches here while the router runs (holds go to task sessions, it sends the digest).
-        const toSession = decision.plan && sessionsOn && !decision.digest;
+        // Only planning reaches here while the router runs (holds go to task sessions, it sends the digest).
+        const toSession = decision.plan && !decision.digest;
         if (toSession && !deps.planSession) throw new Error('no session to plan in');
         const detail = toSession ? await deps.planSession!() : await deps.wake();
         report.outcome = { ok: true, detail };

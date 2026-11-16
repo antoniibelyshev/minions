@@ -476,7 +476,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     const missing = gone.filter((h) => h.back === null);
     if (!missing.length) { step('helpers-check', 'done', `back on the installed build: ${back.join(', ')}`); return; }
     const later = missing.map((h) => `the ${HELPER_LABEL[h.kind]} ${HELPER_WATCH[h.kind]}`).join(' and ');
-    step('helpers-check', 'skipped', `${back.length ? `back: ${back.join(', ')}; ` : ''}not running yet after ${Math.round(waitMs / 1000)}s: the coordinator wrapper's watch starts ${later} (the supervisor only with coordinator.sessions.enabled); check with \`minions status\``);
+    step('helpers-check', 'skipped', `${back.length ? `back: ${back.join(', ')}; ` : ''}not running yet after ${Math.round(waitMs / 1000)}s: the coordinator wrapper's watch starts ${later}; check with \`minions status\``);
   };
 
   const containerSteps = async (): Promise<UpgradeResult> => {

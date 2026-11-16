@@ -211,33 +211,23 @@ describe('the digest wake in the routine pass (fake clock)', () => {
     return { env, deps, wakes, setNow: (d: string) => { now = at(d); } };
   }
 
-  it('no digest before 08:00; one digest wake after it, also at 100% budget and past the daily cap; none again that day', async () => {
+  it('the router running: a due digest never restarts it (its coordinator wait sends it), before or after 08:00', async () => {
     const t = passEnv({ budgetExhausted: () => true });
     t.setNow('2026-10-27T06:45:00Z'); // 07:45 Berlin
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none' });
-    for (let i = 0; i < 8; i++) t.env.db.addEvent(WAKE_EVENT, null, { digest: false }, '2026-10-26T23:30:00.000Z'); // the cap is used up today (local day)
     t.setNow('2026-10-27T07:00:00Z');
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.decision).toMatchObject({ action: 'wake', digest: true });
-    expect(r.reasons).toEqual([{ kind: 'digest', detail: 'digest 2026-10-27T08:00 (Europe/Berlin) due' }]);
-    t.setNow('2026-10-27T07:15:00Z');
-    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none' });
-    expect(t.wakes).toEqual(['2026-10-27T07:00:00.000Z']);
+    expect(r.decision).toMatchObject({ action: 'none', why: 'nothing needs a model' });
+    expect(r.reasons).toEqual([]);
+    expect(t.wakes).toEqual([]);
   });
 
-  it('catch-up: the host was asleep at 08:00; the first pass afterwards wakes for the digest', async () => {
-    const t = passEnv();
-    t.setNow('2026-10-27T11:20:00Z');
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.decision).toMatchObject({ action: 'wake', digest: true });
-    expect(r.reasons?.[0]?.detail).toMatch(/caught up/);
-  });
-
-  it('the budget at 100% with a held decision: no wake before the digest time (only the digest wakes)', async () => {
+  it('a held decision goes to its task session: no wake, even at 100% budget', async () => {
     const t = passEnv({ budgetExhausted: () => true });
     writeHolds(t.env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: '2026-10-26T00:00:00.000Z', status: 'blocked' } });
     t.setNow('2026-10-27T05:00:00Z');
-    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/only the digest/) });
+    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: 'nothing needs a model' });
+    expect(t.wakes).toEqual([]);
   });
 
   it('the pass runs the hold-back and records it', async () => {

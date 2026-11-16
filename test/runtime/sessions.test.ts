@@ -97,14 +97,14 @@ describe('schema 10: sessions and session_inbox', () => {
 });
 
 describe('session settings', () => {
-  it('sessions are off by default; max defaults to maxActiveTasks + 1; the router model defaults to haiku', () => {
+  it('max defaults to maxActiveTasks + 1; the router model defaults to haiku', () => {
     const cfg = defaults();
     expect(cfg.coordinator?.sessions).toBeUndefined();
-    expect(sessionsSettings(cfg)).toEqual({ enabled: false, max: cfg.execution.maxActiveTasks + 1 });
+    expect(sessionsSettings(cfg)).toEqual({ max: cfg.execution.maxActiveTasks + 1 });
     expect(routerModel(cfg)).toBe(DEFAULT_ROUTER_MODEL);
     expect(DEFAULT_ROUTER_MODEL).toBe('haiku');
-    const on = validateConfig({ ...cfg, coordinator: { sessions: { enabled: true, max: 2 } }, models: { ...cfg.models, router: cfg.models.allowed[0] } });
-    expect(sessionsSettings(on)).toEqual({ enabled: true, max: 2 });
+    const on = validateConfig({ ...cfg, coordinator: { sessions: { max: 2 } }, models: { ...cfg.models, router: cfg.models.allowed[0] } });
+    expect(sessionsSettings(on)).toEqual({ max: 2 });
     expect(routerModel(on)).toBe(cfg.models.allowed[0]);
   });
 
@@ -115,7 +115,6 @@ describe('session settings', () => {
   });
 
   it('the new keys are registered with setting classes', () => {
-    expect(classifyKey('coordinator.sessions.enabled')).toMatchObject({ class: 'restart', hostOwned: true });
     expect(classifyKey('coordinator.sessions.max')).toMatchObject({ class: 'live', hostOwned: false });
     expect(classifyKey('models.router')).toMatchObject({ class: 'restart', hostOwned: false });
   });

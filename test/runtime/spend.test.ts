@@ -245,7 +245,7 @@ describe('owner budget', () => {
     // The stop hook lets the coordinator stop (no decision is held).
     const stop = await stopHook({}, () => ({ db: env.db, backlog: env.backlog, config: env.config }));
     expect(stop.stdout).toBeUndefined();
-    expect(env.db.guard().last_reason).toBe('no-holds');
+    expect(env.db.guard().last_reason).toBe('sessions-on');
 
     // Raising the budget lets work start again; the new budget counts from when it was set.
     await spendCommand({ budget: '1M tokens', by: 'owner' }, { db: env.db, config: env.config });

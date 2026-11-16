@@ -11,7 +11,7 @@ import { TELEGRAM_TOOL_PREFIXES } from './coordinator.js';
 import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
-import { readHolds, type DispatchHold } from './dispatch-state.js';
+import type { DispatchHold } from './dispatch-state.js';
 import { hookScope } from './session-scope.js';
 import { sessionStopGuard } from './session-stop.js';
 import { scanShell, ShellParseError, type ShellScan } from './shell-scan.js';
@@ -55,8 +55,6 @@ export function hookLog(line: string, path = runtimePaths().hooksLog): void {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const block = (reason: string): HookOutput => ({ stdout: JSON.stringify({ decision: 'block', reason }), reason });
-
 /** The Stop guard's progress fingerprint of held decisions: a hold resolved, added or re-held changes it. */
 export const holdsFingerprint = (holds: DispatchHold[]): string => sha256(JSON.stringify({ holds: holds.map((h) => `${h.taskId}:${h.kind}:${h.at}`).sort() }));
 
@@ -65,9 +63,8 @@ export const holdsReason = (holds: DispatchHold[]): string =>
   `minions: the dispatcher holds ${holds.length} task(s) for your decision: ${holds.slice(0, 5).map((h) => `${h.taskId} (${h.kind})`).join(', ')}. See \`minions work autopilot status --json\`; handle each, then \`minions work autopilot resume <taskId>\` if its status did not change. If you cannot decide, ask the owner and stop.`;
 
 /**
- * Stop guard (docs/design/autonomy.md Decision 10): the autopilot dispatcher runs every stage, so only its held
- * decisions keep the coordinator going, until NO_PROGRESS_LIMIT continuations passed with the holds unchanged. Any
- * internal failure allows stopping. In a coordinator session (MINIONS_SESSION, phase 6) the transcript and usage are
+ * Stop guard (docs/design/autonomy.md Decision 10): the autopilot dispatcher runs every stage and a held decision goes
+ * to its task session, so the main session may always stop. In a coordinator session (MINIONS_SESSION, phase 6) the transcript and usage are
  * recorded for that session and the decision is sessionStopGuard's; a malformed value allows the stop and records nothing.
  */
 export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.ProcessEnv = process.env): Promise<HookOutput> {
@@ -88,22 +85,8 @@ export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.Pro
     try { db.setGuard({ fingerprint: null, count: 0, last_reason: reason }); } catch { /* ignore */ }
     return { reason: `allow: ${detail}` };
   };
-  try {
-    // Coordinator sessions on: a hold goes to its task session, so the single coordinator is never kept running for it.
-    if (config.coordinator?.sessions?.enabled === true) return allow('sessions-on', 'coordinator sessions are on: holds go to their task sessions');
-    const holds = Object.values(readHolds(db));
-    if (!holds.length) return allow('no-holds', 'the autopilot dispatcher runs the stages; no decision waits');
-    const fp = holdsFingerprint(holds);
-    const g = db.guard();
-    if (g.fingerprint === fp && g.count >= NO_PROGRESS_LIMIT) {
-      db.setGuard({ fingerprint: fp, count: g.count, last_reason: 'no-progress' });
-      return { reason: 'allow: no-progress (the held decisions are unchanged after repeated continuation)' };
-    }
-    db.setGuard({ fingerprint: fp, count: g.fingerprint === fp ? g.count + 1 : 1, last_reason: 'dispatch-decisions' });
-    return block(holdsReason(holds));
-  } catch (e) {
-    return { reason: `allow: internal error (${(e as Error).message})` };
-  }
+  // A hold goes to its task session, so the single coordinator is never kept running for it.
+  return allow('sessions-on', 'coordinator sessions are on: holds go to their task sessions');
 }
 
 /** Shape of a worker agent type: `minions:<name>` with a role-name-like name (`<role>-deep` included). */
