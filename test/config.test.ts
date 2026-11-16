@@ -66,23 +66,27 @@ describe('modes', () => {
 });
 
 describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', () => {
-  const setPath = (o: Record<string, unknown>, key: string, v: unknown) => {
+  // Sets `key` to `v`; with v undefined, only creates its parent objects (the same skeleton without the key).
+  const setPath = (o: Record<string, unknown>, key: string, v?: unknown) => {
     const segs = key.split('.');
     let cur = o;
     for (const s of segs.slice(0, -1)) cur = (cur[s] ??= {}) as Record<string, unknown>;
-    cur[segs.at(-1)!] = v;
+    if (v !== undefined) cur[segs.at(-1)!] = v;
+  };
+  const layers = (v?: unknown) => {
+    const full = structuredClone(defaults()) as unknown as Record<string, unknown>;
+    const project: Record<string, unknown> = {};
+    for (const key of REMOVED_KEYS) { setPath(full, key, v); setPath(project, key, v); }
+    return { full, project };
   };
 
   it('a config holding every removed key loads: each one is dropped silently, nothing else changes', () => {
-    const raw = structuredClone(defaults()) as unknown as Record<string, unknown>;
-    for (const key of REMOVED_KEYS) setPath(raw, key, 'left by an earlier minions');
-    expect(validateConfig(raw)).toEqual(validateConfig(defaults()));
-    const project: Record<string, unknown> = {};
-    for (const key of REMOVED_KEYS) setPath(project, key, 'left by an earlier minions');
-    const { config, provenance } = resolve({ defaults: defaults(), project, local: project });
-    expect(config).toEqual(validateConfig(defaults()));
+    const old = layers('left by an earlier minions'), clean = layers();
+    expect(validateConfig(old.full)).toEqual(validateConfig(clean.full));
+    const { config, provenance } = resolve({ defaults: defaults(), project: old.project, local: old.project });
+    expect(config).toEqual(resolve({ defaults: defaults(), project: clean.project, local: clean.project }).config);
     expect(Object.keys(provenance).filter(isRemovedKey)).toEqual([]);
-    expect(applyControl(defaults(), project)).toEqual(validateConfig(defaults()));
+    expect(applyControl(defaults(), old.project)).toEqual(applyControl(defaults(), clean.project));
   });
 
   it('the old-config shims are gone: profile is an unknown field, not a mode', () => {

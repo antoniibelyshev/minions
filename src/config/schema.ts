@@ -488,8 +488,6 @@ export const MinionsConfigSchema = z.object({
     overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
     /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
     blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
-    /** Legacy: the removed auto-promotion caps (task-130). Accepted so old configs still load, and ignored. */
-    autoPromote: z.record(z.string(), z.unknown()).optional(),
   }).strict().optional(),
   /**
    * The autopilot dispatcher (docs/design/autonomy.md Decisions 1 and 10; src/runtime/dispatcher.ts), the only way

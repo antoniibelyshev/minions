@@ -59,6 +59,7 @@ function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
 export const REMOVED_KEYS: readonly string[] = [
   'permissionMode',
   'models.router',
+  'routine.autoPromote',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */

@@ -714,11 +714,6 @@ describe('own ideas rule (task-130): the coordinator promotes its own ideas free
     expect(coord).not.toContain('{{ownIdeasRule}}');
   });
 
-  it('an old config that still carries routine.autoPromote generates the same rule', async () => {
-    const c = defaults(); c.routine = { autoPromote: { perDay: 0 } };
-    expect(await (await gen(c)).read('coordinator.md')).toMatch(/Move one to `ready` yourself/);
-  });
-
   it('the intake skill names no caps', async () => {
     const intake = await (await gen()).read('skills/intake/SKILL.md');
     expect(intake).not.toMatch(/auto-promotion|runtime caps/);

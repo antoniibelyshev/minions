@@ -1067,13 +1067,6 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 720
-        },
-        "autoPromote": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string"
-          },
-          "additionalProperties": {}
         }
       },
       "additionalProperties": false
