@@ -83,6 +83,21 @@ describe('recordOutcomes: one row per terminal task', () => {
     expect(row(d, 'task-4')).toMatchObject({ outcome: 'blocked', started_at: iso(5), ended_at: iso(5), wall_ms: 0 });
   });
 
+  it('job-finished holds (a finished job handed to the coordinator) are not counted as holds or interventions', () => {
+    const d = db();
+    for (const id of ['task-6', 'task-7']) {
+      lease(d, id, 'engineer', 1, 0, 5);
+      d.addEvent('dispatch-decision', id, { kind: 'job-finished', message: 'job done' }, iso(6));
+    }
+    d.addEvent('dispatch-decision', 'task-7', { kind: 'no-result', message: 'x' }, iso(7));
+    recordOutcomes(d, [{ id: 'task-6', status: 'done' }, { id: 'task-7', status: 'done' }], at(10));
+    expect(row(d, 'task-6')).toMatchObject({ holds: 0 });
+    expect(row(d, 'task-7')).toMatchObject({ holds: 1 });
+    const a = outcomeAggregate(d, iso(0));
+    expect(a).toMatchObject({ holds: 1, interventionRate: 0.5 });
+    expect(outcomeLine(a)).toMatch(/, 1 hold$/);
+  });
+
   it('is idempotent: later passes neither rewrite nor duplicate the row', () => {
     const d = db();
     landedWithRepair(d);
@@ -120,9 +135,19 @@ describe('aggregates since the last retrospective', () => {
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
       repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, interventionRate: 0.33,
     });
-    expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 0.4M tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
     expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
+  });
+
+  it('formats short durations in seconds and tokens below 1M in k', () => {
+    const base = outcomeAggregate(db(), iso(0));
+    const line = (tokens: number, wallMs: number) => outcomeLine({ ...base, count: 1, byOutcome: { landed: 1, cancelled: 0, blocked: 0 }, tokens: { median: tokens, max: tokens }, wallMs: { median: wallMs, max: wallMs } });
+    expect(line(150_000, 42_000)).toBe('1 landed, median 150k tokens, median 42s, 0 repairs, 0 owner questions');
+    expect(line(950, 0)).toContain('median 950 tokens, median 0s');
+    expect(line(999_400, 59_999)).toContain('median 999k tokens, median 59s');
+    expect(line(999_600, 60_000)).toContain('median 1M tokens, median 0h01m');
+    expect(line(2_140_000, 80 * 60_000)).toContain('median 2.1M tokens, median 1h20m');
   });
 
   it('status: the last records newest first and the aggregate since the retro', () => {
@@ -131,7 +156,7 @@ describe('aggregates since the last retrospective', () => {
     const s = outcomesStatus(d, iso(50));
     expect(s.recent.map((r) => r.taskId)).toEqual(['task-5', 'task-2', 'task-1', 'task-0']);
     expect(s.sinceRetro.count).toBe(3);
-    expect(humanOutcomes(s)).toBe('task outcomes since the last retrospective: 2 landed, 1 cancelled, median 0.4M tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(humanOutcomes(s)).toBe('task outcomes since the last retrospective: 2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomesStatus(d, null).sinceRetro.count).toBe(4);
   });
 
@@ -165,7 +190,7 @@ describe('aggregates since the last retrospective', () => {
     const outcomes = outcomeAggregate(d, iso(50));
     expect(humanGoalsList({ ...g, retro: { ...g.retro!, outcomes } })).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
     const base: DigestInput = { now: at(200), timezone: 'UTC', key: 'digest:x', since: iso(50), items: [], tasks: [], merged: [], approvals: [], spend: null, runnable: [] };
-    expect(composeDigest({ ...base, outcomes }).text).toContain('Task outcomes:\n- 2 landed, 1 cancelled, median 0.4M tokens');
+    expect(composeDigest({ ...base, outcomes }).text).toContain('Task outcomes:\n- 2 landed, 1 cancelled, median 400k tokens');
     expect(composeDigest({ ...base, outcomes: outcomeAggregate(d, iso(145)) }).text).not.toContain('Task outcomes');
   });
 });

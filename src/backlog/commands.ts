@@ -374,7 +374,7 @@ export function register(program: Command): void {
       await writeGoalsState(runtimePaths().state, state);
       const goalsOut = kind === 'idle' ? { exhausted: state.exhausted!.goals!, blocked } : {};
       emit({ recorded: kind, at, ...goalsOut }, { json: globalOpts(cmd).json, human: () => (kind === 'idle'
-        ? `Recorded: nothing worthwhile left for ${state.exhausted!.goals!.join(', ') || 'no goal'}; no planning wake for them until the goals change.${blocked.length ? ` Blocked (not exhausted): ${blocked.join(', ')}.` : ''}`
+        ? `${state.exhausted!.goals!.length ? `Recorded: nothing worthwhile left for ${state.exhausted!.goals!.join(', ')}; no planning wake for them until the goals change.` : `Recorded: ${blocked.length ? 'all open goals are blocked' : 'there are no open goals'}; nothing recorded exhausted.`}${blocked.length ? ` Blocked (not exhausted): ${blocked.join(', ')}.` : ''}`
         : 'Recorded the retrospective.') });
     }));
   goals.command('answer <goalId> <choice>').description(`Apply the owner's answer to a goal's compute poll: ${COMPUTE_CHOICES.join(' | ')} (run-now and overnight create the job task once; skip is remembered and the job never asked again for the goal as it is)`)

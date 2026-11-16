@@ -11,7 +11,7 @@ import { Dispatcher, readHolds, type DispatchHold } from '../../src/runtime/disp
 import { helperKindOf } from '../../src/host/helper-orphans.js';
 import { preBashHook } from '../../src/runtime/hooks.js';
 import {
-  BACKSTOP_MS, cancelJob, findJob, jobPaths, jobRow, queueJob, runJobShim, type JobExit, type JobHost, type ShimInput,
+  BACKSTOP_MS, cancelJob, findJob, hm, jobPaths, jobRow, queueJob, runJobShim, type JobExit, type JobHost, type ShimInput,
 } from '../../src/runtime/jobs.js';
 import type { SuperviseOutcome } from '../../src/runtime/runner/supervise.js';
 import { capacityOf, Scheduler } from '../../src/runtime/scheduler.js';
@@ -120,7 +120,7 @@ describe('jobs: run detached, collect, zero worker tokens', () => {
     expect((await disp.pass()).jobs).toMatchObject({ started: [], collected: [], lost: [] });
 
     mkdirSync(join(p.tree, 'out'), { recursive: true });
-    s.finish(row.id, { code: 0 }, { result: '{"elo": 12.3}', spec: SPEC({ resultFile: 'out/result.json' }) });
+    s.finish(row.id, { code: 0 }, { result: '{"elo": 12.3}\n', spec: SPEC({ resultFile: 'out/result.json' }) });
     expect((await disp.pass()).jobs?.collected).toEqual([row.id]);
     expect(jobRow(s.env.db, row.id)).toMatchObject({ state: 'succeeded', exit_code: 0, result: '{"elo": 12.3}' });
     expect(jobRow(s.env.db, row.id)!.log_tail).toContain('score +12.3 elo');
@@ -130,6 +130,8 @@ describe('jobs: run detached, collect, zero worker tokens', () => {
     expect(notes[0]!.text).toMatch(new RegExp(`^job ${row.id} on ${s.env.baseSha.slice(0, 12)}: exit 0 after 0:30; result: \\{"elo": 12.3\\}`));
     expect(s.env.db.evidenceOfKind('task-1', 'job')).toEqual([expect.objectContaining({ head_sha: s.env.baseSha, outcome: 'succeeded' })]);
     expect(s.notified.map((h) => [h.taskId, h.kind])).toEqual([['task-1', 'job-finished']]);
+    // The result file's trailing newline is trimmed: the hold text stays one line.
+    expect(s.notified[0]!.message).toContain('Result: {"elo": 12.3}. Read the note');
     expect(existsSync(p.input)).toBe(false);
     // Zero worker tokens: no lease was ever claimed, nothing was spent.
     expect(s.env.db.leases({ all: true })).toEqual([]);
@@ -391,6 +393,12 @@ describe('job shim', () => {
     const c = await shim({ code: null, signal: 'SIGINT', stopped: 'cancel' }, { cancel: true });
     expect(c.calls[0]!.poll).toBe('cancel');
     expect(c.exit.stopReason).toBe('cancel');
+  });
+});
+
+describe('job elapsed time', () => {
+  it('prints seconds under a minute and h:mm from a minute', () => {
+    expect([hm(0), hm(42_000), hm(59_999), hm(60_000), hm(30 * 60_000), hm(61 * 60_000)]).toEqual(['0s', '42s', '59s', '0:01', '0:30', '1:01']);
   });
 });
 
