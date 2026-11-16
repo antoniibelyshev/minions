@@ -1,36 +1,170 @@
-// `minions session new|list|attach` (docs/design/autonomy.md Decision 13): extra interactive coordinators, each its own
-// tmux session on the runtime's server, scoped by MINIONS_SESSION=session:<name>.
-import { describe, expect, it } from 'vitest';
-import { attachArgs, checkSessionName, newSessionCommand, nextSessionName, parseTmuxSessions } from '../../src/runtime/interactive.js';
+// The terminal session (docs/design/one-coordinator-context.md, option 1, package 2): the wrapper's child is always
+// one interactive claude scoped as session:terminal; with Telegram the gateway runs next to it (tmux window 1).
+// Fakes only (spawn, tmux runner, claude --version); no tmux, claude, Telegram or network.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { MinionsConfig } from '../../src/config/schema.js';
+import type { RunResult } from '../../src/core/exec.js';
+import {
+  buildCoordinatorCommand, coordinatorWrapper, gatewayWindowArgs, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
+} from '../../src/runtime/coordinator.js';
+import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
+import { openDb, RuntimeDb } from '../../src/runtime/db.js';
+import { runtimePaths } from '../../src/runtime/paths.js';
 import { parseScope } from '../../src/runtime/session-scope.js';
+import { MINIONS_TELEGRAM_TOOL_PREFIX } from '../../src/telegram/channel/launch.js';
+import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
+import { defaults } from '../helpers.js';
+import { tmp } from './fixtures.js';
 
-describe('interactive coordinator sessions', () => {
-  it('names default to the lowest free number from 2; a given name is checked', () => {
-    expect(nextSessionName([])).toBe('2');
-    expect(nextSessionName(['2', '3', 'docs', '5'])).toBe('4');
-    expect(checkSessionName('docs_2')).toBe('docs_2');
-    for (const bad of ['', '-x', 'a:b', 'a.b', 'a b', 'x'.repeat(33)]) expect(() => checkSessionName(bad), bad).toThrow(/Invalid session name/);
+const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
+const saved = { ...process.env };
+afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); });
+
+function hostLayout(token: string | null) {
+  const root = tmp('minions-terminal-');
+  const project = join(root, 'projects', 'p1');
+  const env = {
+    MINIONS_RUNTIME: 'host', MINIONS_HOME: root, MINIONS_PROJECT_DIR: project,
+    MINIONS_WORKSPACE: join(project, 'host', 'workspace'), MINIONS_STATE_DIR: join(project, 'host', 'state'), MINIONS_SECRETS_DIR: join(project, 'host', 'secrets'),
+  };
+  for (const d of [env.MINIONS_WORKSPACE, env.MINIONS_STATE_DIR, env.MINIONS_SECRETS_DIR, join(project, 'host', 'bin'), join(root, 'plugin')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
+  if (token !== null) writeFileSync(join(env.MINIONS_SECRETS_DIR, 'telegram-bot-token'), token + '\n', { mode: 0o600 });
+  for (const k of Object.keys(process.env)) if (k.startsWith('MINIONS_') || k === 'TELEGRAM_STATE_DIR' || k === 'CLAUDE_CONFIG_DIR') delete process.env[k];
+  Object.assign(process.env, env);
+  return { ...runtimePaths(process.env), pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md') };
+}
+
+type Call = { cmd: string; args: string[]; env: NodeJS.ProcessEnv; stdio: unknown; detached?: boolean; killed: NodeJS.Signals[] };
+/** Fake spawn: the claude child exits 0 on the next turn; the gateway stays until it is killed. */
+function fakeSpawn() {
+  const calls: Call[] = [];
+  const spawn: SpawnLike = (cmd, args, opts) => {
+    const call: Call = { cmd, args, env: opts.env, stdio: opts.stdio, detached: opts.detached, killed: [] };
+    calls.push(call);
+    const gateway = args[0] === 'telegram';
+    return {
+      on(event: string, cb: (...a: unknown[]) => void) { if (event === 'exit' && !gateway) setImmediate(() => cb(0, null)); return this; },
+      kill(s: NodeJS.Signals) { call.killed.push(s); },
+      unref() { /* fake */ },
+    } as ReturnType<SpawnLike>;
+  };
+  return { calls, spawn };
+}
+
+const modes = async () => ['acceptEdits', 'auto', 'default'];
+const argAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!;
+type Settings = { permissions: { allow: string[] }; hooks?: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
+const settingsOf = (args: string[]) => JSON.parse(argAfter(args, '--settings')) as Settings;
+const cfgFor = (channel: MinionsConfig['communication']['channel']): MinionsConfig => { const c = defaults(); c.communication.channel = channel; return c; };
+const version = { claudeVersion: async () => '2.1.308 (Claude Code)', exists: () => true };
+
+function tmuxRunner() {
+  const calls: string[][] = [];
+  const runner = async (_cmd: string, args: string[]): Promise<RunResult> => { calls.push(args); return { code: 0, stdout: '', stderr: '' }; };
+  return { calls, runner };
+}
+
+describe('the terminal session launch', () => {
+  it('without Telegram: one claude scoped as session:terminal, no gateway, the notices hook, no Telegram tools', async () => {
+    const paths = hostLayout(null);
+    const { calls, spawn } = fakeSpawn();
+    const t = tmuxRunner();
+    const code = await runCoordinator(cfgFor('terminal'), { paths, spawn, permissionModes: modes, env: { PATH: '/usr/bin', TMUX: '/t,1,0', [TELEGRAM_TOKEN_ENV]: TOKEN }, log: () => undefined, runner: t.runner });
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    const { cmd, args, env, stdio } = calls[0]!;
+    expect(cmd).toBe('claude');
+    expect(stdio).toBe('inherit');
+    expect(env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION, PATH: '/usr/bin' });
+    expect(env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
+    expect(env).not.toHaveProperty(LAUNCH_ENV);
+    expect(args.join(' ')).not.toContain('--channels');
+    expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
+    const s = settingsOf(args);
+    expect(s.hooks).toEqual({ UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }] });
+    expect(NOTICES_HOOK_COMMAND).toContain('minions hook prompt');
+    expect(s.permissions.allow.some((r) => r.startsWith(MINIONS_TELEGRAM_TOOL_PREFIX))).toBe(false);
+    expect(t.calls).toEqual([]); // no gateway window
   });
 
-  it('lists only the extra sessions of the tmux server', () => {
-    const out = 'coordinator 1761904800 1\nsession-2 1761904860 0\nsession-docs 1761904920 1\nsession-bad.name 1 0\nother 1 0\n';
-    expect(parseTmuxSessions(out)).toEqual([
-      { name: '2', key: 'session:2', tmux: 'session-2', created: '2025-10-31T10:01:00.000Z', attached: false },
-      { name: 'docs', key: 'session:docs', tmux: 'session-docs', created: '2025-10-31T10:02:00.000Z', attached: true },
-    ]);
+  it('with a bot token: the gateway is the wrapper\'s detached child with the channel env, its log in tmux window 1; claude stays the terminal session', async () => {
+    const paths = hostLayout(TOKEN);
+    const { calls, spawn } = fakeSpawn();
+    const t = tmuxRunner();
+    const code = await runCoordinator(cfgFor('telegram'), {
+      paths, spawn, permissionModes: modes, env: { PATH: '/usr/bin', TMUX: '/t,1,0', [TELEGRAM_TOKEN_ENV]: TOKEN }, log: () => undefined,
+      ...version, newLaunchId: () => 'launch-t', runner: t.runner,
+    });
+    expect(code).toBe(0);
+    expect(calls.map((c) => c.args[0] === 'telegram' ? 'gateway' : c.cmd)).toEqual(['gateway', 'claude']);
+    const [gw, claude] = calls as [Call, Call];
+    expect(gw.args).toEqual(['telegram', 'gateway']);
+    expect(gw.detached).toBe(true);
+    expect(gw.stdio).toEqual(['ignore', expect.any(Number), expect.any(Number)]);
+    expect(gw.env).toMatchObject({ [LAUNCH_ENV]: 'launch-t', [TOKEN_FILE_ENV]: paths.telegramTokenFile, TELEGRAM_STATE_DIR: paths.telegramStateDir });
+    expect(gw.env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
+    expect(gw.env).not.toHaveProperty('MINIONS_SESSION');
+    // claude exited: the wrapper stops the gateway.
+    expect(gw.killed).toEqual(['SIGTERM']);
+    expect(claude.env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION });
+    for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
+    expect(claude.args.join(' ')).not.toContain('--channels');
+    expect(settingsOf(claude.args).hooks).toBeUndefined(); // the gateway sends the notifications
+    expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
   });
 
-  it('starts a detached tmux session on the runtime server running the interactive coordinator; attaches by exact name', () => {
-    const paths = { tmuxSocket: 'minions-p1', repo: '/w/repo' };
-    expect(newSessionCommand(paths, '2')).toEqual({ cmd: 'tmux', cwd: '/w/repo',
-      args: ['-L', 'minions-p1', '-u', 'new-session', '-d', '-s', 'session-2', '-c', '/w/repo', '--', 'minions', 'coordinator', 'interactive', 'session:2'] });
-    expect(newSessionCommand({ tmuxSocket: null, repo: '/workspace/repo' }, 'x').args.slice(0, 3)).toEqual(['-u', 'new-session', '-d']);
-    expect(attachArgs(paths, 'docs')).toEqual(['-L', 'minions-p1', 'attach-session', '-t', '=session-docs']);
-    expect(() => newSessionCommand(paths, 'a;b')).toThrow();
+  it('the gateway window is a new window of the coordinator tmux session that ends with the wrapper', () => {
+    const a = gatewayWindowArgs({ tmuxSocket: 'minions-p1' }, '/logs/gw.out', 4242);
+    expect(a.slice(0, 9)).toEqual(['-L', 'minions-p1', 'new-window', '-d', '-t', `${TMUX_SESSION}:`, '-n', 'gateway', '--']);
+    expect(a.slice(-3)).toEqual(['gateway-log', '/logs/gw.out', '4242']);
+    expect(a.join(' ')).toMatch(/tail -n 200 -F "\$1".*kill -0 "\$2"/);
   });
 
-  it('session:<name> is a scope of its own (no DB session row)', () => {
-    expect(parseScope('session:2')).toEqual({ key: 'session:2', kind: 'interactive', taskId: null });
-    expect(() => parseScope('session:a b')).toThrow();
+  it('outside tmux no window is opened (the gateway still runs)', async () => {
+    const paths = hostLayout(TOKEN);
+    const { calls, spawn } = fakeSpawn();
+    const t = tmuxRunner();
+    await runCoordinator(cfgFor('telegram'), { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version, runner: t.runner });
+    expect(calls).toHaveLength(2);
+    expect(t.calls).toEqual([]);
+  });
+
+  it('the wrapper, not the session, holds the coordinator lock; `minions start` attaches with the same tmux command', async () => {
+    const paths = hostLayout(null);
+    let during: unknown;
+    const { calls } = fakeSpawn();
+    const spawn: SpawnLike = (cmd, args, opts) => {
+      const db = new RuntimeDb(paths.db); during = db.coordinatorLock(); db.close();
+      calls.push({ cmd, args, env: opts.env, stdio: opts.stdio, killed: [] });
+      return { on(event: string, cb: (...a: unknown[]) => void) { if (event === 'exit') setImmediate(() => cb(0, null)); return this; } } as ReturnType<SpawnLike>;
+    };
+    const signals = { on: () => undefined, removeListener: () => undefined };
+    expect(await coordinatorWrapper(async () => cfgFor('terminal'), { paths, spawn, permissionModes: modes, env: { TMUX: '/t,1,0' }, log: () => {}, signals, lockWait: { start: null, alive: () => false } })).toBe(0);
+    expect(during).toMatchObject({ pid: process.pid, session: TMUX_SESSION });
+    expect(calls[0]!.env.MINIONS_SESSION).toBe(TERMINAL_SESSION);
+    const c = await buildCoordinatorCommand(cfgFor('terminal'), paths);
+    expect(c.args.slice(-10)).toEqual(['new-session', '-A', '-s', TMUX_SESSION, '-c', paths.repo, '--', 'minions', 'coordinator', 'run']);
+  });
+});
+
+describe('the terminal session is never reset automatically', () => {
+  it('a reset trigger that holds (context over the threshold) gives no reset for session:terminal, unlike a headless session', () => {
+    const db = openDb(join(tmp('minions-terminal-reset-'), 'runtime.db'));
+    const cfg = defaults();
+    cfg.coordinator = { contextReset: { enabled: true, afterDelivery: false, handoffs: null } };
+    const big = JSON.stringify({ type: 'assistant', message: { role: 'assistant', usage: { input_tokens: 10, cache_read_input_tokens: 900_000, cache_creation_input_tokens: 0, output_tokens: 0 } } }) + '\n';
+    const check = (key: string) => {
+      const scope = parseScope(key);
+      noteTranscript(db, { transcript_path: `/tmp/${key}.jsonl`, session_id: key }, new Date('2026-11-01T00:00:00Z'), scope);
+      return contextResetCheck({ db, config: cfg, session: scope, readTranscript: () => big });
+    };
+    expect(check('general')).toMatchObject({ due: true, triggers: ['context'] });
+    const c = check(TERMINAL_SESSION);
+    expect(c.due).toBe(false);
+    expect(c.blockers.join(' ')).toMatch(/terminal conversation.*never reset automatically/);
+    expect(c.steps).toBeUndefined();
   });
 });

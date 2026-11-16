@@ -28,6 +28,7 @@ import { runtimePaths, type RuntimePaths } from './paths.js';
 import { claudePermissionModes, parsePermissionModes, strictPermissionModeArg } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
+import { SESSION_ENV } from './session-scope.js';
 
 export const TMUX_SESSION = 'coordinator';
 /** A bot token in the env (an old setup or the owner's shell): never passed on to claude or the channel server. */
@@ -50,6 +51,8 @@ export { HOOK_SETTINGS_TIMEOUT_S, HOOK_WRAPPER_TIMEOUT_S } from './hook-guard.js
  * always exits 0 and denies through its JSON output, so healthy coordinator calls are unaffected.
  */
 export const TELEGRAM_HOOK_COMMAND = `${hangGuarded('minions hook pre-telegram')} || exit 2`;
+/** UserPromptSubmit hook of the terminal session without Telegram: shows the due notifications (fails open). */
+export const NOTICES_HOOK_COMMAND = `${hangGuarded('minions hook prompt')} || exit 0`;
 
 /**
  * First user message of a coordinator started by `minions coordinator restart --recover`: run the recover
@@ -349,7 +352,7 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
  * Key methods (api-key/helper) add apiKeyHelper; the login method relies on /login state instead.
  * The host runtime adds the sandbox and credential denies (`host`; default: from the environment).
  */
-export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'> } = {}): Record<string, unknown> {
+export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean } = {}): Record<string, unknown> {
   const auth = opts.auth ?? runtimeAuthMethod();
   const host = opts.host === undefined ? (runtimeMode() === 'host-runtime' ? hostHardeningFromEnv() : null) : opts.host;
   const hs = host ? hostSettings(host) : null;
@@ -389,6 +392,8 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
     ...(cfg.coordinator?.bundledSkills ? {} : { disableBundledSkills: true }),
     ...(opts.telegram ? {
       hooks: { PreToolUse: [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [{ type: 'command', command: TELEGRAM_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] },
+    } : opts.notices ? {
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: NOTICES_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] },
     } : {}),
   };
 }
@@ -514,8 +519,8 @@ Repository and user Claude Code settings, hooks and MCP servers are not loaded i
 
 /**
  * The gateway launch (docs/design/autonomy.md Decision 7): Telegram enabled with the minions channel server. The
- * wrapper's child is `minions telegram gateway`, not a claude (headless sessions do the work, docs/design/coordinator-sessions.md).
- * Without Telegram: the single coordinator.
+ * wrapper also runs `minions telegram gateway` (headless sessions do the work, docs/design/coordinator-sessions.md);
+ * its output is shown in window 1 of the tmux session (gatewayWindowArgs).
  */
 export const isGatewayLaunch = (decision: Pick<TelegramDecision, 'enabled' | 'server'>): boolean =>
   decision.enabled && decision.server === 'minions';
@@ -527,6 +532,42 @@ export const isGatewayLaunch = (decision: Pick<TelegramDecision, 'enabled' | 'se
  */
 export const HOST_CLAUDE_FLAGS = ['--setting-sources=', '--strict-mcp-config'];
 
+/**
+ * The terminal session (docs/design/one-coordinator-context.md, option 1): the wrapper's claude, the owner's
+ * conversation in the tmux session `coordinator`. MINIONS_SESSION=session:terminal scopes it (session-scope.ts): no
+ * Stop guard, no automatic context reset, its own handoff file. Never Telegram tools: with Telegram the gateway runs
+ * next to it; without, the due notifications are shown at the owner's next prompt (`notices`, `minions hook prompt`).
+ */
+export const TERMINAL_SESSION = 'session:terminal';
+
+export const terminalPromptNote = `
+
+## The terminal session (${TERMINAL_SESSION})
+
+This is the owner's conversation in the terminal (\`minions start\`). Headless coordinator sessions under the supervisor handle Telegram threads, held task decisions and the routine at the same time, on the same backlog and runtime. Work on what the owner asks here. You have no Telegram tools; notifications due for the owner are shown at their next prompt. Nothing resets this session automatically: the owner clears it with /clear (when asked to carry something over, write it with \`minions coordinator handoff\` first). Never restart, stop or reconfigure the coordinator for it.
+`;
+
+/** argv of the terminal session's claude; run it with terminalEnv. */
+export function buildTerminalCommand(cfg: MinionsConfig, paths: RuntimePaths, opts: { startupPrompt?: string; permissionModes?: readonly string[] | null; notices?: boolean } = {}): Promise<CoordinatorCommand> {
+  return buildClaudeCommand(cfg, paths, { ...opts, telegram: false, extraPrompt: terminalPromptNote });
+}
+
+/** The terminal session's env: scoped, never a bot token or the channel server's parameters. */
+export function terminalEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base, [SESSION_ENV]: TERMINAL_SESSION };
+  for (const k of [TELEGRAM_TOKEN_ENV, TOKEN_FILE_ENV, LAUNCH_ENV, 'TELEGRAM_STATE_DIR']) delete env[k];
+  return env;
+}
+
+/**
+ * Window 1 of the tmux session: follows the gateway's output (Ctrl-b n). The gateway itself stays the wrapper's
+ * direct child (its channel server checks that); the window ends when the wrapper does.
+ */
+export const gatewayWindowArgs = (paths: Pick<RuntimePaths, 'tmuxSocket'>, logFile: string, wrapperPid: number): string[] => [
+  ...tmuxBase(paths), 'new-window', '-d', '-t', `${TMUX_SESSION}:`, '-n', 'gateway', '--',
+  'sh', '-c', 'tail -n 200 -F "$1" & t=$!; while kill -0 "$2" 2>/dev/null; do sleep 2; done; kill "$t"', 'gateway-log', logFile, String(wrapperPid),
+];
+
 /** Tools removed from the coordinator session: coordinator.disallowedTools, else the default trim. */
 export function coordinatorDisallowedTools(cfg: Pick<MinionsConfig, 'coordinator'>): string[] {
   return [...(cfg.coordinator?.disallowedTools ?? COORDINATOR_DISALLOWED_TOOLS)];
@@ -536,7 +577,7 @@ export function coordinatorDisallowedTools(cfg: Pick<MinionsConfig, 'coordinator
  * argv of the coordinator's claude process. Never contains a secret. `startupPrompt` becomes the first user message.
  * `permissionModes`: the installed Claude Code's --permission-mode choices (claudePermissionModes); undefined = not checked.
  */
-export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string } = {}): Promise<CoordinatorCommand> {
+export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string; notices?: boolean } = {}): Promise<CoordinatorCommand> {
   const onHost = runtimeMode() === 'host-runtime';
   const prompt = await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (opts.extraPrompt ?? '');
   const disallowed = coordinatorDisallowedTools(cfg);
@@ -643,12 +684,13 @@ export async function readLaunchRecord(paths: RuntimePaths = runtimePaths()): Pr
 }
 
 export interface SpawnLike {
-  (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: 'inherit'; shell: false }): {
+  (cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; stdio: 'inherit' | ['ignore', number, number]; shell: false; detached?: boolean }): {
     on(event: 'error', cb: (e: Error) => void): unknown;
     on(event: 'exit', cb: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
     kill?(signal: NodeJS.Signals): unknown;
     /** claude's pid: its MCP children are found through it (see the escalation below). */
     pid?: number;
+    unref?(): unknown;
   };
 }
 
@@ -696,6 +738,8 @@ export interface RunCoordinatorDeps {
   exists?: (p: string) => boolean;
   /** Host runtime: the launch id of this launch (default: a random UUID). */
   newLaunchId?: () => string;
+  /** Opens the gateway's tmux window (default: runs tmux; only inside tmux). */
+  runner?: Runner;
 }
 
 /** Placeholder for the launch id in `minions coordinator --print-command` (each launch makes its own). */
@@ -831,20 +875,17 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   const ownServer = decision.enabled && decision.server === 'minions';
   const launchId = ownServer ? (deps.newLaunchId ?? randomUUID)() : undefined;
   const channelServer = ownServer && launchId ? channelServerLaunch(paths, launchId) : undefined;
-  // Coordinator sessions with the minions channel server: the gateway replaces the router claude (docs/design/autonomy.md
-  // Decision 7); no model holds the chat.
+  // The gateway (docs/design/autonomy.md Decision 7) runs next to the terminal session; no model holds the chat.
   const gateway = isGatewayLaunch(decision) && channelServer ? channelServer : null;
-  if (gateway) log('minions: coordinator sessions on: the Telegram gateway routes owner messages (no router model).');
-  else log('minions: coordinator sessions need Telegram; without it this is the single coordinator.');
-  const c = gateway ? { cmd: gateway.command, args: ['telegram', 'gateway'], cwd: paths.workspace }
-    : await buildClaudeCommand(cfg, paths, { telegram: decision.enabled, startupPrompt: deps.startupPrompt, permissionModes, ...(channelServer ? { channelServer } : {}) });
-  if (cancelled() !== null) return cancelled()!;
+  if (gateway) log('minions: the Telegram gateway routes owner messages to coordinator sessions; its log is in window 1 (Ctrl-b n).');
+  const c = await buildTerminalCommand(cfg, paths, { startupPrompt: deps.startupPrompt, permissionModes, notices: !gateway });
   // Before the launch record: a cancelled wrapper must not overwrite its successor's record.
   if (cancelled() !== null) return cancelled()!;
-  const env: NodeJS.ProcessEnv = { ...(deps.env ?? process.env) };
-  // The channel server reads the token from its file: it is never in the claude env, nor in argv.
-  delete env[TELEGRAM_TOKEN_ENV];
-  if (gateway) Object.assign(env, { [TOKEN_FILE_ENV]: gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir });
+  const base: NodeJS.ProcessEnv = { ...(deps.env ?? process.env) };
+  // The channel server reads the token from its file: it is never in an env, nor in argv.
+  delete base[TELEGRAM_TOKEN_ENV];
+  const env = terminalEnv(base);
+  const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
   const record: LaunchRecord = { version: 1, pid: process.pid, startedAt: new Date().toISOString(), fingerprint: launchFingerprint(cfg, token), channel: cfg.communication.channel, telegram: decision, ...(launchId ? { launchId } : {}) };
   await atomicWrite(paths.coordinatorLaunch, JSON.stringify(record, null, 2) + '\n').catch(() => { /* state not writable: restart detection degrades */ });
   const spawn = deps.spawn ?? (nodeSpawn as unknown as SpawnLike);
@@ -873,18 +914,52 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
       timers.push(timer(() => killChild('SIGKILL'), ESCALATE_KILL_MS)); // no logging here: the pane's pty may be gone
     };
     const stopEscalation = () => { for (const cancel of timers.splice(0)) cancel(); };
-    for (const s of FORWARDED_SIGNALS) installed.push([s, () => { killChild(s); if (!exited) escalate(s); }]);
+    let gw: ReturnType<SpawnLike> | undefined;
+    let gwExited = false;
+    const stopGateway = (s: NodeJS.Signals = 'SIGTERM') => { if (!gwExited) { try { gw?.kill?.(s); } catch { /* already gone */ } } };
+    for (const s of FORWARDED_SIGNALS) installed.push([s, () => { stopGateway(s); killChild(s); if (!exited) escalate(s); }]);
     for (const [s, h] of installed) signals.on(s, h);
+    if (gateway) gw = startGateway(gateway, gatewayEnv, paths, deps, spawn, log, () => { gwExited = true; });
+    const done = () => { exited = true; stopEscalation(); cleanup(); stopGateway(); };
     try {
       child = spawn(c.cmd, c.args, { cwd: c.cwd, env, stdio: 'inherit', shell: false });
     } catch (e) {
       cleanup();
+      stopGateway();
       reject(new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start claude: ${(e as Error).message}`));
       return;
     }
-    child.on('error', (e) => { exited = true; stopEscalation(); cleanup(); reject(new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start claude: ${e.message}`)); });
-    child.on('exit', (code, signal) => { exited = true; stopEscalation(); cleanup(); resolve(exitCodeOf(code, signal)); });
+    child.on('error', (e) => { done(); reject(new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start claude: ${e.message}`)); });
+    child.on('exit', (code, signal) => { done(); resolve(exitCodeOf(code, signal)); });
   });
+}
+
+/**
+ * Starts the gateway as the wrapper's direct child (its channel server activates only then), output appended to
+ * logs/telegram-gateway.out, and opens tmux window 1 that follows it. Never throws: the terminal session starts anyway.
+ */
+function startGateway(g: ChannelServerLaunch, env: NodeJS.ProcessEnv, paths: RuntimePaths, deps: RunCoordinatorDeps, spawn: SpawnLike, log: (l: string) => void, onExit: () => void): ReturnType<SpawnLike> | undefined {
+  const out = join(paths.logs, 'telegram-gateway.out');
+  let fd: number | undefined;
+  try {
+    mkdirSync(paths.logs, { recursive: true });
+    fd = openSync(out, 'a', 0o600);
+    // Its own process group: a Ctrl-C in the terminal pane is claude's, never the gateway's.
+    const gw = spawn(g.command, ['telegram', 'gateway'], { cwd: paths.workspace, env, stdio: ['ignore', fd, fd], shell: false, detached: true });
+    gw.on('error', (e) => { onExit(); log(`minions: the Telegram gateway did not start: ${e.message}`); });
+    gw.on('exit', onExit);
+    gw.unref?.();
+    if ((deps.env ?? process.env).TMUX) {
+      void (deps.runner ?? run)('tmux', gatewayWindowArgs(paths, out, process.pid), { allowFailure: true, timeoutMs: 10_000 }).catch(() => undefined);
+    }
+    return gw;
+  } catch (e) {
+    onExit();
+    log(`minions: the Telegram gateway did not start: ${(e as Error).message}`);
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
 }
 
 export interface ExitRecord {

@@ -284,6 +284,8 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   const since = rec?.firstSeen ?? null;
   const blockers: string[] = [];
   if (!settings.enabled) blockers.push('context resets are off (coordinator.contextReset.enabled)');
+  // The terminal session (session:<name>) is the owner's conversation: never reset automatically (the owner uses /clear).
+  if (scope.kind === 'interactive') blockers.push(`session ${scope.key} is the owner's terminal conversation (cleared with /clear, never reset automatically)`);
   const own = () => db.activeLeases().filter((l) => l.holder === scope.key);
   const runId = (id: string) => id.split(' ')[0]!;
   const leases = deps.state !== undefined

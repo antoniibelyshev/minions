@@ -250,3 +250,18 @@ under `src/` (`git diff --numstat`).
 Total: **-38** non-test lines under `src/`. `minions status` never reported the key, and the settings editor no
 longer offers it. An old control overlay that still sets it loads; `control show` prints its effective value as
 unset.
+
+## One coordinator context, package 2: the terminal session (task-152.2)
+
+Decision record of package 2 of option 1 in one-coordinator-context.md (inventory C7). "Lines" is the net change of
+non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Terminal | The wrapper's child is always one interactive claude with `MINIONS_SESSION=session:terminal` (`buildTerminalCommand`, `terminalEnv`): no Telegram tools or channel env, the Stop guard is off for the scope, and `sessionResetCheck` never makes a `session:<name>` reset due (the owner uses `/clear`; `coordinator handoff` stays). The lock stays the wrapper's (`coordinator`); `minions start` runs the same `tmux new-session -A -s coordinator ... minions coordinator run`. `--recover`/`--wake` still pass their startup prompt (the restart of the host upgrade is unchanged; package 3 removes the wake) | runtime/coordinator.ts, context-reset.ts, session-scope.ts | +40 |
+| Gateway | With a bot token the gateway is still the wrapper's direct child (its channel server accepts only that parent), in its own process group, output appended to `logs/telegram-gateway.out`; window 1 of the `coordinator` tmux session follows that file (`Ctrl-b n`) and ends with the wrapper. The wrapper forwards SIGHUP/SIGTERM to it and stops it when claude exits | runtime/coordinator.ts | +35 |
+| Notices | Without Telegram the launch settings add a UserPromptSubmit hook, `minions hook prompt`: the due outbox items (`notify pending` after the digest hold-back, at most 20) are shown to the owner (`systemMessage`) and to claude, then acked via `terminal` | runtime/hooks.ts, coordinator.ts, commands.ts | +28 |
+| C7 | Removed `minions session new|attach|list`, the hidden `coordinator interactive` and runtime/interactive.ts (`session` dropped from the advanced tier and MINIONS_COMMANDS); `coordinator --print-command` prints the terminal session's claude | runtime/interactive.ts, commands.ts, surface.ts, hooks.ts | -128 |
+
+Total: **-25** non-test lines under `src/` (+133, -158). Not done here: the routine still composes no digest while
+the wrapper runs without Telegram (package 3), and the unscoped reset code stays (package 4).
