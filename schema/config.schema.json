@@ -642,8 +642,7 @@
             "type": "string",
             "enum": [
               "claude",
-              "codex",
-              "junie"
+              "codex"
             ]
           },
           "effort": {
@@ -773,15 +772,52 @@
           "type": "string",
           "enum": [
             "claude",
-            "codex",
-            "junie"
+            "codex"
           ]
         },
         "codex": {
-          "$ref": "#/$defs/__schema19"
-        },
-        "junie": {
-          "$ref": "#/$defs/__schema19"
+          "type": "object",
+          "properties": {
+            "models": {
+              "type": "object",
+              "properties": {
+                "default": {
+                  "$ref": "#/$defs/__schema3"
+                },
+                "allowed": {
+                  "minItems": 1,
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/__schema3"
+                  }
+                }
+              },
+              "required": [
+                "default",
+                "allowed"
+              ],
+              "additionalProperties": false
+            },
+            "effort": {
+              "type": "string",
+              "enum": [
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ]
+            },
+            "timeoutMinutes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1440
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "additionalProperties": false
         },
         "network": {
           "type": "object",
@@ -982,7 +1018,7 @@
           "maxItems": 4,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema20"
+            "$ref": "#/$defs/__schema19"
           }
         },
         "timezone": {
@@ -1038,10 +1074,10 @@
     "env": {
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/__schema21"
+        "$ref": "#/$defs/__schema20"
       },
       "additionalProperties": {
-        "$ref": "#/$defs/__schema22"
+        "$ref": "#/$defs/__schema21"
       }
     }
   },
@@ -1180,8 +1216,7 @@
       "type": "string",
       "enum": [
         "claude",
-        "codex",
-        "junie"
+        "codex"
       ]
     },
     "__schema15": {
@@ -1245,57 +1280,13 @@
       ]
     },
     "__schema19": {
-      "type": "object",
-      "properties": {
-        "models": {
-          "type": "object",
-          "properties": {
-            "default": {
-              "$ref": "#/$defs/__schema3"
-            },
-            "allowed": {
-              "minItems": 1,
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/__schema3"
-              }
-            }
-          },
-          "required": [
-            "default",
-            "allowed"
-          ],
-          "additionalProperties": false
-        },
-        "effort": {
-          "type": "string",
-          "enum": [
-            "low",
-            "medium",
-            "high",
-            "xhigh",
-            "max"
-          ]
-        },
-        "timeoutMinutes": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1440
-        }
-      },
-      "required": [
-        "models"
-      ],
-      "additionalProperties": false
-    },
-    "__schema20": {
       "type": "string",
       "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
     },
-    "__schema21": {
+    "__schema20": {
       "type": "string"
     },
-    "__schema22": {
+    "__schema21": {
       "type": "string",
       "maxLength": 4096
     }

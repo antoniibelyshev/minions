@@ -63,6 +63,7 @@ export const REMOVED_KEYS: readonly string[] = [
   'container.mountHostRepository',
   'container.mountDockerSocket',
   'execution.oneActiveStagePerTask',
+  'harnesses.junie',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */

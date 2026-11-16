@@ -11,7 +11,6 @@ import { cachedSandboxSelfTest, probeIdentity, runSandboxSelfTest, type Exec, ty
 export interface HarnessBinarySpec { id: string; bin: string; pinEnv: string }
 export const PROCESS_HARNESSES: Readonly<Record<string, HarnessBinarySpec>> = {
   codex: { id: 'codex', bin: 'codex', pinEnv: 'MINIONS_CODEX_VERSION' },
-  junie: { id: 'junie', bin: 'junie', pinEnv: 'MINIONS_JUNIE_VERSION' },
 };
 
 export interface HarnessBinaryReport {

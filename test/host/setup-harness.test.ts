@@ -145,14 +145,13 @@ describe('setup: which agent does the work', () => {
     expect(cfg.harnesses?.codex?.models.default).toBe(H.SETUP_CODEX_MODEL);
   });
 
-  it('Claude (the default), Junie and "later" change nothing; switching back to Claude records harnesses.default claude', async () => {
+  it('Claude (the default) and "later" change nothing, Junie is not offered; switching back to Claude records harnesses.default claude', async () => {
     const repo = makeRepo(env.root);
-    for (const answer of [undefined, 'claude', 'junie', 'later']) {
+    for (const answer of [undefined, 'claude', 'later']) {
       const a = scripted({ ...base, 'Project configuration': 'keep', ...(answer ? { [AGENT_Q]: answer } : {}) });
       const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: fakeRuntime(), dockerProbe: dockerUp });
-      expect(a.asked.find((q) => q.startsWith(AGENT_Q))).toBe(`${AGENT_Q} (claude/codex/junie/later)`);
+      expect(a.asked.find((q) => q.startsWith(AGENT_Q))).toBe(`${AGENT_Q} (claude/codex/later)`);
       expect(step(r, 'harness').status, String(answer)).toBe('skipped');
-      if (answer === 'junie') expect(step(r, 'harness').detail).toMatch(/Junie is not supported yet/);
       expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
       expect(existsSync(projectPaths(r.projectId).configLocalJson)).toBe(false);
     }

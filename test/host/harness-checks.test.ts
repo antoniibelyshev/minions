@@ -71,7 +71,6 @@ describe('harnessChecks', () => {
       .toMatchObject({ status: 'fail', detail: 'codex not found on PATH; isolation ok (Landlock ABI 8, 29 checks)' });
     expect(harnessChecks(view, report({ harnesses: [{ ...codexOk, ok: false, version: '0.131.0', detail: 'codex 0.131.0, but the image pins 0.130.0' }] }))[0]!.status).toBe('fail');
     expect(harnessChecks(view, report({ harnesses: [{ ...codexOk, pinned: null, detail: 'codex 0.130.0 (no pinned version in this image)' }] }))[0]!.status).toBe('warn');
-    expect(harnessChecks({ ...view, processHarnesses: ['codex', 'junie'] }, report())[1]).toMatchObject({ name: 'harness.junie', status: 'fail', detail: expect.stringMatching(/^not probed/) });
   });
 
   it('warns once per loopback listener on an allowed connect port', () => {

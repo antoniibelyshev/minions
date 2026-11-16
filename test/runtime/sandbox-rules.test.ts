@@ -22,7 +22,7 @@ const PROTECTED = containerProtectedPaths(
 const ROLES: SandboxRoleView[] = [
   { name: 'engineer', contract: 'producer', harness: 'codex' },
   { name: 'tester', contract: 'verifier', harness: 'codex' },
-  { name: 'reviewer', contract: 'gate', harness: 'junie' },
+  { name: 'reviewer', contract: 'gate', harness: 'codex' },
   { name: 'codex-reviewer', contract: 'gate', harness: 'codex' },
 ];
 const input = (role: SandboxRoleView, over: Partial<BuildRulesInput> = {}): BuildRulesInput => ({

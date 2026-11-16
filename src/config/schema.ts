@@ -191,7 +191,7 @@ export const RolesSchema = z.object({
 
 /** Models of a process harness: harness-native ids or aliases, chosen by the owner (agent-runtimes D8). */
 const HarnessModelsSchema = z.object({ default: modelId, allowed: z.array(modelId).min(1) }).strict();
-/** One process harness (`harnesses.codex`, `harnesses.junie`). */
+/** One process harness (`harnesses.codex`). */
 export const ProcessHarnessSchema = z.object({
   models: HarnessModelsSchema,
   /** Reasoning effort of roles on this harness without their own (minions scale, mapped onto the harness's at launch). */

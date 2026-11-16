@@ -58,8 +58,8 @@ describe('harnessView (loose read until task-14.2 adds the schema)', () => {
     expect(harnessView({})).toEqual({ processHarnesses: [], tcpConnectPorts: [443] });
     expect(harnessView(undefined)).toEqual({ processHarnesses: [], tcpConnectPorts: [443] });
     expect(harnessView({ harnesses: { default: 'claude' }, roles: { engineer: { harness: 'claude' } } }).processHarnesses).toEqual([]);
-    expect(harnessView({ harnesses: { default: 'codex', network: { tcpConnectPorts: [443, 8443] } }, roles: { 'codex-reviewer': { harness: 'codex' }, tester: { harness: 'junie' }, x: {} } }))
-      .toEqual({ processHarnesses: ['codex', 'junie'], tcpConnectPorts: [443, 8443] });
+    expect(harnessView({ harnesses: { default: 'codex', network: { tcpConnectPorts: [443, 8443] } }, roles: { 'codex-reviewer': { harness: 'codex' }, x: {} } }))
+      .toEqual({ processHarnesses: ['codex'], tcpConnectPorts: [443, 8443] });
     for (const bad of [[], [0], ['443'], [1.5], 'x']) {
       expect(harnessView({ harnesses: { network: { tcpConnectPorts: bad } } }).tcpConnectPorts).toEqual([443]);
     }
@@ -85,10 +85,10 @@ describe('probeHarnessBinary', () => {
       .toMatchObject({ ok: false, detail: '`codex --version` printed no version' });
     expect(await probeHarnessBinary('codex', { env, exec: exec({ 'codex --version': { code: 0, stdout: 'codex-cli 0.131.2\n', stderr: '' } }) }))
       .toMatchObject({ ok: false, version: '0.131.2', detail: 'codex 0.131.2, but the image pins 0.130.0' });
-    expect(await probeHarnessBinary('junie', { env: {}, exec: exec({ 'junie --version': { code: 0, stdout: 'Junie 1.2.3-eap\n', stderr: '' } }) }))
-      .toMatchObject({ ok: true, version: '1.2.3-eap', pinned: null, detail: 'junie 1.2.3-eap (no pinned version in this image)' });
+    expect(await probeHarnessBinary('codex', { env: {}, exec: exec({ 'codex --version': { code: 0, stdout: 'codex-cli 0.130.0\n', stderr: '' } }) }))
+      .toMatchObject({ ok: true, version: '0.130.0', pinned: null, detail: 'codex 0.130.0 (no pinned version in this image)' });
     expect(await probeHarnessBinary('fake', { exec: exec({}) })).toMatchObject({ ok: false, detail: 'unknown process harness "fake"' });
-    expect(Object.keys(PROCESS_HARNESSES)).toEqual(['codex', 'junie']);
+    expect(Object.keys(PROCESS_HARNESSES)).toEqual(['codex']);
   });
 });
 
