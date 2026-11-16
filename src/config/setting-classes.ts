@@ -71,11 +71,11 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB', 'container.gpus'], 'recreate', false, 'compose resource limits'),
   ...entries(['container.aptPackages'], 'recreate', false,
     'a derived image built by `minions upgrade` or the `minions start` of a stopped container (the container is the boundary: packages add no power)'),
-  ...entries(['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'], 'recreate', true,
+  ...entries(['container.network', 'container.publishPorts'], 'recreate', true,
     'isolation of the container'),
   // ---- fixed
   ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch',
-    'container.required', 'container.workspace', 'execution.oneActiveStagePerTask'], 'fixed', false, 'identity, literals or derived: a re-setup'),
+    'container.workspace'], 'fixed', false, 'identity, literals or derived: a re-setup'),
 ];
 
 const covers = (entry: string, path: string) => path === entry || path.startsWith(entry + '.');

@@ -24,7 +24,7 @@ describe('schema walk', () => {
   it('finds the leaf keys of every section (so the guard below is not vacuous)', () => {
     expect(paths.length).toBeGreaterThan(60);
     for (const k of ['schemaVersion', 'execution.maxActiveTasks', 'execution.maxByRole', 'verification.commands', 'models.effortByRole.coordinator',
-      'container.cpus', 'container.mountDockerSocket', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
+      'container.cpus', 'container.network', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
       'coordinator.contextReset.enabled', 'coordinator.contextReset.contextTokens', 'intake.scope.allowedPaths',
       'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'budgets.dailyUsd']) {
       expect(paths, k).toContain(k);
@@ -79,10 +79,10 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
       'harnesses.default']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
     for (const k of ['git.identity.email', 'container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', false]);
-    for (const k of ['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'])
+    for (const k of ['container.network', 'container.publishPorts'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', true]);
     for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility',
-      'git.baseBranch', 'container.required', 'container.workspace', 'execution.oneActiveStagePerTask']) expect(cls(k), k).toBe('fixed');
+      'git.baseBranch', 'container.workspace']) expect(cls(k), k).toBe('fixed');
     // The most specific entry wins: git.identity (recreate) under git, effortByRole.coordinator (launch) next to the worker roles.
     expect(classifyKey('git.identity.name')?.key).toBe('git.identity');
     expect(classifyKey('models.effortByRole.coordinator')?.reason).toMatch(/--effort/);

@@ -28,12 +28,12 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
       scope: { milestone: null, requiredLabels: [], allowedPaths: ['**'] },
     },
     container: {
-      required: true, workspace: 'named-volume', cpus: 4, memoryMiB: 6144, pidsLimit: 512,
-      publishPorts: [], network: 'outbound-internet', mountHostRepository: false, mountDockerSocket: false,
+      workspace: 'named-volume', cpus: 4, memoryMiB: 6144, pidsLimit: 512,
+      publishPorts: [], network: 'outbound-internet',
     },
     execution: {
       maxActiveTasks: independent ? 3 : 2, maxEngineers: independent ? 2 : 1,
-      oneActiveStagePerTask: true, maxRepairCyclesBeforeReplan: 3, attemptMaxTurns: 80,
+      maxRepairCyclesBeforeReplan: 3, attemptMaxTurns: 80,
     },
     models: { default: 'sonnet', allowed: ['sonnet', 'opus', 'haiku'], selection: 'coordinator' },
     delivery: { merge: independent ? 'auto-when-eligible' : 'disabled' },

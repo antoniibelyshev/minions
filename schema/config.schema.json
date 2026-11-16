@@ -80,10 +80,6 @@
     "container": {
       "type": "object",
       "properties": {
-        "required": {
-          "type": "boolean",
-          "const": true
-        },
         "workspace": {
           "type": "string",
           "const": "named-volume"
@@ -133,12 +129,6 @@
             "none"
           ]
         },
-        "mountHostRepository": {
-          "type": "boolean"
-        },
-        "mountDockerSocket": {
-          "type": "boolean"
-        },
         "aptPackages": {
           "maxItems": 50,
           "type": "array",
@@ -156,15 +146,12 @@
         }
       },
       "required": [
-        "required",
         "workspace",
         "cpus",
         "memoryMiB",
         "pidsLimit",
         "publishPorts",
-        "network",
-        "mountHostRepository",
-        "mountDockerSocket"
+        "network"
       ],
       "additionalProperties": false
     },
@@ -192,10 +179,6 @@
             "maximum": 9007199254740991
           }
         },
-        "oneActiveStagePerTask": {
-          "type": "boolean",
-          "const": true
-        },
         "maxRepairCyclesBeforeReplan": {
           "type": "integer",
           "minimum": 1,
@@ -209,7 +192,6 @@
       },
       "required": [
         "maxActiveTasks",
-        "oneActiveStagePerTask",
         "maxRepairCyclesBeforeReplan",
         "attemptMaxTurns"
       ],

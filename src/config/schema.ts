@@ -245,7 +245,6 @@ export const MinionsConfigSchema = z.object({
     }).strict(),
   }).strict(),
   container: z.object({
-    required: z.literal(true),
     workspace: z.literal('named-volume'),
     cpus: z.number().positive(),
     memoryMiB: z.number().int().min(512),
@@ -254,8 +253,6 @@ export const MinionsConfigSchema = z.object({
     tmpSizeMiB: z.number().int().min(64).optional(),
     publishPorts: z.array(z.object({ host: port, container: port }).strict()),
     network: z.enum(['outbound-internet', 'none']),
-    mountHostRepository: z.boolean(),
-    mountDockerSocket: z.boolean(),
     /** Docker runtime: Debian packages added to the image (a derived image, rebuilt by `minions start` / `upgrade`). */
     aptPackages: AptPackagesSchema.optional(),
     /**
@@ -270,7 +267,6 @@ export const MinionsConfigSchema = z.object({
     maxEngineers: z.number().int().min(1).optional(),
     /** Concurrent leases per worker role (`-deep` variants count as their base role); a role without a limit is bounded by maxActiveTasks only. */
     maxByRole: z.record(z.string(), z.number().int().min(1)).optional(),
-    oneActiveStagePerTask: z.literal(true),
     maxRepairCyclesBeforeReplan: z.number().int().min(1),
     attemptMaxTurns: z.number().int().min(1),
   }).strict(),

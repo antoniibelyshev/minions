@@ -37,8 +37,6 @@ function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
   if (!(SUPPORTED.communication as readonly string[]).includes(c.communication.channel)) issues.push({ path: 'communication.channel', message: `"${c.communication.channel}" is not supported by this build (supported: ${SUPPORTED.communication.join(', ')})` });
   if (!c.models.allowed.includes(c.models.default)) issues.push({ path: 'models.default', message: `"${c.models.default}" is not in models.allowed [${c.models.allowed.join(', ')}]` });
   if (c.models.coordinator !== undefined && !c.models.allowed.includes(c.models.coordinator)) issues.push({ path: 'models.coordinator', message: `"${c.models.coordinator}" is not in models.allowed [${c.models.allowed.join(', ')}]` });
-  if (c.container.mountDockerSocket) issues.push({ path: 'container.mountDockerSocket', message: 'must be false: the Docker socket grants host control' });
-  if (c.container.mountHostRepository) issues.push({ path: 'container.mountHostRepository', message: 'must be false: the workspace lives in a named volume' });
   // roles, role references in capability sub-rules, execution.maxByRole / maxEngineers (incl. <= maxActiveTasks).
   issues.push(...roleConfigIssues(c));
   // harnesses blocks, roles.<r>.harness and the phase rules (docs/design/agent-runtimes.md D8, D9).
@@ -61,6 +59,10 @@ export const REMOVED_KEYS: readonly string[] = [
   'backlog',
   'intake.sources',
   'intake.scope.externalAssignee',
+  'container.required',
+  'container.mountHostRepository',
+  'container.mountDockerSocket',
+  'execution.oneActiveStagePerTask',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */
@@ -213,7 +215,7 @@ function applySession(base: MinionsConfig, session: unknown, prov: Record<string
       const n = num(roleLimit(out, role) ?? out.execution.maxActiveTasks);
       out.execution.maxByRole = { ...out.execution.maxByRole, [role]: n };
       if (role === ENGINEER_ROLE && out.execution.maxEngineers !== undefined) out.execution.maxEngineers = n;
-    } else if (head === 'execution' && segs.length === 2 && key !== 'oneActiveStagePerTask' && key !== 'maxByRole' && key! in out.execution) {
+    } else if (head === 'execution' && segs.length === 2 && key !== 'maxByRole' && key! in out.execution) {
       const k = key as 'maxActiveTasks' | 'maxRepairCyclesBeforeReplan' | 'attemptMaxTurns';
       out.execution[k] = num(out.execution[k]);
     } else if (path === 'models.allowed') {

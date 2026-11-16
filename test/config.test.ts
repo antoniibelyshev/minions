@@ -21,7 +21,7 @@ describe('modes', () => {
       delivery: { merge: 'auto-when-eligible' },
       communication: { channel: 'auto' },
       budgets: { dailyUsd: 20, taskUsd: 5 },
-      container: { mountDockerSocket: false, mountHostRepository: false, cpus: 4, memoryMiB: 6144, pidsLimit: 512 },
+      container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512 },
       execution: { maxActiveTasks: 3, maxEngineers: 2 },
       coordinator: { sessions: { enabled: true, threads: true } },
       routine: { enabled: true, digestAt: ['09:00'] },
@@ -133,8 +133,6 @@ describe('validation', () => {
   it.each([
     [{ execution: { maxEngineers: 4 } }, 'execution.maxEngineers'],
     [{ models: { default: 'gpt' } }, 'models.default'],
-    [{ container: { mountDockerSocket: true } }, 'container.mountDockerSocket'],
-    [{ container: { mountHostRepository: true } }, 'container.mountHostRepository'],
   ])('rejects conflicting settings %j', (project, path) => {
     const e = fail(() => resolve({ defaults: defaults(), project }));
     expect(e.code).toBe('INVALID_CONFIG');
