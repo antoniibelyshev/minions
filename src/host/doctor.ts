@@ -24,6 +24,8 @@ import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
 import { projectForPath } from './registry.js';
+import { realStatusAllOps, type StatusAllProject } from './status-all.js';
+import { displayText } from '../core/control-chars.js';
 import { publishingChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
@@ -573,6 +575,63 @@ export function formatDoctor(r: DoctorReport): string {
 }
 
 /** Blocking problems (a FAIL check) make `doctor` / `status --check` exit non-zero; warnings keep exit 0. */
-export function applyDoctorExit(r: DoctorReport): void {
+export function applyDoctorExit(r: Pick<DoctorReport, 'healthy'>): void {
   if (!r.healthy) process.exitCode = 1;
+}
+
+// `minions doctor --all` (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
+// one after another (each may exec into its runtime). Host-wide checks are printed once; a throw is that project's FAIL.
+export interface FleetDoctorProject { projectId: string; name: string; checks: Check[]; restartRequired: RestartRequired }
+export interface FleetDoctorReport { healthy: boolean; host: Check[]; projects: FleetDoctorProject[] }
+export interface FleetDoctorOps {
+  projects(): Promise<StatusAllProject[]>;
+  exists(path: string): Promise<boolean>;
+  currentProjectId(): Promise<string | null>;
+  doctor(p: StatusAllProject): Promise<DoctorReport>;
+}
+
+const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features' || n.startsWith('docker.');
+
+export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
+  return {
+    projects: () => realStatusAllOps().projects(),
+    exists: (path) => stat(path).then(() => true, () => false),
+    currentProjectId: () => projectForPath(cwd).then((r) => r.projectId, () => null),
+    doctor: (p) => runDoctor({ cwd: p.repoPath }),
+  };
+}
+
+export async function runFleetDoctor(ops: FleetDoctorOps): Promise<FleetDoctorReport> {
+  const current = await ops.currentProjectId();
+  const list = (await ops.projects()).sort((a, b) => (b.projectId === current ? 1 : 0) - (a.projectId === current ? 1 : 0) || a.name.localeCompare(b.name));
+  const host: Check[] = [];
+  const projects: FleetDoctorProject[] = [];
+  for (const p of list) {
+    const base = { projectId: p.projectId, name: p.name };
+    const failed = (name: string, detail: string) => projects.push({ ...base, checks: [{ name, status: 'fail', detail }], restartRequired: restartUnknown(detail) });
+    if (p.error || !(await ops.exists(p.repoPath))) { failed('missing', `${p.repoPath}: ${p.error ?? 'repository not found'}`); continue; }
+    try {
+      const r = await ops.doctor(p);
+      for (const c of r.checks) if (isHostCheck(c.name) && !host.some((h) => h.name === c.name)) host.push(c);
+      projects.push({ ...base, checks: r.checks.filter((c) => !isHostCheck(c.name)), restartRequired: r.restartRequired });
+    } catch (e) { failed('doctor', `doctor failed: ${short(e instanceof Error ? e.message : String(e))}`); }
+  }
+  const all = [...host, ...projects.flatMap((p) => p.checks)];
+  return { healthy: !all.some((c) => c.status === 'fail'), host, projects };
+}
+
+export function formatFleetDoctor(r: FleetDoctorReport): string {
+  const icon: Record<CheckStatus, string> = { ok: 'ok  ', warn: 'warn', fail: 'FAIL', unavailable: 'n/a ' };
+  const line = (c: Check, indent = '') => `${indent}[${icon[c.status]}] ${c.name}: ${c.detail}${c.hint ? `\n${indent}       hint: ${c.hint}` : ''}`;
+  const n = (k: number, w: string) => `${k} ${w}${k === 1 ? '' : 's'}`;
+  const L = r.host.map((c) => line(c));
+  if (!r.projects.length) L.push('No projects registered on this machine (`minions init` in a repository registers one).');
+  for (const p of r.projects) {
+    const bad = p.checks.filter((c) => c.status === 'warn' || c.status === 'fail');
+    const warns = bad.filter((c) => c.status === 'warn').length;
+    L.push(`${displayText(p.name)} (${p.projectId}): ${bad.length ? `${n(warns, 'warning')}, ${n(bad.length - warns, 'failure')}` : 'ok'}`);
+    for (const c of bad) L.push(line(c, '  '));
+  }
+  L.push('', r.healthy ? 'No blocking problems found.' : 'Blocking problems found (FAIL).');
+  return L.join('\n');
 }

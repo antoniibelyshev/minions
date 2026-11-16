@@ -21,7 +21,7 @@ import { assertBotFree, startBotCheck } from './bot-guard.js';
 import { dockerProbe } from './discovery.js';
 import { Compose, ensureAptImage, ensureImage, packageRoot, runtimeImageTag } from './docker.js';
 import { describeAptChange, formatToolsReset, planAptPackages, readControlOverlay, syncAptPackages, toolsReset } from './tools.js';
-import { applyDoctorExit, formatDoctor, runDoctor } from './doctor.js';
+import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, dockerUnavailable, formatInit, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
@@ -424,9 +424,15 @@ export function register(program: Command): void {
 
   program.command('doctor')
     .description('Check host tools, Docker, the container, Claude auth, and configuration')
-    .action(action(async (_o: unknown, cmd: Command) => {
+    .option('--all', 'check every project registered on this machine (host-wide checks once)')
+    .action(action(async (o: { all?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
+      if (o.all) {
+        const f = await runFleetDoctor(realFleetDoctorOps(process.cwd()));
+        emit(json ? { host: f.host, projects: f.projects } : f, { json, human: formatFleetDoctor });
+        return applyDoctorExit(f);
+      }
       const r = await runDoctor({ cwd: process.cwd() });
       emit(r, { json, human: formatDoctor });
       applyDoctorExit(r);
