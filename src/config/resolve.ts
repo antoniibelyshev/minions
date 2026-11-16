@@ -59,6 +59,8 @@ export const REMOVED_KEYS: readonly string[] = [
   'routine.autoPromote',
   // backlog.backend and backlog.ownership, the only keys of the section.
   'backlog',
+  'intake.sources',
+  'intake.scope.externalAssignee',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */

@@ -237,11 +237,9 @@ export const MinionsConfigSchema = z.object({
   mode: z.enum(MODES),
   visibility: z.enum(['shared', 'private']),
   intake: z.object({
-    sources: z.array(z.enum(['user', 'milestone', 'external'])).min(1),
     startReady: z.boolean(),
     scope: z.object({
       milestone: z.string().nullable(),
-      externalAssignee: z.string().nullable(),
       requiredLabels: z.array(nonEmpty),
       allowedPaths: z.array(nonEmpty).min(1),
     }).strict(),

@@ -38,7 +38,7 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['coordinator.contextReset'], 'live', false, 'read by context-reset.ts on each check'),
   ...entries(['verification.commands', 'verification.setupCommands', 'verification.periodic', 'delivery.integrationTimeoutMinutes'], 'live', false,
     'the dispatcher and the local integrator read them per verification'),
-  ...entries(['intake.scope', 'intake.sources'], 'live', false, 'backlog readiness filter per call'),
+  ...entries(['intake.scope'], 'live', false, 'backlog readiness filter per call'),
   ...entries(['routine'], 'live', false, 'read by each routine pass (`minions sync --routine`) and the wrapper clock'),
   ...entries(['routine.enabled'], 'live', true, 'lets the runtime start coordinator sessions on its own (wakes, crash starts: model spend)'),
   ...entries(['routine.overnight'], 'live', true, 'when compute jobs the owner scheduled overnight may start (machine time while they sleep)'),

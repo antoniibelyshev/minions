@@ -24,9 +24,8 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     mode,
     visibility: independent ? 'shared' : 'private',
     intake: {
-      sources: independent ? ['user', 'milestone'] : ['user'],
       startReady: true,
-      scope: { milestone: null, externalAssignee: null, requiredLabels: [], allowedPaths: ['**'] },
+      scope: { milestone: null, requiredLabels: [], allowedPaths: ['**'] },
     },
     container: {
       required: true, workspace: 'named-volume', cpus: 4, memoryMiB: 6144, pidsLimit: 512,
@@ -59,7 +58,7 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
  * USD caps: the token caps are unset in every mode and stay the owner's (docs/design/autonomy.md Decision 15).
  */
 export const MODE_KEYS = [
-  'mode', 'intake.sources', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
+  'mode', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
   'delivery.merge', 'communication.channel', 'budgets.taskUsd', 'budgets.dailyUsd', 'capabilities', 'sensitivePaths', 'architecture',
   'coordinator.sessions', 'routine',
 ] as const;
