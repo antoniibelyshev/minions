@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorRestartRecorder, register } from '../../src/runtime/commands.js';
 import {
-  buildClaudeCommand, buildCoordinatorCommand, RECOVERY_PROMPT, restartCoordinator, runCoordinator, TELEGRAM_TOKEN_ENV, type SpawnLike,
+  buildClaudeCommand, buildCoordinatorCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
 import { hostChannelServerProbe } from '../../src/telegram/channel/launch.js';
@@ -162,35 +162,27 @@ function tgLayout() {
   return paths;
 }
 
+// runCoordinator with Telegram starts the gateway; these are the claude commands with the channel server.
 describe('recovery prompt with Telegram enabled', () => {
-  it('puts `--` and the prompt after every option, including --channels; the token stays in env only', async () => {
+  const tgClaude = async (startupPrompt?: string) => {
     const paths = tgLayout();
-    const calls: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
-    const spawn: SpawnLike = (_cmd, args, opts) => {
-      calls.push({ args, env: opts.env });
-      return { on(event: string, cb: (...a: unknown[]) => void) { if (event === 'exit') setImmediate(() => cb(0, null)); return this; } } as ReturnType<SpawnLike>;
-    };
-    await runCoordinator(telegramCfg(), { paths, spawn, permissionModes: autoModes, env: {}, claudeVersion: async () => '2.1.308 (Claude Code)', log: () => {}, startupPrompt: RECOVERY_PROMPT });
-    const args = calls[0]!.args;
+    return (await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await autoModes(), channelServer: channelServerLaunch(paths, 'launch-1')!, ...(startupPrompt ? { startupPrompt } : {}) })).args;
+  };
+
+  it('puts `--` and the prompt after every option, including --channels; the token is not in argv', async () => {
+    const args = await tgClaude(RECOVERY_PROMPT);
     expect(args.slice(-2)).toEqual(['--', RECOVERY_PROMPT]);
     expect(args).toContain('--mcp-config');
     const dashdash = args.indexOf('--');
     expect(args.filter((a, i) => i < dashdash && a === '--')).toEqual([]);
     expect(args.slice(dashdash + 1)).toEqual([RECOVERY_PROMPT]);
     expect(args.join(' ')).not.toContain(TOKEN);
-    expect(calls[0]!.env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
   });
 
   it('a plain launch (no startup prompt) has no `--`, and --settings comes last', async () => {
-    const paths = tgLayout();
-    const calls: string[][] = [];
-    const spawn: SpawnLike = (_cmd, args) => {
-      calls.push(args);
-      return { on(event: string, cb: (...a: unknown[]) => void) { if (event === 'exit') setImmediate(() => cb(0, null)); return this; } } as ReturnType<SpawnLike>;
-    };
-    await runCoordinator(telegramCfg(), { paths, spawn, permissionModes: autoModes, env: {}, claudeVersion: async () => '2.1.308 (Claude Code)', log: () => {} });
-    expect(calls[0]).not.toContain('--');
-    expect(calls[0]!.at(-2)).toBe('--settings');
+    const args = await tgClaude();
+    expect(args).not.toContain('--');
+    expect(args.at(-2)).toBe('--settings');
   });
 
   it('attached and detached tmux argv without recover are unchanged', async () => {

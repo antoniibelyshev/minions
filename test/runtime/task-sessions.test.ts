@@ -21,7 +21,7 @@ const FAKE = join(import.meta.dirname, '..', 'fixtures', 'fake-claude-session.mj
 
 function env(o: { max?: number; maxActive?: number } = {}): Env & { state: string } {
   const e = makeEnv((c) => {
-    c.coordinator = { ...c.coordinator, sessions: { enabled: true, ...(o.max ? { max: o.max } : {}) } };
+    if (o.max) c.coordinator = { ...c.coordinator, sessions: { max: o.max } };
     if (o.maxActive) { c.execution.maxActiveTasks = o.maxActive; c.execution.maxEngineers = o.maxActive; }
   });
   return { ...e, state: join(e.root, 'state') };
@@ -38,15 +38,11 @@ const openFor = (e: Env & { state: string }, id: string, now = T0) => {
 };
 
 describe('taskSessionPass: close (decision 4)', () => {
-  it('never opens a session for a runnable stage; with sessions off it does nothing', async () => {
+  it('never opens a session for a runnable stage', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
     expect(await taskSessionPass(deps(e))).toEqual({ closed: [] });
     expect(getSession(e.db, 'task:task-1')).toBeNull();
-    e.config.coordinator = { ...e.config.coordinator, sessions: { enabled: false } };
-    openFor(e, 'task-1');
-    setStatus(e, 'task-1', 'done');
-    expect(await taskSessionPass(deps(e))).toEqual({ closed: [] });
   });
 
   it('closes at delivered, done, cancelled or blocked, never while a worker of the task runs', async () => {
@@ -205,15 +201,12 @@ describe('the supervisor drives task sessions (fake claude)', { timeout: 30_000 
   });
 });
 
-describe('the single coordinator with sessions on', () => {
-  it('its Stop guard is off: holds go to their task sessions (sessions off: a hold keeps it going)', async () => {
+describe('the single coordinator', () => {
+  it('its Stop guard is off: holds go to their task sessions', async () => {
     const e = env();
     writeHolds(e.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: T0.toISOString(), status: 'blocked' } });
     const load = () => ({ db: e.db, backlog: e.backlog, config: e.config });
     const input = { hook_event_name: 'Stop', session_id: 'coord-1' };
     expect((await stopHook(input, load, {})).reason).toBe('allow: coordinator sessions are on: holds go to their task sessions');
-    e.config.coordinator = { ...e.config.coordinator, sessions: { enabled: false } };
-    const off = await stopHook(input, load, {});
-    expect(JSON.parse(off.stdout!)).toMatchObject({ decision: 'block', reason: expect.stringMatching(/the dispatcher holds 1 task\(s\) for your decision/) });
   });
 });

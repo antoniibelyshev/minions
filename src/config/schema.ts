@@ -300,8 +300,7 @@ export const MinionsConfigSchema = z.object({
     /** Model of the coordinator session (`--model`); unset = Claude Code default. Must be in `allowed`. */
     coordinator: modelId.optional(),
     /**
-     * Model of the router session (docs/design/coordinator-sessions.md decision 3; used only with
-     * coordinator.sessions.enabled). Unset = `haiku` (DEFAULT_ROUTER_MODEL). When set, it must be in `allowed`.
+     * Model of the router session (docs/design/coordinator-sessions.md decision 3). Unset = `haiku` (DEFAULT_ROUTER_MODEL). When set, it must be in `allowed`.
      */
     router: modelId.optional(),
   }).strict(),
@@ -445,8 +444,6 @@ export const MinionsConfigSchema = z.object({
      * off: the single coordinator, as before. Built in phases; until phase 9 it stays off.
      */
     sessions: z.object({
-      /** Default false. */
-      enabled: z.boolean().optional(),
       /** Headless session processes at once (default execution.maxActiveTasks + 1). */
       max: z.number().int().min(1).optional(),
       /** One session per Telegram thread: a top-level owner message opens a new one (default true; docs/design/autonomy.md Decision 6). */

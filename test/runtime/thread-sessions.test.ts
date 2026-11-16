@@ -17,7 +17,7 @@ let state: string;
 beforeEach(() => { state = tmp('minions-threads-'); db = new RuntimeDb(join(state, 'minions.db')); });
 afterEach(() => db.close());
 
-const cfg = (sessions: Record<string, unknown> = {}): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { enabled: true, ...sessions } }; return c; };
+const cfg = (sessions: Record<string, unknown> = {}): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { ...sessions } }; return c; };
 const T0 = new Date('2026-10-31T10:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 

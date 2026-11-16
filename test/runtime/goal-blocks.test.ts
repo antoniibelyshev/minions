@@ -277,7 +277,6 @@ describe('digest and gateway', () => {
   });
 
   it('the gateway applies a vote on a compute poll before forwarding it; other polls are untouched', async () => {
-    cfg.coordinator = { ...cfg.coordinator, sessions: { enabled: true } };
     const r = await compute();
     db.exec("INSERT INTO tg_messages (message_id, outbox_key, session, sent_at) VALUES (700, ?, NULL, ?)", r.poll!.key, T0.toISOString());
     const applied: [string, ComputeChoice][] = [];

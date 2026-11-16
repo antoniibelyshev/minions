@@ -16,7 +16,7 @@ import type { MinionsConfig } from '../config/schema.js';
 import { SESSION_HANDOFF_EVENT } from './context-reset.js';
 import type { Lease, RuntimeDb } from './db.js';
 import { getSession, OWNER_INBOX_SOURCE, pendingInbox, sessionsByStatus, updateSession } from './session-store.js';
-import { parseSessionKey, sessionsSettings, threadSettings } from './sessions.js';
+import { parseSessionKey, threadSettings } from './sessions.js';
 
 /** Statuses that close a task session (decision 4); `awaiting-human` closes after the session's handoff. */
 export const CLOSING_STATUSES: readonly TaskStatus[] = ['delivered', 'done', 'cancelled', 'blocked'];
@@ -63,8 +63,6 @@ export async function taskSessionPass(d: TaskSessionDeps): Promise<TaskSessionPa
   const now = (d.now ?? (() => new Date()))();
   const db = d.db;
   const out: TaskSessionPass = { closed: [] };
-  if (!sessionsSettings(d.config).enabled) return out;
-
   const open = sessionsByStatus(db, 'open');
   const openTasks = open.filter((s) => s.kind === 'task');
   if (openTasks.length) {

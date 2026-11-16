@@ -65,7 +65,6 @@ export const KEY_CLASSES: readonly KeyClass[] = [
     'what reaches the base branch through the local integrator, and with which checks'),
   ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills', 'permissionMode'], 'restart', true,
     'coordinator permissions'),
-  ...entries(['coordinator.sessions.enabled'], 'restart', true, 'the wrapper starts the session supervisor, which starts headless coordinator sessions on its own (model spend)'),
   ...entries(['roles', 'workflows', 'harnesses'], 'restart', true, 'tools, edit scopes and process harnesses'),
   // ---- recreate
   ...entries(['git.identity'], 'recreate', false, 'applied only by workspace setup (install, upgrade or start)'),
