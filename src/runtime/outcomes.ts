@@ -90,7 +90,8 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
     firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
     usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
     repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
-    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ?"),
+    // A job-finished hold only hands a finished job to the coordinator: not an intervention.
+    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished'"),
     questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
     integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
   };
@@ -185,17 +186,17 @@ export function outcomesStatus(db: RuntimeDb, retroAt: string | null): OutcomesS
   return { recent: recentOutcomes(db), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString()) };
 }
 
-/** Compact token count with millions to one decimal from 100k: 950, 45k, 0.4M, 2.1M. */
-const mTok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+/** Compact token count, thousands below 1M and millions to one decimal from 1M: 950, 45k, 150k, 1M, 2.1M. */
+const mTok = (n: number) => (n >= 999_500 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-/** One line, e.g. "5 landed, 1 cancelled, median 0.4M tokens, median 1h20m, 2 repairs, 1 owner question" (null: no records). */
+/** One line, e.g. "5 landed, 1 cancelled, median 400k tokens, median 1h20m, 2 repairs, 1 owner question" (null: no records). */
 export function outcomeLine(a: OutcomeAggregate): string | null {
   if (!a.count) return null;
   return [
     ...OUTCOMES.filter((o) => a.byOutcome[o]).map((o) => `${a.byOutcome[o]} ${o}`),
     `median ${mTok(a.tokens.median)} tokens`,
-    `median ${formatMinutes(Math.round(a.wallMs.median / 60_000))}`,
+    `median ${a.wallMs.median < 60_000 ? `${Math.floor(a.wallMs.median / 1000)}s` : formatMinutes(Math.round(a.wallMs.median / 60_000))}`,
     plural(a.repairs, 'repair'),
     plural(a.questions, 'owner question'),
     ...(a.holds ? [plural(a.holds, 'hold')] : []),

@@ -101,6 +101,7 @@ describe('adapter CLI handling (fake CLI through the exec seam)', () => {
   it.each([
     [{ code: 127, stderr: 'spawn backlog ENOENT' }, 'NOT_FOUND', /Backlog\.md CLI not found/],
     [{ code: 1, stderr: 'Task TASK-9 not found' }, 'NOT_FOUND', /not found/],
+    [{ code: 1, stderr: "Task task-9 not found. Task lookups read only the local working copy; use 'backlog browser' to see tasks from other branches." }, 'NOT_FOUND', /^Task task-9 not found\.$/],
     [{ code: 1, stderr: 'Error: would create a cycle' }, 'CONFLICT', /cycle/],
     [{ code: 1, stderr: 'error: unknown option --x' }, 'PRECONDITION', /unknown option/],
     [{ code: 1, timedOut: true }, 'INTERNAL', /timed out after/],

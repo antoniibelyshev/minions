@@ -280,7 +280,11 @@ export class BacklogMdAdapter implements BacklogAdapter {
   }
 
   private async viewRaw(id: string): Promise<RawTask> {
-    const r = await this.cliJson<{ task?: RawTask }>(['task', 'view', backendId(id), '--json']);
+    // A missing task: the usual NOT_FOUND message, not the CLI's own text (it points at `backlog browser`).
+    const r = await this.cliJson<{ task?: RawTask }>(['task', 'view', backendId(id), '--json']).catch((e: unknown) => {
+      if (e instanceof MinionsError && e.code === 'NOT_FOUND' && /^Task \S+ not found/i.test(e.message)) throw new MinionsError('NOT_FOUND', `Task ${id} not found.`, 'List tasks with `minions backlog list`.');
+      throw e;
+    });
     if (!r.task || typeof r.task.id !== 'string') throw new MinionsError('INTERNAL', `backlog task view ${id}: unexpected output`);
     return r.task;
   }

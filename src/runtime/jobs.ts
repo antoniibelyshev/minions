@@ -305,7 +305,11 @@ export interface JobRunnerDeps {
 
 export interface JobPass { started: string[]; collected: string[]; lost: string[]; requeued: string[] }
 
-const hm = (ms: number) => { const m = Math.max(0, Math.round(ms / 60_000)); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+/** Elapsed job time as h:mm, or seconds under a minute ("42s"). */
+export const hm = (ms: number) => {
+  if (ms < 60_000) return `${Math.max(0, Math.floor(ms / 1000))}s`;
+  const m = Math.round(ms / 60_000); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+};
 
 export class JobRunner {
   constructor(private readonly d: JobRunnerDeps) {}
@@ -451,7 +455,7 @@ export class JobRunner {
     const stopReason: JobStopReason | null = why === 'lost' ? 'lost' : ex.stopReason;
     const state: JobState = stopReason === 'cancel' ? 'cancelled' : ex.code === 0 && !stopReason && !why ? 'succeeded' : 'failed';
     const logTail = await fileTail(p.log);
-    const result = await readResult(p.result);
+    const result = (await readResult(p.result))?.trim() ?? null;
     const elapsed = Date.parse(ex.endedAt) - Date.parse(row.started_at ?? row.queued_at);
     const sha = db.get<{ sha: string | null }>('SELECT sha FROM jobs WHERE id = ?', row.id)?.sha ?? row.sha;
     const outcome = why === 'start-failed' ? 'could not start' : why === 'lost' ? `lost (no exit record) after ${hm(elapsed)}`
