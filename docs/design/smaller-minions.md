@@ -247,5 +247,6 @@ under `src/` (`git diff --numstat`).
 | Key | Removed `coordinator.sessions.enabled` from the schema (and schema/config.schema.json), its setting class, its `minions control`/settings entry and the independent mode default; `stripLegacyKeys` drops an old value on load (project, local and control layers), so an old config still loads | config/schema.ts, config/resolve.ts, config/setting-classes.ts, config/modes.ts, host/settings.ts, host/upgrade.ts | -3 |
 | Branches | Kept the "on" path, deleted the "off" path: `sessionsOn` is gone and `isGatewayLaunch` takes only the Telegram decision; the supervisor has no `disabled` exit and its watch always starts; `send`, the task-session pass and `notifyHold` no longer check the key; leases of sessions never block a restart; the routine never collects wake reasons while the router runs (the wake code itself stays for package 3); the single coordinator's Stop hook always allows (its hold guard was the off path; `NO_PROGRESS_LIMIT` stays for package 4) | runtime/coordinator.ts, supervisor.ts, router.ts, routine.ts, commands.ts, task-sessions.ts, sessions.ts, hooks.ts | -35 |
 
-Total: **-38** non-test lines under `src/`. `minions status` never reported the key; `control show` lists it no
-longer (it came from the settings table).
+Total: **-38** non-test lines under `src/`. `minions status` never reported the key, and the settings editor no
+longer offers it. An old control overlay that still sets it loads; `control show` prints its effective value as
+unset.
