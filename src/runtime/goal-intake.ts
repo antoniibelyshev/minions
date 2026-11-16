@@ -22,14 +22,13 @@ import {
   type AdoptedGoal, type GoalDraft, type GoalProposal, type GoalsState,
 } from './goals.js';
 import { enqueue } from './outbox.js';
-import { parseSessionKey, sessionsSettings } from './sessions.js';
+import { parseSessionKey } from './sessions.js';
 
 export const GOAL_TITLE_MAX = 60;
 export const MAX_OPEN_PROPOSALS = 5;
 export const PROPOSAL_TTL_DAYS = 7;
 export const NONE_OF_THESE = 'None of these';
 export const GOAL_QUESTION = 'Which goal should I add?';
-export const SESSIONS_OFF = 'Goals from Telegram need thread sessions (coordinator.sessions.enabled)';
 /** Closed proposals older than this are dropped from goals.json at the next propose. */
 const PRUNE_DAYS = 30;
 
@@ -113,7 +112,6 @@ export const goalPollOptions = (drafts: GoalDraft[]): string[] => [...drafts.map
 /** `backlog goals propose`: validates the drafts, stores the proposal and enqueues the drafts and the poll. */
 export async function proposeGoal(d: IntakeDeps, input: ProposeInput): Promise<ProposeResult> {
   if (input.worker) throw new MinionsError('POLICY_DENIED', 'Workers cannot propose goals.', 'Only the coordinator proposes goals from the owner\'s ideas.');
-  if (!sessionsSettings(d.cfg).enabled) throw new MinionsError('PRECONDITION', `${SESSIONS_OFF}.`, 'Ask the owner to write the goal into goals.md instead.');
   const session = parseSessionKey(input.session.trim()).key;
   if (input.drafts.length < 2 || input.drafts.length > 3) throw new MinionsError('PRECONDITION', `A proposal has 2 or 3 drafts (got ${input.drafts.length}).`);
   const drafts = input.drafts.map(parseGoalDraft);

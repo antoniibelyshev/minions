@@ -23,7 +23,6 @@ beforeAll(() => {
   for (const k of ENV) saved[k] = process.env[k];
   const config = join(state, 'config.json');
   const cfg = defaults();
-  cfg.coordinator = { ...cfg.coordinator, sessions: { enabled: true } };
   writeFileSync(config, JSON.stringify(cfg));
   writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n');
   delete process.env.MINIONS_ROLE;

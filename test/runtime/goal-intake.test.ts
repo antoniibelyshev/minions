@@ -8,7 +8,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { deliverDue, routeInbound, type GatewayDeps } from '../../src/runtime/gateway.js';
 import {
-  adoptGoal, GOAL_QUESTION, markAdoptedExported, NONE_OF_THESE, parseGoalDraft, pollsToStop, proposeGoal, recordPollVote, SESSIONS_OFF, type IntakeDeps,
+  adoptGoal, GOAL_QUESTION, markAdoptedExported, NONE_OF_THESE, parseGoalDraft, pollsToStop, proposeGoal, recordPollVote, type IntakeDeps,
 } from '../../src/runtime/goal-intake.js';
 import {
   adoptedGoalsPath, goalsView, readAdoptedGoals, readGoalsState, writeAdoptedGoals, writeGoalsState, type AdoptedGoal,
@@ -32,7 +32,6 @@ beforeEach(() => {
   state = tmp('minions-goal-intake-');
   db = new RuntimeDb(join(state, 'minions.db'));
   cfg = defaults();
-  cfg.coordinator = { ...cfg.coordinator, sessions: { enabled: true } };
 });
 afterEach(() => db.close());
 
@@ -67,10 +66,8 @@ describe('goals propose', () => {
     expect(r.replaces).toBe('elo-gain');
   });
 
-  it('refuses with sessions off and for a worker', async () => {
+  it('refuses a worker', async () => {
     await expect(propose(undefined, { worker: true })).rejects.toThrow(/Workers cannot propose goals/);
-    cfg.coordinator = { ...cfg.coordinator, sessions: { enabled: false } };
-    await expect(propose()).rejects.toThrow(SESSIONS_OFF);
   });
 
   it('stores the proposal and enqueues the numbered drafts and one poll whose last option is None of these', async () => {
