@@ -89,6 +89,14 @@ export async function importRepo(project: ProjectJson, opts: { runner?: Runner; 
   const git = (args: string[], allowFailure = false) => runner('git', [...HOST_GIT, ...args], { cwd: repo, allowFailure, timeoutMs: 300_000 });
   const base = project.baseBranch;
 
+  // A shallow clone cannot produce a complete bundle: the runtime would fail with a raw
+  // "remote did not send all necessary objects" error, so refuse up front.
+  const shallow = await git(['rev-parse', '--is-shallow-repository'], true);
+  if (shallow.code === 0 && shallow.stdout.trim() === 'true') {
+    throw new MinionsError('PRECONDITION', `${repo}: this clone is shallow; run \`git fetch --unshallow\` and retry.`,
+      'Import needs the full history of the base branch.');
+  }
+
   const ref = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${base}^{commit}`], true);
   if (ref.code !== 0) {
     throw new MinionsError('PRECONDITION', `Base branch "${base}" does not exist locally in ${repo}.`,

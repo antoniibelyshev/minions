@@ -238,6 +238,26 @@ describe('importRepo runtime errors', () => {
     expect((err as MinionsError).details).toMatchObject({ code: 3, stderr: 'Error: database is locked\n' });
   });
 
+  it('a shallow clone is refused up front with a clear message, before any bundle is built', async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (_cmd, args) => {
+      calls.push(args);
+      return { code: 0, stderr: '', stdout: args.includes('--is-shallow-repository') ? 'true\n' : `${'a'.repeat(40)}\n` };
+    };
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' },
+      exec: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' })),
+      putFile: vi.fn(async () => undefined), getFile: async () => undefined,
+    };
+    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MinionsError);
+    expect((err as MinionsError).code).toBe('PRECONDITION');
+    expect((err as Error).message).toContain('this clone is shallow; run `git fetch --unshallow` and retry');
+    expect(calls.some((a) => a.includes('bundle'))).toBe(false);
+    expect(target.putFile).not.toHaveBeenCalled();
+    expect(target.exec).not.toHaveBeenCalled();
+  });
+
   it('an error envelope says it failed in the runtime', async () => {
     const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
     const target: TransferTarget = {
