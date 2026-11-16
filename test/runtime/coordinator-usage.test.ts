@@ -271,7 +271,7 @@ describe('Stop hook tracking', () => {
 describe('Stop hook integration', () => {
   const loader = (env: Env) => () => ({ db: env.db, backlog: env.backlog, config: env.config });
 
-  it('records usage on every Stop without changing the decision or defeating the no-progress guard', async () => {
+  it('records usage on every Stop without changing the decision', async () => {
     const env = makeUnitEnv();
     env.db.acquireCoordinatorLock('coordinator', 4242, () => false);
     writeHolds(env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: '2026-10-31T00:00:00.000Z', status: 'blocked' } });
@@ -283,9 +283,9 @@ describe('Stop hook integration', () => {
       const o = await stopHook(inp, loader(env));
       decisions.push(o.stdout ? JSON.parse(o.stdout).decision : null);
     }
-    // block, block, then allow (no progress): usage events in between are not progress.
-    expect(decisions).toEqual(['block', 'block', null]);
-    expect(env.db.guard().last_reason).toBe('no-progress');
+    // The hold goes to its task session: every Stop is allowed.
+    expect(decisions).toEqual([null, null, null]);
+    expect(env.db.guard().last_reason).toBe('sessions-on');
     expect(readSessionState(env.db, 'sess-a')!.turns).toBe(4);
     expect(usageEvents(env.db).length).toBe(3);
   });
@@ -302,7 +302,7 @@ describe('Stop hook integration', () => {
       },
     });
     const o = await stopHook({ transcript_path: file, session_id: 'sess-a' }, () => ({ db, backlog: env.backlog, config: env.config }));
-    expect(o.reason).toMatch(/^allow: the autopilot dispatcher runs the stages; no decision waits/);
+    expect(o.reason).toMatch(/^allow: coordinator sessions are on/);
   });
 });
 

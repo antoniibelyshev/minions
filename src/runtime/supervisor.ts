@@ -35,8 +35,7 @@
 //   session's env is the phase 4 allowlist (sessionEnv). No worker Landlock sandbox: a session needs the
 //   coordinator's rights (decision 7).
 // - The wrapper (`coordinator run`) starts the supervisor detached (its own session, output in
-//   <state>/logs/supervisor.log) when coordinator.sessions.enabled is on, and starts it again whenever its lock is
-//   missing or stale (startSupervisorWatch). With sessions off nothing is started and no timer runs.
+//   <state>/logs/supervisor.log), and starts it again whenever its lock is missing or stale (startSupervisorWatch).
 import { spawn as nodeSpawn } from 'node:child_process';
 import { closeSync, constants, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rm } from 'node:fs/promises';
@@ -348,10 +347,10 @@ export interface SupervisorTaskDeps {
 }
 
 /** stale: the config no longer loads after an upgrade (helper-staleness.ts); the wrapper starts the installed build. */
-export type SupervisorExit = 'disabled' | 'conflict' | 'stopped' | 'lock-lost' | 'stale';
+export type SupervisorExit = 'conflict' | 'stopped' | 'lock-lost' | 'stale';
 export interface SupervisorReport { exit: SupervisorExit; holder: SupervisorLock | null; reaped: ReapResult[]; reapErrors: { key: string; error: string }[]; starts: number; closed: number }
 
-type EndReason = 'close' | 'drain' | 'disabled' | 'shutdown' | 'idle';
+type EndReason = 'close' | 'drain' | 'shutdown' | 'idle';
 
 interface Live {
   key: string;
@@ -392,7 +391,6 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
   const report: SupervisorReport = { exit: 'stopped', holder: null, reaped: [], reapErrors: [], starts: 0, closed: 0 };
   let cfg = await d.config();
   d.stale?.valid(cfg);
-  if (!sessionsSettings(cfg).enabled) return { ...report, exit: 'disabled' };
 
   const self = await procIdentity(process.pid, proc);
   const host = await hostIdentity(proc);
@@ -470,7 +468,6 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
       }
       return 'drain';
     }
-    if (stopping === 'disabled') { end(l, 'disabled'); return 'drain'; }
     if (!l.ending) deliver(l);
     return null;
   };
@@ -616,7 +613,6 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
         }
         // Sessions stop as on SIGTERM (resumed with a notice by the next supervisor); the lock is released below.
         if (why) { exit = 'stale'; stopping = 'shutdown'; log(`minions supervisor: ${why}; exiting so the coordinator wrapper starts the installed build`); break; }
-        if (!sessionsSettings(cfg).enabled) { exit = 'disabled'; stopping = 'disabled'; log('minions supervisor: coordinator.sessions.enabled is off; ending the sessions'); break; }
       }
       if (Date.now() - passAt >= t.openMs) {
         passAt = Date.now();
@@ -627,8 +623,8 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     }
   } finally {
     stopping ??= 'shutdown';
-    // Turned off: sessions end their turn (stdin closed, drain grace); otherwise they stop now and resume next time.
-    for (const l of live.values()) { if (stopping === 'disabled') end(l, 'disabled'); else l.stopNow = true; }
+    // Sessions stop now and resume next time.
+    for (const l of live.values()) l.stopNow = true;
     await Promise.all([...live.values()].map((l) => l.done));
     db.releaseSupervisorLock(lock);
     log(`minions supervisor: stopped (${exit})`);
@@ -690,13 +686,8 @@ export interface SupervisorWatchDeps extends SupervisorStartDeps {
 
 const realTimer = (fn: () => void, ms: number) => { const h = setInterval(fn, ms); h.unref?.(); return () => clearInterval(h); };
 
-/**
- * The wrapper's supervisor watch: with coordinator.sessions.enabled it starts the supervisor now and again whenever
- * its lock is missing or stale. With sessions off it does nothing at all (no timer, no spawn) and returns a no-op.
- * The setting is restart-class: the wrapper decides once, at its start.
- */
-export function startSupervisorWatch(cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>, o: SupervisorWatchDeps): () => void {
-  if (!sessionsSettings(cfg).enabled) return () => undefined;
+/** The wrapper's supervisor watch: starts the supervisor now and again whenever its lock is missing or stale. */
+export function startSupervisorWatch(_cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>, o: SupervisorWatchDeps): () => void {
   const clock = o.clock ?? Date.now;
   const grace = o.startGraceMs ?? 30_000;
   let lastStart = -Infinity;

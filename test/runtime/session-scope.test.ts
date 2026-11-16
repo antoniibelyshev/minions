@@ -161,9 +161,9 @@ describe('MINIONS_SESSION unset: nothing changes', () => {
     writeHolds(env.db, { 'task-2': hold('task-2') });
     const t = transcript('single', 60_000);
     const unset = await stopHook(stopInput('claude-s', t), loader(env), {});
-    // The single coordinator's guard: every hold, the guard row, the unkeyed transcript record.
-    expect(decision(unset)?.reason).toMatch(/^minions: the dispatcher holds 1 task\(s\) for your decision: task-2 \(blocked\)/);
-    expect(env.db.guard()).toMatchObject({ count: 1, last_reason: 'dispatch-decisions' });
+    // The single coordinator's guard (holds go to their task sessions), the guard row, the unkeyed transcript record.
+    expect(decision(unset)).toBeNull();
+    expect(env.db.guard()).toMatchObject({ count: 0, last_reason: 'sessions-on' });
     expect(JSON.parse(env.db.getMeta(TRANSCRIPT_META)!)).toMatchObject({ path: t, sessionId: 'claude-s' });
     expect(env.db.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE '%:task:%' OR key LIKE '%:general' OR key LIKE 'stop_guard%'")).toEqual([]);
     const s = readSessionState(env.db, 'claude-s')!;

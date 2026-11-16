@@ -171,11 +171,10 @@ describe('decideWake: the plan reason', () => {
 });
 
 /** A routine pass with goals open and an empty queue (fake facts), a fake clock and fake restarts. */
-function planEnv(o: { facts?: () => PlanFacts; sessions?: boolean; mode?: 'independent' | 'supervised' } = {}) {
+function planEnv(o: { facts?: () => PlanFacts; mode?: 'independent' | 'supervised' } = {}) {
   const env = makeDbEnv((c) => {
     c.routine = { enabled: true };
     if (o.mode) c.mode = o.mode;
-    if (o.sessions) c.coordinator = { ...c.coordinator, sessions: { enabled: true } };
   });
   let now = T0;
   const calls = { wake: 0, session: 0, facts: 0 };
@@ -191,12 +190,12 @@ function planEnv(o: { facts?: () => PlanFacts; sessions?: boolean; mode?: 'indep
 }
 
 describe('runRoutinePass: planning', () => {
-  it('sessions off: wakes the coordinator through the restart, records the plan wake, then its gap holds', async () => {
+  it('the plan goes to the general session as a message, never a router restart; then its gap holds', async () => {
     const t = planEnv();
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ decision: { action: 'wake', plan: true }, plan: 'plan due', reasons: [{ kind: 'plan' }], outcome: { ok: true, detail: 'wake scheduled' } });
-    expect(t.calls).toMatchObject({ wake: 1, session: 0 });
-    expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'restart' });
+    expect(r).toMatchObject({ decision: { action: 'wake', plan: true }, plan: 'plan due', reasons: [{ kind: 'plan' }], outcome: { ok: true, detail: 'queued for the general session' } });
+    expect(t.calls).toMatchObject({ wake: 0, session: 1 });
+    expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(1); // also a wake
     t.setNow(later(60));
     const r2 = await runRoutinePass(t.deps, { trigger: 'clock' });
@@ -206,20 +205,12 @@ describe('runRoutinePass: planning', () => {
     expect(humanPlan(last.plan!)).toMatch(/plan wakes: last 2026-11-13T12:00:00.000Z; next when the queue is empty, not before 2026-11-13T14:00:00.000Z; today 1\/4/);
   });
 
-  it('sessions on: the plan goes to the general session as a message, never a router restart', async () => {
-    const t = planEnv({ sessions: true });
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ decision: { action: 'wake', plan: true }, outcome: { ok: true, detail: 'queued for the general session' } });
-    expect(t.calls).toMatchObject({ wake: 0, session: 1 });
-    expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
-  });
-
-  it('a held decision comes first (sessions off): no plan facts read, the wake is for the hold', async () => {
+  it('a held decision goes to its task session and does not stop planning', async () => {
     const t = planEnv();
     writeHolds(t.env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: ago(60), status: 'blocked' } });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ plan: 'held decisions come first', decision: { action: 'wake', plan: false } });
-    expect(t.calls.facts).toBe(0);
+    expect(r).toMatchObject({ plan: 'plan due', reasons: [{ kind: 'plan' }], decision: { action: 'wake', plan: true } });
+    expect(t.calls).toMatchObject({ wake: 0, session: 1 });
   });
 
   it('queued work, planWhenIdle off (supervised default) and unreadable facts never plan', async () => {

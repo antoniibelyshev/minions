@@ -20,7 +20,7 @@ let state: string;
 beforeEach(() => { state = tmp('minions-router-'); db = new RuntimeDb(join(state, 'minions.db')); });
 afterEach(() => db.close());
 
-const sessionsCfg = (on = true): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { enabled: on } }; return c; };
+const sessionsCfg = (): MinionsConfig => defaults();
 const NOW = new Date('2026-10-29T10:00:00.000Z');
 const clock = () => NOW;
 
@@ -148,9 +148,8 @@ describe('sendToSession (coordinator send)', () => {
     expect(pendingInbox(db, 'general')).toHaveLength(1);
   });
 
-  it('refuses with sessions off, for a non-session key (the router is none) and for an empty text', () => {
+  it('refuses a non-session key (the router is none) and an empty text', () => {
     const code = (f: () => unknown) => { try { f(); } catch (e) { return (e as MinionsError).code; } return 'ok'; };
-    expect(code(() => sendToSession(db, sessionsCfg(false), { key: 'general', text: 'hi', state }))).toBe('PRECONDITION');
     expect(code(() => sendToSession(db, sessionsCfg(), { key: 'router', text: 'hi', state }))).toBe('PRECONDITION');
     expect(code(() => sendToSession(db, sessionsCfg(), { key: 'general', text: '   ', state }))).toBe('PRECONDITION');
     expect(db.all('SELECT * FROM session_inbox')).toEqual([]);

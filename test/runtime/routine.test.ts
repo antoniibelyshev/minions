@@ -135,6 +135,17 @@ function heldEnv(over: Partial<RoutinePassDeps> = {}) {
   return t;
 }
 
+/** passEnv with open goals and an empty queue: a plan is due (it goes to the general session). */
+function planningEnv(over: Partial<RoutinePassDeps> = {}) {
+  const calls = { session: 0 };
+  const t = passEnv({
+    planFacts: async () => ({ goals: { present: true, counts: { open: 1, done: 0, paused: 0 }, exhausted: null }, queued: 0, ideas: 0, intakePaused: false, sessionBusy: null }),
+    planSession: async () => { calls.session++; return 'queued for the general session'; },
+    ...over,
+  });
+  return { ...t, planCalls: calls };
+}
+
 describe('runRoutinePass', () => {
   it('records a routine event with the decision, and shows last/next', async () => {
     const t = passEnv();
@@ -186,57 +197,31 @@ describe('runRoutinePass', () => {
     expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ ran: true });
   });
 
-  it('sessions on: a held decision goes to its task session, no wake; sessions off: it wakes the coordinator', async () => {
+  it('a held decision goes to its task session, no wake', async () => {
     const on = heldEnv();
-    on.env.config.coordinator = { ...on.env.config.coordinator, sessions: { enabled: true } };
     const r = await runRoutinePass(on.deps, { trigger: 'clock' });
     expect(r).toMatchObject({ decision: { action: 'none', why: 'nothing needs a model' }, reasons: [] });
     expect(on.calls.wake).toBe(0);
-
-    const off = heldEnv();
-    const r2 = await runRoutinePass(off.deps, { trigger: 'clock' });
-    expect(r2).toMatchObject({ decision: { action: 'wake' }, reasons: [{ kind: 'dispatch-decision', taskId: 'task-1' }] });
-    expect(off.calls.wake).toBe(1);
   });
 
-  it('sessions on and the router running: a due digest does not restart it (its coordinator wait sends it); sessions off: it wakes', async () => {
-    const digestDue = () => 'digest 08:00 due';
-    const on = passEnv({ digestDue });
-    on.env.config.coordinator = { ...on.env.config.coordinator, sessions: { enabled: true } };
+  it('the router running: a due digest does not restart it (its coordinator wait sends it)', async () => {
+    const on = passEnv({ digestDue: () => 'digest 08:00 due' });
     const r = await runRoutinePass(on.deps, { trigger: 'clock' });
     expect(r.reasons).toEqual([]);
     expect(r.decision!.action).toBe('none');
     expect(on.calls.wake).toBe(0);
-
-    const off = passEnv({ digestDue });
-    const r2 = await runRoutinePass(off.deps, { trigger: 'clock' });
-    expect(r2).toMatchObject({ decision: { action: 'wake', digest: true }, reasons: [{ kind: 'digest' }] });
-    expect(off.calls.wake).toBe(1);
   });
 
-  it('wakes through the fake restart, records routine-wake, then the gap and the daily cap hold', async () => {
-    const t = heldEnv();
+  it('a failed plan message is reported and not counted', async () => {
+    const t = planningEnv({ planSession: async () => { throw new Error('the general session is gone'); } });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ decision: { action: 'wake' }, outcome: { ok: true, detail: 'wake scheduled' }, reasons: [{ kind: 'dispatch-decision', taskId: 'task-1' }] });
-    expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(1);
-    expect(routineLast(t.env.db, t.env.config, T0)).toMatchObject({ wakesToday: 1, last: { reasons: [{ kind: 'dispatch-decision' }] } });
-    t.setNow(new Date(T0.getTime() + 15 * 60_000));
-    expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/last wake 15 min ago/) } });
-    expect(t.calls.wake).toBe(1);
-    t.env.config.routine = { enabled: true, maxWakesPerDay: 1 };
-    t.setNow(new Date(T0.getTime() + 60 * 60_000));
-    expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/wake limit reached \(1\/1/) } });
-  });
-
-  it('a refused wake (a lease appeared) is reported and not counted', async () => {
-    const t = heldEnv({ wake: async () => { throw new Error('Coordinator restart refused: 1 active worker lease(s) (l1).'); } });
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/refused/) });
+    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/gone/) });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
+    expect(t.calls.wake).toBe(0);
   });
 
-  it('owner activity and transcript activity block the wake (recorded owner message time, transcript mtime)', async () => {
-    const t = heldEnv({ mtime: () => Date.parse(ago(2)) });
+  it('owner activity and transcript activity block the plan (recorded owner message time, transcript mtime)', async () => {
+    const t = planningEnv({ mtime: () => Date.parse(ago(2)) });
     t.env.db.setMeta(TRANSCRIPT_META, JSON.stringify({ path: '/x/t.jsonl', at: ago(30) }));
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision!.why).toMatch(/active 2 min ago/);
     t.deps.mtime = () => Date.parse(ago(40));
@@ -244,10 +229,12 @@ describe('runRoutinePass', () => {
     expect((await runRoutinePass(t.deps, { trigger: 'manual', force: true })).decision!.why).toMatch(/owner wrote 12 min ago/);
     t.env.db.setMeta(LAST_OWNER_MESSAGE_META, ago(45));
     expect((await runRoutinePass(t.deps, { trigger: 'manual', force: true })).decision!.action).toBe('wake');
+    expect(t.planCalls.session).toBe(1);
+    expect(t.calls.wake).toBe(0);
   });
 
-  it('a real plugin owner message (source="plugin:telegram:telegram") counted by the Stop hook blocks the wake', async () => {
-    const t = heldEnv({ mtime: () => Date.parse(ago(40)) });
+  it('a real plugin owner message (source="plugin:telegram:telegram") counted by the Stop hook blocks the plan', async () => {
+    const t = planningEnv({ mtime: () => Date.parse(ago(40)) });
     expect(recordOwnerMessageViaStop(t.env.db, new Date(ago(10)))).toMatchObject({ recorded: true });
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/owner wrote 10 min ago/) });
   });

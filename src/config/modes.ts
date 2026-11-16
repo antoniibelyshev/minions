@@ -52,7 +52,7 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     git: { baseBranch: ctx.baseBranch, identity: { ...ctx.identity } },
     // coordinator.permissionMode and contextReset stay unset: auto permission mode, routine context resets on.
     ...(independent ? {
-      coordinator: { sessions: { enabled: true, threads: true } },
+      coordinator: { sessions: { threads: true } },
       routine: { enabled: true, digestAt: ['09:00'] },
     } : {}),
   };
