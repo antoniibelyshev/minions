@@ -36,6 +36,7 @@
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
+import type { Task } from '../backlog/types.js';
 import type { StaleConfigGuard } from './helper-staleness.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureDir } from '../core/fsutil.js';
@@ -133,10 +134,10 @@ export interface DispatcherDeps {
   verify?: Verifier;
   /** Process and git effects of jobs (production: jobs.ts systemJobHost). Omitted: no job runs. */
   jobs?: JobHost;
-  /** The goals and the queue for the idle metrics (Decision 18.3). Omitted: no idle intervals are recorded. */
-  idleFacts?(): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
-  /** The backlog's tasks with their status, for the outcome records (Decision 19). Omitted: no records. */
-  terminalTasks?(): Promise<{ id: string; status: string }[]>;
+  /** The goals and the queue for the idle metrics (Decision 18.3), from the pass's task list. Omitted: no idle intervals are recorded. */
+  idleFacts?(tasks: readonly Task[]): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
+  /** The terminal tasks with their status from the pass's task list, for the outcome records (Decision 19). Omitted: no records. */
+  terminalTasks?(tasks: readonly Task[]): Promise<{ id: string; status: string }[]>;
   now?(): Date;
   log?(line: string): void;
 }
@@ -281,27 +282,28 @@ export class Dispatcher {
 
   /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
-    const report = await this.runPass();
-    await this.observeIdle(report);
-    await this.observeOutcomes();
+    // The backlog is listed once per pass (fresh each tick): the scheduler, the idle metrics and the outcomes share it.
+    const { report, tasks } = await this.runPass();
+    await this.observeIdle(report, tasks);
+    await this.observeOutcomes(tasks);
     return report;
   }
 
   /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
-  private async observeOutcomes(): Promise<void> {
+  private async observeOutcomes(tasks: readonly Task[]): Promise<void> {
     if (!this.d.terminalTasks) return;
     try {
-      const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(), this.now());
+      const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(tasks), this.now());
       if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
     } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
   }
 
   /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
-  private async observeIdle(report: PassReport): Promise<void> {
+  private async observeIdle(report: PassReport, tasks: readonly Task[]): Promise<void> {
     if (!this.d.idleFacts) return;
     try {
       if (!this.idleSeen) { closeStaleIdle(this.d.db); this.idleSeen = true; }
-      const f = await this.d.idleFacts();
+      const f = await this.d.idleFacts(tasks);
       const intake = this.d.db.paused().intake;
       const cur = idleNow({
         ...f, activeLeases: this.d.db.activeLeases().length, verifying: this.verifying !== null || this.recording.size > 0,
@@ -311,13 +313,14 @@ export class Dispatcher {
     } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
   }
 
-  private async runPass(): Promise<PassReport> {
+  private async runPass(): Promise<{ report: PassReport; tasks: Task[] }> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);
     const sched = await this.d.scheduler(cfg);
     report.cleared = await this.clearResolved(sched);
-    const next = await sched.next();
+    const tasks = await sched.backlog.listTasks();
+    const next = await sched.next(tasks);
     report.cleared.push(...await this.capNotices(cfg, sched, next));
     const holds = readHolds(this.d.db);
     report.held = Object.keys(holds);
@@ -334,7 +337,7 @@ export class Dispatcher {
       // nor while an exclusive job waits for or uses the machine).
       if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
       report.blocked = next.startsBlocked.message;
-      return report;
+      return { report, tasks };
     }
     for (const stage of next.runnable) {
       if (holds[stage.taskId] || busy.has(stage.taskId)) continue;
@@ -375,7 +378,7 @@ export class Dispatcher {
     }
     report.verifying ??= await this.verifyCapped(cfg, sched, next.waiting.filter((w) => w.waitingOn === 'budget'), holds, busy);
     if (this.d.verify && !this.verifying && await this.startPeriodicIfDue(cfg, sched)) report.verifying = 'periodic';
-    return report;
+    return { report, tasks };
   }
 
   /** Verifies the first stage among `stages` (held back by a spend cap, a cap hold included) whose head needs it, if the slot is free. */
