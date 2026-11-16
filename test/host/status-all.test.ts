@@ -93,6 +93,17 @@ describe('minions status --all', () => {
     expect(r.totals).toMatchObject({ projects: 3, reachable: 0, landed: 0, tokensToday: 0 });
   });
 
+  it('a host shim that exits non-zero names the runtime, the exit code and the stderr tail, never "container"', async () => {
+    await register([[A, '/repos/gamma', 'host']]);
+    const r = await collectStatusAll(ops({ [A]: { code: 3, stdout: '', stderr: 'at open (db.js:12)\nError: database is locked\n' } as RunResult }));
+    const row = r.projects[0]!;
+    expect(Object.keys(row).sort()).toEqual(['error', 'name', 'outcomes', 'projectId', 'reachable', 'repoPath', 'runtime', 'spend']);
+    expect(row.error).toBe('status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
+    const text = humanStatusAll(r);
+    expect(text).toContain('gamma (host): status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
+    expect(text).not.toContain('container');
+  });
+
   it('a registry entry without a readable project.json is reported without asking a runtime', async () => {
     await saveRegistry({ version: 1, projects: { [A]: { gitCommonDir: '/repos/alpha/.git', repoPath: '/repos/alpha', visibility: 'private' } } });
     const o = ops({});

@@ -62,7 +62,7 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   if (!r) return down(p.runtime === 'host' ? 'not running (the host runtime has not been started)' : 'not running (the project container is not running)');
   let s: Record<string, unknown>;
   try {
-    const d = parseEnvelope<unknown>(r.stdout, 'status');
+    const d = parseEnvelope<unknown>(r, 'status');
     if (!d || typeof d !== 'object') throw new Error('status: unexpected output from the runtime');
     s = d as Record<string, unknown>;
   } catch (e) { return down(e instanceof Error ? e.message : String(e)); }

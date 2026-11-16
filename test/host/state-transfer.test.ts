@@ -6,7 +6,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { MinionsError } from '../../src/core/errors.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { Compose, type Runner } from '../../src/host/docker.js';
-import { composeTarget, exportState, importState, type TransferTarget } from '../../src/host/transfer.js';
+import { composeTarget, exportState, importRepo, importState, type TransferTarget } from '../../src/host/transfer.js';
 import { buildProgram } from '../../src/program.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -221,5 +221,30 @@ describe('docs/troubleshooting.md', () => {
       expect(cmd, c).toBeDefined();
       if (sub && /^[a-z]/.test(sub) && cmd!.commands.length) expect(cmd!.commands.map((x) => x.name()), c).toContain(sub);
     }
+  });
+});
+
+describe('importRepo runtime errors', () => {
+  it('a runtime that exits non-zero without JSON reports the exit code and the stderr tail, saying runtime', async () => {
+    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' }, hostFs: true,
+      exec: async () => ({ code: 3, stdout: '', stderr: 'Error: database is locked\n' }),
+      putFile: async () => undefined, getFile: async () => undefined,
+    };
+    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MinionsError);
+    expect((err as Error).message).toBe('workspace import: unexpected output from the runtime (exit 3: Error: database is locked).');
+    expect((err as MinionsError).details).toMatchObject({ code: 3, stderr: 'Error: database is locked\n' });
+  });
+
+  it('an error envelope says it failed in the runtime', async () => {
+    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' },
+      exec: async () => ({ code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'busy' } }), stderr: '' }),
+      putFile: async () => undefined, getFile: async () => undefined,
+    };
+    await expect(importRepo(project, { runner, repoPath: '/repo', target })).rejects.toThrow('workspace import failed in the runtime: busy');
   });
 });
