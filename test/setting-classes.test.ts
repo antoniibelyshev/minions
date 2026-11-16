@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { isRemovedKey, validateConfig } from '../src/config/resolve.js';
+import { isRemovedKey, REMOVED_KEYS, validateConfig } from '../src/config/resolve.js';
 import { MinionsConfigSchema, type MinionsConfig } from '../src/config/schema.js';
 import { KEY_CLASSES, SETTING_CLASSES, classifyKey, schemaKeyPaths } from '../src/config/setting-classes.js';
-import { SETTINGS, getPath, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
+import { SETTINGS, getPath, requireSetting, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
 import { generatePlugin } from '../src/plugin/generate.js';
 import { defaults } from './helpers.js';
 
@@ -35,6 +35,7 @@ describe('schema walk', () => {
   it('holds none of the removed keys (REMOVED_KEYS), so writing one is an unknown key', () => {
     expect(paths.filter(isRemovedKey)).toEqual([]);
     expect(KEY_CLASSES.map((e) => e.key).filter(isRemovedKey)).toEqual([]);
+    for (const key of REMOVED_KEYS) expect(() => requireSetting(key), key).toThrow(/Unknown setting/);
   });
 
   it('reports a key added to the schema as unclassified', () => {
