@@ -21,7 +21,7 @@ import { atomicWrite, ensureDir, readJsonIfExists, writeJson } from '../core/fsu
 import { prepareSecretsDir, probeSecretsAccess, secretFileMode, secretGid, type SecretsAccess } from './secrets-access.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir, credentialStoreFile, defaultsPath, projectPaths, publisherPaths } from '../core/paths.js';
-import { BOTFATHER_URL, checkTelegramTokenFormat } from '../telegram/token.js';
+import { BOTFATHER_URL, checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { loadRegistry } from './registry.js';
 
 export { BOTFATHER_URL, checkTelegramTokenFormat };

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const FINGERPRINT_DIRS = ['src', 'templates', 'docker', 'scripts'];
+export const FINGERPRINT_DIRS = ['src', 'packages', 'templates', 'docker', 'scripts'];
 export const FINGERPRINT_FILES = ['package.json', 'package-lock.json', 'esbuild.config.mjs'];
 /** Directory depth below a fingerprint dir that is still walked. */
 export const MAX_FINGERPRINT_DEPTH = 32;

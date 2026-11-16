@@ -28,7 +28,7 @@ import { redact } from '../core/output.js';
 import { publisherPaths } from '../core/paths.js';
 import { inMinionsContainer } from '../runtime/paths.js';
 import { publishPayloadOf, quotedReason, type ChangeRequestView } from '../runtime/change-requests.js';
-import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../telegram/bot-api.js';
+import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { readPublisherToken } from './credentials.js';
 import { HOST_GIT } from './discovery.js';

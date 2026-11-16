@@ -11,7 +11,7 @@ import {
   buildClaudeCommand, buildCoordinatorCommand, RECOVERY_PROMPT, restartCoordinator, runCoordinator, TELEGRAM_TOKEN_ENV, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
-import { hostChannelServerProbe } from '../../src/telegram/channel/launch.js';
+import { hostChannelServerProbe } from '../../packages/telegram-channel/src/index.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';

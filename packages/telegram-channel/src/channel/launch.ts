@@ -9,8 +9,11 @@
 // - The config carries paths and the launch id only (no secret): MINIONS_TELEGRAM_TOKEN_FILE (the server reads the
 //   token from it), MINIONS_COORDINATOR_LAUNCH (the server activates only when it matches the launch record) and
 //   TELEGRAM_STATE_DIR (access.json, offset, lock, message map).
-import type { ProbeItem } from '../probe.js';
 import { CHANNEL_SERVER_NAME, LAUNCH_ENV, TOKEN_FILE_ENV } from './server.js';
+
+/** One line of a channel readiness report (minions' `telegram probe` shows them). */
+export type ProbeItemStatus = 'ok' | 'missing' | 'blocked' | 'unknown';
+export interface ProbeItem { name: string; status: ProbeItemStatus; detail: string; hint?: string }
 
 /** The hidden development-channel flag of Claude Code (research preview; not listed by `claude --help`). */
 export const DEV_CHANNELS_FLAG = '--dangerously-load-development-channels';

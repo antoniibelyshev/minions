@@ -3,21 +3,21 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { MinionsConfig } from '../../src/config/schema.js';
+import type { MinionsConfig } from '../../../src/config/schema.js';
 import {
   buildClaudeCommand, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, PRINT_LAUNCH_ID, printChannelServer, runCoordinator,
   TELEGRAM_HOOK_COMMAND, TELEGRAM_TOKEN_ENV, type LaunchRecord, type SpawnLike,
-} from '../../src/runtime/coordinator.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
-import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../src/telegram/channel/launch.js';
-import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
-import { preTelegramHook } from '../../src/runtime/hooks.js';
-import { telegramCredentialCheck, telegramReadiness } from '../../src/host/doctor.js';
-import { resolveChannel } from '../../src/telegram/channel.js';
-import { loadAccessFile, runAccessCommand } from '../../src/telegram/channel/access-cli.js';
-import { gate } from '../../src/telegram/channel/core.js';
-import { defaults } from '../helpers.js';
-import { tmp } from '../runtime/fixtures.js';
+} from '../../../src/runtime/coordinator.js';
+import { runtimePaths } from '../../../src/runtime/paths.js';
+import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../src/channel/launch.js';
+import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../src/channel/server.js';
+import { preTelegramHook } from '../../../src/runtime/hooks.js';
+import { telegramCredentialCheck, telegramReadiness } from '../../../src/host/doctor.js';
+import { resolveChannel } from '../../../src/telegram/channel.js';
+import { loadAccessFile, runAccessCommand } from '../src/channel/access-cli.js';
+import { gate } from '../src/channel/core.js';
+import { defaults } from '../../../test/helpers.js';
+import { tmp } from '../../../test/runtime/fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const saved = { ...process.env };
