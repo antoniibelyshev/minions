@@ -154,12 +154,12 @@ describe('the compute poll', () => {
     expect(again).toMatchObject({ skipped: true, poll: null, record: { skipped: true } });
     // Another size of the same command on the same kind of ref is the same job: still skipped.
     expect((await compute('elo-gain', { ...SPEC, wallMinutes: 300 })).skipped).toBe(true);
-    expect(questions()).toHaveLength(1);
+    expect(questions()).toEqual([]); // the answered poll is closed
 
     const edited = GOALS.replace('+20 Elo', '+30 Elo');
     const asked = await compute('elo-gain', SPEC, edited);
     expect(asked).toMatchObject({ skipped: false, poll: { created: true } });
-    expect(questions()).toHaveLength(2);
+    expect(questions().map((q) => q.key)).toEqual([asked.poll!.key]);
   });
 });
 
@@ -255,6 +255,25 @@ describe('digest and gateway', () => {
     expect(composeDigest(dInput(digestGoalBlocks(view()))).text).toMatch(/- goal Elo gain: SPRT of the new eval, ~4 h, exclusive - scheduled for Sun 15 Nov 01:00 \(task-1\)/);
     await answerCompute(deps(), 'elo-gain', 'skip');
     expect(composeDigest(dInput(digestGoalBlocks(view()))).text).toContain('- goal Elo gain: SPRT of the new eval, ~4 h, exclusive - skipped by you');
+  });
+
+  it('an answer marks the held compute question answered: the digest no longer asks it, and it is never sent', async () => {
+    const r = await compute();
+    // An unrelated question and another goal's compute poll stay open.
+    db.exec("INSERT INTO outbox (dedup_key, kind, text, created_at, attempts) VALUES ('question:x:1', 'question', 'Pages or Netlify?', ?, 0)", T0.toISOString());
+    const other = await compute('faster-search');
+    const asked = () => composeDigest({ ...dInput([]), items: questions() }).text;
+    expect(asked()).toContain('Run it?');
+    for (const choice of ['overnight', 'skip'] as const) {
+      await compute();
+      await answerCompute(deps(), 'elo-gain', choice);
+      const row = db.get<{ answered_at: string | null; delivered_at: string | null }>('SELECT answered_at, delivered_at FROM outbox WHERE dedup_key = ?', r.poll!.key);
+      expect(row).toEqual({ answered_at: T0.toISOString(), delivered_at: T0.toISOString() });
+      expect(questions().map((q) => q.key)).toEqual(['question:x:1', other.poll!.key]);
+      expect(pending(db, {}, () => later(48)).map((q) => q.key)).not.toContain(r.poll!.key);
+    }
+    expect(asked()).toContain('Goal Faster search');
+    expect(asked()).not.toContain('Goal Elo gain');
   });
 
   it('the gateway applies a vote on a compute poll before forwarding it; other polls are untouched', async () => {
