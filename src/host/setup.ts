@@ -436,12 +436,22 @@ function importStep(r: ImportResult, status: StepStatus): SetupStep {
 
 function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string): SetupResult {
   const would = (id: StepId, detail: string) => steps.push({ id, status: 'planned', detail });
-  would('telegram', refs.telegram ? `bot ${refs.telegram.botId} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
-  would('publish', 'would keep the publisher service current when a publisher bot is stored, or (with a git remote) offer Telegram-approved publishing');
-  would('harness', 'would ask "Which agent should do the work?" (default Claude Code; OpenAI Codex: OpenAI API key without echo, model, and in this version the read-only codex-reviewer stage after the Claude reviewer)');
-  would('container', 'would build the image if needed and start the container (idempotent)');
-  would('import', 'would import committed history of the base branch unless already imported');
-  would('coordinator', 'would launch the coordinator detached and print how to attach and pair');
+  // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
+  if (init.plan.runtime === 'host') {
+    steps.push({ id: 'telegram', status: 'skipped', detail: 'the host runtime has no Telegram; the coordinator runs in the terminal' });
+    would('publish', 'would keep the publisher service current when a publisher bot is stored, or (with a git remote) offer Telegram-approved publishing');
+    would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
+    would('container', 'would prepare the host runtime (no Docker; agents run as your macOS user)');
+    would('import', 'would clone committed history of the base branch into the host runtime workspace unless already there');
+    would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
+  } else {
+    would('telegram', refs.telegram ? `bot ${refs.telegram.botId} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
+    would('publish', 'would keep the publisher service current when a publisher bot is stored, or (with a git remote) offer Telegram-approved publishing');
+    would('harness', 'would ask "Which agent should do the work?" (default Claude Code; OpenAI Codex: OpenAI API key without echo, model, and in this version the read-only codex-reviewer stage after the Claude reviewer)');
+    would('container', 'would build the image if needed and start the container (idempotent)');
+    would('import', 'would import committed history of the base branch unless already imported');
+    would('coordinator', 'would launch the coordinator detached and print how to attach and pair');
+  }
   return {
     dryRun: true, projectId: init.plan.projectId, rerun, init, steps, localConfig: { path: localPath, changed: [] }, ready: false,
     attach: null, pairing: [], nextSteps: ['Rerun without --dry-run to apply.'],

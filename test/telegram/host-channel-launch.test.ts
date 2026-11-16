@@ -12,7 +12,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../src/telegram/channel/launch.js';
 import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
 import { preTelegramHook } from '../../src/runtime/hooks.js';
-import { telegramReadiness } from '../../src/host/doctor.js';
+import { telegramCredentialCheck, telegramReadiness } from '../../src/host/doctor.js';
 import { resolveChannel } from '../../src/telegram/channel.js';
 import { loadAccessFile, runAccessCommand } from '../../src/telegram/channel/access-cli.js';
 import { gate } from '../../src/telegram/channel/core.js';
@@ -190,6 +190,17 @@ describe('host runtime: hook, poller status and doctor readiness', () => {
     const check = { name: 'telegram.server', status: 'unavailable' as const, detail: old, hint: 'Update Claude Code on the host.' };
     expect(telegramReadiness(badRes, check, 'stored' as never, 'host')).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/predates.*terminal-only/), hint: 'Update Claude Code on the host.' });
     expect(telegramReadiness(resolveChannel('telegram', facts), undefined, 'stored' as never, 'host').detail).toMatch(/minions channel server was not checked/);
+  });
+});
+
+describe('doctor telegram.credential on the host runtime', () => {
+  it('auto without a token: not needed on the host (no BotFather / auth telegram hint); the Docker hint is unchanged', () => {
+    const missing = { state: 'missing', detail: 'no Telegram bot token provisioned' } as const;
+    const host = telegramCredentialCheck(missing, 'auto', 'host');
+    expect(host).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not needed .*host runtime/) });
+    expect(host.hint).toBeUndefined();
+    expect(JSON.stringify(host)).not.toMatch(/BotFather|minions auth telegram/);
+    expect(telegramCredentialCheck(missing, 'auto', 'docker').hint).toMatch(/BotFather/);
   });
 });
 

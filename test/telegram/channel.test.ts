@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChannelSetting, MinionsConfig } from '../../src/config/schema.js';
 import type { RunResult } from '../../src/core/exec.js';
-import { decideTelegram } from '../../src/runtime/coordinator.js';
+import { decideTelegram, runtimeChannelFacts } from '../../src/runtime/coordinator.js';
 import { resolveChannel, type ChannelFacts } from '../../src/telegram/channel.js';
 import { hostChannelServerProbe } from '../../src/telegram/channel/launch.js';
 import { defaults } from '../helpers.js';
@@ -21,7 +21,7 @@ describe('resolution matrix: channel × token stored × runtime', () => {
     ['auto', 'ok', 'docker', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
     ['auto', 'missing', 'docker', 'terminal', false, /^auto: no Telegram bot token is stored.*minions auth telegram/],
     ['auto', 'ok', 'host', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
-    ['auto', 'missing', 'host', 'terminal', false, /^auto: no Telegram bot token is stored.*minions auth telegram/],
+    ['auto', 'missing', 'host', 'terminal', false, /^auto: the host runtime runs the coordinator in the terminal \(no Telegram bot token is stored\)$/],
     ['telegram', 'ok', 'docker', 'telegram', true, /minions channel server is available/],
     ['telegram', 'missing', 'docker', 'terminal', true, /not provisioned; run `minions auth telegram`/],
     ['telegram', 'ok', 'host', 'telegram', true, /minions channel server is available/],
@@ -34,6 +34,17 @@ describe('resolution matrix: channel × token stored × runtime', () => {
       expect(r.reason).toMatch(reason);
     });
   }
+
+  it('runtimeChannelFacts on a host project: auto without a token is terminal and does not point at Telegram setup', () => {
+    const facts = runtimeChannelFacts(defaults(), { state: 'missing' }, undefined, true);
+    expect(facts.runtime).toBe('host');
+    const r = resolveChannel('auto', facts);
+    expect(r).toMatchObject({ effective: 'terminal', wantsTelegram: false });
+    expect(r.reason).toMatch(/host runtime runs the coordinator in the terminal/);
+    expect(r.reason).not.toMatch(/minions auth telegram|enables Telegram|BotFather/);
+    // the Docker runtime still names how to enable Telegram
+    expect(resolveChannel('auto', runtimeChannelFacts(defaults(), { state: 'missing' }, undefined, false)).reason).toMatch(/`minions auth telegram` enables Telegram/);
+  });
 
   it('auto follows the telegram fallback semantics: network none, invalid token, probe not run / failing', () => {
     const base = { token: 'ok', runtime: 'docker', network: 'outbound-internet' } as const;

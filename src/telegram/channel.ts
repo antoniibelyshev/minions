@@ -56,10 +56,11 @@ export function resolveChannel(configured: ChannelSetting, f: ChannelFacts): Cha
   if (configured === 'terminal') return out('terminal', 'configured-terminal', 'communication.channel is terminal', false);
   const auto = configured === 'auto';
   const pre = auto ? 'auto: ' : '';
-  if (auto && f.token === 'missing') {
-    return out('terminal', 'no-token', 'auto: no Telegram bot token is stored for this project (`minions auth telegram` enables Telegram)', false);
-  }
   const host = f.runtime === 'host';
+  if (auto && f.token === 'missing') {
+    return out('terminal', 'no-token', host ? 'auto: the host runtime runs the coordinator in the terminal (no Telegram bot token is stored)'
+      : 'auto: no Telegram bot token is stored for this project (`minions auth telegram` enables Telegram)', false);
+  }
   if (!host && f.network === 'none') return out('terminal', 'network-none', `${pre}container.network is none; the Telegram channel needs api.telegram.org`, true);
   if (f.token === 'missing') return out('terminal', 'no-token', TOKEN_MISSING_REASON, true);
   if (f.token === 'invalid') return out('terminal', 'invalid-token', `${pre}the Telegram bot token is ${f.tokenDetail ?? 'invalid'}; run \`minions auth telegram\` on the host`, true);

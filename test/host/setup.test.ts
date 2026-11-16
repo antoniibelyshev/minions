@@ -22,7 +22,7 @@ const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/pr
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { MinionsError } = await import('../../src/core/errors.js');
-const { dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { dockerDown, dockerUp, makeRepo, withHome } = await import('./fixtures.js');
 const { addOrigin } = await import('./fs-git.js');
 type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
 type SetupResult = import('../../src/host/setup.js').SetupResult;
@@ -293,6 +293,19 @@ describe('minions setup', () => {
     expect(existsSync(repoPaths(repo).dir)).toBe(false);
     expect(r.steps.slice(1).every((s) => s.status === 'planned')).toBe(true);
     expect(formatSetup(r)).toContain('Setup plan');
+  });
+
+  it('--dry-run --runtime host plans the host launch: no Telegram question, container or pairing', async () => {
+    const repo = makeRepo(env.root);
+    const rt = fakeRuntime();
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, runtimeKind: 'host', dockerProbe: dockerDown });
+    expect(rt.calls).toEqual([]);
+    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/host runtime has no Telegram/) });
+    expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);
+    const plan = r.steps.map((s) => `${s.id} ${s.detail}`).join('\n');
+    expect(plan).not.toMatch(/Set up Telegram|build the image|start the container|BotFather|pair/);
+    expect(formatSetup(r)).not.toMatch(/BotFather|inside the container|minions auth telegram/);
+    expect(r.pairing).toEqual([]);
   });
 
   it('refuses to run without prompts unless --yes or --dry-run', async () => {

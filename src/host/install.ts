@@ -319,7 +319,8 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
     desired.push({ path, content: Buffer.isBuffer(content) ? content : Buffer.from(content), inRepo: isInside(path, repoPath), note });
   add(paths.projectJson, json(project));
   if (vis === 'private') add(paths.configJson, json(config));
-  add(paths.composeYaml, composeYaml(project));
+  // compose.yaml is the Docker runtime's: the host runtime has no container (refreshDerived writes it on a switch to docker).
+  if (runtime === 'docker') add(paths.composeYaml, composeYaml(project));
   add(join(paths.runtimeDir, 'config.json'), json(effective));
   add(join(paths.runtimeDir, 'project.json'), json(runtimeProjectInfo(project)));
   const goals = await readGoalsSource(project);
@@ -381,8 +382,8 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
     throw new MinionsError('PRECONDITION', `MINIONS_HOME (${paths.dir}) is inside the repository; private installs must not write into the repo.`);
   }
 
-  if (discovery.git.dirty) notes.push('Working tree has uncommitted changes: they are left untouched and are not imported into the container.');
-  if (discovery.dockerfile) notes.push('A repository Dockerfile exists; it is not built. The minions runtime image is used.');
+  if (discovery.git.dirty) notes.push(`Working tree has uncommitted changes: they are left untouched and are not imported into the ${runtime === 'host' ? 'host runtime workspace' : 'container'}.`);
+  if (discovery.dockerfile) notes.push(runtime === 'host' ? 'A repository Dockerfile exists; it is not used by the host runtime.' : 'A repository Dockerfile exists; it is not built. The minions runtime image is used.');
   if (vis === 'shared') notes.push('Shared install never modifies CLAUDE.md, AGENTS.md, or .claude/.');
 
   const unavailable = { settings: listUnavailable(config), features: [...DEFERRED_FEATURES] };
@@ -407,7 +408,8 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
           : 'Claude login inside the container on first start: run /login in the coordinator session (host login is not reused).',
         'Repository is imported into the container from a Git bundle of committed history on first start.',
       ]),
-      ...(effective.communication.channel !== 'terminal' ? [
+      // The host runtime runs the coordinator in the terminal: no bot token, mount or pairing to set up.
+      ...(runtime === 'docker' && effective.communication.channel !== 'terminal' ? [
         `Telegram bot token from BotFather, stored on the host (Keychain or 0600 file) and mounted read-only at ${TELEGRAM_TOKEN_CONTAINER_PATH}; only the coordinator process receives it.`,
         'Pairing happens on the host (`minions telegram access pair <code>`, then `minions telegram access policy allowlist`); pair only yourself.',
         'Telegram changes are restart-required: `minions start` restarts the coordinator in a controlled way.',
@@ -416,7 +418,7 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
     notes, warnings,
     container: { ...project.container, image: project.imageTag, volumes: Object.values(volumeNames(projectId)) },
     gitIdentity: config.git.identity,
-    claudeAuth: summarize(authOf(project), paths.secretsDir),
+    claudeAuth: summarize(authOf(project), paths.secretsDir, runtime),
     runtime,
     discovery,
   };
@@ -537,7 +539,7 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
   const goals = await readGoalsSource(project);
   const goalsCopy = join(paths.runtimeDir, GOALS_FILE);
   const files: [string, Buffer][] = [
-    [paths.composeYaml, Buffer.from(composeYaml(project))],
+    ...(runtimeOf(project) === 'docker' ? [[paths.composeYaml, Buffer.from(composeYaml(project))] as [string, Buffer]] : []),
     [join(paths.runtimeDir, 'config.json'), json(effective)],
     [join(paths.runtimeDir, 'project.json'), json(runtimeProjectInfo(project))],
     ...(goals ? [[goalsCopy, goals] as [string, Buffer]] : []),
@@ -682,7 +684,8 @@ const TERMINAL_UNTIL_TOKEN = 'the coordinator runs terminal-only until a bot tok
  * then stays off at launch with the stated reason (terminal fallback).
  */
 async function offerTelegramToken(opts: InitOptions, plan: InitResult['plan']): Promise<InitResult['telegram']> {
-  if (plan.communication.channel === 'terminal') return undefined;
+  // The host runtime runs the coordinator in the terminal: no bot token to offer.
+  if (plan.communication.channel === 'terminal' || plan.runtime === 'host') return undefined;
   const existing = (await loadCredentialRefs(plan.projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
   if (existing) return { status: 'present', detail: `Telegram bot token already provisioned (bot ${existing.botId}, ${existing.backend}); replace it with \`minions auth telegram\`.` };
   const io = opts.io;
@@ -751,7 +754,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         ] : [prep.plan.claudeAuth.method === 'login'
           ? 'The first start builds the runtime image, imports committed history, and opens the coordinator; log in to Claude inside the container with /login.'
           : 'The first start builds the runtime image, provisions the Claude key, imports committed history, and opens the coordinator.']),
-        ...(plan.communication.channel === 'terminal' ? [] : [
+        ...(hostRuntime || plan.communication.channel === 'terminal' ? [] : [
           ...(tgReady ? [] : ['Run `minions auth telegram` to store the Telegram bot token (entered without echo); until then the coordinator is terminal-only.']),
           'After the first start, DM your bot, then pair on the host: `minions telegram access pair <code>`, then `minions telegram access policy allowlist` (not needed when `minions defaults set telegram.owner <id>` is set: that user is allowlisted).',
         ]),
