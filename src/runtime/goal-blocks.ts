@@ -238,8 +238,23 @@ export async function answerCompute(d: BlockDeps & { backlog: () => Promise<Back
   rec.poll = poll;
   state.blocked[g.id] = rec;
   state.log.push({ at, what: `answer ${choice}`, id: g.id, reason: rec.job.title });
+  markComputeAnswered(d.db, g.id, at);
   await writeGoalsState(d.state, state);
   return { goalId: g.id, choice, record: rec, task, created };
+}
+
+/**
+ * Marks the goal's compute poll questions (`compute:<goalId>:*`) answered, so neither the digest nor the sender asks
+ * again: answered_at is set, and a still-undelivered (held) question is closed as delivered via `answered`.
+ */
+function markComputeAnswered(db: RuntimeDb, goalId: string, at: string): void {
+  db.transaction(() => {
+    const keys = db.all<{ dedup_key: string }>("SELECT dedup_key FROM outbox WHERE kind = 'question' AND substr(dedup_key, 1, ?) = ?", `compute:${goalId}:`.length, `compute:${goalId}:`)
+      .map((r) => r.dedup_key).filter((k) => parseComputeKey(k)?.goalId === goalId);
+    for (const k of keys) {
+      db.exec("UPDATE outbox SET answered_at = COALESCE(answered_at, ?), delivered_at = COALESCE(delivered_at, ?), delivered_via = COALESCE(delivered_via, 'answered'), next_attempt_at = CASE WHEN delivered_at IS NULL THEN NULL ELSE next_attempt_at END WHERE dedup_key = ?", at, at, k);
+    }
+  });
 }
 
 /** A poll key `compute:<goalId>:<fingerprint>.<goal hash>`, else null. */
