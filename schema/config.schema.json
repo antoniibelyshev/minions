@@ -342,9 +342,6 @@
         },
         "coordinator": {
           "$ref": "#/$defs/__schema4"
-        },
-        "router": {
-          "$ref": "#/$defs/__schema4"
         }
       },
       "required": [

@@ -299,11 +299,6 @@ export const MinionsConfigSchema = z.object({
     }).strict().optional(),
     /** Model of the coordinator session (`--model`); unset = Claude Code default. Must be in `allowed`. */
     coordinator: modelId.optional(),
-    /**
-     * Model of the router session (docs/design/coordinator-sessions.md decision 3; used only with
-     * coordinator.sessions.enabled). Unset = `haiku` (DEFAULT_ROUTER_MODEL). When set, it must be in `allowed`.
-     */
-    router: modelId.optional(),
   }).strict(),
   delivery: z.object({
     /** "auto-when-eligible": the local integrator lands approved heads on the base (docs/design/local-auto-integration.md). */

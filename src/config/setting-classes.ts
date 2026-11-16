@@ -56,7 +56,6 @@ export const KEY_CLASSES: readonly KeyClass[] = [
     'models.effortByRole.tester', 'models.effortByRole.reviewer'], 'restart', false, 'agent definitions and prompt'),
   ...entries(['models.coordinator', 'models.effort', 'models.effortByRole.coordinator'], 'restart', false, 'coordinator --model / --effort'),
   ...entries(['coordinator.toolSearch'], 'restart', false, 'coordinator --settings env'),
-  ...entries(['models.router'], 'restart', false, 'router --model (sessions on)'),
   // ---- restart, host-owned
   ...entries(['communication.channel'], 'restart', true, 'coordinator --channels: decides who can steer the coordinator'),
   ...entries(['capabilities', 'sensitivePaths', 'architecture', 'intake.startReady'], 'restart', true,

@@ -36,17 +36,11 @@ import { runtimePaths, type RuntimePaths } from './paths.js';
 
 // ---------------------------------------------------------------- settings
 
-/** Model of the router session when models.router is unset (decision 3). */
-export const DEFAULT_ROUTER_MODEL = 'haiku';
-
 /** coordinator.sessions with its defaults: off, and at most maxActiveTasks + 1 session processes (decision 6). */
 export function sessionsSettings(cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>): { enabled: boolean; max: number } {
   const s = cfg.coordinator?.sessions;
   return { enabled: s?.enabled === true, max: s?.max ?? cfg.execution.maxActiveTasks + 1 };
 }
-
-/** The router's model: models.router, else DEFAULT_ROUTER_MODEL. */
-export const routerModel = (cfg: Pick<MinionsConfig, 'models'>): string => cfg.models.router ?? DEFAULT_ROUTER_MODEL;
 
 // ---------------------------------------------------------------- keys and dirs
 

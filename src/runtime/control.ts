@@ -140,7 +140,7 @@ export function changedKeys(a: Obj, b: Obj, prefix: string[] = []): string[] {
   return out;
 }
 
-const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'models.router', 'communication'];
+const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'communication'];
 
 /**
  * When a key takes effect. Worker-facing restart-class settings (roles, workflows, models, turns, policy) apply to
