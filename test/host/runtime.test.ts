@@ -28,7 +28,7 @@ const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
 const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_WARNING, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HOST_RUNTIME_SHORT, HOST_RUNTIME_WARNING, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
 const { runRuntimeSet, runRuntimeShow } = await import('../../src/host/runtime-cli.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
@@ -117,6 +117,34 @@ describe('runtime selection is host-controlled', () => {
     // the docker runtime still refuses without Docker
     await expect(runInit({ mode: 'independent', path: makeRepo(env.root, 'other'), yes: true, visibility: 'private', dockerProbe: dockerDown }))
       .rejects.toMatchObject({ code: 'DOCKER_UNAVAILABLE' });
+  });
+
+  it('init --runtime host --dry-run plans no container, Telegram or compose.yaml (terminal channel, host launch)', async () => {
+    const repo = makeRepo(env.root);
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', runtime: 'host', dryRun: true, dockerProbe: dockerDown });
+    const text = formatInit(r);
+    // The less-safe warning and the deferred-features list name containers on purpose; every other line is runtime-specific.
+    const own = text.split('\n').filter((l) => ![...HOST_RUNTIME_WARNING, HOST_RUNTIME_SHORT].some((w) => l.includes(w.trim())) && !/^Agent runtime:|companion containers/.test(l));
+    expect(own.join('\n')).not.toMatch(/container|BotFather|minions auth telegram|DM your bot|pair/i);
+    expect(text).toContain('Claude authorization: login: your Claude Code login on this Mac');
+    expect(text).toMatch(/Communication: auto \(terminal: the host runtime has no Telegram\)/);
+    expect(r.plan.writes.map((w) => w.path)).not.toContain(projectPaths(r.plan.projectId).composeYaml);
+    // applied: no compose.yaml, no Telegram next steps
+    const applied = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', runtime: 'host', dockerProbe: dockerDown });
+    expect(existsSync(projectPaths(applied.plan.projectId).composeYaml)).toBe(false);
+    expect(applied.telegram).toBeUndefined();
+    expect(applied.nextSteps.join('\n')).not.toMatch(/telegram|DM your bot/i);
+    // switching to Docker writes it
+    await runRuntimeSet('docker', {}, { cwd: repo, warn: () => {}, isRunning: async () => false });
+    expect(existsSync(projectPaths(applied.plan.projectId).composeYaml)).toBe(true);
+  });
+
+  it('the docker init plan keeps compose.yaml, its container and Telegram lines', async () => {
+    const repo = makeRepo(env.root);
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true, dockerProbe: dockerUp });
+    expect(r.plan.writes.map((w) => w.path)).toContain(projectPaths(r.plan.projectId).composeYaml);
+    expect(formatInit(r)).toMatch(/BotFather/);
+    expect(formatInit(r)).toMatch(/inside the container/);
   });
 
   it('the mode picks the runtime: independent docker (even with a host default), supervised host (or the default); --runtime wins', async () => {

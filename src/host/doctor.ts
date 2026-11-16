@@ -165,12 +165,14 @@ export function mergeReadiness(
   return ['ok', `local delivery (nothing is pushed); ${am.detail}`];
 }
 
-function telegramCredentialCheck(s: TelegramCredentialStatus, channel: MinionsConfig['communication']['channel'] | undefined): Check {
+export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: MinionsConfig['communication']['channel'] | undefined, runtime: 'docker' | 'host' = 'docker'): Check {
   const name = 'telegram.credential';
   switch (s.state) {
     case 'ok': return { name, status: 'ok', detail: `ok: ${s.detail}${channel === 'terminal' || !channel ? ' (unused: communication.channel is terminal; `minions channel set auto` uses it)' : ''}` };
     case 'missing': return channel === 'telegram'
       ? { name, status: 'warn', detail: `missing: ${s.detail}`, hint: 'Run `minions auth telegram`; until then the coordinator runs terminal-only.' }
+      : channel === 'auto' && runtime === 'host'
+        ? { name, status: 'ok', detail: 'missing: not needed (host runtime: communication.channel auto runs the coordinator in the terminal)' }
       : channel === 'auto'
         ? { name, status: 'ok', detail: 'missing: optional (communication.channel is auto: terminal until a bot token is stored)', hint: 'For Telegram: create a bot with BotFather, then `minions auth telegram` and `minions down && minions start`.' }
         : { name, status: 'ok', detail: 'missing: not needed (communication.channel is terminal)' };
@@ -458,7 +460,7 @@ export async function runDoctor(opts: {
     const channel = config?.communication.channel;
     const tgCred = await telegramCredentialStatus(project.projectId, { runner })
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
-    checks.push(telegramCredentialCheck(tgCred, channel));
+    checks.push(telegramCredentialCheck(tgCred, channel, runtimeOf(project)));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
     const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project), network: config?.container.network ?? 'outbound-internet' } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;

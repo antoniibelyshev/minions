@@ -213,11 +213,11 @@ export interface AuthSummary {
   mount: string | null;
 }
 
-export function summarize(a: ClaudeAuth, secretsDir?: string): AuthSummary {
+export function summarize(a: ClaudeAuth, secretsDir?: string, runtime: 'docker' | 'host' = 'docker'): AuthSummary {
   return {
     method: a.method,
     preset: a.preset ?? null,
-    source: describeSource(a),
+    source: describeSource(a, runtime),
     command: a.method === 'helper' ? a.command : null,
     refreshMinutes: a.method === 'helper' ? a.refreshMinutes ?? DEFAULT_REFRESH_MINUTES : null,
     env: maskEnv(a.env ?? {}),
