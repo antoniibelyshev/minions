@@ -1,4 +1,4 @@
-// The Telegram Bot API client of the minions-owned channel server (src/telegram/channel/server.ts);
+// The Telegram Bot API client of the minions-owned channel server (packages/telegram-channel/src/channel/server.ts);
 // docs/design/telegram-channel.md, "Server shape", layer 1.
 //
 // - fetch only, JSON bodies, plain text (no parse_mode). The token travels only in the request URL path; every error
@@ -10,11 +10,10 @@
 // - OffsetFile persists the getUpdates offset per bot (0600 file, 0700 dir), so a restart does not replay updates.
 import { chmod } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { z } from 'zod';
-import { displayText, truncateCodePoints } from '../core/control-chars.js';
-import { MinionsError } from '../core/errors.js';
-import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { redact } from '../core/output.js';
+import { displayText, truncateCodePoints } from './util/control-chars.js';
+import { ChannelError } from './util/errors.js';
+import { ensureDir, readJsonIfExists, writeJson, type FieldIssue } from './util/fsutil.js';
+import { redact } from './util/redact.js';
 
 export type Fetch = typeof fetch;
 
@@ -92,9 +91,9 @@ export const defaultSleep = (ms: number, signal?: AbortSignal) => new Promise<vo
   signal?.addEventListener('abort', done, { once: true });
 });
 
-/** retry_after of a 429 MinionsError, in ms; undefined for any other error. */
+/** retry_after of a 429 ChannelError, in ms; undefined for any other error. */
 export const retryAfterMs = (e: unknown): number | undefined => {
-  const v = ((e as MinionsError | undefined)?.details as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+  const v = ((e as ChannelError | undefined)?.details as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
   return typeof v === 'number' ? v : undefined;
 };
 
@@ -112,7 +111,7 @@ export class BotApi {
     return redact(this.opts.token ? text.split(this.opts.token).join('[REDACTED_BOT_TOKEN]') : text);
   }
 
-  /** One Bot API call. Errors are MinionsErrors without the token; `details.retryAfterMs` on 429. */
+  /** One Bot API call. Errors are ChannelErrors without the token; `details.retryAfterMs` on 429. */
   async call(method: string, body: Record<string, unknown>, timeoutMs = 15_000, signal?: AbortSignal): Promise<unknown> {
     const timeout = AbortSignal.timeout(timeoutMs);
     let res: Response;
@@ -122,15 +121,15 @@ export class BotApi {
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (e) {
-      throw new MinionsError('NETWORK_RETRYABLE', `could not reach the Telegram Bot API (${method}): ${truncateCodePoints(this.redact(String((e as Error)?.message ?? e)), 200)}`);
+      throw new ChannelError('NETWORK_RETRYABLE', `could not reach the Telegram Bot API (${method}): ${truncateCodePoints(this.redact(String((e as Error)?.message ?? e)), 200)}`);
     }
-    if (res.status === 401 || res.status === 404) throw new MinionsError('AUTH_REQUIRED', this.opts.errors.auth.message, this.opts.errors.auth.hint);
-    if (res.status === 409) throw new MinionsError('CONFLICT', this.opts.errors.conflict.message, this.opts.errors.conflict.hint);
+    if (res.status === 401 || res.status === 404) throw new ChannelError('AUTH_REQUIRED', this.opts.errors.auth.message, this.opts.errors.auth.hint);
+    if (res.status === 409) throw new ChannelError('CONFLICT', this.opts.errors.conflict.message, this.opts.errors.conflict.hint);
     const parsed = await res.json().catch((): BotApiBody => ({})) as BotApiBody;
     if (!res.ok || parsed.ok !== true) {
       const retry = typeof parsed.parameters?.retry_after === 'number' ? parsed.parameters.retry_after * 1000 : undefined;
       const why = typeof parsed.description === 'string' ? `: ${oneLine(this.redact(parsed.description), 200)}` : '';
-      throw new MinionsError('NETWORK_RETRYABLE', `Telegram Bot API ${method} returned ${res.status}${why}`, undefined, retry !== undefined ? { retryAfterMs: retry } : undefined);
+      throw new ChannelError('NETWORK_RETRYABLE', `Telegram Bot API ${method} returned ${res.status}${why}`, undefined, retry !== undefined ? { retryAfterMs: retry } : undefined);
     }
     return parsed.result;
   }
@@ -200,7 +199,22 @@ export class BotApi {
   }
 }
 
-const OffsetSchema = z.object({ version: z.literal(1), botId: z.string(), offset: z.number().int().nonnegative() }).strict();
+/** Zod's name for a JSON value's type, for the offset file issues. */
+const kind = (v: unknown) => (v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v);
+
+/** The offset file shape `{version: 1, botId: string, offset: int >= 0}`, no other keys (the issue texts of the zod schema it replaced). */
+export function offsetFileIssues(raw: unknown): FieldIssue[] {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [{ path: '', message: `Invalid input: expected object, received ${kind(raw)}` }];
+  const o = raw as Record<string, unknown>;
+  const issues: FieldIssue[] = [];
+  if (o.version !== 1) issues.push({ path: 'version', message: 'Invalid input: expected 1' });
+  if (typeof o.botId !== 'string') issues.push({ path: 'botId', message: `Invalid input: expected string, received ${kind(o.botId)}` });
+  if (typeof o.offset !== 'number' || Number.isNaN(o.offset)) issues.push({ path: 'offset', message: `Invalid input: expected number, received ${kind(o.offset)}` });
+  else if (!Number.isSafeInteger(o.offset)) issues.push({ path: 'offset', message: 'Invalid input: expected int, received number' });
+  else if (o.offset < 0) issues.push({ path: 'offset', message: 'Too small: expected number to be >=0' });
+  for (const k of Object.keys(o)) if (!['version', 'botId', 'offset'].includes(k)) issues.push({ path: k, message: 'unknown field' });
+  return issues;
+}
 
 /**
  * The persisted getUpdates offset of one bot: `{version: 1, botId, offset}` at `path` (0600, its dir 0700). A file of
@@ -211,7 +225,7 @@ export class OffsetFile {
 
   /** The stored offset, or undefined (absent, another bot). Throws on an unreadable or malformed file. */
   async load(): Promise<number | undefined> {
-    const v = await readJsonIfExists(this.path, OffsetSchema);
+    const v = await readJsonIfExists<{ version: 1; botId: string; offset: number }>(this.path, offsetFileIssues);
     return v && v.botId === this.botId ? v.offset : undefined;
   }
 

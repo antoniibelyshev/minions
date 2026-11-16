@@ -1,14 +1,16 @@
 // The unit/integration split (task-137.1): the list in test/tiers.ts stays exact, and the unit tier's
 // subprocess guard is really installed (this file runs in the unit tier).
 import cp, { execFileSync, spawn } from 'node:child_process';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { INTEGRATION_TESTS } from './tiers.js';
 
 const ROOT = join(import.meta.dirname, '..');
-const ALL = (readdirSync(join(ROOT, 'test'), { recursive: true, encoding: 'utf8' }))
-  .filter((f) => f.endsWith('.test.ts')).map((f) => relative(ROOT, join(ROOT, 'test', f)).split('\\').join('/')).sort();
+// test/ and the in-repo packages' test dirs (packages/*/test, task-181), as the unit project includes them.
+const TEST_DIRS = ['test', ...readdirSync(join(ROOT, 'packages')).map((p) => `packages/${p}/test`).filter((d) => existsSync(join(ROOT, d)))];
+const ALL = TEST_DIRS.flatMap((dir) => (readdirSync(join(ROOT, dir), { recursive: true, encoding: 'utf8' }))
+  .filter((f) => f.endsWith('.test.ts')).map((f) => relative(ROOT, join(ROOT, dir, f)).split('\\').join('/'))).sort();
 const matches = (entry: string, file: string) => (entry.endsWith('/**') ? file.startsWith(entry.slice(0, -2)) : file === entry);
 
 describe('test tiers', () => {

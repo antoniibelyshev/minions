@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BotApi, type TelegramUpdate } from '../../src/telegram/bot-api.js';
+import { BotApi, type TelegramUpdate } from '../src/bot-api.js';
 import {
   acquireChannelLock, CHANNEL_BOT_ERRORS, ChannelServer, NOT_ACTIVE, OTHER_POLLER, readChannelToken, serveStdio, type ChannelProc,
-} from '../../src/telegram/channel/server.js';
+} from '../src/channel/server.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const BOT_ID = '123456789';

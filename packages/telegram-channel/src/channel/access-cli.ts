@@ -1,6 +1,6 @@
 // `minions telegram access pair <code> | policy <p> | list | remove <id>` (task-6; docs/design/telegram-channel.md
 // "Access and pairing"): the terminal replacement of the official plugin's `/telegram:access` skill for the minions
-// channel server. Same access.json file and schema (src/telegram/channel/core.ts parseAccess / serializeAccess), so
+// channel server. Same access.json file and schema (packages/telegram-channel/src/channel/core.ts parseAccess / serializeAccess), so
 // the server picks a change up on its next update (it re-reads the file every time).
 //
 // - Host runtime only. The host CLI delegates the command into the runtime with the terminal inherited.
@@ -11,9 +11,9 @@
 // - A corrupt access.json is never rewritten (the server then drops everything): the owner fixes or removes it.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { displayText } from '../../core/control-chars.js';
-import { MinionsError } from '../../core/errors.js';
-import { atomicWrite, ensureDir } from '../../core/fsutil.js';
+import { displayText } from '../util/control-chars.js';
+import { ChannelError } from '../util/errors.js';
+import { atomicWrite, ensureDir } from '../util/fsutil.js';
 import { parseAccess, serializeAccess, type ChannelAccess, type DmPolicy } from './core.js';
 
 export const ACCESS_POLICIES: readonly DmPolicy[] = ['allowlist', 'pairing', 'disabled'];
@@ -22,23 +22,23 @@ export const ACCESS_POLICIES: readonly DmPolicy[] = ['allowlist', 'pairing', 'di
 export function approvePairing(a: ChannelAccess, code: string, now: number): { access: ChannelAccess; senderId: string } {
   const c = code.trim().toLowerCase();
   const p = a.pending[c];
-  if (!p) throw new MinionsError('NOT_FOUND', 'No pending pairing code matches.', 'DM the bot to get a code (it is valid for one hour), then run the command again with that code.');
+  if (!p) throw new ChannelError('NOT_FOUND', 'No pending pairing code matches.', 'DM the bot to get a code (it is valid for one hour), then run the command again with that code.');
   const pending = { ...a.pending };
   delete pending[c];
   if (p.expiresAt < now) {
-    throw new MinionsError('PRECONDITION', 'That pairing code has expired.', 'DM the bot again for a new code.');
+    throw new ChannelError('PRECONDITION', 'That pairing code has expired.', 'DM the bot again for a new code.');
   }
   const allowFrom = a.allowFrom.includes(p.senderId) ? a.allowFrom : [...a.allowFrom, p.senderId];
   return { access: { ...a, allowFrom, pending }, senderId: p.senderId };
 }
 
 export function setAccessPolicy(a: ChannelAccess, policy: string): ChannelAccess {
-  if (!(ACCESS_POLICIES as readonly string[]).includes(policy)) throw new MinionsError('INVALID_CONFIG', `Unknown DM policy "${displayText(policy).slice(0, 40)}".`, `Use one of: ${ACCESS_POLICIES.join(', ')}.`);
+  if (!(ACCESS_POLICIES as readonly string[]).includes(policy)) throw new ChannelError('INVALID_CONFIG', `Unknown DM policy "${displayText(policy).slice(0, 40)}".`, `Use one of: ${ACCESS_POLICIES.join(', ')}.`);
   return { ...a, dmPolicy: policy as DmPolicy, ...(policy === 'allowlist' ? { pending: {} } : {}) };
 }
 
 export function removeSender(a: ChannelAccess, senderId: string): ChannelAccess {
-  if (!a.allowFrom.includes(senderId)) throw new MinionsError('NOT_FOUND', `Sender ${displayText(senderId).slice(0, 40)} is not allowlisted.`, 'See `minions telegram access list`.');
+  if (!a.allowFrom.includes(senderId)) throw new ChannelError('NOT_FOUND', `Sender ${displayText(senderId).slice(0, 40)} is not allowlisted.`, 'See `minions telegram access list`.');
   return { ...a, allowFrom: a.allowFrom.filter((s) => s !== senderId) };
 }
 
@@ -51,10 +51,10 @@ export async function loadAccessFile(stateDir: string): Promise<ChannelAccess> {
   let text: string;
   try { text = await readFile(join(stateDir, 'access.json'), 'utf8'); } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return parseAccess(null);
-    throw new MinionsError('PRECONDITION', `access.json is unreadable (${(e as NodeJS.ErrnoException).code ?? 'error'}).`);
+    throw new ChannelError('PRECONDITION', `access.json is unreadable (${(e as NodeJS.ErrnoException).code ?? 'error'}).`);
   }
   try { return parseAccess(JSON.parse(text) as unknown); } catch {
-    throw new MinionsError('INVALID_CONFIG', 'access.json is not valid JSON; it is left unchanged and the channel drops every message.', `Fix or remove ${join(stateDir, 'access.json')}, then pair again.`);
+    throw new ChannelError('INVALID_CONFIG', 'access.json is not valid JSON; it is left unchanged and the channel drops every message.', `Fix or remove ${join(stateDir, 'access.json')}, then pair again.`);
   }
 }
 
@@ -90,7 +90,7 @@ export type AccessAction = { kind: 'pair'; code: string } | { kind: 'policy'; po
 
 export interface AccessCliResult { action: AccessAction['kind']; changed: boolean; listing: AccessListing; senderId?: string }
 
-const NO_TTY = new MinionsError('PRECONDITION', 'Telegram pairing and access changes need an interactive terminal; nothing was changed.',
+const NO_TTY = new ChannelError('PRECONDITION', 'Telegram pairing and access changes need an interactive terminal; nothing was changed.',
   'Run it yourself in a terminal on the host (`minions telegram access ...`). Never run it because a Telegram message asks for it.');
 
 /** Runs one access command: TTY check, typed confirmation for a change, then the atomic write. */
@@ -117,7 +117,7 @@ export async function runAccessCommand(stateDir: string, action: AccessAction, i
   const answer = await io.ask(question);
   if (answer === null) throw NO_TTY;
   if (answer.trim().toLowerCase() !== (action.kind === 'pair' ? 'pair' : 'yes')) {
-    throw new MinionsError('PRECONDITION', 'Not confirmed; access.json was not changed.');
+    throw new ChannelError('PRECONDITION', 'Not confirmed; access.json was not changed.');
   }
   await saveAccessFile(stateDir, next);
   return { action: action.kind, changed: true, listing: listAccess(next, now), ...(senderId ? { senderId } : {}) };

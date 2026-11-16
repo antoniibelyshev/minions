@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireMode, runtimeMode } from '../src/core/cli-helpers.js';
 import { MinionsError } from '../src/core/errors.js';
 import { emit, reportError } from '../src/core/output.js';
+import { ChannelError } from '../packages/telegram-channel/src/index.js';
 
 const capture = (stream: 'stdout' | 'stderr') => {
   const chunks: string[] = [];
@@ -34,5 +35,17 @@ describe('output', () => {
     expect(() => requireMode('container')).toThrow(expect.objectContaining({ code: 'INCOMPATIBLE_RUNTIME' }));
     process.env.MINIONS_RUNTIME = 'container';
     expect(() => requireMode('host')).toThrow(MinionsError);
+  });
+});
+
+describe('ChannelError of the telegram-channel package (task-181)', () => {
+  it('counts as a MinionsError, so callers and the CLI report it as before the move', () => {
+    const e = new ChannelError('CONFLICT', 'another poller', 'stop it');
+    expect(e).toBeInstanceOf(MinionsError);
+    expect(new MinionsError('INTERNAL', 'x')).toBeInstanceOf(MinionsError);
+    expect(new Error('x')).not.toBeInstanceOf(MinionsError);
+    const err = capture('stderr');
+    expect(reportError(e, { json: false })).toBe(4);
+    expect(err.join('')).toBe('error [CONFLICT]: another poller\nhint: stop it\n');
   });
 });

@@ -1,6 +1,6 @@
 // Read-only view of the Telegram access policy (`<state dir>/access.json`, schema documented in the
 // official plugin's ACCESS.md; the minions channel server of the host runtime keeps the same schema and
-// `minions telegram access` writes it there, src/telegram/channel/access-cli.ts). This module never writes it, never prints
+// `minions telegram access` writes it there, packages/telegram-channel/src/channel/access-cli.ts). This module never writes it, never prints
 // pending pairing codes or sender ids, and never reads the plugin's .env. Pairing itself is owned
 // by the plugin; this module only reports whether the policy matches what minions requires:
 // DM policy `allowlist`, exactly one allowlisted sender (the owner), and no groups.

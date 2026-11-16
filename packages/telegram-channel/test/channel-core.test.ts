@@ -3,8 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertAllowedChat, commandReply, conflictBackoffMs, ConflictTracker, CONFLICT_BACKOFF_CAP_MS, gate, MessageMap, normalizeRef, parseAccess, pollAnswerNotification, pollArgs, toNotification, withRefFooter,
-} from '../../src/telegram/channel/core.js';
-import type { TelegramMessage } from '../../src/telegram/bot-api.js';
+} from '../src/channel/core.js';
+import type { TelegramMessage } from '../src/bot-api.js';
 
 const OWNER = 4242;
 const BOT = '123456789';

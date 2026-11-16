@@ -8,8 +8,8 @@
 //   a DM). A bot sender and a forwarded message are dropped (only what the owner types counts).
 // - Meta values are strings the sender cannot forge; content stays untrusted owner text. Quoted text is one line of at
 //   most 300 characters.
-import { displayText, truncateCodePoints } from '../../core/control-chars.js';
-import { MinionsError } from '../../core/errors.js';
+import { displayText, truncateCodePoints } from '../util/control-chars.js';
+import { ChannelError } from '../util/errors.js';
 import { isForwarded, oneLine, type BotMenuCommand, type TelegramMessage, type TelegramPollAnswer, type TelegramUpdate } from '../bot-api.js';
 
 // ---------------------------------------------------------------- access
@@ -98,14 +98,14 @@ export const pairingText = (code: string, isResend: boolean) =>
  * the single allowlisted owner DM is used; none or several is an error.
  */
 export function assertAllowedChat(access: ChannelAccess, chatId?: string): string {
-  if (access.dmPolicy === 'disabled') throw new MinionsError('PRECONDITION', 'The Telegram DM policy is disabled; nothing is sent.');
+  if (access.dmPolicy === 'disabled') throw new ChannelError('PRECONDITION', 'The Telegram DM policy is disabled; nothing is sent.');
   if (chatId === undefined || chatId === '') {
     if (access.allowFrom.length !== 1) {
-      throw new MinionsError('PRECONDITION', access.allowFrom.length ? 'Several chats are allowlisted: pass chat_id.' : 'No chat is paired yet; nothing is sent.');
+      throw new ChannelError('PRECONDITION', access.allowFrom.length ? 'Several chats are allowlisted: pass chat_id.' : 'No chat is paired yet; nothing is sent.');
     }
     return access.allowFrom[0]!;
   }
-  if (!access.allowFrom.includes(chatId)) throw new MinionsError('PRECONDITION', `chat ${displayText(chatId).slice(0, 40)} is not allowlisted; nothing is sent.`);
+  if (!access.allowFrom.includes(chatId)) throw new ChannelError('PRECONDITION', `chat ${displayText(chatId).slice(0, 40)} is not allowlisted; nothing is sent.`);
   return chatId;
 }
 
@@ -213,7 +213,7 @@ const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 export function normalizeRef(ref: unknown): string | null {
   if (ref === undefined || ref === null || ref === '') return null;
   const r = String(ref).trim().replace(/^#/, '');
-  if (!REF_PATTERN.test(r)) throw new MinionsError('INVALID_CONFIG', 'ref must be a short id such as 58 or task-67 (letters, digits, . _ : -).');
+  if (!REF_PATTERN.test(r)) throw new ChannelError('INVALID_CONFIG', 'ref must be a short id such as 58 or task-67 (letters, digits, . _ : -).');
   return r;
 }
 
@@ -222,7 +222,7 @@ export const POLL_OPTION_MAX = 100;
 
 /** The `poll` tool arguments as Telegram accepts them (question 1..300, 2..10 distinct options of 1..100 characters). */
 export function pollArgs(args: Record<string, unknown>): { question: string; options: string[]; multiple: boolean } {
-  const bad = (msg: string) => new MinionsError('INVALID_CONFIG', msg);
+  const bad = (msg: string) => new ChannelError('INVALID_CONFIG', msg);
   const question = typeof args.question === 'string' ? args.question.trim() : '';
   if (!question || [...question].length > POLL_QUESTION_MAX) throw bad(`question is required (at most ${POLL_QUESTION_MAX} characters).`);
   const options = (Array.isArray(args.options) ? args.options : []).map((o) => (typeof o === 'string' ? o.trim() : ''));

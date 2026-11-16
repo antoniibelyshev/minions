@@ -8,7 +8,7 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { projectPaths } from '../core/paths.js';
-import { BOTFATHER_URL } from '../telegram/token.js';
+import { BOTFATHER_URL } from '../../packages/telegram-channel/src/index.js';
 import { formatChannel, resolveChannel, type ChannelResolution, type ChannelFacts } from '../telegram/channel.js';
 import { editProjectConfig } from './config-write.js';
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';

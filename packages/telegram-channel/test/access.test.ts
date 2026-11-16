@@ -4,8 +4,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { evaluateAccess, readTelegramAccess } from '../../src/telegram/access.js';
-import { tmp } from '../runtime/fixtures.js';
+import { evaluateAccess, readTelegramAccess } from '../src/access.js';
+import { tmp } from '../../../test/runtime/fixtures.js';
 
 const OWNER = '111111111';
 const STRANGER = '999999999';
