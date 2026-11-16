@@ -284,6 +284,11 @@ const DECLARED: readonly DeclaredSetting[] = [
     loosens: (f, t) => ((typeof t === 'number' ? t : 4) > (typeof f === 'number' ? f : 4) ? `more planning wakes per day (${typeof f === 'number' ? f : 4} -> ${String(t)}; higher spend)` : null) },
   { key: 'routine.minPlanGapMinutes', group: 'Policy', label: 'Minimum minutes between planning wakes', type: 'int', min: 1, optional: true, apply: 'live',
     description: 'the routine wakes the coordinator to plan at most once per this many minutes (default 120)' },
+  // Owner-only (host-owned: the control overlay refuses it); written to the host-only config.local.json by default.
+  { key: 'routine.overnight', group: 'Policy', label: 'Overnight window', type: 'text', optional: true, apply: 'live',
+    description: 'local window HH:MM-HH:MM in routine.timezone (may cross midnight) when compute jobs you schedule overnight may start (default 01:00-07:00)' },
+  { key: 'routine.blockedRecheckHours', group: 'Policy', label: 'Blocked goal recheck (hours)', type: 'int', min: 1, optional: true, apply: 'live',
+    description: 'hours after which a goal blocked for another reason (not compute, not your decision) is planned again (default 24, at most 720)' },
   { key: 'coordinator.disallowedTools', group: 'Policy', label: 'Coordinator tool trim', type: 'list', optional: true, apply: 'launch',
     description: 'Claude Code tools removed from the coordinator session (default: the built-in trim; none: keep every tool; tools it needs cannot be listed)',
     loosens: (f, t) => {

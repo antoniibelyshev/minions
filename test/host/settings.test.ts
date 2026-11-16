@@ -247,6 +247,41 @@ describe('settings set', () => {
     expect(calls).toEqual([]); // live: no restart
   });
 
+  it('routine.overnight and routine.blockedRecheckHours (task-160): listed, set in the local layer, validated, reset with default', async () => {
+    const { project, file, local } = await install('private');
+    const before = readFileSync(file, 'utf8');
+    const { runtime, calls } = fakeRuntime();
+    const views = S.listSettings(await ctxOf(project));
+    const by = (k: string) => views.find((v) => v.key === k)!;
+    expect(by('routine.overnight')).toMatchObject({ group: 'Policy', type: 'text', optional: true, value: undefined, class: 'live', hostOwned: true });
+    expect(by('routine.blockedRecheckHours')).toMatchObject({ group: 'Policy', type: 'int', optional: true, value: undefined, class: 'live' });
+    const human = SC.formatList(views);
+    expect(human).toContain('routine.overnight = default');
+    expect(human).toContain('routine.blockedRecheckHours = default');
+
+    const r1 = await SC.applySetting(await ctxOf(project), 'routine.blockedRecheckHours', '12', {}, { runtime, confirm: never });
+    expect(r1).toMatchObject({ to: 12, layer: 'local', file: local, written: true, needsRestart: false });
+    const r2 = await SC.applySetting(await ctxOf(project), 'routine.overnight', '22:30-05:00', {}, { runtime, confirm: never });
+    expect(r2).toMatchObject({ to: '22:30-05:00', layer: 'local', written: true });
+    expect(readJson(local)).toEqual({ routine: { blockedRecheckHours: 12, overnight: '22:30-05:00' } });
+    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(runtimeCfg(project.projectId).routine).toMatchObject({ blockedRecheckHours: 12, overnight: '22:30-05:00' });
+    const after = S.listSettings(await ctxOf(project));
+    expect(after.find((v) => v.key === 'routine.overnight')).toMatchObject({ value: '22:30-05:00', source: 'local override' });
+    expect(after.find((v) => v.key === 'routine.blockedRecheckHours')).toMatchObject({ value: 12, source: 'local override' });
+
+    for (const [key, value] of [['routine.overnight', '1:00-7:00'], ['routine.overnight', '24:00-06:00'], ['routine.overnight', 'tonight'],
+      ['routine.blockedRecheckHours', '0'], ['routine.blockedRecheckHours', '-3'], ['routine.blockedRecheckHours', '1.5'], ['routine.blockedRecheckHours', '721']] as const) {
+      await expect(SC.applySetting(await ctxOf(project), key, value, { yes: true }, { runtime, confirm: never })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+    }
+    expect(readJson(local)).toEqual({ routine: { blockedRecheckHours: 12, overnight: '22:30-05:00' } });
+
+    await SC.applySetting(await ctxOf(project), 'routine.overnight', 'default', {}, { runtime, confirm: never });
+    await SC.applySetting(await ctxOf(project), 'routine.blockedRecheckHours', 'default', {}, { runtime, confirm: never });
+    expect(readJson(local)).toEqual({ routine: {} });
+    expect(calls).toEqual([]); // live: no restart
+  });
+
   it('pause controls run minions pause/resume in the runtime; refused when it is not running', async () => {
     const { project } = await install('private');
     const f = fakeRuntime();
