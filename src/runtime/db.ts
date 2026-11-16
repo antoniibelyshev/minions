@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -237,6 +237,15 @@ const MIGRATIONS: Record<number, Migration> = {
     CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task_id, queued_at);
     CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_task ON jobs(task_id)
       WHERE state IN ('queued', 'starting', 'running', 'collecting');
+  `,
+  // Owner poll votes (docs/design/autonomy.md Decision 20, src/runtime/goal-intake.ts): one row per poll_answer whose
+  // sender passed isOwner, inserted only by the Telegram gateway. message_id is the poll message (a tg_messages row);
+  // option_ids the chosen indexes, comma-separated (empty: the vote was retracted).
+  17: `
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id TEXT NOT NULL, message_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+      option_ids TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS poll_votes_message ON poll_votes(message_id, id);
   `,
 };
 

@@ -559,6 +559,12 @@ export class ChannelServer {
     return { text: JSON.stringify({ poll_id: sent.pollId, message_id: sent.messageId }) };
   }
 
+  /** Stops a poll this bot sent to the owner's chat, by its message id (the gateway's closed goal polls). */
+  async stopPoll(messageId: number, chatId?: string): Promise<void> {
+    const chat = assertAllowedChat(await this.access(), chatId);
+    await this.opts.api.stopPoll(chat, messageId);
+  }
+
   private async closePoll(args: Record<string, unknown>): Promise<{ text: string } | { error: string }> {
     const pollId = typeof args.poll_id === 'string' ? args.poll_id.trim() : '';
     if (!pollId) return { error: 'poll_id is required' };

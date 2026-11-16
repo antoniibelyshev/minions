@@ -13,6 +13,9 @@
 //   shows it.
 // - `/budget` (Decisions 13 and 15): shows and changes the owner's USD and token caps, handled here and never routed to a coordinator, so a
 //   coordinator cannot raise its own caps. Changes go to the control overlay as the owner's (journaled, live).
+// - Goal polls (Decision 20): an owner's vote on a runtime goal poll (`goal:<proposalId>`) is recorded in poll_votes
+//   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
+//   closed goal proposals are stopped.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -27,8 +30,9 @@ import { digestStatus, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
+import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
 import type { ComputeChoice } from './goals.js';
-import { ack, fail, pending } from './outbox.js';
+import { ack, enqueue, fail, pending } from './outbox.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
@@ -38,6 +42,8 @@ import { closeSession } from './task-sessions.js';
 export interface GatewaySender {
   send(o: { text: string; replyTo?: number | null }): Promise<number>;
   sendPoll(o: { question: string; options: string[]; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
+  /** Stops a poll the bot sent (no more votes); without it closed goal polls stay open in the chat. */
+  stopPoll?(messageId: number): Promise<void>;
 }
 
 export interface GatewayDeps {
@@ -96,6 +102,8 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
     const list = route.candidates.filter((c) => c.key !== 'general').map((c) => `${c.key} (${c.why})`).join('; ');
     body = `(minions: ${route.why}.${list ? ` It may continue: ${list}. If so, hand it over: \`minions coordinator handover <key> --json\`.` : ''})\n${body}`;
   }
+  // A goal poll's vote: recorded (owner only) and applied here; never a free-text reply.
+  if (vote && replyTo) await applyGoalVote(d, n, replyTo, now);
   const answers = route.question ?? (vote && replyTo ? questionOf(d.db, replyTo) : null);
   // A compute poll's answer is applied here, without a model turn; the session still gets the vote for its context.
   const choice = answers?.startsWith('compute:') && d.computeAnswer ? choiceOfVote(text, vote ? n.meta.option_ids ?? '' : undefined) : null;
@@ -105,6 +113,29 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, quote: n.meta.quote === 'partial' ? 'partial' as const : 'full' as const } : null;
   sendToSession(d.db, cfg, { key, text: body, state: d.state, messageId, reply, answers, meta: { via: 'gateway' }, now });
   return { key, rule };
+}
+
+/**
+ * An owner's vote on a goal poll (Decision 20): only a sender passing isOwner gets a poll_votes row, and adoptGoal
+ * applies only that row; the outcome is acked in the proposal's thread. Never fails the routing.
+ */
+async function applyGoalVote(d: GatewayDeps, n: ChannelNotification, pollMessage: number, now: Date): Promise<void> {
+  const key = goalQuestionOf(d.db, pollMessage);
+  const proposalId = proposalOfKey(key);
+  if (!proposalId) return;
+  const userId = n.meta.user_id;
+  if (!userId || !d.isOwner || !(await d.isOwner(userId).catch(() => false))) {
+    d.log(`minions gateway: a vote on ${key} from a non-owner (${userId ?? 'unknown'}) was ignored`);
+    return;
+  }
+  try {
+    const optionIds = (n.meta.option_ids ?? '').split(',').filter((x) => /^\d+$/.test(x)).map(Number);
+    const voteId = recordPollVote(d.db, { pollId: n.meta.poll_id ?? '', messageId: pollMessage, userId, optionIds, at: now.toISOString() });
+    const r = await adoptGoal({ db: d.db, state: d.state, now }, voteId, proposalId);
+    d.log(`minions gateway: vote ${voteId} on ${key}: ${r.outcome}${r.goal ? ` (${r.goal.id})` : ''}`);
+    const text = adoptAck(r);
+    if (text && r.outcome !== 'unchanged') enqueue(d.db, { key: `goal-ack:${proposalId}:${voteId}`, kind: 'goal-ack', text, session: r.session }, () => now);
+  } catch (e) { d.log(`minions gateway: applying the vote on ${key} failed: ${(e as Error).message}`); }
 }
 
 /** The open question a sent message (a poll) carried, if any. */
@@ -118,6 +149,12 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
   const cfg = await d.config();
   const clock = () => now;
   try { reholdExpired(d.db, cfg, now); } catch { /* sending never fails on the hold-back */ }
+  if (d.sender.stopPoll) {
+    for (const p of (() => { try { return pollsToStop(d.db, d.state); } catch { return []; } })()) {
+      await d.sender.stopPoll(p.messageId).catch((e: unknown) => d.log(`minions gateway: stopping the poll of ${p.key} failed: ${(e as Error).message}`));
+      markPollStopped(d.db, p.key, now.toISOString());
+    }
+  }
   const sent: string[] = [];
   for (const item of pending(d.db, {}, clock)) {
     const replyTo = threadReplyTarget(d.db, item.session);

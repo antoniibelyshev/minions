@@ -20,8 +20,9 @@ import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
 import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
 import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
+import { adoptGoal, markAdoptedExported, proposeGoal } from '../runtime/goal-intake.js';
 import {
-  BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readGoalsState, readGoalsText, runtimeGoalsPath, writeGoalsState,
+  BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readAdoptedGoals, readGoalsState, readGoalsText, runtimeGoalsPath, withGoalsLock, writeGoalsState,
   type BlockedGoal, type BlockReason, type ComputeChoice, type GoalStatus, type GoalsView,
 } from '../runtime/goals.js';
 
@@ -41,6 +42,11 @@ export function setIntakePausedContext(fn: () => boolean | Promise<boolean>): vo
 let goalsDb: (() => RuntimeDb) | null = null;
 /** Runtime installs this at startup: the DB for goal blocks (the compute poll in the outbox, answered questions). */
 export function setGoalsDbContext(fn: () => RuntimeDb): void { goalsDb = fn; }
+/** A worker process (a lease's env): refused every `backlog goals` write that adds goals (Decision 20). */
+export const isWorkerCaller = (env: NodeJS.ProcessEnv = process.env): boolean => !!(env.MINIONS_ROLE?.trim() || env.MINIONS_WORKER_LEASE?.trim());
+function refuseWorker(what: string): void {
+  if (isWorkerCaller()) throw new MinionsError('POLICY_DENIED', `Workers cannot run \`backlog goals ${what}\`.`, 'Only the coordinator and the owner\'s votes change the goals.');
+}
 function requireGoalsDb(): RuntimeDb {
   if (!goalsDb) throw new MinionsError('PRECONDITION', 'The runtime DB is not available here.', 'Run it inside the runtime.');
   return goalsDb();
@@ -124,7 +130,7 @@ async function loadGoals(tasks?: Task[] | null): Promise<GoalsView & { path: str
   const text = readGoalsText(path);
   const cfg = await loadRuntimeConfig();
   const list = tasks ?? (text === null ? null : await openBacklog(cfg, { idempotency: idempotencyStore }).listTasks());
-  return { path, ...goalsView(text, readGoalsState(paths.state), list, blockContext(goalsDb?.() ?? null, cfg)) };
+  return { path, ...goalsView(text, readGoalsState(paths.state), list, blockContext(goalsDb?.() ?? null, cfg), readAdoptedGoals(paths.state)) };
 }
 
 function blockLine(b: BlockedGoal, skipped: boolean): string {
@@ -156,9 +162,10 @@ type GoalsListView = Omit<GoalsView, 'retro'> & { retro: (NonNullable<GoalsView[
 
 export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
-  const out = v.goals.map((g) => `${g.id.padEnd(24)} ${g.status.padEnd(7)}${g.mark ? ' (marked)' : '         '} ${g.title}${g.measure ? `\n${' '.repeat(34)}measure: ${g.measure}` : ''}`);
+  const out = v.goals.map((g) => `${g.id.padEnd(24)} ${g.status.padEnd(7)}${g.mark ? ' (marked)' : '         '} ${g.title}${g.source === 'adopted' ? ' (adopted from Telegram)' : ''}${g.measure ? `\n${' '.repeat(34)}measure: ${g.measure}` : ''}`);
   for (const b of v.blocked) out.push(blockLine(b, false));
   for (const b of v.skipped) out.push(blockLine(b, true));
+  for (const p of v.proposals ?? []) out.push(`proposal ${p.id} (${p.session}, ${p.at}): ${p.drafts.map((d) => d.title).join(' | ')}`);
   if (v.exhausted) out.push(`planning found nothing worthwhile left at ${v.exhausted.at} for ${v.exhaustedGoals.join(', ')}: ${v.exhausted.reason}`);
   if (v.retro) out.push(`retrospective: ${v.retro.due ? 'due' : 'not due'} (${v.retro.doneSince} task(s) done${v.retro.goalsDoneSince ? `, ${v.retro.goalsDoneSince} goal(s) done` : ''} since ${v.retro.last?.at ?? 'the start'})`);
   const idle = v.idle ? IDLE_REASONS.filter((r) => v.idle!.minutes[r]).map((r) => `${r} ${formatMinutes(v.idle!.minutes[r]!)}`) : [];
@@ -328,6 +335,7 @@ export function register(program: Command): void {
     .action(action(async (id: string, status: string, o: { reason: string }, cmd: Command) => {
       requireMode('runtime');
       const st = oneOf<GoalStatus>('status', status, GOAL_STATUSES)!;
+      await withGoalsLock(runtimePaths().state, async () => {
       const v = await loadGoals();
       const g = v.goals.find((x) => x.id === id);
       if (!g) throw new MinionsError('NOT_FOUND', `No goal "${id}"${v.present ? '' : ' (no goals file)'}.`, `Goals: ${v.goals.map((x) => x.id).join(', ') || 'none'}.`);
@@ -337,6 +345,7 @@ export function register(program: Command): void {
       state.log.push({ at, what: `set ${st}`, id, reason: o.reason.slice(0, 500) });
       await writeGoalsState(runtimePaths().state, state);
       emit({ id, status: st, fileStatus: g.fileStatus }, { json: globalOpts(cmd).json, human: () => `Goal ${id}: ${st}${st !== g.fileStatus ? ` (the goals file says ${g.fileStatus}; tell the owner)` : ''}` });
+      });
     }));
   goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip) or `retro` (a retrospective ran)')
     .requiredOption('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other')
@@ -360,6 +369,8 @@ export function register(program: Command): void {
       if (goalId) throw new MinionsError('PRECONDITION', `\`record ${kind}\` takes no goal id.`);
       const { backlog } = await open();
       const tasks = kind === 'retro' ? await backlog.listTasks() : null;
+      // Under the goals lock: an adoption meanwhile changes the hash, so `idle` never covers a goal it did not see.
+      await withGoalsLock(runtimePaths().state, async () => {
       const v = await loadGoals(tasks);
       const state = readGoalsState(runtimePaths().state);
       const at = new Date().toISOString();
@@ -376,6 +387,7 @@ export function register(program: Command): void {
       emit({ recorded: kind, at, ...goalsOut }, { json: globalOpts(cmd).json, human: () => (kind === 'idle'
         ? `${state.exhausted!.goals!.length ? `Recorded: nothing worthwhile left for ${state.exhausted!.goals!.join(', ')}; no planning wake for them until the goals change.` : `Recorded: ${blocked.length ? 'all open goals are blocked' : 'there are no open goals'}; nothing recorded exhausted.`}${blocked.length ? ` Blocked (not exhausted): ${blocked.join(', ')}.` : ''}`
         : 'Recorded the retrospective.') });
+      });
     }));
   goals.command('answer <goalId> <choice>').description(`Apply the owner's answer to a goal's compute poll: ${COMPUTE_CHOICES.join(' | ')} (run-now and overnight create the job task once; skip is remembered and the job never asked again for the goal as it is)`)
     .action(action(async (goalId: string, choice: string, _o: unknown, cmd: Command) => {
@@ -384,6 +396,48 @@ export function register(program: Command): void {
       const paths = runtimePaths();
       const r = await answerCompute({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)), backlog: async () => (await open()).backlog }, goalId, c);
       emit(r, { json: globalOpts(cmd).json, human: (d) => `Goal ${d.goalId}: ${d.choice}${d.task ? ` -> ${d.task.id} (${d.created ? 'created' : 'exists'})${d.record.poll?.notBefore ? `, not before ${d.record.poll.notBefore}` : ''}` : ' (remembered: not asked again)'}` });
+    }));
+
+  // Goals from the owner's raw ideas (docs/design/autonomy.md Decision 20): the coordinator drafts, the owner's vote adds.
+  goals.command('propose').description('Propose 2-3 drafts of a goal from the owner\'s idea: the runtime posts the drafts and a poll (None of these last) in the session\'s thread; the owner\'s vote adds the goal')
+    .requiredOption('--draft <json>', 'a draft {"title": "<= 60 characters", "text": "2-4 lines", "measure": "how it is measured"} (repeat 2-3 times)', (v: string, prev: string[] = []) => [...prev, v])
+    .option('--replaces <id>', 'the existing goal the drafts replace')
+    .requiredOption('--session <key>', 'the proposing session (thread:<id>, general or task:<id>): the poll goes to its thread')
+    .action(action(async (o: { draft: string[]; replaces?: string; session: string }, cmd: Command) => {
+      requireMode('runtime');
+      refuseWorker('propose');
+      const paths = runtimePaths();
+      const r = await proposeGoal({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)) },
+        { drafts: o.draft, replaces: o.replaces, session: o.session, worker: isWorkerCaller() });
+      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => `Proposed ${d.proposalId}: ${d.drafts.map((x, i) => `${i + 1}. ${x.title}`).join('; ')}. The poll (${d.questionKey}) goes to ${d.session}; the owner's vote adds the goal.${d.closed.length ? ` Closed: ${d.closed.join(', ')}.` : ''}` });
+    }));
+  goals.command('adopt <voteRef>').description('Re-apply an owner\'s recorded poll vote to its goal proposal (only when the gateway\'s apply failed; idempotent; takes no title or text)')
+    .option('--proposal <id>', 'the proposal the vote must answer')
+    .action(action(async (voteRef: string, o: { proposal?: string }, cmd: Command) => {
+      requireMode('runtime');
+      refuseWorker('adopt');
+      const r = await adoptGoal({ db: requireGoalsDb(), state: runtimePaths().state }, voteRef, o.proposal);
+      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => `Vote ${d.voteId} on proposal ${d.proposalId}: ${d.outcome}${d.goal ? ` (${d.goal.id})` : ''}` });
+    }));
+  goals.command('proposals').description('Open goal proposals (for the session\'s handoff note)')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const { proposals } = await loadGoals();
+      emit({ proposals }, { json: globalOpts(cmd).json, human: () => proposals.map((p) => `${p.id} (${p.session}, ${p.at}${p.replaces ? `, replaces ${p.replaces}` : ''}): ${p.drafts.map((x, i) => `${i + 1}. ${x.title}`).join('; ')}`).join('\n') || '(no open proposals)' });
+    }));
+  goals.command('adopted').description('Goals adopted from owner votes (goals-adopted.json); --mark-exported records that the host appended them to the owner\'s goals source')
+    .option('--mark-exported <ids...>', 'mark these adopted goal ids exported (the host, after appending them)')
+    .action(action(async (o: { markExported?: string[] }, cmd: Command) => {
+      requireMode('runtime');
+      const state = runtimePaths().state;
+      if (o.markExported?.length) {
+        refuseWorker('adopted --mark-exported');
+        const r = await markAdoptedExported(state, o.markExported);
+        emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => `Marked exported: ${d.marked.join(', ') || 'none'}${d.unknown.length ? `; unknown: ${d.unknown.join(', ')}` : ''}` });
+        return;
+      }
+      const adopted = readAdoptedGoals(state);
+      emit({ adopted }, { json: globalOpts(cmd).json, human: () => adopted.map((a) => `${a.id.padEnd(24)} ${a.exportedAt ? `exported ${a.exportedAt}` : 'not exported'} ${a.title}${a.replaces ? ` (replaces ${a.replaces})` : ''}`).join('\n') || '(no adopted goals)' });
     }));
 
   bl.command('export').description('Export all tasks as JSON')
