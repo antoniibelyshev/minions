@@ -16,10 +16,15 @@
 //   exhausted, and only exhausted means "nothing to do". A record lapses when the goal's text or status changes, when
 //   its job task ends, when the owner answers its question, or (`other`) after routine.blockedRecheckHours. A compute
 //   step the owner declined (`skips`) is never asked again for the same goal and job.
-import { readFileSync } from 'node:fs';
+// - Goals from the owner's raw ideas (Decision 20, ./goal-intake.ts): proposals live in goals.json, the drafts the owner
+//   voted for in `<state>/goals-adopted.json`. The view merges an adopted goal the file does not contain (by id) after
+//   the file's goals, status open, `source: adopted`; a `replaces` record hides the goal it replaces. Writes to both
+//   files take the goals lock (withGoalsLock).
+import { closeSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import type { Task, TaskStatus } from '../backlog/types.js';
+import { MinionsError } from '../core/errors.js';
 import { atomicWrite, sha256 } from '../core/fsutil.js';
 
 export const GOALS_FILE = 'goals.md';
@@ -48,6 +53,36 @@ export interface Goal {
   body: string;
   /** The coordinator's mark, when it applies. */
   mark?: GoalMark;
+  /** Where the goal comes from: the owner's goals file, or a draft the owner voted for in Telegram (Decision 20). */
+  source?: GoalSource;
+}
+
+export type GoalSource = 'file' | 'adopted';
+
+/** A goal draft of a proposal (Decision 20): what the owner votes on; adopted as stored, never from other text. */
+export interface GoalDraft { id: string; title: string; text: string; measure: string }
+
+export interface GoalProposal {
+  drafts: GoalDraft[];
+  /** The goal the drafts replace (an existing goal id). */
+  replaces?: string;
+  /** The proposing session (its thread gets the poll and the acks). */
+  session: string;
+  /** The poll's outbox key: `goal:<proposalId>`. */
+  questionKey: string;
+  at: string;
+  closed?: { at: string; reason: 'none' | 'superseded' | 'expired' };
+}
+
+/** An adopted draft (`<state>/goals-adopted.json`), written only by adoptGoal from an owner vote row. */
+export interface AdoptedGoal {
+  id: string; title: string; text: string; measure: string;
+  replaces?: string;
+  proposalId: string;
+  vote: { id: number; pollId: string; messageId: number; userId: string; optionId: number; at: string };
+  adoptedAt: string;
+  /** Set by the host once it appended the goal to the owner's goals source; the file wins from then on. */
+  exportedAt?: string;
 }
 
 export interface GoalMark { status: GoalStatus; fileStatus: GoalStatus; at: string; reason: string }
@@ -114,6 +149,8 @@ export interface GoalsState {
   /** The last retrospective, with the done-task count at the time. */
   retro: { at: string; done: number; summary: string } | null;
   log: { at: string; what: string; id?: string; reason: string }[];
+  /** Goal proposals by id (Decision 20). */
+  proposals?: Record<string, GoalProposal>;
 }
 
 const EMPTY_STATE: GoalsState = { marks: {}, exhausted: null, blocked: {}, skips: [], retro: null, log: [] };
@@ -127,7 +164,7 @@ const FIELD = /^\s*(?:[-*]\s+)?(?:\*\*|__)?(status|measure|metric|target)(?:\*\*
 
 export const goalStatusOf = (word: string): GoalStatus | null => STATUS_WORDS[word.trim().toLowerCase().replace(/[\s_]+/g, '-').replace(/[^a-z-]/g, '')] ?? null;
 
-function slug(title: string): string {
+export function slug(title: string): string {
   return title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '') || 'goal';
 }
 
@@ -171,14 +208,72 @@ export function effectiveGoals(parsed: Omit<Goal, 'status' | 'mark'>[], state: G
   });
 }
 
-/** Identity of the goals as planning saw them: the file text and the effective statuses. */
-export const goalsHash = (text: string, goals: Goal[]): string => sha256(text + '\0' + goals.map((g) => `${g.id}=${g.status}`).join(','));
+/**
+ * Identity of the goals as planning saw them: the file text and the effective statuses, plus the text of the adopted
+ * goals (none: the hash of the file alone, as before Decision 20).
+ */
+export const goalsHash = (text: string, goals: Goal[]): string => {
+  const adopted = goals.filter((g) => g.source === 'adopted').map((g) => `${g.id}\0${g.title}\0${g.body}`).join('\0');
+  return sha256(text + '\0' + goals.map((g) => `${g.id}=${g.status}`).join(',') + (adopted ? `\0adopted\0${adopted}` : ''));
+};
+
+/** Adopted goals as goals: the records still in force (not exported, not in the file by id unless they replace it). */
+export function adoptedGoals(parsed: Pick<Goal, 'id'>[], adopted: AdoptedGoal[]): { goals: Omit<Goal, 'status' | 'mark'>[]; hidden: Set<string> } {
+  const fileIds = new Set(parsed.map((g) => g.id));
+  const live = adopted.filter((a) => !a.exportedAt && (!fileIds.has(a.id) || a.replaces === a.id));
+  const hidden = new Set(live.map((a) => a.replaces).filter((x): x is string => !!x));
+  const seen = new Set<string>();
+  const goals: Omit<Goal, 'status' | 'mark'>[] = [];
+  for (const a of live) {
+    if (seen.has(a.id)) continue;
+    seen.add(a.id);
+    goals.push({ id: a.id, title: a.title, fileStatus: 'open', measure: a.measure, body: `${a.text}\nMeasure: ${a.measure}`, source: 'adopted' });
+  }
+  return { goals, hidden };
+}
 
 // ---------------------------------------------------------------- files
 
 /** The runtime's copy of the goals file: next to the effective config (`/opt/minions/config/goals.md`). */
 export const runtimeGoalsPath = (configJson: string): string => join(dirname(configJson), GOALS_FILE);
 export const goalsStatePath = (state: string): string => join(state, 'goals.json');
+export const adoptedGoalsPath = (state: string): string => join(state, 'goals-adopted.json');
+const goalsLockPath = (state: string): string => join(state, 'goals.lock');
+const LOCK_WAIT_MS = 10_000;
+const LOCK_STALE_MS = 60_000;
+
+/**
+ * Serializes goals writes (`goals set|record|propose|adopt` and the gateway's adopt): a reader-modify-writer holds it
+ * from its read to its write, so a `record idle` never covers a goal adopted meanwhile. Waits up to 10 s; a lock older
+ * than a minute is taken over.
+ */
+export async function withGoalsLock<T>(state: string, fn: () => Promise<T>): Promise<T> {
+  const p = goalsLockPath(state);
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { closeSync(openSync(p, 'wx', 0o600)); break; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      let stale = false;
+      try { stale = Date.now() - statSync(p).mtimeMs > LOCK_STALE_MS; } catch { continue; }
+      if (stale) { rmSync(p, { force: true }); continue; }
+      if (Date.now() > deadline) throw new MinionsError('CONFLICT', 'Another goals change is in progress.', 'Retry in a few seconds.');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  try { return await fn(); } finally { rmSync(p, { force: true }); }
+}
+
+/** The adopted goal records (`<state>/goals-adopted.json`); [] when there are none. */
+export function readAdoptedGoals(state: string): AdoptedGoal[] {
+  try {
+    const raw = JSON.parse(readFileSync(adoptedGoalsPath(state), 'utf8')) as { adopted?: unknown };
+    return Array.isArray(raw.adopted) ? raw.adopted.filter((a): a is AdoptedGoal => !!a && typeof a === 'object' && typeof (a as AdoptedGoal).id === 'string') : [];
+  } catch { return []; }
+}
+
+export async function writeAdoptedGoals(state: string, adopted: AdoptedGoal[]): Promise<void> {
+  await atomicWrite(adoptedGoalsPath(state), JSON.stringify({ adopted }, null, 2) + '\n', { mode: 0o600 });
+}
 
 /** The goals file text (at most GOALS_MAX_BYTES), or null when there is none. */
 export function readGoalsText(path: string): string | null {
@@ -193,6 +288,7 @@ export function readGoalsState(state: string): GoalsState {
       exhausted: raw.exhausted ?? null,
       blocked: raw.blocked && typeof raw.blocked === 'object' ? raw.blocked : {}, skips: Array.isArray(raw.skips) ? raw.skips : [],
       retro: raw.retro ?? null, log: Array.isArray(raw.log) ? raw.log : [],
+      ...(raw.proposals && typeof raw.proposals === 'object' ? { proposals: raw.proposals } : {}),
     };
   } catch { return structuredClone(EMPTY_STATE); }
 }
@@ -225,6 +321,8 @@ export interface GoalsView {
   /** Compute steps the owner skipped: the goal is plannable again (another step, or exhausted), the job never re-asked. */
   skipped: BlockedGoal[];
   retro: { last: GoalsState['retro']; doneSince: number; goalsDoneSince: number; due: boolean } | null;
+  /** Goal proposals not closed (Decision 20); an expired one stays until the next propose or vote closes it. */
+  proposals: (GoalProposal & { id: string })[];
 }
 
 /** What decides whether a block still applies beyond the goal itself (the view's callers know what they can). */
@@ -260,11 +358,14 @@ const blockedOf = (g: Goal, r: BlockRecord): BlockedGoal => ({
 });
 
 /** Goals, counts and the planning records; `tasks` (the backlog) adds the retrospective check and the job-task lapse. */
-export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<Task, 'status'>[] | null, ctx: BlockContext = {}): GoalsView {
-  const goals = text === null ? [] : effectiveGoals(parseGoals(text), state);
+export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<Task, 'status'>[] | null, ctx: BlockContext = {}, adopted: AdoptedGoal[] = []): GoalsView {
+  const parsed = text === null ? [] : parseGoals(text).map((g) => ({ ...g, source: 'file' as const }));
+  const extra = adoptedGoals(parsed, adopted);
+  const goals = effectiveGoals([...parsed.filter((g) => !extra.hidden.has(g.id)), ...extra.goals], state);
   const counts = { open: 0, done: 0, paused: 0 };
   for (const g of goals) counts[g.status]++;
-  const hash = text === null ? null : goalsHash(text, goals);
+  const present = text !== null || extra.goals.length > 0;
+  const hash = present ? goalsHash(text ?? '', goals) : null;
   const blocked: BlockedGoal[] = [];
   const skipped: BlockedGoal[] = [];
   for (const g of goals) {
@@ -284,7 +385,8 @@ export function goalsView(text: string | null, state: GoalsState, tasks?: Pick<T
     const goalsDoneSince = goals.filter((g) => g.status === 'done' && g.mark && (!state.retro || g.mark.at > state.retro.at)).length;
     retro = { last: state.retro, doneSince, goalsDoneSince, due: doneSince >= RETRO_EVERY_DONE || goalsDoneSince > 0 };
   }
-  return { present: text !== null, goals, counts, hash, exhausted, exhaustedGoals, blocked, skipped, retro };
+  const proposals = Object.entries(state.proposals ?? {}).filter(([, p]) => !p.closed).map(([id, p]) => ({ id, ...p }));
+  return { present, goals, counts, hash, exhausted, exhaustedGoals, blocked, skipped, retro, proposals };
 }
 
 /** "compute 2, owner 1": the blocked goals by reason. */

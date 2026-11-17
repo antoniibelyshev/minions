@@ -13,6 +13,9 @@ import {
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 
+// Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
+const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
+
 // `claude --help` excerpts. 2.1.292 is the installed version the auto default was verified against.
 const HELP_AUTO = `Usage: claude [options] [command] [prompt]
 
@@ -169,7 +172,7 @@ describe('coordinator permission mode: launch argv and settings', () => {
         return { on: (e: string, f: (...a: unknown[]) => void) => { listeners[e] = f; }, kill: () => true };
       }) as never;
       cfg.communication.channel = 'terminal';
-      await runCoordinator(cfg, { paths, spawn, env: {}, log: (l) => logs.push(l), permissionModes: modes });
+      await runCoordinator(cfg, { paths, spawn, env: {}, log: (l) => { if (!SINGLE_COORDINATOR_LOG.test(l)) logs.push(l); }, permissionModes: modes });
       return { args: calls[0]!, logs };
     };
     const yes = await launch(defaults(), async () => ['acceptEdits', 'auto']);

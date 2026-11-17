@@ -42,7 +42,7 @@ import {
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { humanIdle, idleStatus } from './idle.js';
 import { humanOutcomes, outcomesStatus, TERMINAL_OUTCOME, type OutcomesStatus } from './outcomes.js';
-import { goalsView, humanGoals, QUEUED_STATUSES, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
+import { goalsView, humanGoals, QUEUED_STATUSES, readAdoptedGoals, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
 import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
 import { clearDrain, requestDrain } from './drain.js';
@@ -234,7 +234,7 @@ const PLAN_INBOX_SOURCE = 'routine';
  * records; with the DB and config, a blocked goal's lapse rules (answered questions, recheck hours) apply too.
  */
 export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null, db?: RuntimeDb | null, cfg?: MinionsConfig | null): GoalsView {
-  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null));
+  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null), readAdoptedGoals(paths.state));
 }
 
 /** The goals view for the digest's blocked-goal lines; null when it cannot be read. */
