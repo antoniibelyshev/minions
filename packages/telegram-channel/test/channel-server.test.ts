@@ -7,8 +7,9 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BotApi, type TelegramUpdate } from '../src/bot-api.js';
 import {
-  acquireChannelLock, CHANNEL_BOT_ERRORS, ChannelServer, NOT_ACTIVE, OTHER_POLLER, readChannelToken, serveStdio, type ChannelProc,
+  acquireChannelLock, channelBotErrors, ChannelServer, coordinatorEligible, NOT_ACTIVE, OTHER_POLLER, readChannelToken, serveStdio, type ChannelProc,
 } from '../src/channel/server.js';
+import { DEFAULT_HINTS, resolveConfig, type ChannelConfigInput } from '../src/config.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const BOT_ID = '123456789';
@@ -43,7 +44,7 @@ function fakeBot(queue: (TelegramUpdate[] | number | { status: number; descripti
     }
     return json(200, { ok: true, result: true });
   }) as typeof fetch;
-  return { calls, queue, api: new BotApi({ token: TOKEN, fetch: f, errors: CHANNEL_BOT_ERRORS, sleep: async () => undefined }), sends: () => calls.filter((c) => c.method === 'sendMessage') };
+  return { calls, queue, api: new BotApi({ token: TOKEN, fetch: f, errors: channelBotErrors(DEFAULT_HINTS), sleep: async () => undefined }), sends: () => calls.filter((c) => c.method === 'sendMessage') };
 }
 
 interface P { cmd: string; parent: number; start: string; alive?: boolean }
@@ -66,13 +67,21 @@ function fakeProc(extra: Record<number, P> = {}) {
   return { table, proc, killed };
 }
 
-function server(bot: ReturnType<typeof fakeBot>, o: { launchId?: string | undefined; record?: { pid: number; launchId?: string } | null; proc?: ReturnType<typeof fakeProc>; selfPid?: number } = {}) {
+/**
+ * A server as minions runs it (coordinatorEligible, server name minions-telegram); `config` overrides options and
+ * `plain` drops the eligibility hook (the plain-claude default: first live session wins).
+ */
+function server(bot: ReturnType<typeof fakeBot>, o: { launchId?: string | undefined; record?: { pid: number; launchId?: string } | null; proc?: ReturnType<typeof fakeProc>; selfPid?: number; config?: ChannelConfigInput; plain?: boolean } = {}) {
   const proc = o.proc ?? fakeProc();
   const logs: string[] = [];
   const slept: number[] = [];
-  const s = new ChannelServer({
-    api: bot.api, botId: BOT_ID, stateDir: dir, launchId: 'launchId' in o ? o.launchId : LAUNCH,
+  const eligible = coordinatorEligible({
+    launchId: 'launchId' in o ? o.launchId : LAUNCH, proc: proc.proc,
     readLaunch: async () => (o.record === undefined ? { pid: WRAPPER, launchId: LAUNCH } : o.record),
+  });
+  const s = new ChannelServer({
+    config: resolveConfig({ stateDir: dir, serverName: 'minions-telegram', ...o.config }, {}),
+    api: bot.api, botId: BOT_ID, ...(o.plain ? {} : { eligible }),
     proc: proc.proc, selfPid: o.selfPid ?? SELF, log: (l) => logs.push(l), sleep: async (ms) => { slept.push(ms); }, random: () => 1,
     newCode: () => 'abc123', now: () => Date.parse('2026-10-29T12:00:00Z'),
   });
@@ -398,16 +407,93 @@ describe('polls and threaded replies (autonomy.md Decision 5)', () => {
   });
 });
 
-describe('token from file', () => {
-  it('reads only the file MINIONS_TELEGRAM_TOKEN_FILE names, never TELEGRAM_BOT_TOKEN, and never echoes a bad file', async () => {
+describe('token sources', () => {
+  it('a file source reads only that file, never TELEGRAM_BOT_TOKEN, and never echoes a bad file', async () => {
     const file = join(dir, 'token');
     writeFileSync(file, `${TOKEN}\n`);
-    expect(await readChannelToken({ MINIONS_TELEGRAM_TOKEN_FILE: file })).toEqual({ token: TOKEN, botId: BOT_ID });
-    await expect(readChannelToken({ TELEGRAM_BOT_TOKEN: TOKEN })).rejects.toThrow(/MINIONS_TELEGRAM_TOKEN_FILE is not set/);
+    expect(await readChannelToken({ file }, { TELEGRAM_BOT_TOKEN: 'ignored' })).toEqual({ token: TOKEN, botId: BOT_ID });
     writeFileSync(file, 'sk-not-a-bot-token-but-secret');
-    const e = await readChannelToken({ MINIONS_TELEGRAM_TOKEN_FILE: file }).catch((x: Error) => x);
+    const e = await readChannelToken({ file }).catch((x: Error) => x);
     expect((e as Error).message).toMatch(/does not hold a bot token/);
     expect((e as Error).message).not.toContain('sk-not-a-bot');
-    await expect(readChannelToken({ MINIONS_TELEGRAM_TOKEN_FILE: join(dir, 'missing') })).rejects.toThrow(/unreadable \(ENOENT\)/);
+    await expect(readChannelToken({ file: join(dir, 'missing') }, {}, { token: 'run the token command' })).rejects.toMatchObject({ message: expect.stringMatching(/unreadable \(ENOENT\)/), hint: 'run the token command' });
+  });
+
+  it('an env source reads the variable once and deletes it from the env; a missing or bad value is named, never echoed', async () => {
+    const env: Record<string, string | undefined> = { MY_BOT_TOKEN: TOKEN, OTHER: 'x' };
+    expect(await readChannelToken({ env: 'MY_BOT_TOKEN' }, env)).toEqual({ token: TOKEN, botId: BOT_ID });
+    expect(env).toEqual({ OTHER: 'x' });
+    await expect(readChannelToken({ env: 'MY_BOT_TOKEN' }, env)).rejects.toThrow(/MY_BOT_TOKEN .*is not set/);
+    const e = await readChannelToken({ env: 'MY_BOT_TOKEN' }, { MY_BOT_TOKEN: 'sk-secret-not-a-token' }).catch((x: Error) => x);
+    expect((e as Error).message).toMatch(/MY_BOT_TOKEN does not hold a bot token/);
+    expect((e as Error).message).not.toContain('sk-secret');
+  });
+});
+
+describe('ChannelConfig options in the server', () => {
+  it('refFooter off: no footer on reply or poll, and a reply to an older message that carried a ref gets no reply_to_ref', async () => {
+    ownerAccess();
+    // A message this bot sent earlier with the footer on: the map remembers its ref.
+    writeFileSync(join(dir, 'channel-messages.json'), JSON.stringify({ version: 1, messages: [{ messageId: 90, chatId: String(OWNER), ref: '58', textHead: 'old', sentAt: '' }], lastInbound: {} }));
+    const bot = fakeBot([[dm(1, 'and now?', { reply: { message_id: 90, text: 'old\n\nref: #58', from: { id: Number(BOT_ID), is_bot: true } } })]]);
+    const { s } = server(bot, { config: { refFooter: false } });
+    await s.activate();
+    const seen: { meta: Record<string, string> }[] = [];
+    s.onNotification((n) => seen.push(n));
+    await s.pollOnce();
+    expect(seen[0]!.meta).toMatchObject({ reply_to_message_id: '90', reply_to_from: 'bot' });
+    expect(seen[0]!.meta.reply_to_ref).toBeUndefined();
+
+    expect((await s.callTool('reply', { text: 'Deployed.', ref: '#58' })).isError).toBeUndefined();
+    expect(bot.sends().at(-1)!.body).toMatchObject({ text: 'Deployed.', reply_parameters: { message_id: 1001 } });
+    await s.callTool('poll', { question: 'Ship?', options: ['yes', 'no'], ref: '58' });
+    const map = JSON.parse(readFileSync(join(dir, 'channel-messages.json'), 'utf8')).messages as { messageId: number; ref: string | null }[];
+    expect(map.filter((m) => m.messageId !== 90).map((m) => m.ref)).toEqual([null, null]);
+  });
+
+  it('pollerPolicy none: active without the coordinator check or a lock file; a persistent 409 stops polling, no kill', async () => {
+    ownerAccess();
+    const proc = fakeProc({ 900: { cmd: 'bun server.ts', parent: 1, start: 'stray' } });
+    writeFileSync(join(dir, 'bot.pid'), '900\n');
+    const { s, logs } = server(fakeBot([409, 409, 409]), { launchId: undefined, proc, config: { pollerPolicy: 'none' } });
+    expect(await s.activate()).toEqual({ active: true });
+    expect(existsSync(join(dir, 'channel.lock'))).toBe(false);
+    expect(logs.join('\n')).toContain('poller policy none');
+    expect(await s.pollOnce()).toBe(true);
+    expect(await s.pollOnce()).toBe(true);
+    expect(await s.pollOnce()).toBe(false);
+    expect(proc.killed).toEqual([]);
+    expect(s.status).toMatchObject({ active: false, reason: expect.stringContaining(OTHER_POLLER) });
+    await s.close();
+    expect(existsSync(join(dir, 'channel.lock'))).toBe(false);
+  });
+
+  it('pollerPolicy lock without a hook: the first live server takes the lock, a second one stays inactive, no stray kill', async () => {
+    ownerAccess();
+    const first = server(fakeBot([409, 409, 409]), { plain: true, launchId: undefined });
+    expect(await first.s.activate()).toEqual({ active: true });
+    expect(JSON.parse(readFileSync(join(dir, 'channel.lock'), 'utf8'))).toMatchObject({ pid: SELF, launchId: expect.stringMatching(/^[0-9a-f]{16}$/) });
+    const second = server(fakeBot(), { plain: true, selfPid: CLAUDE });
+    expect(await second.s.activate()).toMatchObject({ active: false, reason: `channel.lock is held by pid ${SELF}` });
+    for (let i = 0; i < 2; i++) expect(await first.s.pollOnce()).toBe(true);
+    expect(await first.s.pollOnce()).toBe(false);
+    expect(first.proc.killed).toEqual([]);
+  });
+
+  it('serverName, access.policy and botCommands come from the config', async () => {
+    const bot = fakeBot([[dm(1, 'hi', { from: 777 })], [dm(2, '/help')]]);
+    const { s } = server(bot, { config: { serverName: 'telegram', access: { policy: 'allowlist' }, botCommands: [{ command: 'help', description: 'what I do' }] } });
+    await s.activate();
+    const init = (await s.handleRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }))!.result as { serverInfo: { name: string }; instructions: string };
+    expect(init.serverInfo.name).toBe('telegram');
+    expect(init.instructions).toContain('<channel source="telegram" chat_id');
+    // No access.json: the configured default policy (allowlist) drops a stranger instead of pairing.
+    await s.pollOnce();
+    expect(bot.sends()).toEqual([]);
+    expect(existsSync(join(dir, 'access.json'))).toBe(false);
+    ownerAccess();
+    await s.pollOnce();
+    expect(bot.sends()[0]!.body.text).toContain('/help - what I do');
+    expect(bot.sends()[0]!.body.text).not.toContain('/status');
   });
 });

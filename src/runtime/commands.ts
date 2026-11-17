@@ -24,7 +24,8 @@ import { listChangeRequests } from './change-requests.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
-import { runChannelServer } from '../../packages/telegram-channel/src/index.js';
+import { coordinatorEligible, LAUNCH_ENV, runChannelServer } from '../../packages/telegram-channel/src/index.js';
+import { minionsChannelConfig } from '../telegram/channel-config.js';
 import { formatAccessResult, runAccessCommand, type AccessAction } from '../../packages/telegram-channel/src/index.js';
 import { createInterface } from 'node:readline/promises';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
@@ -1365,9 +1366,10 @@ export function register(program: Command): void {
     .action(action(async () => {
       requireMode('runtime');
       const paths = runtimePaths();
-      await runChannelServer({
-        env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log'), proc: systemProcessControl,
-        readLaunch: () => readLaunchRecord(paths), input: process.stdin, output: process.stdout,
+      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log') });
+      await runChannelServer(config, {
+        proc: systemProcessControl, input: process.stdin, output: process.stdout,
+        eligible: coordinatorEligible({ launchId: process.env[LAUNCH_ENV], readLaunch: () => readLaunchRecord(paths), proc: systemProcessControl }),
       });
     }));
   // The gateway (docs/design/autonomy.md Decision 7): with coordinator sessions on, the wrapper runs it in place of the router claude.

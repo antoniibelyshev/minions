@@ -9,3 +9,4 @@ export * from './channel/server.js';
 export * from './channel/launch.js';
 export * from './channel/access-cli.js';
 export { ChannelError, isChannelError, type ChannelErrorCode } from './util/errors.js';
+export * from './config.js';
