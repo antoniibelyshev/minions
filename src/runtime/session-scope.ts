@@ -19,7 +19,7 @@ import { parseSessionKey } from './sessions.js';
 export const SESSION_ENV = 'MINIONS_SESSION';
 export type SessionScopeKind = 'task' | 'general' | 'thread' | 'interactive';
 
-/** An extra interactive coordinator the owner opened in the terminal (`minions session new`): `session:<name>`, no DB row. */
+/** The owner's terminal session (`session:terminal`, the coordinator wrapper's claude): `session:<name>`, no DB row, no Stop guard, no automatic reset. */
 export const INTERACTIVE_PREFIX = 'session:';
 export const INTERACTIVE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 export interface SessionScope { key: string; kind: SessionScopeKind; taskId: string | null }

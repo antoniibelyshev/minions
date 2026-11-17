@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { hookLog, MAX_LOG_BYTES, preAgentHook, preTelegramHook, runHook, stopHook } from '../../src/runtime/hooks.js';
+import { hookLog, MAX_LOG_BYTES, preAgentHook, preTelegramHook, PROMPT_NOTICES_MAX, promptNoticesHook, runHook, stopHook } from '../../src/runtime/hooks.js';
+import { enqueue, pending } from '../../src/runtime/outbox.js';
 import { writeHolds, type DispatchHold } from '../../src/runtime/dispatch-state.js';
 import { commitFile, makeEnv, result, tmp, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
@@ -178,5 +179,41 @@ describe('tester: pre-telegram edge cases', () => {
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     await runHook('pre-telegram', loader(env), JSON.stringify({ tool_name: 'mcp__minions-telegram__reply', agent_id: 'a', agent_type: 'general-purpose' }));
     expect(readFileSync(join(stateDir, 'logs', 'hooks.log'), 'utf8')).toMatch(/pre-telegram deny/);
+  });
+});
+
+describe('prompt hook (UserPromptSubmit of the terminal session without Telegram)', () => {
+  const notices = (env: Env) => async () => ({ db: env.db, config: env.config });
+
+  it('shows the due notifications to the owner and to claude, then acks them via terminal; held ones wait (routine on)', async () => {
+    const env = makeEnv();
+    env.config.routine = { ...env.config.routine, enabled: true };
+    enqueue(env.db, { key: 'n1', kind: 'blocker', taskId: 'task-1', text: 'task-1 is blocked on a decision' });
+    enqueue(env.db, { key: 'n2', kind: 'status', text: 'line one\nline two' });
+    enqueue(env.db, { key: 'held', kind: 'status', text: 'for the digest', holdUntil: '2999-01-01T00:00:00.000Z' });
+    const r = await promptNoticesHook(notices(env));
+    const out = JSON.parse(r.stdout!) as { systemMessage: string; hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+    expect(out.systemMessage).toBe('minions notifications (2):\n- [blocker task-1] task-1 is blocked on a decision\n- [status] line one\nline two');
+    expect(out.hookSpecificOutput).toEqual({ hookEventName: 'UserPromptSubmit', additionalContext: `Shown to the owner at this prompt:\n${out.systemMessage}` });
+    expect(r.reason).toBe('context: 2 notification(s) shown (n1, n2)');
+    const via = (key: string) => env.db.get<{ delivered_via: string | null }>('SELECT delivered_via FROM outbox WHERE dedup_key = ?', key)?.delivered_via;
+    expect([via('n1'), via('n2'), via('held')]).toEqual(['terminal', 'terminal', null]);
+    // Shown once: the next prompt has nothing to add.
+    expect(await promptNoticesHook(notices(env))).toEqual({ reason: 'allow: no due notifications' });
+  });
+
+  it('shows at most PROMPT_NOTICES_MAX per prompt, the rest at the next one', async () => {
+    const env = makeEnv();
+    for (let i = 0; i < PROMPT_NOTICES_MAX + 2; i++) enqueue(env.db, { key: `k${i}`, kind: 'status', text: `item ${i}` });
+    expect((await promptNoticesHook(notices(env))).reason).toMatch(new RegExp(`^context: ${PROMPT_NOTICES_MAX} notification`));
+    expect(pending(env.db)).toHaveLength(2);
+  });
+
+  it('runHook prompt fails open: an unreadable state prints nothing', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const r = await runHook('prompt', async () => { throw new Error('db locked'); }, '{}');
+    expect(r).toEqual({ reason: 'allow: internal error (db locked)' });
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
   });
 });
