@@ -13,8 +13,7 @@ import { contextResetCheck, noteTranscript } from '../../src/runtime/context-res
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { parseScope } from '../../src/runtime/session-scope.js';
-import { MINIONS_TELEGRAM_TOOL_PREFIX } from '../../src/telegram/channel/launch.js';
-import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
+import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
