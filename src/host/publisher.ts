@@ -175,20 +175,23 @@ export class PublisherCore {
 
   /** One pass over the projects: ask about new publish requests, retire prompts whose request closed. */
   async scan(): Promise<void> {
+    for (const project of await this.o.ops.projects()) await this.scanOne(project);
+  }
+
+  /** The publish pass for one project (the host service's first per-project pass). Never throws for the project's own problems. */
+  async scanOne(project: PublisherProject): Promise<void> {
     const st = await this.state.load();
     const cutoff = this.now().getTime() - PROMPT_TTL_MS;
     st.prompts = st.prompts.filter((p) => Date.parse(p.askedAt) >= cutoff);
-    for (const project of await this.o.ops.projects()) {
-      try {
-        this.lastErrors.set(project.projectId, null);
-        await this.scanProject(st, project);
-      } catch (e) {
-        const msg = redact((e as Error).message ?? String(e)).slice(0, 300);
-        this.lastErrors.set(project.projectId, msg);
-        this.log(`publisher: ${project.name}: ${msg}`);
-      }
-      await this.state.save(st);
+    try {
+      this.lastErrors.set(project.projectId, null);
+      await this.scanProject(st, project);
+    } catch (e) {
+      const msg = redact((e as Error).message ?? String(e)).slice(0, 300);
+      this.lastErrors.set(project.projectId, msg);
+      this.log(`publisher: ${project.name}: ${msg}`);
     }
+    await this.state.save(st);
   }
 
   private async scanProject(st: PublisherState, project: PublisherProject): Promise<void> {
@@ -436,6 +439,34 @@ export function realOps(): PublisherOps {
   };
 }
 
+// ---------------------------------------------------------------- the host service's per-project passes
+
+/** What a pass gets besides the project: the publisher when publishing is on (token and owner id set), else null. */
+export interface PassContext { publisher: PublisherCore | null; log: (line: string) => void }
+
+/** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
+export interface ProjectPass { name: string; run(project: PublisherProject, ctx: PassContext): Promise<void> }
+
+/** Publishing: asks about new publish requests. Off (nothing to do) until `minions auth publisher` is done. */
+export const publishPass: ProjectPass = {
+  name: 'publish',
+  run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project); },
+};
+
+/** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass];
+
+/** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
+export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
+  for (const project of projects) {
+    for (const pass of passes) {
+      try { await pass.run(project, ctx); } catch (e) {
+        ctx.log(`host service: ${project.name}: ${pass.name} pass failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------- the loop
 
 export interface RunPublisherOptions {
@@ -446,6 +477,8 @@ export interface RunPublisherOptions {
   /** Exit (PUBLISHER_RESTART_EXIT_CODE) when the installed CLI changes. */
   cliChanged?: () => boolean;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  /** The per-project passes (default PROJECT_PASSES). */
+  passes?: readonly ProjectPass[];
 }
 
 const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
@@ -455,8 +488,9 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
 });
 
 /**
- * `minions settings requests serve`: the publisher service's process. Waits (re-checking every few minutes) while no
- * token or no owner id is set; exits when another publisher holds the lock (the supervisor retries), and with
+ * `minions settings requests serve`: the host service's process (the publisher service). Every POLL_REQUESTS_MS it runs
+ * the per-project passes for every registered project. Publishing is off while no token or no owner id is set (one log
+ * line, then a re-check each pass); exits when another publisher holds the lock (the supervisor retries), and with
  * PUBLISHER_RESTART_EXIT_CODE after a CLI reinstall. Returns the exit code.
  */
 export async function runPublisher(o: RunPublisherOptions = {}): Promise<number> {
@@ -470,18 +504,27 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
   const startedAt = new Date().toISOString();
   const beat = async (state: Heartbeat['state'], detail: string, botId: string | null, projects: Heartbeat['projects'] = {}) =>
     writeHeartbeat({ version: 1, pid: process.pid, startedAt, at: new Date().toISOString(), state, detail, botId, sshAuthSock: !!process.env.SSH_AUTH_SOCK, projects }).catch(() => undefined);
+  const ops = o.ops ?? realOps();
+  const passes = o.passes ?? PROJECT_PASSES;
+  let offLogged: string | null = null;
   try {
     for (;;) {
       if (o.signal?.aborted) return 0;
       if (cliChanged()) { log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
-      const cred = await readPublisherToken().catch((e: unknown) => { log(`publisher: ${redact((e as Error).message)}`); return null; });
+      let credError: string | null = null;
+      const cred = await readPublisherToken().catch((e: unknown) => { credError = redact((e as Error).message); return null; });
       const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner;
       if (!cred || !owner) {
-        await beat('waiting', !cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)', cred?.botId ?? null);
-        await sleep(300_000, o.signal);
+        const why = credError ?? (!cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)');
+        // One line per start (and per change of reason), never one per minute.
+        if (offLogged !== why) { log(`host service: publishing is off: ${why}`); offLogged = why; }
+        try { await runProjectPasses(await ops.projects(), passes, { publisher: null, log }); } catch (e) { log(`host service: ${redact((e as Error)?.message ?? String(e))}`); }
+        await beat('waiting', why, cred?.botId ?? null);
+        await sleep(POLL_REQUESTS_MS, o.signal);
         continue;
       }
-      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: Number(owner), log, sleep, signal: o.signal, fetch: o.fetch, ops: o.ops ?? realOps(), cliChanged, beat });
+      offLogged = null;
+      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: Number(owner), log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat });
       if (code !== null) return code;
     }
   } finally { release(); }
@@ -489,7 +532,7 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
 
 async function serve(o: {
   token: string; botId: string; ownerId: number; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
-  ops: PublisherOps; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
+  ops: PublisherOps; passes: readonly ProjectPass[]; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
   const api = new BotApi({
     token: o.token, fetch: o.fetch, sleep: o.sleep,
@@ -510,7 +553,7 @@ async function serve(o: {
     if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
     try {
       if (Date.now() >= nextScan) {
-        await core.scan();
+        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log });
         nextScan = Date.now() + POLL_REQUESTS_MS;
         await o.beat('running', `bot ${o.botId}`, o.botId, await authFacts(core, o.ops));
       }
