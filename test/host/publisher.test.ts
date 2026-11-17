@@ -7,7 +7,7 @@ import type { PublishMode, PublishPlan, PublishResult } from '../../src/host/pub
 import {
   callbackData, parseCallback, promptText, PublisherCore, type PublisherOps, type PublisherProject, type PublisherState, type StateStore,
 } from '../../src/host/publisher.js';
-import type { TelegramUpdate } from '../../src/telegram/bot-api.js';
+import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 
 const OWNER = 4242;
 const SHA = '1'.repeat(40);

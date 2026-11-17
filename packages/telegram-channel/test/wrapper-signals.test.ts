@@ -7,11 +7,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { RuntimeDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
-import { tmp } from '../runtime/fixtures.js';
+import { RuntimeDb } from '../../../src/runtime/db.js';
+import { runtimePaths } from '../../../src/runtime/paths.js';
+import { tmp } from '../../../test/runtime/fixtures.js';
 
-const repo = resolve(__dirname, '..', '..');
+const repo = resolve(__dirname, '..', '..', '..');
 let bundle: string;
 let root: string;
 

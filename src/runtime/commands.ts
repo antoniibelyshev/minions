@@ -21,13 +21,13 @@ import { applyDoctorExit, formatDoctor, runDoctor } from '../host/doctor.js';
 import { formatRestartRequired, hostStatus, parseErrorEnvelope } from '../host/restart-required.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
-import { readTelegramAccess } from '../telegram/access.js';
+import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
-import { runChannelServer } from '../telegram/channel/server.js';
-import { formatAccessResult, runAccessCommand, type AccessAction } from '../telegram/channel/access-cli.js';
+import { runChannelServer } from '../../packages/telegram-channel/src/index.js';
+import { formatAccessResult, runAccessCommand, type AccessAction } from '../../packages/telegram-channel/src/index.js';
 import { createInterface } from 'node:readline/promises';
-import type { PollerCheck } from '../telegram/isolation.js';
+import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
   buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, isGatewayLaunch, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,

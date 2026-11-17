@@ -1,5 +1,5 @@
 // Who owns a process (claudeOwner: the coordinator claude, another, or unknown) and the poller check types, for the
-// minions channel server's coordinator-wins rule (src/telegram/channel/server.ts). isOfficialServerCmdline names the
+// minions channel server's coordinator-wins rule (packages/telegram-channel/src/channel/server.ts). isOfficialServerCmdline names the
 // official plugin's poller that old Docker setups may still start: the server stops it once on a 409 Conflict.
 // ---------------------------------------------------------------- poller detection
 

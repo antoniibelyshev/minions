@@ -1,10 +1,10 @@
-// The Telegram channel report (`minions telegram probe`; src/telegram/channel/launch.ts hostChannelServerProbe builds it
+// The Telegram channel report (`minions telegram probe`; packages/telegram-channel/src/channel/launch.ts hostChannelServerProbe builds it
 // for the minions channel server in both runtimes) and the host doctor's reading of it. Credential-free.
 import type { RunResult } from '../core/exec.js';
 import { redact } from '../core/output.js';
+import type { ProbeItem } from '../../packages/telegram-channel/src/index.js';
 
-export type ProbeItemStatus = 'ok' | 'missing' | 'blocked' | 'unknown';
-export interface ProbeItem { name: string; status: ProbeItemStatus; detail: string; hint?: string }
+export type { ProbeItem, ProbeItemStatus } from '../../packages/telegram-channel/src/index.js';
 /** available: every credential-free precondition holds. Anything else names the first blocking reason. */
 export type TelegramAvailability = 'available' | 'blocked' | 'unavailable' | 'not-installed';
 export interface TelegramProbeReport {

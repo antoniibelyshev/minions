@@ -7,9 +7,9 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { tmp } from '../runtime/fixtures.js';
+import { tmp } from '../../../test/runtime/fixtures.js';
 
-const repo = resolve(__dirname, '..', '..');
+const repo = resolve(__dirname, '..', '..', '..');
 let root: string;
 let bundle: string;
 
@@ -21,7 +21,7 @@ beforeAll(async () => {
   writeFileSync(entry, `
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { acquireChannelLock } from ${JSON.stringify(join(repo, 'src/telegram/channel/server.ts'))};
+import { acquireChannelLock } from ${JSON.stringify(join(repo, 'packages/telegram-channel/src/channel/server.ts'))};
 const real = process.env.RACER_REAL === '1';
 const pid = real ? process.pid : Number(process.env.RACER_PID);
 const alive = (p: number) => { try { process.kill(p, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };

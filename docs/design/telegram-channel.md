@@ -233,6 +233,32 @@ before. Plain-language controls are unchanged.
 - The probe (`minions telegram probe`) gets a `server` item. For `minions` it checks the CLI version, that the
   token mount exists, and the Claude Code version against the verified list. It never calls the Bot API.
 
+## Package layout (task-181)
+
+First step toward the channel as a portable plugin; a mechanical move with no behaviour change. File paths named
+elsewhere in this document as `src/telegram/<x>` now live under `packages/telegram-channel/src/<x>`, except the two
+glue modules below.
+
+- `packages/telegram-channel/` (`@minions/telegram-channel`, `private`, `type: module`, no dependencies, no build of
+  its own; minions bundles it from source into `dist/cli.js` through a relative import). `src/`: `bot-api.ts`,
+  `access.ts`, `isolation.ts`, `token.ts`, `channel/{core,server,launch,access-cli}.ts`. Public entry:
+  `src/index.ts`; every minions importer goes through it. Tests: `packages/telegram-channel/test/` (the vitest unit
+  project includes `packages/*/test/**`; the three subprocess tests stay listed in `test/tiers.ts`).
+- Boundary: nothing under the package's `src/` imports the minions `src/` tree, a path outside the package, or an npm
+  module (`test/import-boundary.test.ts` enforces it). The helpers it used from `src/core` are small copies under
+  `src/util/` (`redact`, `displayText`/`truncateCodePoints`, `ensureDir`/`atomicWrite`/`writeJson`/`sha256`/
+  `readJsonIfExists`). The offset file's zod schema became a hand-written check with the same issue texts.
+- Errors: the package throws `ChannelError` (code, message, hint, details; the same codes as before). In minions,
+  `MinionsError` has a `Symbol.hasInstance` that also accepts a `ChannelError`, so every `instanceof MinionsError`
+  check and the CLI's error report treat it exactly as before.
+- Minions glue that stays in `src/telegram`: `channel.ts` (`resolveChannel` over the minions `ChannelSetting`) and
+  `probe.ts` (the probe report and doctor mapping; it re-exports `ProbeItem`, now defined in `channel/launch.ts`).
+  No re-export shims for the moved files: the importers were switched to the package entry.
+- `isolation.ts` moved whole: its coordinator check (`claudeOwner`) only walks a process table passed in, so it needs
+  nothing from minions. `channel/launch.ts` moved too: it builds the claude arguments from paths its caller passes
+  and depends on no minions paths or config.
+- `scripts/source-fingerprint.mjs` hashes `packages/` too, so `minions upgrade` sees a change to the package.
+
 ## Threading and the ref rule (tasks 58 and 66)
 
 With reply metadata visible, threads become deterministic:
