@@ -6,7 +6,7 @@ import { MinionsConfigSchema } from '../../src/config/schema.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
 import { LAST_OWNER_MESSAGE_META, USAGE_META_PREFIX } from '../../src/runtime/coordinator-usage.js';
 import {
-  composeDigest, DEFAULT_HOLDS, digestInput, digestStatus, holdFor, holdUntil, lastDigestSlot, nextDigestAt, parsePoll, prepareDigest, reholdExpired,
+  composeDigest, DEFAULT_HOLDS, digestInput, digestStatus, fitPoll, holdFor, holdUntil, lastDigestSlot, nextDigestAt, parsePoll, prepareDigest, questionPoll, reholdExpired,
   MAX_DIGEST_WAKES_PER_SLOT, type DigestInput,
 } from '../../src/runtime/digest.js';
 import { ack, enqueue, isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type OutboxItem } from '../../src/runtime/outbox.js';
@@ -421,6 +421,33 @@ describe('composeDigest (deterministic)', () => {
     expect(d.text).toContain([`Q1 ${text}`, '  1. Run now', '  2. Schedule overnight', '  3. Skip'].join('\n'));
     expect(d.text).not.toContain('4. Other');
     expect([1, 2, 3].map((k) => choiceOfVote(`Q1 ${k}`))).toEqual(['run-now', 'overnight', 'skip']);
+  });
+
+  it('with polls (the gateway): each question with options is one pointer line, no numbered options, no answer footer', () => {
+    const d = composeDigest(input({ polls: true, items: [
+      item({ key: 'question:task-2:1', kind: 'question', taskId: 'task-2', text: 'Which schema?', options: ['Postgres', 'SQLite'] }),
+      item({ key: 'question:task-6:1', kind: 'question', taskId: 'task-6', createdAt: '2026-10-26T12:00:00.000Z', text: 'Which database?\n1. Postgres\n2. SQLite' }),
+      item({ key: 'question:task-9:1', kind: 'question', createdAt: '2026-10-26T13:00:00.000Z', text: 'Name for the docs site?' }),
+    ], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.text).toContain(['Questions:', 'Q1 (task-2) Which schema? (answer in the poll below)', 'Q2 (task-6) Which database? (answer in the poll below)', 'Q3 Name for the docs site?', '  reply `Q3 <answer>`'].join('\n'));
+    expect(d.text).not.toMatch(/Answer by number|^ {2}\d\. /m);
+    // The gateway sends the polls from `questions`; the `Q<n>` numbers stay for an owner who types.
+    expect(d.questions.map((q) => [q.n, q.key, q.options])).toEqual([[1, 'question:task-2:1', ['Postgres', 'SQLite', 'Other']], [2, 'question:task-6:1', ['Postgres', 'SQLite', 'Other']], [3, 'question:task-9:1', []]]);
+    expect(d.keys).toEqual(['digest:2026-10-27T08:00', 'question:task-2:1', 'question:task-6:1', 'question:task-9:1']);
+  });
+
+  it('fitPoll: Telegram limits (question 300, option 100, 2-10 options with Other kept last); fewer than 2 is no poll', () => {
+    const many = [...Array.from({ length: 12 }, (_, k) => `option ${k + 1} ${'x'.repeat(150)}`), 'Other'];
+    const p = fitPoll({ question: 'q'.repeat(700), options: many })!;
+    expect(p.question).toHaveLength(300);
+    expect(p.options).toHaveLength(10);
+    expect(p.options.at(-1)).toBe('Other');
+    expect(p.options.every((o) => o.length <= 100)).toBe(true);
+    expect(fitPoll({ question: 'q', options: ['Other'] })).toBeNull();
+    expect(questionPoll({ key: 'question:x:1', text: 'Free text?' })).toBeNull();
+    expect(questionPoll({ key: 'question:x:1', text: 'Pick\n1. A\n2. B' })).toEqual({ question: 'Pick', options: ['A', 'B', 'Other'] });
+    // The compute poll keeps its own three choices, no Other.
+    expect(questionPoll({ key: 'compute:g:f', text: 'Run?', options: ['Run now', 'Schedule overnight', 'Skip'] })!.options).toEqual(['Run now', 'Schedule overnight', 'Skip']);
   });
 
   it('parsePoll: options from numbered or bulleted lines; "Other" always last, never twice', () => {
