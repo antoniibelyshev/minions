@@ -1,3 +1,5 @@
+import { ChannelError } from '../../packages/telegram-channel/src/index.js';
+
 export type ErrorCode =
   | 'AUTH_REQUIRED' | 'CONFLICT' | 'POLICY_DENIED' | 'INVALID_CONFIG'
   | 'INCOMPATIBLE_RUNTIME' | 'NETWORK_RETRYABLE' | 'NOT_FOUND'
@@ -13,6 +15,14 @@ export class MinionsError extends Error {
   constructor(public code: ErrorCode, message: string, public hint?: string, public details?: unknown) {
     super(message);
     this.name = 'MinionsError';
+  }
+
+  /**
+   * A ChannelError of the Telegram channel package (packages/telegram-channel, same shape and codes) counts as a
+   * MinionsError, so every `instanceof MinionsError` check and the CLI's error reporting treat it as before the move.
+   */
+  static override [Symbol.hasInstance](v: unknown): boolean {
+    return Function.prototype[Symbol.hasInstance].call(this, v) || (this === MinionsError && v instanceof ChannelError);
   }
 }
 

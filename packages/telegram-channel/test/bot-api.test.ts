@@ -4,8 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotApi, nextOffset, OffsetFile } from '../../src/telegram/bot-api.js';
-import { MinionsError } from '../../src/core/errors.js';
+import { BotApi, nextOffset, OffsetFile } from '../src/bot-api.js';
+import { ChannelError } from '../src/util/errors.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const ERRORS = {
@@ -26,7 +26,7 @@ function api(answers: (() => Response | Promise<Response>)[]) {
   return { urls, slept, api: new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async (ms) => { slept.push(ms); } }) };
 }
 
-const fails = async (p: Promise<unknown>) => { try { await p; } catch (e) { return e as MinionsError; } throw new Error('did not throw'); };
+const fails = async (p: Promise<unknown>) => { try { await p; } catch (e) { return e as ChannelError; } throw new Error('did not throw'); };
 
 describe('BotApi error mapping', () => {
   it('maps 401 and 404 to AUTH_REQUIRED and 409 to CONFLICT with the caller wording', async () => {
@@ -95,6 +95,25 @@ describe('OffsetFile', () => {
     expect(await new OffsetFile(path, '987654321').load()).toBeUndefined();
     writeFileSync(path, '{"version":2}');
     await expect(o.load()).rejects.toThrow();
+  });
+
+  it('rejects a malformed offset file with INVALID_CONFIG listing every field (the texts of the former zod schema)', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-offset-'));
+    const path = join(dir, 'offset.json');
+    const o = new OffsetFile(path, '123456789');
+    writeFileSync(path, JSON.stringify({ version: 2, botId: 1, offset: 1.5, extra: true }));
+    const e = await fails(o.load());
+    expect(e).toBeInstanceOf(ChannelError);
+    expect(e.code).toBe('INVALID_CONFIG');
+    expect(e.message).toBe(`Invalid configuration in ${path}:\n  - version: Invalid input: expected 1\n  - botId: Invalid input: expected string, received number\n`
+      + '  - offset: Invalid input: expected int, received number\n  - extra: unknown field');
+    expect(e.hint).toBe('Fix the listed fields; unknown fields are rejected.');
+    writeFileSync(path, JSON.stringify({ version: 1, botId: 'x', offset: -1 }));
+    expect((await fails(o.load())).message).toMatch(/offset: Too small: expected number to be >=0$/);
+    writeFileSync(path, '[]');
+    expect((await fails(o.load())).message).toMatch(/\(root\): Invalid input: expected object, received array$/);
+    writeFileSync(path, '{');
+    expect((await fails(o.load())).message).toMatch(/\(root\): not valid JSON/);
   });
 
   it('nextOffset is the highest update id + 1 and never goes back', () => {

@@ -1,6 +1,6 @@
 // The minions-owned Telegram channel server (docs/design/telegram-channel.md, "Server shape" layer 3; task-67.2,
 // phase 1): `minions telegram channel serve`. The coordinator launch loads it in both runtimes (task-6,
-// src/telegram/channel/launch.ts); the gateway (src/runtime/gateway.ts) runs it without a claude.
+// packages/telegram-channel/src/channel/launch.ts); the gateway (src/runtime/gateway.ts) runs it without a claude.
 //
 // - MCP over stdio: newline-delimited JSON-RPC 2.0, hand-written (no SDK). initialize declares
 //   `experimental: { "claude/channel": {} }`; tools/list and tools/call serve `reply`, `poll` and `close_poll`. Inbound owner
@@ -24,10 +24,10 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { truncateCodePoints } from '../../core/control-chars.js';
-import { MinionsError } from '../../core/errors.js';
-import { atomicWrite, ensureDir, sha256 } from '../../core/fsutil.js';
-import { redact } from '../../core/output.js';
+import { truncateCodePoints } from '../util/control-chars.js';
+import { ChannelError } from '../util/errors.js';
+import { atomicWrite, ensureDir, sha256 } from '../util/fsutil.js';
+import { redact } from '../util/redact.js';
 import { checkTelegramTokenFormat } from '../token.js';
 import { claudeOwner, isOfficialServerCmdline } from '../isolation.js';
 import { BotApi, defaultSleep, nextOffset, OffsetFile, retryAfterMs, type BotMenuCommand, type TelegramUpdate } from '../bot-api.js';
@@ -69,13 +69,13 @@ export const channelPaths = (stateDir: string) => ({
  */
 export async function readChannelToken(env: NodeJS.ProcessEnv, readText: (p: string) => Promise<string> = (p) => readFile(p, 'utf8')): Promise<{ token: string; botId: string }> {
   const file = env[TOKEN_FILE_ENV];
-  if (!file) throw new MinionsError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
+  if (!file) throw new ChannelError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
   let raw: string;
   try { raw = await readText(file); } catch (e) {
-    throw new MinionsError('PRECONDITION', `The Telegram bot token file ${file} is unreadable (${(e as NodeJS.ErrnoException).code ?? 'error'}).`, 'Run `minions auth telegram` on the host.');
+    throw new ChannelError('PRECONDITION', `The Telegram bot token file ${file} is unreadable (${(e as NodeJS.ErrnoException).code ?? 'error'}).`, 'Run `minions auth telegram` on the host.');
   }
   try { return checkTelegramTokenFormat(raw); } catch {
-    throw new MinionsError('INVALID_CONFIG', `The Telegram bot token file ${file} does not hold a bot token.`, 'Run `minions auth telegram` on the host.');
+    throw new ChannelError('INVALID_CONFIG', `The Telegram bot token file ${file} does not hold a bot token.`, 'Run `minions auth telegram` on the host.');
   }
 }
 
@@ -395,7 +395,7 @@ export class ChannelServer {
       batch = await this.opts.api.getUpdates({ offset: this.offset, timeoutSecs: this.opts.pollSeconds ?? 25, allowed: ['message', 'edited_message', 'poll_answer'], signal });
     } catch (e) {
       if (signal?.aborted) return true;
-      const code = (e as MinionsError).code;
+      const code = (e as ChannelError).code;
       if (code === 'CONFLICT') return this.onConflict(signal);
       if (code === 'AUTH_REQUIRED') { this.deactivate('the bot token was rejected by Telegram (revoked or mistyped)'); return false; }
       const retry = retryAfterMs(e);
@@ -515,14 +515,14 @@ export class ChannelServer {
    * undefined for the owner's latest message. Returns the message id.
    */
   async send(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number> {
-    if (!this.state.active) throw new MinionsError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
-    if (!o.text.trim()) throw new MinionsError('PRECONDITION', 'text is required');
+    if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
+    if (!o.text.trim()) throw new ChannelError('PRECONDITION', 'text is required');
     const chatId = assertAllowedChat(await this.access(), o.chatId);
     const ref = normalizeRef(o.ref);
     const map = await this.messageMap();
     const replyTo = o.replyTo === undefined ? map.lastInbound(chatId) : o.replyTo ?? undefined;
     const id = await this.opts.api.sendMessage(chatId, withRefFooter(o.text, ref), { replyTo });
-    if (id === null) throw new MinionsError('INTERNAL', 'Telegram did not return a message id');
+    if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
     map.record({ messageId: id, chatId, ref, textHead: textHead(o.text), sentAt: new Date(this.now()).toISOString() });
     await this.saveMessages(map);
     return id;
@@ -530,12 +530,12 @@ export class ChannelServer {
 
   /** Sends a native poll (see send for `replyTo`, except that undefined means none). */
   async sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<{ messageId: number; pollId: string }> {
-    if (!this.state.active) throw new MinionsError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
+    if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
     const { question, options, multiple } = pollArgs({ question: o.question, options: o.options, multiple: o.multiple });
     const chatId = assertAllowedChat(await this.access(), o.chatId);
     const ref = normalizeRef(o.ref);
     const sent = await this.opts.api.sendPoll(chatId, question, options, { multiple, replyTo: o.replyTo ?? undefined });
-    if (!sent) throw new MinionsError('INTERNAL', 'Telegram did not return a poll');
+    if (!sent) throw new ChannelError('INTERNAL', 'Telegram did not return a poll');
     const map = await this.messageMap();
     map.record({ messageId: sent.messageId, chatId, ref, textHead: textHead(question), sentAt: new Date(this.now()).toISOString(), poll: { pollId: sent.pollId, question, options } });
     await this.saveMessages(map);

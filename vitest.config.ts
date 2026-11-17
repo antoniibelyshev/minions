@@ -72,7 +72,7 @@ export default defineConfig({
         test: {
           ...sharedTest,
           name: 'unit',
-          include: ['test/**/*.test.ts'],
+          include: ['test/**/*.test.ts', 'packages/*/test/**/*.test.ts'],
           exclude: [...sharedTest.exclude, ...INTEGRATION_TESTS],
           globalSetup: [...sharedTest.globalSetup, 'test/setup/no-subprocess-report.ts'],
           setupFiles: [...sharedTest.setupFiles, 'test/setup/no-subprocess.ts'],
@@ -83,7 +83,7 @@ export default defineConfig({
     // Only active with --coverage (`npm run coverage`); `npm test` does not instrument.
     coverage: {
       provider: 'v8',
-      include: ['src/**/*.ts'],
+      include: ['src/**/*.ts', 'packages/*/src/**/*.ts'],
       reporter: ['text', 'json-summary', 'html'],
       reportsDirectory: 'coverage',
     },

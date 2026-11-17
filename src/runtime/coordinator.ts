@@ -15,15 +15,15 @@ import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, CONTAINER, credentialStoreDir } from '../core/paths.js';
-import type { PollerCheck } from '../telegram/isolation.js';
-import { checkTelegramTokenFormat } from '../telegram/token.js';
+import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
+import { checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
 import {
   hostChannelServerProbe, MINIONS_CHANNEL_SPEC, MINIONS_TELEGRAM_TOOL_PREFIX, MINIONS_TELEGRAM_TOOLS, minionsChannelArgs,
   type ChannelServerLaunch, type HostChannelServerReport,
-} from '../telegram/channel/launch.js';
-import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../telegram/channel/server.js';
-import { seedOwnerAccess } from '../telegram/channel/access-cli.js';
+} from '../../packages/telegram-channel/src/index.js';
+import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
+import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 import { claudePermissionModes, parsePermissionModes, strictPermissionModeArg } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
