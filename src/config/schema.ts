@@ -455,18 +455,14 @@ export const MinionsConfigSchema = z.object({
   /**
    * Unattended routine (docs/design/unattended-delivery.md, phase 1; src/runtime/routine.ts): a deterministic pass
    * (`minions sync --routine`: the wake decision) every `tickMinutes`, run by the
-   * coordinator wrapper's clock. It wakes the coordinator with a fresh session only
-   * when a model is needed. Unset = off; every unset field takes its default.
+   * coordinator wrapper's clock. It never restarts a claude; planning goes to the general
+   * session. Unset = off; every unset field takes its default.
    */
   routine: z.object({
-    /** Default false: no clock, no watchdog pass, no wake or crash start. */
+    /** Default false: no clock, no watchdog pass, no plan wake. */
     enabled: z.boolean().optional(),
     /** Minutes between routine passes (default 15). */
     tickMinutes: z.number().int().min(1).max(1440).optional(),
-    /** Minimum minutes between two coordinator wakes (default 30). */
-    minWakeGapMinutes: z.number().int().min(1).optional(),
-    /** Coordinator wakes per day in `timezone` (default 8; the digest wake always counts and is always allowed). */
-    maxWakesPerDay: z.number().int().min(0).optional(),
     /**
      * Local digest times, "HH:MM" in `timezone` (default ["08:00"], phase 4): the routine wakes the coordinator to
      * send one digest with the held notifications and questions; a missed time is caught up at the next pass.

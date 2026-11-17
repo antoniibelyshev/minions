@@ -132,19 +132,18 @@ describe('planReason (pure)', () => {
   });
 });
 
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
-const running = (): CoordinatorView => ({ running: true, lockAcquiredAt: ago(300), staleLock: false, exit: null, lastRestartAt: null });
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+const running = (): CoordinatorView => ({ running: true, lockAcquiredAt: ago(300), exit: null });
 const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
-const digest: WakeReason = { kind: 'digest', detail: 'digest 09:00 due' };
 const inputs = (over: Partial<WakeInputs> = {}): WakeInputs => ({
   now: T0, settings: ON, coordinator: running(), activeLeases: [], drain: null, startsPaused: false, budgetExhausted: false,
-  reasons: [plan], idleSince: ago(60), lastOwnerMessageAt: ago(120), wakesToday: 0, lastWakeAt: null, crashStartsToday: 0,
+  reasons: [plan], idleSince: ago(60), lastOwnerMessageAt: ago(120),
   planWakesToday: 0, lastPlanWakeAt: null, ...over,
 });
 
 describe('decideWake: the plan reason', () => {
   it('wakes to plan within every limit', () => {
-    expect(decideWake(inputs())).toMatchObject({ action: 'wake', plan: true, digest: false });
+    expect(decideWake(inputs())).toMatchObject({ action: 'wake' });
   });
 
   it.each<[string, Partial<WakeInputs>, RegExp]>([
@@ -156,35 +155,26 @@ describe('decideWake: the plan reason', () => {
     ['an active lease', { activeLeases: ['l1'] }, /active worker lease/],
     ['the owner writing', { lastOwnerMessageAt: ago(5) }, /owner wrote 5 min ago/],
     ['a busy coordinator', { idleSince: ago(2) }, /active 2 min ago/],
-    ['the wake gap', { lastWakeAt: ago(10) }, /minWakeGapMinutes/],
-    ['the daily wake cap', { wakesToday: 8 }, /wake limit reached \(8\/8/],
   ])('no plan wake: %s', (_n, over, why) => {
     const d = decideWake(inputs(over));
     expect(d.action).toBe('none');
     expect(d.why).toMatch(why);
   });
-
-  it('a digest wake carries the plan only within the plan limits', () => {
-    expect(decideWake(inputs({ reasons: [digest, plan] }))).toMatchObject({ action: 'wake', digest: true, plan: true });
-    expect(decideWake(inputs({ reasons: [digest, plan], planWakesToday: 4 }))).toMatchObject({ action: 'wake', digest: true, plan: false });
-  });
 });
 
-/** A routine pass with goals open and an empty queue (fake facts), a fake clock and fake restarts. */
+/** A routine pass with goals open and an empty queue (fake facts), a fake clock and a fake general session. */
 function planEnv(o: { facts?: () => PlanFacts; mode?: 'independent' | 'supervised' } = {}) {
   const env = makeDbEnv((c) => {
     c.routine = { enabled: true };
     if (o.mode) c.mode = o.mode;
   });
   let now = T0;
-  const calls = { wake: 0, session: 0, facts: 0 };
+  const calls = { session: 0, facts: 0 };
   const deps: RoutinePassDeps = {
     db: env.db, config: env.config, now: () => now, pid: 1111, procStart: () => 's1', lockAlive: () => true,
     coordinator: async () => running(), activeLeases: async () => [], budgetExhausted: () => false,
     planFacts: async () => { calls.facts++; return (o.facts ?? (() => facts()))(); },
     planSession: async () => { calls.session++; return 'queued for the general session'; },
-    wake: async () => { calls.wake++; return 'wake scheduled'; },
-    crashStart: async () => 'start scheduled',
   };
   return { env, deps, calls, setNow: (d: Date) => { now = d; } };
 }
@@ -193,8 +183,8 @@ describe('runRoutinePass: planning', () => {
   it('the plan goes to the general session as a message, never a router restart; then its gap holds', async () => {
     const t = planEnv();
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ decision: { action: 'wake', plan: true }, plan: 'plan due', reasons: [{ kind: 'plan' }], outcome: { ok: true, detail: 'queued for the general session' } });
-    expect(t.calls).toMatchObject({ wake: 0, session: 1 });
+    expect(r).toMatchObject({ decision: { action: 'wake' }, plan: 'plan due', reasons: [{ kind: 'plan' }], outcome: { ok: true, detail: 'queued for the general session' } });
+    expect(t.calls).toMatchObject({ session: 1 });
     expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(1); // also a wake
     t.setNow(later(60));
@@ -209,8 +199,8 @@ describe('runRoutinePass: planning', () => {
     const t = planEnv();
     writeHolds(t.env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: ago(60), status: 'blocked' } });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ plan: 'plan due', reasons: [{ kind: 'plan' }], decision: { action: 'wake', plan: true } });
-    expect(t.calls).toMatchObject({ wake: 0, session: 1 });
+    expect(r).toMatchObject({ plan: 'plan due', reasons: [{ kind: 'plan' }], decision: { action: 'wake' } });
+    expect(t.calls).toMatchObject({ session: 1 });
   });
 
   it('queued work, planWhenIdle off (supervised default) and unreadable facts never plan', async () => {
