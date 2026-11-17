@@ -9,7 +9,6 @@ import { claimWithBrief, submitResult, type HandoffPaths } from '../../src/runti
 import { Scheduler, VERIFY_FULL_LABEL } from '../../src/runtime/scheduler.js';
 import { asWorkerInput, preBashHook, stopHook, WORKER_LEASE_ENV } from '../../src/runtime/hooks.js';
 import { parseStreamLine, summarizeWorkerLog, workerEnv } from '../../src/runtime/dispatch-launch.js';
-import { collectWakeReasons } from '../../src/runtime/routine.js';
 import type { VerifyResult } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { PERIODIC_META, type VerifyRun } from '../../src/runtime/verify-step.js';
@@ -165,7 +164,6 @@ describe('dispatcher: the automatic flow', () => {
     expect(notified.map((h) => h.kind)).toEqual(['no-result']);
     // Held: never claimed again until the coordinator acts.
     expect((await disp.pass()).started).toEqual([]);
-    expect(collectWakeReasons(env.db)).toEqual([expect.objectContaining({ kind: 'dispatch-decision', taskId: 'task-1' })]);
     expect(clearHold(env.db, 'task-1', 'handled')).toBe(true);
     expect((await disp.pass()).started.map((s) => s.taskId)).toEqual(['task-1']);
   });

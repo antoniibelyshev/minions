@@ -250,3 +250,18 @@ under `src/` (`git diff --numstat`).
 Total: **-38** non-test lines under `src/`. `minions status` never reported the key, and the settings editor no
 longer offers it. An old control overlay that still sets it loads; `control show` prints its effective value as
 unset.
+
+## One coordinator context, package 3: no routine restarts (task-152.3)
+
+Decision record of package 3 of option 1 in one-coordinator-context.md: no claude is ever restarted to wake it.
+"Lines" is the net change of non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Wake decision | `decideWake` keeps only the plan wake to the general session (budget, plan cap and gap, starts, leases, drain, owner and idle checks); the crash branch, `endedByCrash`, the wake gap and daily cap, the `dispatch-decision` and `digest` reasons, `collectWakeReasons`, `CRASH_START_EVENT`, `MAX_CRASH_STARTS_PER_DAY` and the `wake`/`crashStart`/`digestDue` deps are gone. A coordinator that is not running is never started by the routine; the digest stays the router's (`coordinator wait`) | runtime/routine.ts, commands.ts | -95 |
+| Restart | `scheduleCrashStart`, `WAKE_PROMPT` and the wake path through `scheduleDetachedRestart`, `restartCoordinator`, `syncCoordinator` and `buildCoordinatorCommand` removed, with the hidden `coordinator restart --wake` and `coordinator run --wake`; plain `restart` (host upgrade), `--recover`, `--force` and `--detach` stay. `CoordinatorView` lost `staleLock` and `lastRestartAt` (only the crash start read them) | runtime/coordinator.ts, commands.ts | -45 |
+| Keys | `routine.minWakeGapMinutes` and `routine.maxWakesPerDay` removed from the schema and the settings editor; `stripLegacyKeys` drops an old value on load | config/schema.ts, config/resolve.ts, host/settings.ts, config/setting-classes.ts | -10 (incl. the routine.enabled texts) |
+
+Total: **-140** non-test lines under `src/` (+60/-200), 2 keys, 1 option. Left for package 4: the wake detection in
+coordinator-usage (old transcripts and restart records still carry `/minions:orchestrate wake`), and the
+orchestrate skill's wake step in plugin/generate.ts. docs/cli.md never listed the hidden `--wake`, so it is unchanged.

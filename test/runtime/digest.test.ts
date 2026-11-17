@@ -194,7 +194,7 @@ describe('the digest wake in the routine pass (fake clock)', () => {
     const env = makeUnitEnv((c) => { c.routine = { enabled: true }; });
     let now = at('2026-10-26T15:00:00Z');
     const wakes: string[] = [];
-    const coordinator: CoordinatorView = { running: true, lockAcquiredAt: '2026-10-20T00:00:00.000Z', staleLock: false, exit: null, lastRestartAt: null };
+    const coordinator: CoordinatorView = { running: true, lockAcquiredAt: '2026-10-20T00:00:00.000Z', exit: null };
     env.db.addEvent('started', null, {}, '2026-10-01T00:00:00.000Z');
     // Yesterday's digest was sent: the pass starts from a clean state.
     enqueue(env.db, { key: 'digest:2026-10-26T08:00', kind: 'digest', text: 'x' }); ack(env.db, 'digest:2026-10-26T08:00');
@@ -202,10 +202,8 @@ describe('the digest wake in the routine pass (fake clock)', () => {
       db: env.db, config: env.config, now: () => now, pid: 1, procStart: () => 's', lockAlive: () => false,
       coordinator: async () => coordinator, activeLeases: async () => [],
       budgetExhausted: () => false,
-      digestDue: (n) => digestStatus(env.db, env.config, n).due,
       holdBack: (n) => reholdExpired(env.db, env.config, n),
-      wake: async () => { wakes.push(now.toISOString()); return 'wake scheduled'; },
-      crashStart: async () => 'no',
+      planSession: async () => { wakes.push(now.toISOString()); return 'queued'; },
       ...over,
     };
     return { env, deps, wakes, setNow: (d: string) => { now = at(d); } };

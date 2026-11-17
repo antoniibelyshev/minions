@@ -31,7 +31,7 @@ import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
   buildClaudeCommand, buildCoordinatorCommand, hostChannelReport, isGatewayLaunch, printChannelServer, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
-  coordinatorPidAlive, procStartTime, readExitRecord, readPrompt, runtimeAuthMethod, systemProcessControl, scheduleCrashStart, TELEGRAM_TOKEN_ENV, WAKE_PROMPT,
+  coordinatorPidAlive, procStartTime, readExitRecord, readPrompt, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
@@ -183,14 +183,12 @@ export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'leas
   });
 }
 
-/** How the coordinator stands: a live lock holder, a dead one, the exit record and the last recorded restart. */
+/** How the coordinator stands: a live lock holder and the exit record. */
 export async function coordinatorView(d: RuntimeDb, paths = runtimePaths()): Promise<CoordinatorView> {
   const lock = d.coordinatorLock();
   const running = !!lock && coordinatorPidAlive(lock.pid, lock);
   const exit = await readExitRecord(paths);
-  let lastRestartAt: string | null = null;
-  try { lastRestartAt = (JSON.parse(d.getMeta('coordinator_restart') ?? 'null') as { at?: string } | null)?.at ?? null; } catch { lastRestartAt = null; }
-  return { running, lockAcquiredAt: running ? lock!.acquiredAt : null, staleLock: !!lock && !running, exit: exit ? { at: exit.at, code: exit.code, ...(exit.error ? { error: exit.error } : {}) } : null, lastRestartAt };
+  return { running, lockAcquiredAt: running ? lock!.acquiredAt : null, exit: exit ? { at: exit.at, code: exit.code, ...(exit.error ? { error: exit.error } : {}) } : null };
 }
 
 /** An upgrade the host is applying right now (a confirmed upgrade request), or null. */
@@ -198,14 +196,13 @@ function upgradeInProgress(d: RuntimeDb): string | null {
   try { const u = listChangeRequests(d).find((r) => r.kind === 'upgrade' && r.status === 'confirmed'); return u ? `upgrade request ${u.id}` : null; } catch { return null; }
 }
 
-/** The routine pass with the runtime context: real process table and detached restarts. */
+/** The routine pass with the runtime context: real process table and the general session. */
 async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
   const d = getDb();
   const cfg = await getConfig();
   const paths = runtimePaths();
   const all = withOpenRuns(() => d.activeLeases(), paths.state);
   const leases = () => leaseBlockers(d, all, { exceptSessions: true })().map((l) => l.id);
-  const log = join(paths.logs, 'routine.log');
   return {
     db: d, config: cfg, now: () => new Date(), procStart: procStartTime,
     lockAlive: (l) => pidAlive(l.pid) && (!l.start || procStartTime(l.pid) === l.start),
@@ -213,7 +210,6 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     activeLeases: async () => leases(),
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
-    digestDue: (now) => digestStatus(d, cfg, now).due,
     holdBack: (now) => reholdExpired(d, cfg, now),
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
     planSession: async () => {
@@ -221,9 +217,6 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
       enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, PLAN_PROMPT);
       return `${PLAN_PROMPT} queued for the general session`;
     },
-    // Never with force: scheduleDetachedRestart refuses with an active lease or a drain (and the detached restart checks again).
-    wake: async () => scheduleDetachedRestart({ activeLeases: () => leases().map((id) => ({ id })), drain: () => d.drain(), log, cwd: paths.state }, { wake: true }).reason,
-    crashStart: async () => scheduleCrashStart({ drain: () => d.drain(), upgrade: () => upgradeInProgress(d), log, cwd: paths.state }).reason,
   };
 }
 
@@ -1191,13 +1184,11 @@ export function register(program: Command): void {
     }));
   coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (container only)')
     .option('--recover', 'start claude with the recovery prompt (recover skill, then resume the queue)')
-    .addOption(new Option('--wake', 'start claude with the routine wake prompt (/minions:orchestrate wake)').hideHelp())
-    .action(action(async (o: { recover?: boolean; wake?: boolean }) => {
+    .action(action(async (o: { recover?: boolean }) => {
       requireMode('runtime');
-      if (o.recover && o.wake) throw new MinionsError('PRECONDITION', 'Use --recover or --wake, not both.');
       // A signal before claude starts (startup intake included): exit now rather than wait for work still in flight.
       process.exitCode = await coordinatorWrapper(getConfig, {
-        ...(o.recover ? { startupPrompt: RECOVERY_PROMPT } : o.wake ? { startupPrompt: WAKE_PROMPT } : {}),
+        ...(o.recover ? { startupPrompt: RECOVERY_PROMPT } : {}),
         routineClock: wrapperRoutineClock,
         supervisorWatch: wrapperSupervisorWatch,
         integrationWatch: wrapperIntegrationWatch,
@@ -1241,8 +1232,7 @@ export function register(program: Command): void {
     .option('--recover', 'start with the recovery prompt: reconcile leases, re-dispatch, resume the queue')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--detach', 'advanced: run the restart in a detached process and return at once (the coordinator restarting itself; output in <state>/logs/context-reset.log)')
-    .addOption(new Option('--wake', 'start with the routine wake prompt (the routine pass; never with --force)').hideHelp())
-    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean; wake?: boolean }, cmd: Command) => {
+    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean }, cmd: Command) => {
       requireMode('runtime');
       const d = getDb();
       const workers = await restartWorkers(d, { exceptSessions: true });
