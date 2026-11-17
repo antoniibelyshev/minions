@@ -724,7 +724,7 @@ export interface RunCoordinatorDeps {
   signals?: SignalTarget;
   /** First user message for claude (`coordinator run --recover` passes RECOVERY_PROMPT). */
   startupPrompt?: string;
-  /** Timer for the signal escalation (injectable for tests); returns a cancel function. */
+  /** Timer for the signal escalation and the gateway respawn backoff (injectable for tests); returns a cancel function. */
   timer?: (fn: () => void, ms: number) => () => void;
   /** The installed Claude Code's --permission-mode choices (default: `claude --help`); asked unless acceptEdits is configured in the container (permissionModesNeeded). */
   permissionModes?: () => Promise<string[] | null>;
@@ -914,12 +914,33 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
       timers.push(timer(() => killChild('SIGKILL'), ESCALATE_KILL_MS)); // no logging here: the pane's pty may be gone
     };
     const stopEscalation = () => { for (const cancel of timers.splice(0)) cancel(); };
+    // The gateway is supervised: an unexpected exit while claude runs is logged and the gateway respawned with backoff
+    // (it no longer ends the wrapper, so the crash-start would not notice). Never after claude exits or a forwarded signal.
     let gw: ReturnType<SpawnLike> | undefined;
     let gwExited = false;
-    const stopGateway = (s: NodeJS.Signals = 'SIGTERM') => { if (!gwExited) { try { gw?.kill?.(s); } catch { /* already gone */ } } };
+    let gwStopping = false;
+    let gwDelay = GATEWAY_RESPAWN_MS;
+    let cancelRespawn: (() => void) | undefined;
+    const stopGateway = (s: NodeJS.Signals = 'SIGTERM') => {
+      gwStopping = true;
+      cancelRespawn?.(); cancelRespawn = undefined;
+      if (!gwExited) { try { gw?.kill?.(s); } catch { /* already gone */ } }
+    };
+    const launchGateway = (first: boolean) => {
+      let ended = false;
+      gwExited = false;
+      gw = startGateway(gateway!, gatewayEnv, paths, deps, spawn, log, first, (code, signal) => {
+        if (ended) return;
+        ended = true; gwExited = true;
+        if (gwStopping || exited) return;
+        log(`minions: the Telegram gateway exited (${signal ?? `code ${code ?? 'unknown'}`}); restarting it in ${gwDelay / 1000} s. Output: ${join(paths.logs, 'telegram-gateway.out')}`);
+        cancelRespawn = (deps.timer ?? defaultTimer)(() => { cancelRespawn = undefined; if (!gwStopping && !exited) launchGateway(false); }, gwDelay);
+        gwDelay = Math.min(gwDelay * 2, GATEWAY_RESPAWN_MAX_MS);
+      });
+    };
     for (const s of FORWARDED_SIGNALS) installed.push([s, () => { stopGateway(s); killChild(s); if (!exited) escalate(s); }]);
     for (const [s, h] of installed) signals.on(s, h);
-    if (gateway) gw = startGateway(gateway, gatewayEnv, paths, deps, spawn, log, () => { gwExited = true; });
+    if (gateway) launchGateway(true);
     const done = () => { exited = true; stopEscalation(); cleanup(); stopGateway(); };
     try {
       child = spawn(c.cmd, c.args, { cwd: c.cwd, env, stdio: 'inherit', shell: false });
@@ -934,28 +955,33 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   });
 }
 
+/** Gateway respawn backoff: the first delay, doubled after each exit up to the cap. */
+export const GATEWAY_RESPAWN_MS = 5_000;
+export const GATEWAY_RESPAWN_MAX_MS = 300_000;
+
 /**
- * Starts the gateway as the wrapper's direct child (its channel server activates only then), output appended to
- * logs/telegram-gateway.out, and opens tmux window 1 that follows it. Never throws: the terminal session starts anyway.
+ * Starts the gateway as the wrapper's direct child (its channel server activates only then), output to
+ * logs/telegram-gateway.out (truncated at the wrapper's first start, appended on respawns, so it does not grow across
+ * launches), and on the first start opens tmux window 1 that follows it. Never throws: the terminal session starts anyway.
  */
-function startGateway(g: ChannelServerLaunch, env: NodeJS.ProcessEnv, paths: RuntimePaths, deps: RunCoordinatorDeps, spawn: SpawnLike, log: (l: string) => void, onExit: () => void): ReturnType<SpawnLike> | undefined {
+function startGateway(g: ChannelServerLaunch, env: NodeJS.ProcessEnv, paths: RuntimePaths, deps: RunCoordinatorDeps, spawn: SpawnLike, log: (l: string) => void, first: boolean, onExit: (code: number | null, signal: NodeJS.Signals | null) => void): ReturnType<SpawnLike> | undefined {
   const out = join(paths.logs, 'telegram-gateway.out');
   let fd: number | undefined;
   try {
     mkdirSync(paths.logs, { recursive: true });
-    fd = openSync(out, 'a', 0o600);
+    fd = openSync(out, first ? 'w' : 'a', 0o600);
     // Its own process group: a Ctrl-C in the terminal pane is claude's, never the gateway's.
     const gw = spawn(g.command, ['telegram', 'gateway'], { cwd: paths.workspace, env, stdio: ['ignore', fd, fd], shell: false, detached: true });
-    gw.on('error', (e) => { onExit(); log(`minions: the Telegram gateway did not start: ${e.message}`); });
+    gw.on('error', (e) => { log(`minions: the Telegram gateway did not start: ${e.message}`); onExit(null, null); });
     gw.on('exit', onExit);
     gw.unref?.();
-    if ((deps.env ?? process.env).TMUX) {
+    if (first && (deps.env ?? process.env).TMUX) {
       void (deps.runner ?? run)('tmux', gatewayWindowArgs(paths, out, process.pid), { allowFailure: true, timeoutMs: 10_000 }).catch(() => undefined);
     }
     return gw;
   } catch (e) {
-    onExit();
     log(`minions: the Telegram gateway did not start: ${(e as Error).message}`);
+    onExit(null, null);
     return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);

@@ -1,13 +1,13 @@
 // The terminal session (docs/design/one-coordinator-context.md, option 1, package 2): the wrapper's child is always
 // one interactive claude scoped as session:terminal; with Telegram the gateway runs next to it (tmux window 1).
 // Fakes only (spawn, tmux runner, claude --version); no tmux, claude, Telegram or network.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import type { RunResult } from '../../src/core/exec.js';
 import {
-  buildCoordinatorCommand, coordinatorWrapper, gatewayWindowArgs, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
+  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
@@ -52,6 +52,28 @@ function fakeSpawn() {
     } as ReturnType<SpawnLike>;
   };
   return { calls, spawn };
+}
+
+/** Fake spawn whose children exit only when the test says so (the latest child of each kind). */
+function controlledSpawn() {
+  const calls: Call[] = [];
+  const exits = new Map<string, (code: number | null, signal: NodeJS.Signals | null) => void>();
+  const spawn: SpawnLike = (cmd, args, opts) => {
+    const call: Call = { cmd, args, env: opts.env, stdio: opts.stdio, detached: opts.detached, killed: [] };
+    calls.push(call);
+    const kind = args[0] === 'telegram' ? 'gateway' : 'claude';
+    return {
+      on(event: string, cb: (...a: unknown[]) => void) { if (event === 'exit') exits.set(kind, cb); return this; },
+      kill(s: NodeJS.Signals) { call.killed.push(s); },
+      unref() { /* fake */ },
+    } as ReturnType<SpawnLike>;
+  };
+  return { spawn, h: { calls, exit: (kind: 'gateway' | 'claude', code: number | null, signal: NodeJS.Signals | null) => exits.get(kind)?.(code, signal) } };
+}
+
+async function until(cond: () => boolean) {
+  for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
+  expect(cond()).toBe(true);
 }
 
 const modes = async () => ['acceptEdits', 'auto', 'default'];
@@ -130,6 +152,62 @@ describe('the terminal session launch', () => {
     await runCoordinator(cfgFor('telegram'), { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version, runner: t.runner });
     expect(calls).toHaveLength(2);
     expect(t.calls).toEqual([]);
+  });
+
+  it('a gateway that exits while claude runs is logged and respawned with backoff; never after claude exits', async () => {
+    const paths = hostLayout(TOKEN);
+    const { h, spawn } = controlledSpawn();
+    const timers: { ms: number; fn: () => void; cancelled: boolean }[] = [];
+    const timer = (fn: () => void, ms: number) => { const t = { ms, fn, cancelled: false }; timers.push(t); return () => { t.cancelled = true; }; };
+    const lines: string[] = [];
+    const t = tmuxRunner();
+    const done = runCoordinator(cfgFor('telegram'), { paths, spawn, permissionModes: modes, env: { TMUX: '/t,1,0' }, log: (l) => lines.push(l), ...version, timer, runner: t.runner });
+    await until(() => h.calls.some((c) => c.cmd === 'claude'));
+    writeFileSync(join(paths.logs, 'telegram-gateway.out'), 'first run\n');
+    h.exit('gateway', 1, null);
+    expect(lines.join('\n')).toMatch(/Telegram gateway exited \(code 1\); restarting it in 5 s/);
+    expect(timers.map((x) => x.ms)).toEqual([GATEWAY_RESPAWN_MS]);
+    timers[0]!.fn();
+    expect(h.calls.filter((c) => c.args[0] === 'telegram')).toHaveLength(2);
+    expect(t.calls).toHaveLength(1); // the window follows the same file: opened once
+    expect(readFileSync(join(paths.logs, 'telegram-gateway.out'), 'utf8')).toBe('first run\n'); // appended on respawn, not truncated
+    h.exit('gateway', null, 'SIGKILL');
+    expect(timers.map((x) => x.ms)).toEqual([GATEWAY_RESPAWN_MS, GATEWAY_RESPAWN_MS * 2]);
+    // claude exits before the backoff ends: the pending respawn is cancelled and nothing more starts.
+    h.exit('claude', 0, null);
+    expect(await done).toBe(0);
+    expect(timers[1]!.cancelled).toBe(true);
+    h.exit('gateway', 0, null);
+    expect(h.calls.filter((c) => c.args[0] === 'telegram')).toHaveLength(2);
+    expect(timers).toHaveLength(2);
+    expect(GATEWAY_RESPAWN_MAX_MS).toBeGreaterThan(GATEWAY_RESPAWN_MS);
+  });
+
+  it('after a forwarded SIGTERM the gateway is stopped and its exit is not respawned', async () => {
+    const paths = hostLayout(TOKEN);
+    const { h, spawn } = controlledSpawn();
+    const handlers = new Map<string, () => void>();
+    const signals = { on: (s: NodeJS.Signals, f: () => void) => { handlers.set(s, f); }, removeListener: () => undefined };
+    const timers: number[] = [];
+    const timer = (_fn: () => void, ms: number) => { timers.push(ms); return () => undefined; };
+    const done = runCoordinator(cfgFor('telegram'), { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version, timer, signals });
+    await until(() => h.calls.some((c) => c.cmd === 'claude'));
+    handlers.get('SIGTERM')!();
+    expect(h.calls.find((c) => c.args[0] === 'telegram')!.killed).toEqual(['SIGTERM']);
+    h.exit('gateway', null, 'SIGTERM');
+    h.exit('claude', null, 'SIGTERM');
+    await done;
+    expect(timers).not.toContain(GATEWAY_RESPAWN_MS);
+    expect(h.calls.filter((c) => c.args[0] === 'telegram')).toHaveLength(1);
+  });
+
+  it('a new launch truncates the gateway output file', async () => {
+    const paths = hostLayout(TOKEN);
+    mkdirSync(paths.logs, { recursive: true });
+    writeFileSync(join(paths.logs, 'telegram-gateway.out'), 'old launch output\n');
+    const { spawn } = fakeSpawn();
+    await runCoordinator(cfgFor('telegram'), { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version });
+    expect(readFileSync(join(paths.logs, 'telegram-gateway.out'), 'utf8')).toBe('');
   });
 
   it('the wrapper, not the session, holds the coordinator lock; `minions start` attaches with the same tmux command', async () => {
