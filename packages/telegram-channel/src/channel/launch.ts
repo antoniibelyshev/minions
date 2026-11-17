@@ -10,6 +10,7 @@
 //   token from it), MINIONS_COORDINATOR_LAUNCH (the server activates only when it matches the launch record) and
 //   TELEGRAM_STATE_DIR (access.json, offset, lock, message map).
 import { CHANNEL_SERVER_NAME, LAUNCH_ENV, TOKEN_FILE_ENV } from './server.js';
+import { toolPrefix } from '../config.js';
 
 /** One line of a channel readiness report (minions' `telegram probe` shows them). */
 export type ProbeItemStatus = 'ok' | 'missing' | 'blocked' | 'unknown';
@@ -19,8 +20,8 @@ export interface ProbeItem { name: string; status: ProbeItemStatus; detail: stri
 export const DEV_CHANNELS_FLAG = '--dangerously-load-development-channels';
 /** Tagged spec of our --mcp-config server for DEV_CHANNELS_FLAG. */
 export const MINIONS_CHANNEL_SPEC = `server:${CHANNEL_SERVER_NAME}`;
-/** Prefix of our server's MCP tools (mcp__<server>__<tool>). */
-export const MINIONS_TELEGRAM_TOOL_PREFIX = `mcp__${CHANNEL_SERVER_NAME}__`;
+/** Prefix of our server's MCP tools (mcp__<server>__<tool>); the same helper derives ChannelConfig.toolPrefix. */
+export const MINIONS_TELEGRAM_TOOL_PREFIX = toolPrefix(CHANNEL_SERVER_NAME);
 /** Tools of our server the coordinator may use without a prompt (phase 1 has only `reply`). */
 export const MINIONS_TELEGRAM_TOOLS = ['reply'].map((t) => `${MINIONS_TELEGRAM_TOOL_PREFIX}${t}`);
 /**

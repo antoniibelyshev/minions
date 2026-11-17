@@ -29,9 +29,12 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 export const PAIRING_TTL_MS = 60 * 60 * 1000;
 export const MAX_PENDING = 3;
 
-/** access.json as the plugin reads it (null: the file is absent, the plugin default `pairing`). */
-export function parseAccess(raw: unknown | null): ChannelAccess {
-  if (!isObj(raw)) return { dmPolicy: 'pairing', allowFrom: [], groups: {}, pending: {}, rest: {} };
+/**
+ * access.json as the plugin reads it (null: the file is absent, `absent` applies: the config's access.policy, by default
+ * the plugin default `pairing`).
+ */
+export function parseAccess(raw: unknown | null, absent: DmPolicy = 'pairing'): ChannelAccess {
+  if (!isObj(raw)) return { dmPolicy: absent, allowFrom: [], groups: {}, pending: {}, rest: {} };
   const { dmPolicy, allowFrom, groups, pending, ...rest } = raw;
   const policy: DmPolicy = dmPolicy === 'allowlist' || dmPolicy === 'disabled' ? dmPolicy : 'pairing';
   const pend: Record<string, PendingEntry> = {};
@@ -128,9 +131,10 @@ export function botCommand(text: string | undefined): BotCommand | null {
 
 /**
  * The server's own answer to a bot command in a DM, or null (dropped: not a DM, a bot, policy disabled, or a stranger
- * under `allowlist`). /status never shows another sender's code or any id.
+ * under `allowlist`). /status never shows another sender's code or any id. An owner's /help lists `extra` (the host's
+ * commands), then `base` (the config's botCommands).
  */
-export function commandReply(cmd: BotCommand, access: ChannelAccess, m: TelegramMessage, now: number, extra: BotMenuCommand[] = []): string | null {
+export function commandReply(cmd: BotCommand, access: ChannelAccess, m: TelegramMessage, now: number, extra: BotMenuCommand[] = [], base: BotMenuCommand[] = SERVER_COMMANDS): string | null {
   if (!m.from || m.from.is_bot === true || m.chat?.type !== 'private' || access.dmPolicy === 'disabled') return null;
   const sender = String(m.from.id);
   const owner = access.allowFrom.includes(sender);
@@ -138,7 +142,7 @@ export function commandReply(cmd: BotCommand, access: ChannelAccess, m: Telegram
   if (owner && (cmd === 'help' || cmd === 'start')) {
     const head = cmd === 'start' ? 'Paired: your messages reach the coordinator.' : 'Messages you send here reach the coordinator.';
     const threads = extra.length ? ' Each new message starts its own thread; reply to a message to continue that thread.' : '';
-    return [`${head}${threads}`, '', ...[...extra, ...SERVER_COMMANDS].map((c) => `/${c.command} - ${c.description}`)].join('\n');
+    return [`${head}${threads}`, '', ...[...extra, ...base].map((c) => `/${c.command} - ${c.description}`)].join('\n');
   }
   if (cmd === 'start') return 'This bot connects Telegram to a minions coordinator. To pair: DM me anything to get a 6-character code, then the owner approves it on the host (`minions telegram access pair <code>`). After that, your DMs reach the coordinator.';
   if (cmd === 'help') return 'Messages you send here reach the minions coordinator once you are paired. Text and replies are forwarded; answers come back here.\n/start - pairing instructions\n/status - your pairing state';
@@ -257,9 +261,9 @@ function attachment(m: TelegramMessage): { kind: string; fileId: string; name?: 
  * One gated owner message (or edit) as a `notifications/claude/channel` payload, with the reply metadata:
  * reply_to_message_id, reply_to_from (bot | owner), reply_to_text (Telegram's quote when the owner selected part of the
  * message, else the start of the replied message), quote (partial | full) and reply_to_ref (the ref this bot sent with
- * that message). Null when the message carries nothing to forward.
+ * that message; never when `refs` is false: the ref footer is off). Null when the message carries nothing to forward.
  */
-export function toNotification(m: TelegramMessage, o: { botId: string; messages: MessageMap; edited?: boolean }): ChannelNotification | null {
+export function toNotification(m: TelegramMessage, o: { botId: string; messages: MessageMap; edited?: boolean; refs?: boolean }): ChannelNotification | null {
   if (!m.from || !m.chat) return null;
   const att = attachment(m);
   const body = typeof m.text === 'string' ? m.text : typeof m.caption === 'string' ? m.caption : att?.placeholder;
@@ -290,7 +294,7 @@ export function toNotification(m: TelegramMessage, o: { botId: string; messages:
       meta.reply_to_text = oneLine(text, QUOTE_MAX_CHARS);
       meta.quote = quoted ? 'partial' : 'full';
     }
-    if (sent?.ref) meta.reply_to_ref = sent.ref;
+    if (sent?.ref && o.refs !== false) meta.reply_to_ref = sent.ref;
   }
   if (o.edited) meta.edited = 'true';
   return { content: o.edited ? `(edited) ${body}` : body, meta };
@@ -299,10 +303,10 @@ export function toNotification(m: TelegramMessage, o: { botId: string; messages:
 /**
  * A poll_answer as a channel notification: `[poll answer] <question>: <option texts>` (`(vote retracted)` when the
  * owner took the vote back), meta poll_id, option_ids, message_id and reply_to_message_id = the poll message,
- * reply_to_ref = the poll's ref. A poll_answer has no chat: the voter must be the allowlisted owner (DM policy not
+ * reply_to_ref = the poll's ref (unless `refs` is false). A poll_answer has no chat: the voter must be the allowlisted owner (DM policy not
  * disabled) and the poll one this bot sent; anything else is dropped.
  */
-export function pollAnswerNotification(a: TelegramPollAnswer, o: { access: ChannelAccess; messages: MessageMap; now: number }):
+export function pollAnswerNotification(a: TelegramPollAnswer, o: { access: ChannelAccess; messages: MessageMap; now: number; refs?: boolean }):
 { action: 'deliver'; notification: ChannelNotification; poll: SentMessage } | { action: 'drop'; why: string } {
   if (!a.user) return { action: 'drop', why: 'poll answer without a user (a chat vote)' };
   if (a.user.is_bot === true) return { action: 'drop', why: 'bot sender' };
@@ -319,7 +323,7 @@ export function pollAnswerNotification(a: TelegramPollAnswer, o: { access: Chann
     chat_id: sent.chatId, message_id: String(sent.messageId), reply_to_message_id: String(sent.messageId), reply_to_from: 'bot',
     reply_to_text: question, quote: 'full', poll_id: poll.pollId, option_ids: ids.join(','),
     user: safeName(a.user.username) ?? userId, user_id: userId, ts: new Date(o.now).toISOString(),
-    ...(sent.ref ? { reply_to_ref: sent.ref } : {}),
+    ...(sent.ref && o.refs !== false ? { reply_to_ref: sent.ref } : {}),
   };
   return { action: 'deliver', notification: { content: `[poll answer] ${question}: ${answer}`, meta }, poll: sent };
 }

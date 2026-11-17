@@ -199,6 +199,11 @@ export interface DigestInput {
   goalBlocks?: DigestGoalBlock[];
   /** Task outcome records since `since` (Decision 19): one line when at least one task landed. Absent: none. */
   outcomes?: OutcomeAggregate;
+  /**
+   * The sender posts each question with 2+ options as a native poll after the text (the Telegram gateway): the text
+   * lists it as one pointer line, without numbered options or the answer footer. Absent: numbered options in the text.
+   */
+  polls?: boolean;
 }
 
 export interface DigestGoalBlock {
@@ -249,13 +254,31 @@ export function parsePoll(text: string): { question: string; options: string[] }
  * the text. Structured options are numbered 1..n with "Other" after them, except the compute poll (key `compute:`):
  * its answer is one of its three choices (choiceOfVote: `Q1 1` Run now, `Q1 2` Schedule overnight, `Q1 3` Skip).
  */
-function pollOf(x: OutboxItem): { question: string; options: string[] } {
+function pollOf(x: Pick<OutboxItem, 'key' | 'text' | 'options'>): { question: string; options: string[] } {
   if (!x.options?.length) return parsePoll(x.text);
   const options = x.options.map((o) => oneLine(o, 200));
   if (x.key.startsWith('compute:')) return { question: oneLine(x.text, 600), options };
   const kept = options.filter((o) => !/^other\b/i.test(o));
   return { question: oneLine(x.text, 600), options: [...kept, 'Other'] };
 }
+
+/** Telegram's poll limits (sendPoll): question length, option count and option length. */
+export const POLL_LIMITS = { question: 300, minOptions: 2, maxOptions: 10, option: 100 } as const;
+
+/**
+ * A poll clipped to Telegram's limits: the question to 300 chars, each option to 100, at most 10 options (a trailing
+ * "Other" stays the last one). Null when fewer than 2 options remain (Telegram refuses it: send text instead).
+ */
+export function fitPoll(p: { question: string; options: readonly string[] }): { question: string; options: string[] } | null {
+  const options = p.options.map((o) => oneLine(o, POLL_LIMITS.option));
+  const other = options.length > POLL_LIMITS.maxOptions && /^other$/i.test(options.at(-1) ?? '');
+  const capped = other ? [...options.slice(0, POLL_LIMITS.maxOptions - 1), options.at(-1)!] : options.slice(0, POLL_LIMITS.maxOptions);
+  if (capped.length < POLL_LIMITS.minOptions) return null;
+  return { question: oneLine(p.question, POLL_LIMITS.question), options: capped };
+}
+
+/** A question item as a Telegram poll (pollOf within the limits), or null when it has fewer than 2 options. */
+export const questionPoll = (x: Pick<OutboxItem, 'key' | 'text' | 'options'>) => fitPoll(pollOf(x));
 
 const kTok = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
 
@@ -318,7 +341,10 @@ export function composeDigest(i: DigestInput): Digest {
     ? [...i.runnable].map((r) => `- ${title(r.taskId)} (${r.role})`)
     : all.filter((t) => t.status === 'ready').sort((a, b) => prio(a) - prio(b) || byId(a.id, b.id)).map((t) => `- ${title(t.id)}`);
   add('Next up', next.slice(0, 5).map((text) => ({ text, key: null })));
-  const qBlocks = questions.map((q) => ({ q, lines: [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question}`, ...(q.options.length ? q.options.map((o, k) => `  ${k + 1}. ${o}`) : ['  reply \`Q' + q.n + ' <answer>\`'])] }));
+  const asPoll = (q: DigestQuestion) => !!i.polls && q.options.length >= POLL_LIMITS.minOptions;
+  const qBlocks = questions.map((q) => ({ q, lines: asPoll(q)
+    ? [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question} (answer in the poll below)`]
+    : [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question}`, ...(q.options.length ? q.options.map((o, k) => `  ${k + 1}. ${o}`) : ['  reply \`Q' + q.n + ' <answer>\`'])] }));
 
   // Units: one per line (a question: its whole block), chosen in priority order (approvals and blockers, then the
   // questions, then the rest in display order) while the FINAL text, with the header, the "more" line and the
@@ -345,7 +371,7 @@ export function composeDigest(i: DigestInput): Digest {
     });
     if (out.length === 1) out.push('', dropped ? 'Too much to list here.' : 'Nothing new.');
     if (dropped) out.push('', `${dropped} more item(s): send /status`);
-    if (units.some((u, k) => chosen.has(k) && u.q)) out.push('', footerQ);
+    if (units.some((u, k) => chosen.has(k) && u.q && !i.polls)) out.push('', footerQ);
     out.push('', 'ref: #digest');
     return out.join('\n');
   };
@@ -404,6 +430,8 @@ export interface DigestSources {
   spend: SpendReport | null;
   /** The goals view (blocked goals); absent or null: no goal lines. */
   goals?: Pick<GoalsView, 'blocked' | 'skipped'> | null;
+  /** The sender posts questions as polls (DigestInput.polls). */
+  polls?: boolean;
 }
 
 /** The key of the digest to compose now: the latest time's, or (already delivered: an extra digest) now's. */
@@ -463,7 +491,7 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
   let outcomes: OutcomeAggregate | null = null;
   try { outcomes = outcomeAggregate(db, since); } catch { /* an older DB without task_outcomes: no line */ }
   return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable,
-    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}), ...(outcomes?.byOutcome.landed ? { outcomes } : {}) };
+    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}), ...(outcomes?.byOutcome.landed ? { outcomes } : {}), ...(src.polls ? { polls: true } : {}) };
 }
 
 /** Meta prefix of a digest's question numbers (`digest_questions:<digest key>` = [{n, key}]). */

@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorRestartRecorder, register } from '../../src/runtime/commands.js';
 import {
-  buildClaudeCommand, buildCoordinatorCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, type SpawnLike,
+  buildClaudeCommand, buildCoordinatorCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
 import { hostChannelServerProbe } from '../../packages/telegram-channel/src/index.js';
@@ -132,7 +132,8 @@ describe('recovery startup prompt', () => {
     const { calls, spawn } = fakeSpawn();
     await runCoordinator(defaults(), { paths, spawn, permissionModes: autoModes, env: {}, log: () => {}, startupPrompt: RECOVERY_PROMPT });
     expect(calls[0]!.args.slice(-2)).toEqual(['--', RECOVERY_PROMPT]);
-    const plain = await buildClaudeCommand(defaults(), paths);
+    // The terminal session's launch (no Telegram: the notices hook is on), with the prompt appended.
+    const plain = await buildTerminalCommand(defaults(), paths, { permissionModes: await autoModes(), notices: true });
     expect(plain.args).not.toContain(RECOVERY_PROMPT);
     expect(calls[0]!.args.slice(0, -2)).toEqual(plain.args);
   });
