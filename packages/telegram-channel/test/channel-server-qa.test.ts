@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BotApi, type TelegramUpdate } from '../src/bot-api.js';
-import { acquireChannelLock, CHANNEL_BOT_ERRORS, ChannelServer, type ChannelProc } from '../src/channel/server.js';
+import { acquireChannelLock, channelBotErrors, ChannelServer, coordinatorEligible, type ChannelProc } from '../src/channel/server.js';
+import { DEFAULT_HINTS, resolveConfig } from '../src/config.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const BOT_ID = '123456789';
@@ -46,7 +47,7 @@ function fakeBot(o: { updates?: Answer[]; sends?: Answer[] } = {}) {
     return json(200, { ok: true, result: true });
   }) as typeof fetch;
   const apiSleeps: number[] = [];
-  const api = new BotApi({ token: TOKEN, fetch: f, errors: CHANNEL_BOT_ERRORS, sleep: async (ms) => { apiSleeps.push(ms); } });
+  const api = new BotApi({ token: TOKEN, fetch: f, errors: channelBotErrors(DEFAULT_HINTS), sleep: async (ms) => { apiSleeps.push(ms); } });
   return { api, calls, apiSleeps, updates, sendCalls: () => calls.filter((c) => c.method === 'sendMessage') };
 }
 
@@ -79,8 +80,8 @@ function server(bot: ReturnType<typeof fakeBot>, o: { proc?: ReturnType<typeof f
   const slept: number[] = [];
   const seen: { content: string; meta: Record<string, string> }[] = [];
   const s = new ChannelServer({
-    api: bot.api, botId: BOT_ID, stateDir: dir, launchId: LAUNCH,
-    readLaunch: async () => ({ pid: WRAPPER, launchId: LAUNCH }),
+    config: resolveConfig({ stateDir: dir, serverName: 'minions-telegram' }, {}), api: bot.api, botId: BOT_ID,
+    eligible: coordinatorEligible({ launchId: LAUNCH, readLaunch: async () => ({ pid: WRAPPER, launchId: LAUNCH }), proc: proc.proc }),
     proc: proc.proc, selfPid: o.selfPid ?? SELF, log: (l) => logs.push(l), sleep: async (ms) => { slept.push(ms); }, random: () => 1,
     newCode: () => 'abc123', now: () => Date.parse('2026-10-29T12:00:00Z'),
   });

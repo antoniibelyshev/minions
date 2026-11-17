@@ -20,8 +20,9 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { BotApi, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
-import { parseAccess, SERVER_COMMANDS, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
-import { CHANNEL_BOT_ERRORS, ChannelServer, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ChannelServerOptions } from '../../packages/telegram-channel/src/index.js';
+import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
+import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
+import { minionsChannelConfig } from '../telegram/channel-config.js';
 import type { RuntimeDb, SessionRow } from './db.js';
 import { digestStatus, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
@@ -338,7 +339,7 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
   telegramStateDir: string;
   logFile: string;
   proc: ChannelProc;
-  readLaunch: ChannelServerOptions['readLaunch'];
+  readLaunch: ReadLaunch;
   signal: AbortSignal;
   /** Seconds between outbound rounds (default 3). */
   tickSeconds?: number;
@@ -351,18 +352,21 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
  * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts.
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const { token, botId } = await readChannelToken(o.env);
-  const file = fileLog(o.logFile);
+  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
+  const { token, botId } = await readChannelToken(config.token, o.env, config.hints);
+  const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
-  const api = new BotApi({ token, errors: CHANNEL_BOT_ERRORS });
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
   const server = new ChannelServer({
-    api, botId, stateDir: o.telegramStateDir, launchId: o.env[LAUNCH_ENV], readLaunch: o.readLaunch, proc: o.proc, log,
-    owner: (self, launch) => { const p = o.proc.parentOf(self); return p === null ? 'unknown' : p === launch ? 'coordinator' : 'other'; },
-    extraCommands: GATEWAY_COMMANDS,
+    config, api, botId, proc: o.proc, log,
+    eligible: coordinatorEligible({
+      launchId: o.env[LAUNCH_ENV], readLaunch: o.readLaunch, proc: o.proc,
+      owner: (self, launch) => { const p = o.proc.parentOf(self); return p === null ? 'unknown' : p === launch ? 'coordinator' : 'other'; },
+    }),
   });
   const st = await server.activate();
   if (!st.active) throw new MinionsError('PRECONDITION', `The Telegram gateway is not active: ${st.reason}.`);
-  await api.setMyCommands([...GATEWAY_COMMANDS, ...SERVER_COMMANDS]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
+  await api.setMyCommands([...config.extraCommands, ...config.botCommands]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
   const accessFile = join(o.telegramStateDir, 'access.json');
   const isOwner = o.isOwner ?? (async (userId: string | undefined) => {
     if (!userId) return false;
