@@ -82,7 +82,6 @@ export interface SessionRow {
 /** A message waiting for a session (router `coordinator send`, supervisor notices); delivered_at is set once handed over. */
 export interface SessionInboxRow { id: number; session_key: string; source: string; text: string; meta_json: string | null; created_at: string; delivered_at: string | null }
 
-export interface GuardRow { fingerprint: string | null; count: number; last_reason: string | null; updated_at: string | null }
 /** The last `controls` event that set one pause flag: its event id, time and the value it set. */
 export interface PauseChange { id: number; at: string; value: boolean }
 
@@ -736,13 +735,6 @@ export class RuntimeDb {
   }
   approval(taskId: string, scope: string, headSha: string): ApprovalRow | undefined {
     return this.get<ApprovalRow>('SELECT * FROM approvals WHERE task_id = ? AND scope = ? AND head_sha = ? ORDER BY id DESC LIMIT 1', taskId, scope, headSha);
-  }
-
-  // Stop guard
-  guard(): GuardRow { return this.get<GuardRow>('SELECT fingerprint, count, last_reason, updated_at FROM guard WHERE id = 1') ?? { fingerprint: null, count: 0, last_reason: null, updated_at: null }; }
-  setGuard(g: { fingerprint: string | null; count: number; last_reason: string | null }): void {
-    this.exec('INSERT INTO guard (id, fingerprint, count, last_reason, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, count = excluded.count, last_reason = excluded.last_reason, updated_at = excluded.updated_at',
-      g.fingerprint, g.count, g.last_reason, nowIso());
   }
 
   /** IdempotencyStore backed by the `idempotency` table (for the backlog adapter). */

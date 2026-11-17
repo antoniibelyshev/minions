@@ -11,7 +11,7 @@ import type { ProjectJson } from '../../src/host/project.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { coordinatorWrapper, RECOVERY_PROMPT, WAKE_PROMPT, type SpawnLike } from '../../src/runtime/coordinator.js';
 import {
-  completeOpenSessions, LAST_OWNER_MESSAGE_META, lastOwnerMessageAt, readSessionState, trackCoordinatorUsage,
+  completeOpenSessions, LAST_OWNER_MESSAGE_META, lastOwnerMessageAt, noteResetRequest, readSessionState, trackCoordinatorUsage,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -122,29 +122,40 @@ const track = (db: RuntimeDb, sessionId: string, path: string, now: Date) =>
   trackCoordinatorUsage({ db, config: cfg, env: {}, now }, { transcript_path: path, session_id: sessionId });
 
 describe('coordinator usage: wakes and owner messages', () => {
-  it('a session that starts with the wake prompt is woken (not recovered); the baseline counts wakes and their tokens', () => {
+  it('the wake and recovery prompts are no longer detected (task-152.4): no woken/recovered state, no wakes in the baseline', () => {
     const db = freshDb();
     track(db, 'sess-w', transcript(lines([user(WAKE_PROMPT), asst('w1', usage(10, 1000, 0, 5))]), 'w.jsonl'), new Date('2026-10-27T09:00:00Z'));
     track(db, 'sess-r', transcript(lines([user(RECOVERY_PROMPT), asst('r1', usage(1, 100, 0, 1))]), 'r.jsonl'), new Date('2026-10-27T09:10:00Z'));
     track(db, 'sess-o', transcript(lines([user('/minions:orchestrate wake the queue please'), asst('o1', usage(1, 100, 0, 1))]), 'o.jsonl'), new Date('2026-10-27T09:20:00Z'));
-    expect(readSessionState(db, 'sess-w')).toMatchObject({ woken: true, recovered: false });
-    expect(readSessionState(db, 'sess-r')).toMatchObject({ woken: false, recovered: true });
-    expect(readSessionState(db, 'sess-o')!.woken).toBe(false); // only the exact constant prompt
+    for (const id of ['sess-w', 'sess-r', 'sess-o']) {
+      const st = readSessionState(db, id)!;
+      expect(st.turns).toBe(1);
+      for (const k of ['woken', 'recovered', 'overhead']) expect(st).not.toHaveProperty(k);
+    }
     const bl = spendReport({ db, config: cfg, billing: 'subscription', now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
-    expect(bl.wakes).toEqual({ sessions: 1, tokens: 1015, perWake: 1015 });
-    expect(humanBaseline(bl)).toMatch(/routine wakes 1 \(/);
+    expect(bl).toMatchObject({ sessions: 3, tokens: 1015 + 102 + 102 });
+    expect(bl).not.toHaveProperty('wakes');
+    expect(humanBaseline(bl)).not.toMatch(/routine wakes|reset overhead/);
   });
 
-  it('a session ended by a wake restart (coordinator_restart.wake) has the wake end trigger; a plain restart stays restart', () => {
+  it('a coordinator restart (wake or plain) is no longer an end trigger: the session exited; its own reset request still counts', () => {
     const db = freshDb();
     track(db, 'sess-a', transcript(lines([asst('a1', usage(1, 100, 0, 1))]), 'a.jsonl'), new Date('2026-10-27T09:00:00Z'));
     db.setMeta('coordinator_restart', JSON.stringify({ at: '2026-10-27T09:30:00.000Z', reason: 'coordinator restart --wake', leases: [], wake: true }));
     track(db, 'sess-b', transcript(lines([user(WAKE_PROMPT), asst('b1', usage(1, 100, 0, 1))]), 'b.jsonl'), new Date('2026-10-27T09:31:00Z'));
-    expect(readSessionState(db, 'sess-a')!.ended).toMatchObject({ trigger: 'wake', detail: 'coordinator restart --wake' });
+    expect(readSessionState(db, 'sess-a')!.ended).toEqual({ at: '2026-10-27T09:31:00.000Z', trigger: 'exit' });
     db.setMeta('coordinator_restart', JSON.stringify({ at: '2026-10-27T10:00:00.000Z', reason: 'settings', leases: [] }));
     completeOpenSessions({ db, config: cfg, now: new Date('2026-10-27T10:01:00Z') });
-    expect(readSessionState(db, 'sess-b')!.ended).toMatchObject({ trigger: 'restart' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline.endedBy).toEqual({ wake: 1, restart: 1 });
+    expect(readSessionState(db, 'sess-b')!.ended).toEqual({ at: '2026-10-27T10:01:00.000Z', trigger: 'exit' });
+    // A keyed session's own reset request is its end trigger, counted by reset trigger in the baseline.
+    const key = { key: 'task:task-1', kind: 'task' as const, taskId: 'task-1' };
+    trackCoordinatorUsage({ db, config: cfg, env: { MINIONS_SESSION: key.key }, now: new Date('2026-10-27T10:02:00Z') }, { transcript_path: transcript(lines([asst('t1', usage(1, 100, 0, 1))]), 't1.jsonl'), session_id: 'sess-t1' });
+    noteResetRequest(db, ['delivered', 'context'], new Date('2026-10-27T10:10:00Z'), key);
+    trackCoordinatorUsage({ db, config: cfg, env: { MINIONS_SESSION: key.key }, now: new Date('2026-10-27T10:11:00Z') }, { transcript_path: transcript(lines([asst('t2', usage(1, 100, 0, 1))]), 't2.jsonl'), session_id: 'sess-t2' });
+    expect(readSessionState(db, 'sess-t1')!.ended).toMatchObject({ trigger: 'context-reset', detail: 'delivered,context' });
+    const bl = spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline;
+    expect(bl.endedBy).toEqual({ exit: 2, 'context-reset': 1 });
+    expect(bl.resetTriggers).toEqual({ delivered: 1, context: 1 });
   });
 
   it('the Stop hook records when it last counted a new owner message; Stops without one leave it alone', () => {
@@ -162,7 +173,7 @@ describe('coordinator usage: wakes and owner messages', () => {
     expect(lastOwnerMessageAt(db)).toBeNull();
   });
 
-  it('real transcript shapes: plugin owner messages set the owner time; expanded /minions:recover and wake count in the baseline', () => {
+  it('real transcript shapes: plugin owner messages set the owner time; expanded /minions:recover and wake are plain sessions', () => {
     const db = freshDb();
     const at = new Date('2026-10-27T09:00:00Z');
     expect(recordOwnerMessageViaStop(db, at)).toMatchObject({ recorded: true });
@@ -173,10 +184,11 @@ describe('coordinator usage: wakes and owner messages', () => {
       assistantLine('r1', 5000, undefined, 'sess-r'),
       assistantLine('r2', 6000, [{ type: 'tool_use', name: 'Bash', input: { command: 'minions work claim task-1 --role engineer --json' } }], 'sess-r')]), 'r.jsonl'), new Date('2026-10-27T09:10:00Z'));
     track(db, 'sess-w', transcript(jsonl([slashCommandLine('minions:orchestrate', 'wake', { sessionId: 'sess-w' }), assistantLine('w1', 1000, undefined, 'sess-w')]), 'w.jsonl'), new Date('2026-10-27T09:20:00Z'));
-    expect(readSessionState(db, 'sess-r')).toMatchObject({ recovered: true, woken: false, overhead: 5015, overheadDone: true });
-    expect(readSessionState(db, 'sess-w')).toMatchObject({ recovered: false, woken: true });
+    expect(readSessionState(db, 'sess-r')).toMatchObject({ turns: 2 });
+    expect(readSessionState(db, 'sess-r')).not.toHaveProperty('recovered');
+    expect(readSessionState(db, 'sess-w')).not.toHaveProperty('woken');
     const bl = spendReport({ db, config: cfg, billing: 'subscription', now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
-    expect(bl).toMatchObject({ ownerMessages: 1, resetOverhead: { recoveredSessions: 1, tokens: 5015 }, wakes: { sessions: 1, tokens: 1015 } });
+    expect(bl).toMatchObject({ ownerMessages: 1, sessions: 3 });
   });
 });
 

@@ -264,7 +264,7 @@ describe('reporting granularity', () => {
     expect(orch).toContain('Approvals for `ask` capabilities and sensitive paths are always requested explicitly');
     expect(orch).not.toMatch(/report the branch and `prUrl`/);
     expect(orch).toMatch(/`needs-split`: decide the split yourself/);
-    expect(await g.read('coordinator.md')).toMatch(/when it is due, reset without asking or announcing it/);
+    expect(await g.read('coordinator.md')).not.toMatch(/reset without asking or announcing it/);
     const status = await g.read('skills/status/SKILL.md');
     expect(status).toContain('grouped by feature');
     expect(status).toContain('unprompted reports follow the reporting level');
@@ -468,22 +468,16 @@ describe('file hand-offs and compact reads', () => {
     expect(recover).toMatch(/On `PRECONDITION` about a pending correction.*--submitted --correction/);
   });
 
-  it('routine context resets (task-45, on by default with coordinator.contextReset unset): when to write the handoff, when to restart, read it on start', async () => {
+  it('context resets: no unscoped restart guidance (task-152.4); the handoff is still read on start and a due session reset follows its steps', async () => {
     const g = await gen();
     const coord = await g.read('coordinator.md');
     expect(coord).toContain('## Session start');
     expect(coord).toContain('minions coordinator handoff --read --json');
-    expect(coord).toMatch(/Context resets \(on, `coordinator.contextReset`\)/);
-    expect(coord).toMatch(/only when no lease of yours is active \(the dispatcher's workers never block it\), no drain runs, and a task was delivered in this session, or this session's context reached 60k tokens, or 10 worker hand-offs happened/);
-    expect(coord).toMatch(/Write the handoff first: `minions coordinator handoff --json` with the note on stdin.*at most 4 KB/);
-    expect(coord).toMatch(/\*\*Open owner questions\*\* \(each with your recommended answer/);
-    expect(coord).toMatch(/an unanswered owner question goes into the handoff/);
-    expect(coord).toContain('`minions coordinator restart --recover --detach --json`');
-    expect(coord).toMatch(/Never restart while a lease of yours is active \(the restart refuses; never use --force for a reset\)/);
+    expect(coord).not.toMatch(/Context resets \(on|Context resets are off|Write the handoff first|restart --recover --detach|Never restart while a lease of yours/);
     expect(coord).not.toMatch(/setsid|Idle context reset \(opt-in\)/);
     const orch = await g.read('skills/orchestrate/SKILL.md');
     expect(coord).not.toMatch(/[Bb]arrier/);
-    expect(orch).toMatch(/check `minions coordinator handoff --check --json`: when it is `due`, do the reset/);
+    expect(orch).toMatch(/check `minions coordinator handoff --check --json`: when it is `due`, do the reset \(its `steps`: handoff, then restart\)/);
     const recover = await g.read('skills/recover/SKILL.md');
     expect(recover).toMatch(/^1\. `minions coordinator handoff --read --json`/m);
   });
@@ -505,13 +499,10 @@ describe('file hand-offs and compact reads', () => {
     expect(await off.read('coordinator.md')).toMatch(/Nothing is held for a digest while the routine is off/);
   });
 
-  it('coordinator.contextReset.enabled: false keeps resets opt-in (owner request only)', async () => {
-    const g = await gen({ ...defaults(), coordinator: { contextReset: { enabled: false } } } as MinionsConfig);
-    const coord = await g.read('coordinator.md');
-    expect(coord).toMatch(/Context resets are off \(`coordinator.contextReset.enabled`\)\. Only if the owner asks for one/);
-    expect(coord).toContain('`minions coordinator restart --recover --detach --json`');
-    expect(coord).toMatch(/Never restart with active leases or while waiting on the owner mid-question/);
-    expect(coord).toContain('minions coordinator handoff --read --json'); // a handoff is still read on start
+  it('coordinator.contextReset.enabled: false changes nothing in the generated coordinator prompt', async () => {
+    const off = await (await gen({ ...defaults(), coordinator: { contextReset: { enabled: false } } } as MinionsConfig)).read('coordinator.md');
+    expect(off).toBe(await (await gen()).read('coordinator.md'));
+    expect(off).toContain('minions coordinator handoff --read --json'); // a handoff is still read on start
   });
 });
 

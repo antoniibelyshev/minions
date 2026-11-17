@@ -73,7 +73,7 @@ describe('transcript folding', () => {
     expect(s.turns).toBe(2);
   });
 
-  it('counts owner messages (telegram channel tags) and the reset overhead of a recovered session until its first claim or reply', () => {
+  it('counts owner messages (telegram channel tags); no recovery overhead is tracked (task-152.4)', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
     foldTranscriptLines(s, lines([
       user(RECOVERY_PROMPT),
@@ -84,16 +84,9 @@ describe('transcript folding', () => {
       asst('m4', usage(1, 400, 0, 1)),
       user(owner('ship it')),
     ]));
-    expect(s.recovered).toBe(true);
-    expect(s.overhead).toBe(102 + 202);
-    expect(s.overheadDone).toBe(true);
     expect(s.ownerMessages).toBe(2);
-
-    const t = newSessionState('s2', '/y.jsonl', new Date());
-    foldTranscriptLines(t, lines([user('/minions:orchestrate'), asst('m1', usage(1, 100, 0, 1),
-      { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'minions work claim task-1 --role engineer --json' } }] })]));
-    expect(t.recovered).toBe(false);
-    expect(t.overhead).toBe(0);
+    expect(s.turns).toBe(4);
+    for (const k of ['recovered', 'overhead', 'overheadDone', 'woken']) expect(s).not.toHaveProperty(k);
   });
 
   it('counts real plugin owner messages (source="plugin:telegram:telegram") and the task-67 form; not text that only mentions a tag', () => {
@@ -109,28 +102,15 @@ describe('transcript folding', () => {
       assistantLine('m3'),
     ]));
     expect(s.ownerMessages).toBe(2);
-    expect(s.recovered).toBe(false);
-    expect(s.woken).toBe(false);
   });
 
-  it('detects recovery and wakes in the expanded slash-command form (any tag order) as well as the raw form', () => {
-    const first = (line: unknown, ...more: unknown[]) => {
+  it('no longer detects the single coordinator\'s recovery or wake prompt (task-152.4): nothing is set', () => {
+    for (const first of [slashCommandLine('minions:recover', 'restarted'), user(RECOVERY_PROMPT), slashCommandLine('minions:orchestrate', 'wake'), skillBodyLine('# Orchestrate')]) {
       const s = newSessionState('s', '/x.jsonl', new Date());
-      foldTranscriptLines(s, jsonl([line, ...more, assistantLine('a1')]));
-      return { recovered: s.recovered, woken: s.woken };
-    };
-    const recoverArgs = 'The coordinator was just restarted (minions coordinator restart --recover). First read the previous session\'s handoff.';
-    expect(first(slashCommandLine('minions:recover', recoverArgs), skillBodyLine('# Recover\n...'))).toEqual({ recovered: true, woken: false });
-    expect(first(slashCommandLine('minions:recover', recoverArgs, { order: ['args', 'name', 'message'] }))).toEqual({ recovered: true, woken: false });
-    expect(first(user(RECOVERY_PROMPT))).toEqual({ recovered: true, woken: false });
-    expect(first(slashCommandLine('minions:orchestrate', 'wake'), skillBodyLine('# Orchestrate'))).toEqual({ recovered: false, woken: true });
-    expect(first(slashCommandLine('minions:orchestrate', ' wake\n', { order: ['name', 'args', 'message'] }))).toEqual({ recovered: false, woken: true });
-    expect(first(user('/minions:orchestrate wake'))).toEqual({ recovered: false, woken: true });
-    // Not a wake: other args, no args, another command; not a recovery: a mention inside other text.
-    expect(first(slashCommandLine('minions:orchestrate', 'wake the queue'))).toEqual({ recovered: false, woken: false });
-    expect(first(slashCommandLine('minions:orchestrate', ''))).toEqual({ recovered: false, woken: false });
-    expect(first(slashCommandLine('minions:status', 'wake'))).toEqual({ recovered: false, woken: false });
-    expect(first(user('please run <command-name>/minions:recover</command-name>'))).toEqual({ recovered: false, woken: false });
+      foldTranscriptLines(s, jsonl([first, assistantLine('a1')]));
+      expect(s.turns).toBe(1);
+      for (const k of ['recovered', 'overhead', 'woken']) expect(s).not.toHaveProperty(k);
+    }
   });
 
   it('ignores malformed lines and zero-usage (synthetic) messages', () => {
@@ -236,27 +216,29 @@ describe('Stop hook tracking', () => {
       since: '2026-10-26T09:00:00.000Z', sessions: 2, open: 1, endedBy: { 'context-reset': 1 }, resetTriggers: { delivered: 1 },
       tokens: ta + tb, turns: { total: 4, perSession: 2 }, contextPerTurn: { max: 50_010 }, ownerMessages: 1, deliveredTasks: 1,
       tokensPerDeliveredTask: ta + tb, tokensPerOwnerMessage: ta + tb,
-      resetOverhead: { recoveredSessions: 1, tokens: 10 + 20_000 + 5000 + 50, perRecovery: 25_060 }, share: 1, model: 'claude-opus-4-5',
+      share: 1, model: 'claude-opus-4-5',
     });
+    expect(bl).not.toHaveProperty('resetOverhead');
+    expect(bl).not.toHaveProperty('wakes');
     // Weighted USD (opus 4.5: $5/MTok input; cache read 0.1x, cache write 1.25x, output 5x).
     const w = (i: number, cr: number, cw: number, o: number) => (i + cr * 0.1 + cw * 1.25 + o * 5) / 1e6 * 5;
     expect(bl.estimatedUsd).toBeCloseTo(w(20, 90_000, 2000, 200) + w(11, 45_000, 5000, 60), 2);
     expect(humanBaseline(bl)).toMatch(/2 session\(s\) \(1 open; ended: context-reset 1; resets by trigger: delivered 1\), 4 turns/);
   });
 
-  it('a new session completes the previous one at its first Stop when the start did not; a plain restart or exit is the trigger', () => {
+  it('a new session completes the previous one at its first Stop when the start did not; without a reset request it exited (a coordinator restart is no longer a trigger)', () => {
     const db = freshDb();
     const a = transcriptFile(lines([asst('a1', usage(1, 100, 0, 1))]), 'a.jsonl');
     track(db, 'sess-a', a, {}, new Date('2026-10-26T09:00:00Z'));
     db.setMeta('coordinator_restart', JSON.stringify({ at: '2026-10-26T09:10:00.000Z', reason: 'restart requested', leases: [] }));
     const b = transcriptFile(lines([asst('b1', usage(1, 100, 0, 1))]), 'b.jsonl');
     track(db, 'sess-b', b, {}, new Date('2026-10-26T09:11:00Z'));
-    expect(readSessionState(db, 'sess-a')!.ended).toMatchObject({ trigger: 'restart', detail: 'restart requested' });
+    expect(readSessionState(db, 'sess-a')!.ended).toEqual({ at: '2026-10-26T09:11:00.000Z', trigger: 'exit' });
     expect(readSessionState(db, 'sess-b')!.ended).toBeUndefined();
     // No restart recorded after sess-b began: it just exited.
     completeOpenSessions({ db, config: cfg, now: new Date('2026-10-26T10:00:00Z') });
     expect(readSessionState(db, 'sess-b')!.ended).toMatchObject({ trigger: 'exit' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline.endedBy).toEqual({ restart: 1, exit: 1 });
+    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline.endedBy).toEqual({ exit: 2 });
   });
 
   it('a corrupt meta state is replaced, never thrown', () => {
@@ -285,7 +267,6 @@ describe('Stop hook integration', () => {
     }
     // The hold goes to its task session: every Stop is allowed.
     expect(decisions).toEqual([null, null, null]);
-    expect(env.db.guard().last_reason).toBe('sessions-on');
     expect(readSessionState(env.db, 'sess-a')!.turns).toBe(4);
     expect(usageEvents(env.db).length).toBe(3);
   });
@@ -302,7 +283,7 @@ describe('Stop hook integration', () => {
       },
     });
     const o = await stopHook({ transcript_path: file, session_id: 'sess-a' }, () => ({ db, backlog: env.backlog, config: env.config }));
-    expect(o.reason).toMatch(/^allow: coordinator sessions are on/);
+    expect(o.reason).toMatch(/^allow: no coordinator session/);
   });
 });
 

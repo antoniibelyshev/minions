@@ -38,7 +38,7 @@ A hold has `taskId`, `kind`, `message` and sometimes `errors`; worker and runtim
 
 {{processHarnessGuidance}}What the dispatcher does without you (for your reports): engineer `complete` → the verify step on its head (red → an engineer repair with the failing command; a setup problem → `blocked`, held for you) → reviewer; reviewer `request-changes` (or a tester stage's `needs_changes` in a custom flow) → an engineer repair with the findings; reviewer `approve` → `delivered` (local delivery{{mergingApproveNote}}). {{integrationRule}} File separate follow-up work a review turns up with an idempotency key `followup:<taskId>:<n>` (or `--parent <taskId>`), so it stays allowed while intake is paused.
 
-Then, when context resets are on, check `minions coordinator handoff --check --json`: when it is `due`, do the reset (Limits in your coordinator instructions: handoff, then restart) and stop.
+Then, when context resets are on, check `minions coordinator handoff --check --json`: when it is `due`, do the reset (its `steps`: handoff, then restart) and stop.
 
 ## Workflows, roles and models
 

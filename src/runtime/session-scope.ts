@@ -10,8 +10,9 @@
 // - the handoff file is `<state>/coordinator-handoff.<key>.json`;
 // - a lease's holder is the key, and a task session claims only its own task's stages.
 //
-// Unset (or empty), nothing changes: every helper here returns the single-coordinator value. A malformed value is
-// never trusted: commands refuse it (sessionScope throws), hooks fall back to allowing the stop and record nothing.
+// Unset (or empty): no Stop guard and no reset (contextResetCheck reports the sessions' overview); meta keys and the
+// handoff file are unkeyed. A malformed value is never trusted: commands refuse it (sessionScope throws), hooks fall
+// back to allowing the stop and record nothing.
 import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { parseSessionKey } from './sessions.js';
@@ -32,7 +33,7 @@ export function parseScope(raw: string): SessionScope {
 }
 
 /**
- * The session this process belongs to: null when MINIONS_SESSION is unset or empty (the single coordinator).
+ * The session this process belongs to: null when MINIONS_SESSION is unset or empty (no session).
  * Throws INVALID_CONFIG on a malformed value (commands refuse to run with it).
  */
 export function sessionScope(env: NodeJS.ProcessEnv = process.env): SessionScope | null {
