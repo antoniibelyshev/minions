@@ -39,6 +39,12 @@ describe('observation: command and task resolution', () => {
     expect(parseObserveCommand('/observer x')).toBeNull();
   });
 
+  it('rejects a --task value that is not a task id', () => {
+    expect(parseObserveCommand('/observe --task ../x saw it')).toEqual({ text: 'saw it', task: null, badTask: true });
+    expect(parseObserveCommand('/observe saw it --task task-1;rm')).toMatchObject({ task: null, badTask: true });
+    expect(resolveObservationTask({ explicit: '../x', replied: null, text: 'see task-5' })).toBe('task-5');
+  });
+
   it('resolves the task from --task, else the replied message outbox row, else a task-N in the text', () => {
     enqueue(db, { key: 'blocker:task-3', kind: 'blocker', taskId: 'task-3', text: 'task-3 is held' }, () => NOW);
     recordSent(db, { messageId: 900, keys: ['blocker:task-3'], now: NOW });
@@ -84,6 +90,21 @@ describe('observation: bundle', () => {
     expect(out).toContain('~/.config/thing');
     expect(out).toContain('~/proj/worktrees/x');
     expect(out.match(/REDACTED/g)?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('masks a multi-line private key in the notes and a token straddling the notes cut', () => {
+    const body = 'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV20mWiv';
+    const key = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n${body.split('').reverse().join('')}\n-----END RSA PRIVATE KEY-----`;
+    // The token sits so the 2 KB notes tail starts inside it, after its ghp_ prefix.
+    const notes = `${key}\n${'n'.repeat(3000)}\nsecret ${TOKEN}${'z'.repeat(2048 - TOKEN.length + 10)}`;
+    const out = renderObservation(observationSections({ db, state, config: defaults(), text: 'x', taskId: 'task-7', reply: null, now: NOW, task: task(notes), home: HOME }), { home: HOME });
+    expect(out).not.toContain(body);
+    expect(out).not.toContain(body.split('').reverse().join(''));
+    for (let i = 0; i + 20 <= TOKEN.length; i++) expect(out).not.toContain(TOKEN.slice(i, i + 20));
+    // A key planted directly in a rendered section is masked whole too.
+    const direct = renderObservation({ ...empty(), notes: key.split('\n') }, { home: HOME });
+    expect(direct).not.toContain(body);
+    expect(direct).toContain('[REDACTED_PRIVATE_KEY]');
   });
 
   it('cuts oversize sections tail-first in the order log, notes, leases and states the cut', () => {
@@ -153,6 +174,8 @@ describe('observation: request kind and the gateway', () => {
     const { d, sent } = gateway();
     expect(await routeInbound(d, { content: '/observe', meta: { chat_id: '1', message_id: '700' } })).toEqual({ command: 'observe' });
     expect(sent[0]!.text).toMatch(/^Usage: \/observe/);
+    await routeInbound(d, { content: '/observe --task ../x it broke', meta: { chat_id: '1', message_id: '702' } });
+    expect(sent[1]!.text).toMatch(/^Usage: \/observe/);
     expect(await routeInbound(d, { content: 'observe: task-7 looks stuck', meta: { chat_id: '1', message_id: '701' } })).toEqual({ key: 'task:task-7', rule: 'task' });
     expect(pendingInbox(db, 'task:task-7').map((m) => m.text)).toContain('observe: task-7 looks stuck');
     expect(listChangeRequests(db, { all: true })).toEqual([]);
@@ -163,7 +186,8 @@ describe('observation: request kind and the gateway', () => {
     const a = recordObservationRequest(db, { text: 'first', taskId: 'task-7', bundle: 'x'.repeat(3000), home: HOME });
     const b = recordObservationRequest(db, { text: 'second', taskId: null, bundle: 'y', home: HOME });
     const list = listChangeRequests(db);
-    expect(list.map((v) => [v.kind, v.status])).toEqual([['upgrade', 'proposed'], ['observation', 'proposed'], ['observation', 'proposed']]);
+    // Same-millisecond rows order by their random id, so compare without order.
+    expect(list.map((v) => `${v.kind} ${v.status}`).sort()).toEqual(['observation proposed', 'observation proposed', 'upgrade proposed']);
     expect(a.summary).toBe('observation on task-7 (3 KB bundle)');
     expect(b.summary).toBe('observation (1 KB bundle)');
     const text = formatRequests(list);

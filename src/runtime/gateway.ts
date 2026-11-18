@@ -158,8 +158,8 @@ async function applyGoalVote(d: GatewayDeps, n: ChannelNotification, pollMessage
 export const OBSERVE_USAGE = 'Usage: /observe [--task task-N] <what you saw> (as a reply to a bot message, or alone).';
 
 /** `/observe`: builds the evidence bundle, stores an observation request and returns the ack. */
-async function observeReply(d: GatewayDeps, c: { text: string; task: string | null }, n: ChannelNotification, now: Date): Promise<string> {
-  if (!c.text) return OBSERVE_USAGE;
+async function observeReply(d: GatewayDeps, c: { text: string; task: string | null; badTask?: true }, n: ChannelNotification, now: Date): Promise<string> {
+  if (!c.text || c.badTask) return OBSERVE_USAGE;
   const replied = repliedOutbox(d.db, num(n.meta.reply_to_message_id));
   const taskId = resolveObservationTask({ explicit: c.task, replied, text: c.text });
   const task = taskId && d.task ? await d.task(taskId).catch(() => null) : null;
