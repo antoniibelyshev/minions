@@ -342,3 +342,15 @@ latest message") is replaced by rules 1 and 3 above. See that doc.
 | Whether managed settings in Team/Enterprise orgs block development channels | The org case | Startup notice, then fallback to official |
 | Meta key and value limits (length, newlines) in channel notifications | `reply_to_text` | One line, 300 characters is the conservative choice; confirm in phase 4 |
 | Bot API details: `quote` field coverage, reaction set, `sendChatAction` duration | Rendering | Bot API docs at build time; the design does not depend on exact values |
+
+## Decision: thread model, forum topics instead of DM reply chains (task-179, design)
+
+Status: **design only, awaiting the owner's poll.** [telegram-threads.md](telegram-threads.md) compares four ways to
+give conversations a structural thread id: topics in the bot's private chat (Bot API 9.3/9.4), a private forum
+supergroup, a private channel with a linked discussion group, and today's DM reply chains with the `ref: #<id>`
+footer. It recommends **topics in the bot DM**: one topic per thread session (`thread:<topic id>`), a task topic only
+when the task talks to the owner, and Digest and Notices topics. The ref footer is retired, and `access.json` and
+pairing are unchanged. The forum supergroup is the fallback if the live check fails. The channel model is rejected:
+its polls are anonymous, and a channel post's author cannot be identified by user id. Four build tasks follow
+task-175 to task-178. Open points are unknowns U1 to U7, each with a live check the coordinator runs. The
+[Threading and the ref rule](#threading-and-the-ref-rule-tasks-58-and-66) section above stays valid until it is built.
