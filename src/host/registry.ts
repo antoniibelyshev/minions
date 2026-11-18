@@ -12,6 +12,8 @@ export const RegistryEntrySchema = z.object({
   visibility: z.enum(['shared', 'private']),
   /** Started by `minions start`, cleared by `minions down`: the host service starts it again after a reboot. */
   autostart: z.boolean().optional(),
+  /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
+  intake: z.boolean().optional(),
 }).strict();
 export type RegistryEntry = z.infer<typeof RegistryEntrySchema>;
 
@@ -35,6 +37,17 @@ export async function setAutostart(projectId: string, on: boolean): Promise<void
   const e = reg.projects[projectId];
   if (!e || !!e.autostart === on) return;
   if (on) e.autostart = true; else delete e.autostart;
+  await saveRegistry(reg);
+}
+
+/** The intake project's id and entry, if one is marked. */
+export const intakeOf = (reg: Registry): [string, RegistryEntry] | undefined => Object.entries(reg.projects).find(([, e]) => e.intake);
+
+/** Marks `projectId` as the intake project and clears the mark from every other entry. */
+export async function setIntake(projectId: string): Promise<void> {
+  const reg = await loadRegistry();
+  if (!reg.projects[projectId]) throw new MinionsError('NOT_FOUND', `Project ${projectId} is not registered.`, 'Run `minions init` in this repository first.');
+  for (const [id, e] of Object.entries(reg.projects)) { if (id === projectId) e.intake = true; else delete e.intake; }
   await saveRegistry(reg);
 }
 

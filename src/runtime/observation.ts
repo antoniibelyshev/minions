@@ -149,9 +149,12 @@ export function observationSections(i: ObservationInput): ObservationSections {
   return s;
 }
 
-/** Stores an `observation` request: the bundle and task in the payload, the owner text as the reason. Never supersedes. */
-export function recordObservationRequest(db: RuntimeDb, o: { text: string; taskId: string | null; bundle: string; home?: string }): ChangeRequestView {
+/**
+ * Stores an `observation` request: the bundle and task in the payload, the owner text as the reason. Never supersedes.
+ * `via: 'terminal'`: recorded for the host's `settings requests observe`, which files it itself (the service skips it).
+ */
+export function recordObservationRequest(db: RuntimeDb, o: { text: string; taskId: string | null; bundle: string; home?: string; via?: 'terminal' }): ChangeRequestView {
   const id = newChangeRequestId();
   const reason = scrub(o.text.trim(), o.home).slice(0, REASON_MAX) || null;
-  return requestView(db.addChangeRequest({ id, kind: 'observation', payload: { taskId: o.taskId, bundle: o.bundle }, reason }).row);
+  return requestView(db.addChangeRequest({ id, kind: 'observation', payload: { taskId: o.taskId, bundle: o.bundle, ...(o.via ? { via: o.via } : {}) }, reason }).row);
 }
