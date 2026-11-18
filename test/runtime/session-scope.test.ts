@@ -94,7 +94,6 @@ describe('two sessions on one DB', () => {
     expect(decision(taskStop)?.decision).toBe('block');
     expect(decision(taskStop)?.reason).toMatch(/holds 1 task\(s\) for your decision: task-1 \(blocked\)/);
     expect(decision(taskStop)?.reason).not.toMatch(/task-2/);
-    expect(env.db.guard().fingerprint).toBeNull(); // the single coordinator's guard row is untouched
 
     // A claim in the task session: the holder is the session key; the task session may not claim another task.
     const e1 = await inSession('task:task-1', () => claimWithBrief(env.sched, paths(env), 'task-1', 'engineer'));
@@ -161,9 +160,9 @@ describe('MINIONS_SESSION unset: nothing changes', () => {
     writeHolds(env.db, { 'task-2': hold('task-2') });
     const t = transcript('single', 60_000);
     const unset = await stopHook(stopInput('claude-s', t), loader(env), {});
-    // The single coordinator's guard (holds go to their task sessions), the guard row, the unkeyed transcript record.
+    // No Stop guard without a session (holds go to their task sessions); the unkeyed transcript record.
     expect(decision(unset)).toBeNull();
-    expect(env.db.guard()).toMatchObject({ count: 0, last_reason: 'sessions-on' });
+    expect(unset.reason).toBe('allow: no coordinator session (holds go to their task sessions)');
     expect(JSON.parse(env.db.getMeta(TRANSCRIPT_META)!)).toMatchObject({ path: t, sessionId: 'claude-s' });
     expect(env.db.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE '%:task:%' OR key LIKE '%:general' OR key LIKE 'stop_guard%'")).toEqual([]);
     const s = readSessionState(env.db, 'claude-s')!;
@@ -177,9 +176,10 @@ describe('MINIONS_SESSION unset: nothing changes', () => {
     writeHolds(twin.db, { 'task-2': hold('task-2') });
     expect(await stopHook(stopInput('claude-s', t), loader(twin), { MINIONS_SESSION: '' })).toEqual(unset);
 
-    // contextResetCheck reads MINIONS_SESSION when no session is given: unset = the single coordinator's check.
+    // contextResetCheck reads MINIONS_SESSION when no session is given: unset = the sessions' overview, never due
+    // (task-152.4: no unscoped reset, even with the unkeyed transcript over the context threshold).
     expect(contextResetCheck({ db: env.db, config: env.config })).toEqual(contextResetCheck({ db: env.db, config: env.config, session: null }));
-    expect(contextResetCheck({ db: env.db, config: env.config }).session.contextTokens).toBe(60_010);
+    expect(contextResetCheck({ db: env.db, config: env.config })).toMatchObject({ due: false, triggers: [], managedBy: 'sessions', session: { contextTokens: null } });
     const e = await claimWithBrief(env.sched, paths(env), 'task-1', 'engineer');
     expect(env.db.lease(e.leaseId)!.holder).toBe(`pid:${process.pid}`);
     expect(handoffPathFor(join(env.root, 'state'), sessionScope())).toBe(join(env.root, 'state', 'coordinator-handoff.json'));

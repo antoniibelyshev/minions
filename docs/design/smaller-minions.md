@@ -280,3 +280,17 @@ Decision record of package 3 of option 1 in one-coordinator-context.md: no claud
 Total: **-140** non-test lines under `src/` (+60/-200), 2 keys, 1 option. Left for package 4: the wake detection in
 coordinator-usage (old transcripts and restart records still carry `/minions:orchestrate wake`), and the
 orchestrate skill's wake step in plugin/generate.ts. docs/cli.md never listed the hidden `--wake`, so it is unchanged.
+
+## One coordinator context, package 4: no unscoped reset (task-152.4)
+
+Decision record of package 4 of option 1 in one-coordinator-context.md. "Lines" is the net change of non-test lines
+under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Stop guard | No global guard: `stopHook` without MINIONS_SESSION records the transcript and usage and allows (`no coordinator session`); the guard row is no longer written or shown (`setGuard`, `guard()`, `NO_PROGRESS_LIMIT`, status `guard` and its `stop guard:` line removed; the table stays, no migration). A session's `sessionStopGuard` is unchanged | runtime/hooks.ts, session-stop.ts, db.ts, commands.ts | -16 |
+| Reset check | `contextResetCheck` without a session returns the sessions' overview (never due), so the lock-scoped branch, `sessionStartEventId` and status's `gatewayLaunch` switch are gone; `work record|release` carry `contextReset` only in a session. The scoped check, handoff (also `coordinator handoff` in the terminal session), `restart --recover` and `coordinator.contextReset.*` stay. `restart --detach` records its reset request under the session's key, so the baseline counts scoped resets by trigger | runtime/context-reset.ts, commands.ts, session-scope.ts | -68 |
+| Guidance | The generator no longer emits the coordinator's restart guidance (`contextResetGuidance`); coordinator.md and the orchestrate skill drop their pointers to it (a session's due notice carries its steps) | plugin/generate.ts, templates | -30 |
+| Usage | coordinator-usage no longer detects the single coordinator's recovery or wake prompt (`recovered`, `overhead`, `isRecoverTurn`, `isWakeTurn`) nor ends a session by `coordinator_restart` (`restart`, `wake`): a session ends by its own reset request or `exit`. The baseline drops `resetOverhead` and `wakes`; `woken` stays as a read-only field of older states for the digest's wake tokens (package 3) | runtime/coordinator-usage.ts, spend.ts | -60 |
+
+Total: **-174** non-test lines under `src/` (+56, -230).

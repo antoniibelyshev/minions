@@ -29,7 +29,6 @@ export type DrainDeps = Pick<HookDeps, 'db'> & { config?: MinionsConfig };
 export interface HookOutput { stdout?: string; reason: string }
 
 export const MAX_LOG_BYTES = 1024 * 1024;
-export const NO_PROGRESS_LIMIT = 2;
 
 /** Control characters (incl. ESC, CR, LF) are escaped so a logged string cannot forge lines or terminal sequences. */
 const sanitizeLogLine = (s: string) => redact(s).slice(0, 2000).replace(/[\u0000-\u001f\u007f\u0080-\u009f]/g, (c) => (c === '\n' ? '\\n' : `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`));
@@ -65,9 +64,9 @@ export const holdsReason = (holds: DispatchHold[]): string =>
   `minions: the dispatcher holds ${holds.length} task(s) for your decision: ${holds.slice(0, 5).map((h) => `${h.taskId} (${h.kind})`).join(', ')}. See \`minions work autopilot status --json\`; handle each, then \`minions work autopilot resume <taskId>\` if its status did not change. If you cannot decide, ask the owner and stop.`;
 
 /**
- * Stop guard (docs/design/autonomy.md Decision 10): the autopilot dispatcher runs every stage and a held decision goes
- * to its task session, so the main session may always stop. In a coordinator session (MINIONS_SESSION, phase 6) the transcript and usage are
- * recorded for that session and the decision is sessionStopGuard's; a malformed value allows the stop and records nothing.
+ * Stop hook: records the transcript and usage of the coordinator session (MINIONS_SESSION, phase 6) and asks its
+ * sessionStopGuard. There is no global guard (task-152.4): a held decision goes to its task session, so a process
+ * without a session always stops; a malformed value allows the stop and records nothing.
  */
 export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.ProcessEnv = process.env): Promise<HookOutput> {
   // A headless worker ends when its stage is done; the dispatcher records it.
@@ -78,17 +77,12 @@ export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.Pro
   let deps: HookDeps;
   try { deps = await load(); } catch (e) { return { reason: `allow: state unavailable (${(e as Error).message})` }; }
   const { db, config } = deps;
-  // Context-reset trigger input (task-45): the main session's transcript, for its latest usage. Never affects the decision.
+  // Context-reset trigger input (task-45): the session's transcript, for its latest usage. Never affects the decision.
   try { noteTranscript(db, inp, new Date(), session.scope); } catch { /* best-effort */ }
   // Coordinator token tracking (task-57.1): this turn's main-session usage from the transcript. Bounded, never throws, never affects the decision.
   try { trackCoordinatorUsage({ db, config, env }, inp); } catch { /* best-effort */ }
   if (session.scope) return sessionStopGuard(deps, session.scope);
-  const allow = (reason: string, detail = reason): HookOutput => {
-    try { db.setGuard({ fingerprint: null, count: 0, last_reason: reason }); } catch { /* ignore */ }
-    return { reason: `allow: ${detail}` };
-  };
-  // A hold goes to its task session, so the single coordinator is never kept running for it.
-  return allow('sessions-on', 'coordinator sessions are on: holds go to their task sessions');
+  return { reason: 'allow: no coordinator session (holds go to their task sessions)' };
 }
 
 export type NoticesLoader = () => Promise<{ db: RuntimeDb; config: MinionsConfig }>;

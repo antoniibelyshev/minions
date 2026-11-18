@@ -30,7 +30,7 @@ import { formatAccessResult, runAccessCommand, type AccessAction } from '../../p
 import { createInterface } from 'node:readline/promises';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
-  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, isGatewayLaunch, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
+  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
   coordinatorPidAlive, procStartTime, readExitRecord, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
@@ -53,7 +53,7 @@ import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange } from './control.js';
-import { contextResetCheck, sessionsResetOverview, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
+import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
 import { handoffPathFor, sessionScope } from './session-scope.js';
 export { withContextReset } from './context-reset.js';
 import { capacityOf, Scheduler, type NextReport, type NextStage, type RoleCapacity, type UsageFlag } from './scheduler.js';
@@ -382,7 +382,6 @@ export interface StatusReport {
   activeLeases: Pick<Lease, 'id' | 'task_id' | 'role' | 'attempt' | 'branch' | 'worktree' | 'head_sha' | 'started_at'>[];
   /** byRole: lease usage per worker role (`limited` = an execution.maxByRole / maxEngineers limit applies). */
   capacity: { activeTasks: number; maxActiveTasks: number; activeEngineers: number; maxEngineers: number; byRole: Record<string, RoleCapacity> } | null;
-  guard: { lastReason: string | null; updatedAt: string | null };
   coordinatorLock: unknown;
   /** communication.channel: configured vs effective (running coordinator's launch decision, else predicted). */
   channel?: ChannelStatus;
@@ -440,8 +439,6 @@ export async function runtimeChannelStatus(cfg: MinionsConfig, paths = runtimePa
 export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig; state?: string; backlog: () => Promise<BacklogAdapter>; channel?: () => Promise<ChannelStatus>; launch?: () => Promise<LaunchStatus>; poller?: () => Promise<PollerCheck>;
   /** The local integrator's block (the CLI passes collectIntegrationStatus for /workspace/repo); omitted: no block. */
   integration?: (tasks: Task[] | null) => Promise<IntegrationStatus | null>;
-  /** True in a gateway launch (isGatewayLaunch on the running coordinator's launch record): sessions reset themselves. */
-  gatewayLaunch?: () => Promise<boolean>;
   /** The goals view (the CLI passes runtimeGoals); omitted: no goals line. */
   goals?: () => Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & Partial<Pick<GoalsView, 'retro'>> }): Promise<StatusReport> {
   const { db: d, config: cfg } = deps;
@@ -450,7 +447,6 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     paused: d.paused(), pauseChanges: d.pauseChanges(), draining: d.drain(), configRevision: cfg.configRevision, mode: cfg.mode,
     queue: {}, capacity: null,
     activeLeases: leases.map((l) => ({ id: l.id, task_id: l.task_id, role: l.role, attempt: l.attempt, branch: l.branch, worktree: l.worktree, head_sha: l.head_sha, started_at: l.started_at })),
-    guard: { lastReason: d.guard().last_reason, updatedAt: d.guard().updated_at },
     coordinatorLock: d.coordinatorLock() ?? null,
   };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
@@ -472,9 +468,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
-    const st = deps.state !== undefined ? { state: deps.state } : {};
-    const gateway = deps.gatewayLaunch ? await deps.gatewayLaunch().catch(() => false) : false;
-    const { steps: _s, ...c } = gateway && sessionScope() === null ? sessionsResetOverview({ db: d, config: cfg, ...st }) : contextResetCheck({ db: d, config: cfg, ...st });
+    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
   let tasks: Task[] | null = null;
@@ -509,7 +503,6 @@ export function humanStatus(s: StatusReport): string {
     ...(s.telegramPoller && s.telegramPoller.state !== 'not-applicable' ? [humanPoller(s.telegramPoller)] : []),
     s.capacity ? `capacity: ${s.capacity.activeTasks}/${s.capacity.maxActiveTasks} tasks, ${roleCapacityLine(s.capacity)}` : 'capacity: unknown',
     `queue: ${Object.entries(s.queue).map(([k, v]) => `${k}=${v}`).join(' ') || '(empty)'}`,
-    `stop guard: ${s.guard.lastReason ?? '-'}`,
     ...(s.notifications?.pending ? [formatCounts(s.notifications)] : []),
     ...(s.changeRequests?.open ? humanChangeRequests(s.changeRequests) : []),
     ...(s.spend ? humanSpend(s.spend).split('\n') : []),
@@ -1193,8 +1186,8 @@ export function register(program: Command): void {
       if (o.detach) {
         const paths = runtimePaths();
         const s = scheduleDetachedRestart({ activeLeases: workers, drain: () => d.drain(), log: join(paths.logs, 'context-reset.log'), cwd: paths.state }, o);
-        // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held.
-        try { noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state }).triggers); } catch { /* best-effort */ }
+        // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held, under its key.
+        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state, session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
         emit(s, { json: globalOpts(cmd).json, human: (x: typeof s) => `coordinator: ${x.action} (${x.reason})` });
         return;
       }
@@ -1554,7 +1547,6 @@ export function register(program: Command): void {
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
-        gatewayLaunch: async () => { const rec = await readLaunchRecord(); return !!rec && isGatewayLaunch(rec.telegram); },
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: humanStatus });
     }));

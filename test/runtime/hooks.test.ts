@@ -23,15 +23,13 @@ describe('stop hook (autonomy Decision 10: held decisions go to their task sessi
     const env = makeEnv();
     env.backlog.add({ id: 'task-1' });
     env.backlog.add({ id: 'task-2', status: 'testing' });
-    expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
-    expect(env.db.guard().last_reason).toBe('sessions-on');
+    expect(await stopHook({}, loader(env))).toEqual({ reason: 'allow: no coordinator session (holds go to their task sessions)' });
   });
 
   it('allows the stop with a hold (it goes to its task session), for a headless worker, and on unavailable state', async () => {
     const env = makeEnv();
     writeHolds(env.db, { 'task-1': hold('task-1') });
     expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
-    expect(env.db.guard().last_reason).toBe('sessions-on');
     expect((await stopHook({}, loader(env), { MINIONS_WORKER_LEASE: 'lease-abc' })).reason).toMatch(/headless worker lease-abc/);
     const r = await stopHook({}, () => { throw new Error('db locked'); });
     expect(r.stdout).toBeUndefined();
