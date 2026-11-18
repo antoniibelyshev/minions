@@ -55,8 +55,11 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
  */
 export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'failed', 'rejected', 'expired'] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
-/** `upgrade` (`minions upgrade` in the runtime) and `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17). */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish'] as const;
+/**
+ * `upgrade` (`minions upgrade` in the runtime), `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17)
+ * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ */
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -675,11 +678,14 @@ export class RuntimeDb {
       ? this.all<ChangeRequestRow>('SELECT * FROM change_requests ORDER BY created_at, id')
       : this.all<ChangeRequestRow>("SELECT * FROM change_requests WHERE status IN ('proposed', 'confirmed', 'failed') ORDER BY created_at, id");
   }
-  /** Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer one replaces them. */
+  /**
+   * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
+   * one replaces them. Observations are independent: they never supersede each other.
+   */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);

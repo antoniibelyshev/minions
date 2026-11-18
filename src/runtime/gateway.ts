@@ -18,6 +18,8 @@
 // - Goal polls (Decision 20): an owner's vote on a runtime goal poll (`goal:<proposalId>`) is recorded in poll_votes
 //   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
 //   closed goal proposals are stopped.
+// - `/observe <text>` (docs/design/multi-project.md part 5): builds the evidence bundle (src/runtime/observation.ts) and
+//   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -28,6 +30,7 @@ import { BotApi, type BotMenuCommand } from '../../packages/telegram-channel/src
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
 import { minionsChannelConfig } from '../telegram/channel-config.js';
+import type { Task } from '../backlog/types.js';
 import type { RuntimeDb, SessionRow } from './db.js';
 import { digestStatus, fitPoll, questionPoll, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
@@ -35,6 +38,7 @@ import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
 import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
 import type { ComputeChoice } from './goals.js';
+import { observationSections, parseObserveCommand, recordObservationRequest, renderObservation, repliedOutbox, resolveObservationTask } from './observation.js';
 import { ack, enqueue, fail, pending } from './outbox.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
@@ -70,6 +74,8 @@ export interface GatewayDeps {
   billing?: Billing;
   /** Applies the owner's answer to a compute poll (`compute:<goal>:<fingerprint>`, Decision 18.2) before it is forwarded. */
   computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
+  /** One backlog task with its notes (`/observe`'s bundle); null when unknown or unreadable. */
+  task?: (id: string) => Promise<Task | null>;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -77,7 +83,7 @@ const num = (v: string | undefined): number | null => {
   return v !== undefined && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' };
+export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' };
 
 /** Routes one owner message (a channel notification) to its session's inbox. */
 export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Promise<InboundResult> {
@@ -92,6 +98,11 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   if (budget) {
     await d.sender.send({ text: await budgetReply(d, budget, n.meta.user_id, now), replyTo: num(n.meta.message_id) });
     return { command: 'budget' };
+  }
+  const observe = n.meta.poll_id ? null : parseObserveCommand(text);
+  if (observe) {
+    await d.sender.send({ text: await observeReply(d, observe, n, now), replyTo: num(n.meta.message_id) });
+    return { command: 'observe' };
   }
   const cfg = await d.config();
   // A poll vote: its message id is the poll's, which belongs to the asking session; it starts no thread.
@@ -142,6 +153,21 @@ async function applyGoalVote(d: GatewayDeps, n: ChannelNotification, pollMessage
     const text = adoptAck(r);
     if (text && r.outcome !== 'unchanged') enqueue(d.db, { key: `goal-ack:${proposalId}:${voteId}`, kind: 'goal-ack', text, session: r.session }, () => now);
   } catch (e) { d.log(`minions gateway: applying the vote on ${key} failed: ${(e as Error).message}`); }
+}
+
+export const OBSERVE_USAGE = 'Usage: /observe [--task task-N] <what you saw> (as a reply to a bot message, or alone).';
+
+/** `/observe`: builds the evidence bundle, stores an observation request and returns the ack. */
+async function observeReply(d: GatewayDeps, c: { text: string; task: string | null; badTask?: true }, n: ChannelNotification, now: Date): Promise<string> {
+  if (!c.text || c.badTask) return OBSERVE_USAGE;
+  const replied = repliedOutbox(d.db, num(n.meta.reply_to_message_id));
+  const taskId = resolveObservationTask({ explicit: c.task, replied, text: c.text });
+  const task = taskId && d.task ? await d.task(taskId).catch(() => null) : null;
+  const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, kind: replied?.kind ?? null } : null;
+  const bundle = renderObservation(observationSections({ db: d.db, state: d.state, config: await d.config(), text: c.text, taskId, reply, task, now }));
+  const r = recordObservationRequest(d.db, { text: c.text, taskId, bundle });
+  d.log(`minions gateway: observation ${r.id}${taskId ? ` on ${taskId}` : ''} queued`);
+  return `Observation queued as ${r.id}${taskId ? ` (${taskId})` : ''}; the host files it into the intake project.`;
 }
 
 /** The open question a sent message (a poll) carried, if any. */
@@ -228,6 +254,7 @@ export type BudgetCommand =
 export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
   { command: 'budget', description: 'spend vs caps; /budget day|task <usd|tokens|off>' },
+  { command: 'observe', description: 'file what you saw, with the evidence, into the intake project' },
 ];
 
 export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps).';
