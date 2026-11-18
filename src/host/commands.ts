@@ -17,14 +17,14 @@ import {
   backendLabel, clearSecrets, upClearingSecretsOnFailure, materializeSecrets, provisionTelegramToken,
   removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
 } from './credentials.js';
-import { assertBotFree, startBotCheck } from './bot-guard.js';
+import { assertBotFree, ownCoordinatorRunning, startBotCheck } from './bot-guard.js';
 import { dockerProbe } from './discovery.js';
 import { Compose, ensureAptImage, ensureImage, packageRoot, runtimeImageTag } from './docker.js';
 import { describeAptChange, formatToolsReset, planAptPackages, readControlOverlay, syncAptPackages, toolsReset } from './tools.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, dockerUnavailable, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
-import { projectForPath } from './registry.js';
+import { projectForPath, setAutostart } from './registry.js';
 import { composeTarget, exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
@@ -461,6 +461,7 @@ export function register(program: Command): void {
       const { json } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
       const registered = await loadProjectJson(projectId);
+      await setAutostart(projectId, true); // the host service starts it again after a reboot (multi-project.md part 4)
       if (runtimeOf(registered) === 'host') return startHost(json, o);
       // One bot, one coordinator: refuse before anything starts (terminal mode is never refused). When
       // this project's own coordinator already runs, attaching adds no poller: warn and attach only.
@@ -541,6 +542,8 @@ export function register(program: Command): void {
     const hostRt = runtimeOf(project) === 'host' ? new HostRuntime(project) : null;
     const hostTarget = hostRt ? hostUpgradeTarget(project, hostRt) : null;
     if (!dryRun && !hostRt) await requireDocker();
+    // A team running at upgrade time comes back after a reboot (multi-project.md part 4, open question 2).
+    if (!dryRun && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
     const compose = hostRt ? null : new Compose(project.projectId);
     // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
     const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
@@ -651,6 +654,7 @@ export function register(program: Command): void {
       const { json, dryRun } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
       const project = await loadProjectJson(projectId);
+      if (!dryRun) await setAutostart(projectId, false); // stopped on purpose: not started again after a reboot
       if (runtimeOf(project) === 'host') {
         const host = new HostRuntime(project);
         const was = dryRun ? false : await host.down();

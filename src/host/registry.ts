@@ -10,6 +10,8 @@ export const RegistryEntrySchema = z.object({
   gitCommonDir: z.string().min(1),
   repoPath: z.string().min(1),
   visibility: z.enum(['shared', 'private']),
+  /** Started by `minions start`, cleared by `minions down`: the host service starts it again after a reboot. */
+  autostart: z.boolean().optional(),
 }).strict();
 export type RegistryEntry = z.infer<typeof RegistryEntrySchema>;
 
@@ -25,6 +27,15 @@ export async function loadRegistry(): Promise<Registry> {
 
 export async function saveRegistry(reg: Registry): Promise<void> {
   await writeJson(registryPath(), reg, { mode: 0o600 });
+}
+
+/** Sets or clears a project's autostart mark (no write when unchanged or unregistered). */
+export async function setAutostart(projectId: string, on: boolean): Promise<void> {
+  const reg = await loadRegistry();
+  const e = reg.projects[projectId];
+  if (!e || !!e.autostart === on) return;
+  if (on) e.autostart = true; else delete e.autostart;
+  await saveRegistry(reg);
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
