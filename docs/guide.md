@@ -249,6 +249,7 @@ With automatic local integration and no `verification.commands`, nothing lands: 
 | `/minions:intake` | Import a request or a linked external ticket |
 | `/minions:recover` | Reconstruct interrupted work |
 | `/minions:maintain-context` | Record decisions and prune stale summaries |
+| `/minions:grill-me` | Interview the owner in rounds (numbered questions with recommended answers) to settle a design or an unclear goal before building |
 | `/minions:configure` | Inspect and change effective settings **(deferred in v0.1; config is read-only in the container)** |
 
 Skills call the CLI helpers rather than editing config files or backlog syntax directly. Detailed procedures load only when a skill is invoked, so workers don't carry the whole backlog or every decision in their context.
