@@ -94,7 +94,7 @@ export const fileStateStore: StateStore = {
 
 // ---------------------------------------------------------------- per-project operations
 
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean }
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -355,7 +355,8 @@ export class PublisherCore {
 
 const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 'settings requests'); } catch { return null; } };
 
-export interface RuntimeHandle { exec(args: string[]): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
+/** `input` goes to the command's stdin (texts and bundles never travel as arguments). */
+export interface RuntimeHandle { exec(args: string[], input?: string): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
 
 /** The project's runtime when it can be reached (host runtime prepared, or the container running); null otherwise. */
 export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: number } = {}): Promise<RuntimeHandle | null> {
@@ -363,11 +364,11 @@ export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: nu
   if (runtimeOf(project) === 'host') {
     const host = new HostRuntime(project);
     if (!(await host.prepared().catch(() => false))) return null;
-    return { exec: (args) => host.exec(args, { allowFailure: true, timeoutMs }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
+    return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
   }
   const compose = new Compose(project.projectId);
   if (!(await compose.isRunning().catch(() => false))) return null;
-  return { exec: (args) => compose.exec(args, { allowFailure: true, timeoutMs }), exportTarget: { repoPath: project.repoPath, compose } };
+  return { exec: (args, input) => compose.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, compose } };
 }
 
 /** Project config for publishing: mode and deploy key from the host's project and local config (never the overlay). */
@@ -413,7 +414,7 @@ export function realOps(): PublisherOps {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}) });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}) });
       }
       return out;
     },
@@ -457,8 +458,74 @@ export const publishPass: ProjectPass = {
 /** Autostart: once per boot, starts the projects marked by `minions start` again (src/host/autostart.ts). */
 export const startPass: ProjectPass = autostartPass();
 
+// Observations (docs/design/multi-project.md part 5): the host files a project's `observation` requests into the intake
+// project's backlog. It writes there only through that runtime's CLI (`backlog create`, the bundle on stdin); the --key
+// makes one task per request. Requests recorded by the terminal form (payload.via "terminal") are filed by that command
+// only, so nothing a coordinator can record in its runtime reaches another project's backlog by itself.
+
+export const NO_INTAKE = 'No intake project is set (minions defaults intake here)';
+export interface ObservationDeps { projects(): Promise<PublisherProject[]>; handle(p: PublisherProject): Promise<Pick<RuntimeHandle, 'exec'> | null> }
+type Exec = Pick<RuntimeHandle, 'exec'>;
+
+const inRuntime = async <T>(h: Exec, args: string[], what: string, input?: string): Promise<T> => parseEnvelope<T>(await h.exec([...args, '--json'], input), what);
+export const markIn = (h: Exec, id: string, status: 'applied' | 'rejected', detail: string) =>
+  inRuntime(h, ['minions', 'settings', 'requests', 'mark', id, '--status', status, '--detail', detail.slice(0, 900)], `settings requests mark ${id}`);
+/** One message in the source project's chat (dedup key per request: said once). */
+const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status', '--hold', 'none'], 'notify enqueue', text);
+
+/** Open observation requests the service files (proposed, not recorded by the terminal form). */
+export async function openObservations(h: Exec): Promise<ChangeRequestView[]> {
+  const d = await inRuntime<{ requests?: ChangeRequestView[] }>(h, ['minions', 'settings', 'requests'], 'settings requests');
+  return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r?.kind === 'observation' && r.status === 'proposed' && r.payload?.via !== 'terminal');
+}
+
+/** Files one request into the intake project (idempotent by the key), marks it applied and acks in the source thread. */
+export async function fileObservation(source: PublisherProject, sh: Exec, intake: PublisherProject, ih: Exec, r: ChangeRequestView): Promise<string> {
+  const bundle = typeof r.payload.bundle === 'string' && r.payload.bundle ? r.payload.bundle : `Observation: ${r.reason ?? '(no text)'}`;
+  const label = displayText(source.name).replace(/[,\s]+/g, '-');
+  const created = await inRuntime<{ task?: { id?: string } }>(ih, ['minions', 'backlog', 'create', '--key', `obs-${source.projectId.slice(0, 8)}-${r.id}`,
+    '--title', `Observation from ${label}: ${oneLine(displayText(r.reason ?? 'no text'), 80)}`, '--label', 'observation', '--label', `source:${label}`,
+    '--status', 'idea', '--description-file', '-'], 'backlog create', bundle);
+  const taskId = created.task?.id;
+  if (typeof taskId !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
+  await markIn(sh, r.id, 'applied', `filed as ${taskId} in ${intake.name}`);
+  await ackIn(sh, r.id, `Filed as ${taskId} in ${intake.name}`).catch(() => undefined);
+  return taskId;
+}
+
+export const realObservationDeps = (): ObservationDeps => ({
+  projects: () => realOps().projects(),
+  handle: async (p) => runtimeHandle(await loadProjectJson(p.projectId)),
+});
+
+/** The observation pass: every open observation request of the project, filed into the intake project or refused. */
+export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPass {
+  const d = (): ObservationDeps => ({ ...realObservationDeps(), ...deps });
+  return {
+    name: 'observations',
+    async run(project, ctx) {
+      const o = d();
+      const sh = await o.handle(project);
+      if (!sh) return; // runtime down: read next pass
+      const open = await openObservations(sh);
+      if (!open.length) return;
+      const intake = (await o.projects()).find((p) => p.intake);
+      const ih = intake && (intake.projectId === project.projectId ? sh : await o.handle(intake));
+      for (const r of open) {
+        try {
+          if (!intake) { await markIn(sh, r.id, 'rejected', NO_INTAKE); await ackIn(sh, r.id, NO_INTAKE).catch(() => undefined); continue; }
+          if (!ih) { ctx.log(`host service: ${project.name}: observation ${r.id} waits: the intake project ${intake.name} is not running`); return; }
+          ctx.log(`host service: ${project.name}: observation ${r.id} filed as ${await fileObservation(project, sh, intake, ih, r)} in ${intake.name}`);
+        } catch (e) {
+          ctx.log(`host service: ${project.name}: observation ${r.id} not filed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
+        }
+      }
+    },
+  };
+}
+
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
