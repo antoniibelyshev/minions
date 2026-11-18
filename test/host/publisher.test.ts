@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { ChangeRequestView } from '../../src/runtime/change-requests.js';
 import type { PublishMode, PublishPlan, PublishResult } from '../../src/host/publish.js';
 import {
-  callbackData, parseCallback, promptText, PublisherCore, type PublisherOps, type PublisherProject, type PublisherState, type StateStore,
+  callbackData, parseCallback, promptText, PROJECT_PASSES, publishPass, PublisherCore, runProjectPasses, type ProjectPass, type PublisherOps, type PublisherProject, type PublisherState, type StateStore,
 } from '../../src/host/publisher.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 
@@ -241,5 +241,28 @@ describe('publisher: wire formats', () => {
     expect(t.split('\n')[0]).toBe(`Publish 1 commit to main at ${SHA.slice(0, 7)}?`);
     expect(t).toContain('How: push a branch and open a pull request');
     expect(t).not.toContain('\u001b');
+  });
+});
+
+describe('host service: per-project passes', () => {
+  const other: PublisherProject = { ...project, projectId: '33333333-3333-4333-8333-333333333333', name: 'blog' };
+
+  it('runs every pass for every project in order; a pass that throws is logged and never stops the others', async () => {
+    const ran: string[] = [];
+    const logs: string[] = [];
+    const pass = (name: string, fail = false): ProjectPass => ({ name, run: async (p) => { ran.push(`${name}:${p.name}`); if (fail) throw new Error(`${name} broke`); } });
+    await runProjectPasses([project, other], [pass('a'), pass('b', true), pass('c')], { publisher: null, log: (l) => logs.push(l) });
+    expect(ran).toEqual(['a:shop', 'b:shop', 'c:shop', 'a:blog', 'b:blog', 'c:blog']);
+    expect(logs).toEqual(['host service: shop: b pass failed: b broke', 'host service: blog: b pass failed: b broke']);
+  });
+
+  it('publishing is the first pass; it does nothing while publishing is off and asks as before when on', async () => {
+    expect(PROJECT_PASSES[0]).toBe(publishPass);
+    const h = harness();
+    await runProjectPasses([project], PROJECT_PASSES, { publisher: null, log: () => undefined });
+    expect(h.sent).toEqual([]);
+    await runProjectPasses([project], PROJECT_PASSES, { publisher: h.core, log: () => undefined });
+    expect(h.sent).toHaveLength(1);
+    expect(h.state().prompts).toHaveLength(1);
   });
 });
