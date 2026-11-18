@@ -147,6 +147,18 @@ describe('upgrade --all', () => {
     expect(formatFleetUpgrade(r)).toContain('Stopped before any project (nothing changed): installed CLI differs.');
   });
 
+  it('a source stop asking for --rebuild-cli never suggests it together with --all', async () => {
+    const source: SourcePhase<unknown> = {
+      steps: [{ id: 'cli', status: 'failed', detail: 'checkout ahead' }], ok: false, sync: null, cli: null, continued: null,
+      stop: { reason: 'checkout ahead', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all --timeout 60 --now --rebuild-cli' },
+    };
+    const r = await runFleetUpgrade(ops([proj('a', 'alpha')], { a: result('a') }, { source }).f);
+    expect(r.stopped?.rerun).toBe('minions upgrade --rebuild-cli (in the minions checkout), then minions upgrade --all --timeout 60 --now');
+    const text = formatFleetUpgrade(r);
+    expect(text).not.toMatch(/--all[^\n]*--rebuild-cli/);
+    expect(text).toContain('then minions upgrade --all --timeout 60 --now');
+  });
+
   it('--json carries the same per-project outcomes', async () => {
     const r = await runFleetUpgrade(ops([proj('a', 'alpha'), proj('b', 'beta')], { a: busyError() }, { stopped: ['b'] }).f);
     const json = JSON.parse(JSON.stringify(r)) as typeof r;

@@ -771,7 +771,13 @@ export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boo
   const log = ops.log ?? (() => undefined);
   const src = await ops.source();
   const report: FleetUpgradeReport = { ok: !src || src.ok, dryRun, source: src?.steps ?? [], stopped: src?.stop ?? null, projects: [] };
-  if (report.stopped) { report.ok = false; return report; } // the installed CLI must be updated first: no project is touched
+  if (report.stopped) { // the installed CLI must be updated first: no project is touched
+    report.ok = false;
+    // --all refuses --rebuild-cli: point the rebuild at the checkout, then the plain --all rerun.
+    const rerun = report.stopped.rerun.replace(/ --rebuild-cli\b/g, '');
+    if (rerun !== report.stopped.rerun) report.stopped = { ...report.stopped, rerun: `minions upgrade --rebuild-cli (in the minions checkout), then ${rerun}` };
+    return report;
+  }
   const list = fleetOrder(await ops.projects(), await ops.currentProjectId());
   for (const p of list) {
     const add = (x: Omit<FleetUpgradeProject, 'projectId' | 'name'>) => { report.projects.push({ projectId: p.projectId, name: p.name, ...x }); if (x.outcome === 'failed') report.ok = false; };
