@@ -46,6 +46,7 @@
 //   Docker needs neither step: the recreate ends every process of the old container.
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
@@ -53,7 +54,8 @@ import type { RunOptions, RunResult } from '../core/exec.js';
 import { materializeSecrets, upClearingSecretsOnFailure } from './credentials.js';
 import { aptImageTag, buildFingerprint, ensureAptImage, ensureImage, imageBuildLabel, packageRoot, type Compose, type Runner } from './docker.js';
 import { parseEnvelope, type ImportResult } from './transfer.js';
-import type { CliCheck, SourcePhase, SourceStop, SyncResult } from './upgrade-source.js';
+import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from './upgrade-source.js';
+import type { StatusAllProject } from './status-all.js';
 import { isChangeRequestId } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
 
@@ -678,18 +680,23 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
  * being applied by the host self-update script, which reports its own outcome: left alone. Best effort.
  */
 export async function closeOpenRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, at: string): Promise<string[]> {
-  const r = await exec(['minions', 'settings', 'requests', '--json'], { allowFailure: true, timeoutMs: 60_000 });
-  if (r.code !== 0) throw new MinionsError('INTERNAL', `settings requests failed: ${lastLine(r)}`);
-  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown }[] }>(r.stdout, 'settings requests');
-  const ids = (Array.isArray(d.requests) ? d.requests : [])
-    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed') && typeof q.id === 'string' && isChangeRequestId(q.id))
-    .map((q) => q.id as string);
+  const ids = await openUpgradeRequests(exec);
   const done: string[] = [];
   for (const id of ids) {
     const m = await exec(['minions', 'settings', 'requests', 'mark', id, '--status', 'applied', '--detail', `applied by \`minions upgrade\` on the host at ${at}`, '--json'], { allowFailure: true, timeoutMs: 60_000 });
     if (m.code === 0) done.push(id);
   }
   return done;
+}
+
+/** The runtime's open upgrade requests (proposed or failed), the ones a successful upgrade marks `applied`. */
+export async function openUpgradeRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>): Promise<string[]> {
+  const r = await exec(['minions', 'settings', 'requests', '--json'], { allowFailure: true, timeoutMs: 60_000 });
+  if (r.code !== 0) throw new MinionsError('INTERNAL', `settings requests failed: ${lastLine(r)}`);
+  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown }[] }>(r.stdout, 'settings requests');
+  return (Array.isArray(d.requests) ? d.requests : [])
+    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed') && typeof q.id === 'string' && isChangeRequestId(q.id))
+    .map((q) => q.id as string);
 }
 
 export function formatUpgrade(r: UpgradeResult): string {
@@ -702,4 +709,114 @@ export function formatUpgrade(r: UpgradeResult): string {
     ...(r.interrupted.length ? [`Interrupted leases (re-dispatched by the coordinator's recovery): ${r.interrupted.map(leaseLabel).join(', ')}`] : []),
     ...(r.requestsApplied?.length ? [`Upgrade request(s) marked applied: ${r.requestsApplied.join(', ')}`] : []),
   ].join('\n');
+}
+
+// `minions upgrade --all` (docs/design/multi-project.md Part 1): the CLI source phase once, then the per-project
+// upgrade (runUpgrade, unchanged) for every registered project, one after another, never two at once. Each project
+// runs in its own try/catch: a failure is reported with its step and the next project still runs. A stopped runtime
+// is skipped, never started; a drain that times out without --now is `busy` (runUpgrade's abort already resumed the
+// starts it paused and left the runtime as it was).
+export type FleetOutcome = 'upgraded' | 'already current' | 'busy' | 'skipped' | 'failed' | 'planned';
+export interface FleetUpgradeProject {
+  projectId: string; name: string; outcome: FleetOutcome; detail: string;
+  /** failed: the step that failed (`missing`: the repository is gone; `upgrade`: no step reported). */
+  step?: string;
+  steps?: UpgradeStep[];
+  requestsApplied?: string[];
+}
+export interface FleetUpgradeReport { ok: boolean; dryRun: boolean; source: SourceStep[]; stopped: SourceStop | null; projects: FleetUpgradeProject[] }
+export interface FleetUpgradeOps {
+  projects(): Promise<StatusAllProject[]>;
+  exists(path: string): Promise<boolean>;
+  currentProjectId(): Promise<string | null>;
+  /** The CLI source phase (no --from-container sync, no rebuild), run once before any project; null: none. */
+  source(): Promise<SourcePhase<unknown> | null>;
+  /** The project's runtime is running (a stopped one is skipped, never started). */
+  running(p: StatusAllProject): Promise<boolean>;
+  /** Nothing to do: the runtime matches the installed minions and has no open upgrade request. */
+  current(p: StatusAllProject): Promise<boolean>;
+  /** The single-project upgrade for p (its project passed explicitly, never the current directory's). */
+  upgrade(p: StatusAllProject): Promise<UpgradeResult>;
+  log?: (msg: string) => void;
+}
+
+/** The source-phase flags belong to one checkout: refused with --all. */
+export function refuseFleetFlags(o: { fromContainer?: unknown; rebuildCli?: boolean; syncOnly?: boolean }): void {
+  const bad = [o.fromContainer !== undefined ? '--from-container' : null, o.rebuildCli ? '--rebuild-cli' : null, o.syncOnly ? '--sync-only' : null].filter(Boolean);
+  if (bad.length) {
+    throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not available with --all (they belong to one checkout).`,
+      'Run `minions upgrade` with them in that repository first, then `minions upgrade --all`.');
+  }
+}
+
+/** Current directory's project first, then by repository name. */
+export function fleetOrder<T extends { projectId: string; name: string }>(list: T[], current: string | null): T[] {
+  return [...list].sort((a, b) => Number(b.projectId === current) - Number(a.projectId === current) || a.name.localeCompare(b.name));
+}
+
+/** A throw of runUpgrade: `busy` when the drain timed out (and the pause was lifted), else `failed` at its step. */
+function thrownOutcome(e: unknown): Pick<FleetUpgradeProject, 'outcome' | 'detail' | 'step' | 'steps'> {
+  const raw = e instanceof MinionsError ? (e.details as { steps?: unknown } | undefined)?.steps : undefined;
+  const steps = Array.isArray(raw) ? raw as UpgradeStep[] : undefined;
+  const drain = steps?.find((s) => s.id === 'drain' && s.status === 'failed' && /still active after/.test(s.detail));
+  const resume = steps?.find((s) => s.id === 'resume');
+  if (drain && resume?.status !== 'failed') {
+    return { outcome: 'busy', detail: `not upgraded: ${drain.detail}; ${resume ? resume.detail : 'starts were already paused'}; nothing changed (rerun later, or with --now)`, ...(steps ? { steps } : {}) };
+  }
+  return { outcome: 'failed', step: steps?.filter((s) => s.status === 'failed').at(-1)?.id ?? 'upgrade', detail: errMsg(e), ...(steps ? { steps } : {}) };
+}
+
+export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boolean } = {}): Promise<FleetUpgradeReport> {
+  const dryRun = !!opts.dryRun;
+  const log = ops.log ?? (() => undefined);
+  const src = await ops.source();
+  const report: FleetUpgradeReport = { ok: !src || src.ok, dryRun, source: src?.steps ?? [], stopped: src?.stop ?? null, projects: [] };
+  if (report.stopped) { // the installed CLI must be updated first: no project is touched
+    report.ok = false;
+    // --all refuses --rebuild-cli: point the rebuild at the checkout, then the plain --all rerun.
+    const rerun = report.stopped.rerun.replace(/ --rebuild-cli\b/g, '');
+    if (rerun !== report.stopped.rerun) report.stopped = { ...report.stopped, rerun: `minions upgrade --rebuild-cli (in the minions checkout), then ${rerun}` };
+    return report;
+  }
+  const list = fleetOrder(await ops.projects(), await ops.currentProjectId());
+  for (const p of list) {
+    const add = (x: Omit<FleetUpgradeProject, 'projectId' | 'name'>) => { report.projects.push({ projectId: p.projectId, name: p.name, ...x }); if (x.outcome === 'failed') report.ok = false; };
+    if (!dryRun) log(`== ${p.name} (${p.projectId}) ==`);
+    try {
+      if (p.error || !(await ops.exists(p.repoPath))) { add({ outcome: 'failed', step: 'missing', detail: `${p.repoPath}: ${p.error ?? 'repository not found'}` }); continue; }
+      if (!(await ops.running(p))) {
+        add({ outcome: 'skipped', detail: `stopped: ${p.runtime === 'host' ? 'host runtime' : 'container'} not running; its next \`minions start\` uses the installed CLI` });
+        continue;
+      }
+      if (await ops.current(p)) { add({ outcome: 'already current', detail: 'the running runtime matches the installed minions; no open upgrade request' }); continue; }
+      const r = await ops.upgrade(p);
+      const failed = r.steps.filter((s) => s.status === 'failed').at(-1);
+      if (!r.ok) add({ outcome: 'failed', step: failed?.id ?? 'upgrade', detail: failed?.detail ?? 'the upgrade did not finish', steps: r.steps });
+      else if (dryRun) add({ outcome: 'planned', detail: 'would be upgraded', steps: r.steps });
+      else {
+        add({ outcome: 'upgraded', steps: r.steps, ...(r.requestsApplied?.length ? { requestsApplied: r.requestsApplied } : {}),
+          detail: [r.interrupted.length ? `${r.interrupted.length} lease(s) interrupted (re-dispatched)` : '', r.requestsApplied?.length ? `request(s) ${r.requestsApplied.join(', ')} marked applied` : ''].filter(Boolean).join('; ') || 'done' });
+      }
+    } catch (e) { add(thrownOutcome(e)); }
+  }
+  return report;
+}
+
+export function formatFleetUpgrade(r: FleetUpgradeReport): string {
+  const mark: Record<UpgradeStepStatus, string> = { done: 'ok  ', skipped: 'skip', failed: 'FAIL', planned: 'plan' };
+  const L = r.source.filter((s) => s.status !== 'skipped').map((s) => `[${mark[s.status]}] ${s.id}: ${s.detail}`);
+  if (r.stopped) {
+    L.push(`Stopped before any project (nothing changed): ${r.stopped.reason}.`, 'Run:', `  ${r.stopped.command}`, 'then:', `  ${r.stopped.rerun}`);
+    return L.join('\n');
+  }
+  if (!r.projects.length) L.push('No projects registered on this machine (`minions init` in a repository registers one).');
+  for (const p of r.projects) {
+    const head = `${displayText(p.name)} (${p.projectId}): `;
+    L.push(head + (p.outcome === 'failed' ? `failed at ${p.step}: ${p.detail}` : p.outcome === 'busy' ? `busy: ${p.detail}` : p.outcome === 'skipped' ? `skipped: ${p.detail}` : `${p.outcome} (${p.detail})`));
+    if (r.dryRun && p.steps) L.push(...p.steps.map((s) => `  [${mark[s.status]}] ${s.id}: ${s.detail}`));
+  }
+  const n = (o: FleetOutcome) => r.projects.filter((p) => p.outcome === o).length;
+  const counts = (['upgraded', 'planned', 'already current', 'busy', 'skipped', 'failed'] as const).filter((o) => n(o)).map((o) => `${n(o)} ${o}`);
+  L.push('', `${r.dryRun ? 'Upgrade plan (dry run; nothing changed)' : 'Upgrade --all'}: ${counts.join(', ') || 'nothing to do'}.`);
+  return L.join('\n');
 }
