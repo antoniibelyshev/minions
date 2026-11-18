@@ -207,6 +207,6 @@ describe('the single coordinator', () => {
     writeHolds(e.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: T0.toISOString(), status: 'blocked' } });
     const load = () => ({ db: e.db, backlog: e.backlog, config: e.config });
     const input = { hook_event_name: 'Stop', session_id: 'coord-1' };
-    expect((await stopHook(input, load, {})).reason).toBe('allow: coordinator sessions are on: holds go to their task sessions');
+    expect((await stopHook(input, load, {})).reason).toBe('allow: no coordinator session (holds go to their task sessions)');
   });
 });
