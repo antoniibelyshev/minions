@@ -22,11 +22,12 @@ import { dockerProbe } from './discovery.js';
 import { Compose, ensureAptImage, ensureImage, packageRoot, runtimeImageTag } from './docker.js';
 import { describeAptChange, formatToolsReset, planAptPackages, readControlOverlay, syncAptPackages, toolsReset } from './tools.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
-import { checkPlugin, dockerUnavailable, formatInit, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
+import { checkPlugin, dockerUnavailable, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { composeTarget, exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
+import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HOST_RUNTIME_WARNING, HostRuntime, RUNTIMES, prepareHostRuntime, requireHostTools, runtimeOf, type RuntimeKind } from './runtime.js';
@@ -57,6 +58,18 @@ async function openProject(json: boolean, cwd: string = process.cwd()) {
   const eff = await loadEffectiveConfig(project);
   for (const w of await refreshDerived(project, eff.config)) say(json, `warning: ${w}`);
   return { project, config: eff.config, compose: new Compose(projectId) };
+}
+
+/**
+ * Goals adopted from Telegram into the owner's goals.md (docs/design/autonomy.md Decision 20), at pull and start once
+ * the runtime answers; a write is copied into the runtime (refreshDerived) before the records are marked exported.
+ */
+async function exportGoals(json: boolean, project: ProjectJson, config: MinionsConfig | null, exec: RuntimeExec, opts: { print?: boolean } = {}): Promise<GoalsExportResult> {
+  const r = await exportAdoptedGoals(goalsSourcePath(project), exec, async () => {
+    for (const w of await refreshDerived(project, config ?? (await loadEffectiveConfig(project)).config)) say(json, `warning: ${w}`);
+  });
+  if (opts.print !== false) for (const l of goalsExportLines(r)) say(json, l);
+  return r;
 }
 
 /** Writes the provisioned tokens into the mounted secrets dir; a store read failure only warns. */
@@ -195,6 +208,7 @@ async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: stri
 
 async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const { project, config, host } = await ensureHost(json, { provision: true });
+  await exportGoals(json, project, config, (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
   // Helpers left over from a state restore keep looping on a replaced DB: stop them before the coordinator starts.
   for (const line of orphanStopLines(await stopStateDirOrphans(host.paths.state, join(host.paths.state, DB_NAME)))) say(json, line);
   let imported: unknown = null;
@@ -453,6 +467,7 @@ export function register(program: Command): void {
       if (bot.action === 'attach-existing') say(json, bot.warning);
       const attachOnly = bot.action === 'attach-existing';
       const { project, compose, config } = await ensureUp(json, { provision: true });
+      await exportGoals(json, project, config, (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
       let imported: unknown = null;
       if (!(await repoPresent(compose))) {
         say(json, `Importing committed history of ${project.baseBranch} into the container…`);
@@ -659,25 +674,30 @@ export function register(program: Command): void {
     if (dryRun) { emit({ dryRun: true, target: 'refs/remotes/minions/*', ffMain }, { json }); return; }
     const project = await loadProjectJson(ref.projectId);
     let r;
+    let exec: RuntimeExec;
     if (runtimeOf(project) === 'host') {
       const host = new HostRuntime(project);
       if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
       await prepareHostRuntime(project);
       r = await exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
+      exec = (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
     } else {
       await requireDocker();
       const compose = new Compose(ref.projectId);
       if (!(await compose.isRunning())) throw new MinionsError('PRECONDITION', 'The project container is not running.', 'Run `minions start --no-attach` first.');
       r = await exportRepo(project, { repoPath: ref.repoPath, compose });
+      exec = (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 });
     }
     const ff = ffMain ? await fastForwardBase(ref.repoPath, project.baseBranch) : null;
-    const out = { ...r, ff };
+    const goals = await exportGoals(json, project, null, exec, { print: false });
+    const out = { ...r, ff, goals };
     const name = (full: string) => full.replace(/^refs\/remotes\//, '');
     emit(out, { json, human: (d: typeof out) => [
       ...(d.changes.length ? d.changes.map((c) => `  ${name(c.ref)}: ${c.from?.slice(0, 12) ?? '(new)'} -> ${c.to?.slice(0, 12) ?? '(deleted)'}`) : ['  no ref changes']),
       d.tasks.length ? `Delivered/landed tasks (git merge <ref>): ${d.tasks.map((t) => name(t.ref)).join(', ')}` : 'No delivered or landed task branches.',
       d.ff ? `${project.baseBranch}: ${d.ff.applied ? `fast-forwarded (${d.ff.reason})` : `${d.ff.action === 'up-to-date' ? 'up to date' : 'not moved'}: ${d.ff.reason}`}` : `${project.baseBranch}: not touched (--no-ff-main); minions/${project.baseBranch} has the agents' base`,
-      d.ff?.applied ? 'No other local branch was modified.' : 'Local branches and the working tree were not modified.'].join('\n') });
+      d.ff?.applied ? 'No other local branch was modified.' : d.goals.added.length ? 'Local branches were not modified.' : 'Local branches and the working tree were not modified.',
+      ...goalsExportLines(d.goals)].join('\n') });
   };
 
   program.command('pull')

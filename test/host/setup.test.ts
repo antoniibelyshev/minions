@@ -2,6 +2,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
+// The host service is installed by every setup run (with or without a remote): never a real launchd / systemd unit here.
+vi.mock('../../src/host/publisher-service.js', async (orig) => ({ ...(await orig<typeof import('../../src/host/publisher-service.js')>()), installPublisherService: async () => ({ action: 'installed', kind: null, path: null, started: true, warnings: [] }) }));
 
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
@@ -101,7 +103,7 @@ describe('minions setup', () => {
 
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'],
-      ['telegram', 'done'], ['publish', 'skipped'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
+      ['telegram', 'done'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
     ]);
     expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
     expect(r.ready).toBe(true);
@@ -265,7 +267,7 @@ describe('minions setup', () => {
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp });
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'],
-      ['telegram', 'skipped'], ['publish', 'skipped'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
+      ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
     ]);
     expect((await loadEffectiveConfig(await loadProjectJson(r.projectId))).config.delivery.merge).toBe('auto-when-eligible');
   });
@@ -434,6 +436,33 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const seen = JSON.stringify(r) + out + w.transcript.map((t) => t.text).join('\n');
     expect(seen).not.toContain(TG_TOKEN);
     expect(seen).not.toContain(PUB_TOKEN);
+  });
+
+  it('without a git remote or a publisher token the host service is installed, not skipped; the step keeps its id', async () => {
+    const repo = makeRepo(env.root);
+    const pub = fakePublisher();
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    expect(pub.calls).toEqual(['ensureService']);
+    expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; no git remote \(origin\): publishing is unavailable/) });
+    // The --json id stays `publish`; the summary names it the host service.
+    expect(formatSetup(r)).toMatch(/^ {2}host service kept {5}service unchanged; no git remote/m);
+    expect(formatSetup(r)).not.toMatch(/^ {2}publish /m);
+  });
+
+  it('with a remote, declining publishing still installs the host service; a failed install says how to fix it', async () => {
+    const repo = makeRepo(env.root);
+    addOrigin(repo, 'git@example.com:me/demo.git');
+    const pub = fakePublisher();
+    const w = walkthroughIO([['Mode', '1'], ['Set up Telegram', 'n'], ['Publish approved work', 'n']]);
+    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: fakeRuntime().runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    expect(pub.calls).toEqual(['ensureService']);
+    expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; publishing not set up; push by hand/) });
+
+    const broken = { ...pub.publisher, ensureService: async () => { throw new MinionsError('PRECONDITION', 'launchctl bootstrap failed'); } };
+    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: broken, dockerProbe: dockerUp });
+    expect(step(again, 'publish')).toMatchObject({ status: 'failed', detail: expect.stringContaining('the host service could not be installed: launchctl bootstrap failed'),
+      later: expect.stringContaining('settings requests serve') });
+    expect(step(again, 'coordinator').status).not.toBe('failed');
   });
 
   it('a wrong Telegram token says how to fix it and is asked again; the good one is stored and setup finishes', async () => {

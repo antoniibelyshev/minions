@@ -65,6 +65,8 @@ const LEGACY_KEYS: Record<string, readonly string[]> = {
   verification: ['ciAuthority', 'ciPendingTimeoutMinutes', 'testerRequired', 'qaLabels'],
   capabilities: ['git.push', 'pr.create', 'pr.review', 'pr.merge', 'external.read', 'external.comment', 'external.changeStatus', 'external.create'],
   dispatch: ['mode'],
+  // The routine never restarts a claude to wake it (task-152.3): its wake caps went with the wake.
+  routine: ['minWakeGapMinutes', 'maxWakesPerDay'],
 };
 
 /**

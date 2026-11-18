@@ -9,7 +9,7 @@ import { KEY_CLASSES } from '../../src/config/setting-classes.js';
 import { currentValue, parseSettingValue, settingDef, viewSetting, type SettingsContext } from '../../src/host/settings.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
-import { coordinatorWrapper, RECOVERY_PROMPT, WAKE_PROMPT, type SpawnLike } from '../../src/runtime/coordinator.js';
+import { coordinatorWrapper, RECOVERY_PROMPT, type SpawnLike } from '../../src/runtime/coordinator.js';
 import {
   completeOpenSessions, LAST_OWNER_MESSAGE_META, lastOwnerMessageAt, noteResetRequest, readSessionState, trackCoordinatorUsage,
 } from '../../src/runtime/coordinator-usage.js';
@@ -23,6 +23,9 @@ import { makeEnv, tmp } from './fixtures.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 vi.mock('../../src/runtime/process-facts.js', async (orig) => (await import('./fake-process-facts.js')).mockProcessFacts(await orig()));
 import { assistantLine, jsonl, recordOwnerMessageViaStop, skillBodyLine, slashCommandLine } from './transcript-shapes.js';
+
+/** The routine wake prompt of older sessions (`coordinator restart --wake`, removed in task-152.3): their transcripts still carry it. */
+const WAKE_PROMPT = '/minions:orchestrate wake';
 
 // ---------------------------------------------------------------- the wrapper clock hook
 
@@ -211,11 +214,9 @@ describe('routine.* settings', () => {
     expect(KEY_CLASSES.find((k) => k.key === 'routine.enabled')).toMatchObject({ hostOwned: true });
   });
 
-  it('more frequent or more wakes loosen; the interval does not', () => {
-    expect(settingDef('routine.minWakeGapMinutes')!.loosens!(undefined, 10)).toMatch(/more often \(every 10 min/);
-    expect(settingDef('routine.minWakeGapMinutes')!.loosens!(10, 60)).toBeNull();
-    expect(settingDef('routine.maxWakesPerDay')!.loosens!(undefined, 20)).toMatch(/8 -> 20/);
-    expect(settingDef('routine.maxWakesPerDay')!.loosens!(8, 2)).toBeNull();
+  it('the wake caps are gone (task-152.3); the interval does not loosen', () => {
+    expect(settingDef('routine.minWakeGapMinutes')).toBeUndefined();
+    expect(settingDef('routine.maxWakesPerDay')).toBeUndefined();
     expect(settingDef('routine.tickMinutes')!.loosens).toBeUndefined();
     expect(currentValue(settingDef('routine.tickMinutes')!, settingsCtx())).toBeUndefined(); // default 15 via routineSettings
   });

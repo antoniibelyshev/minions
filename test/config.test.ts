@@ -160,6 +160,12 @@ describe('validation', () => {
     expect(config.coordinator?.sessions).toEqual({ max: 2 });
     expect(applyControl(defaults(), { coordinator: { sessions: { enabled: true } } }).coordinator?.sessions).toEqual({});
   });
+
+  it('accepts and drops routine.minWakeGapMinutes and routine.maxWakesPerDay (no routine wake restarts)', () => {
+    const { config } = resolve({ defaults: defaults(), project: { routine: { enabled: true, minWakeGapMinutes: 30, maxWakesPerDay: 8 } }, local: { routine: { maxWakesPerDay: 2 } } });
+    expect(config.routine).toEqual({ enabled: true });
+    expect(applyControl(defaults(), { routine: { minWakeGapMinutes: 10, tickMinutes: 5 } }).routine).toEqual({ tickMinutes: 5 });
+  });
 });
 
 describe('layering and provenance', () => {
