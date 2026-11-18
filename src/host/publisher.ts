@@ -39,6 +39,7 @@ import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, write
 import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
+import { autostartPass } from './autostart.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
 export const POLL_REQUESTS_MS = 60_000;
@@ -93,7 +94,7 @@ export const fileStateStore: StateStore = {
 
 // ---------------------------------------------------------------- per-project operations
 
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string }
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -410,9 +411,9 @@ export function realOps(): PublisherOps {
   return {
     async projects() {
       const out: PublisherProject[] = [];
-      for (const id of Object.keys((await loadRegistry()).projects)) {
+      for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}) });
       }
       return out;
     },
@@ -453,8 +454,11 @@ export const publishPass: ProjectPass = {
   run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project); },
 };
 
+/** Autostart: once per boot, starts the projects marked by `minions start` again (src/host/autostart.ts). */
+export const startPass: ProjectPass = autostartPass();
+
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
