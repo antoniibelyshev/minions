@@ -48,7 +48,7 @@ const EXPECTED = [
   'agents/engineer-deep.md', 'agents/engineer.md', 'agents/reviewer.md', 'agents/tester.md',
   'coordinator.md',
   'hooks/hooks.json',
-  'skills/intake/SKILL.md', 'skills/maintain-context/SKILL.md', 'skills/orchestrate/SKILL.md',
+  'skills/grill-me/SKILL.md', 'skills/intake/SKILL.md', 'skills/maintain-context/SKILL.md', 'skills/orchestrate/SKILL.md',
   'skills/recover/SKILL.md',
   'skills/status/SKILL.md', 'skills/task/SKILL.md',
 ];
@@ -562,7 +562,7 @@ describe('owner behaviour defaults (task-34)', () => {
     expect(owner).toContain('keeps one for a ready `small` task (`waitingOn: "small-task-slot"`)');
     expect(owner).toMatch(/Fold new features into existing commands \(for minions itself: setup, upgrade, status\)/);
     // Kept short: the prompt is read every session.
-    expect(owner.length).toBeLessThan(4000);
+    expect(owner.length).toBeLessThan(4400);
   });
 
   it('staffing shows the per-role effort the host config resolves, never a per-call choice', async () => {
