@@ -26,7 +26,7 @@ interface World {
   base: string; repo: string; home: string; globalRoot: string; shim: string;
   calls: Call[];
   commits: Commit[]; branch: string; dirty: string[]; worktrees: Map<string, string>;
-  /** What `minions upgrade --sync-only` does in the checkout (default: one commit touching the CI workflow). */
+  /** What `minions pull` does in the checkout (default: one commit touching the CI workflow). */
   sync: () => void; syncRefuse: boolean; worktreeAddFail: boolean;
   config: unknown; requests: unknown; status: Record<string, unknown>;
   running: boolean; img: Record<string, string>; container: string | null;
@@ -107,10 +107,10 @@ function fakeMinions(args: string[], input?: string): RunResult {
   switch (a) {
     case '--json settings --explain': return res(envl(w.config));
     case '--json settings requests': return res(envl(w.requests), (w.requests as { ok: boolean }).ok ? 0 : 1);
-    case '--json upgrade --sync-only':
-      if (w.syncRefuse) return res(envl({ ok: false, error: { code: 'PRECONDITION', message: 'main has diverged from minions/main; nothing is forced' } }), 1);
+    case '--json pull':
+      if (w.syncRefuse) return res(okEnv({ changes: [], tasks: [], ff: { action: 'skipped', reason: 'main and minions/main have diverged: merge it yourself (git merge minions/main)', applied: false } }));
       w.sync();
-      return res(okEnv({ ok: true, steps: [{ id: 'sync', status: 'done', detail: 'fast-forward' }], sync: { action: 'fast-forward' }, stopped: null }));
+      return res(okEnv({ changes: [], tasks: [], ff: { action: 'fast-forward', reason: 'main a -> b', applied: true } }));
     case '--json upgrade --rebuild-cli': {
       // As applyCli: back up the installed CLI before replacing it; then the image and the recreate.
       const d = join(w.home, 'manager', 'cli-backup');
@@ -459,7 +459,7 @@ describe('self-update polling', () => {
     expect(r.out).toContain('delivery: local');
     expect(r.out).toContain('would take request cr_aaaaaaaa');
     expect(r.out).toContain(`docker compose -p ${COMPOSE}`);
-    expect(r.out).toContain('minions --json upgrade --sync-only');
+    expect(r.out).toContain('minions --json pull');
     expect(r.out).toContain('npm ci && npm run typecheck && npm test');
     expect(r.out).toContain(`docker tag ${TAG} ${PREV}`);
     expect(r.out).toContain('minions --json upgrade --rebuild-cli');
@@ -523,7 +523,7 @@ describe('self-update apply (phase 2)', () => {
     expect(r.code, r.err).toBe(0);
     const to = head();
     expect(to).not.toBe(from);
-    expect(minionsLog()).toMatch(/--json upgrade --sync-only\n(.|\n)*--json upgrade --rebuild-cli/);
+    expect(minionsLog()).toMatch(/--json pull\n(.|\n)*--json upgrade --rebuild-cli/);
     const gate = gateCalls();
     expect(gate.map((c) => c.args.join(' '))).toEqual(['ci', 'run typecheck', 'test']);
     for (const c of gate) {
@@ -659,7 +659,7 @@ describe('self-update apply (phase 2)', () => {
     expect((await runScript('--once')).code).toBe(0);
     expect(gateCalls()).toEqual([]);
     expect(minionsLog()).not.toMatch(/--rebuild-cli/);
-    expect(marks()[1]).toMatch(/--status failed --detail self-update: the sync was refused \(main has diverged from minions\/main; nothing is forced\); nothing was built/);
+    expect(marks()[1]).toMatch(/--status failed --detail self-update: the sync was refused \(main and minions\/main have diverged: merge it yourself \(git merge minions\/main\)\); nothing was built/);
     expect(w.notice).toContain('the sync was refused');
     expect(readState()).toMatchObject({ current: null, badShas: [] });
   });
@@ -731,7 +731,7 @@ describe('self-update apply (phase 2)', () => {
     expect((await runScript('--once')).code).toBe(0);
     expect((readState().current as Pending).outcome.markAttempts).toBe(2);
     expect(dockerLog()).not.toMatch(/requests mark cr_bbbbbbbb/);
-    expect(minionsLog().match(/upgrade --sync-only/g)).toHaveLength(1);
+    expect(minionsLog().match(/--json pull\n/g)).toHaveLength(1);
 
     // The runtime recovers: the next poll marks it and sends the notice.
     w.markFail = false;
@@ -999,7 +999,7 @@ describe('self-update on the host runtime (task-7)', () => {
     expect(marks()[0]).toContain(`| cwd=${join(hostDir(), 'workspace')}`);
     expect(marks()[1]).toContain(`--detail self-update ${from.slice(0, 12)}..${to.slice(0, 12)}`);
     expect(shimLog()).toContain('notify enqueue --key self-update:cr_aaaaaaaa --kind status --json');
-    expect(minionsLog()).toMatch(/--json upgrade --sync-only\n(.|\n)*--json upgrade --rebuild-cli/);
+    expect(minionsLog()).toMatch(/--json pull\n(.|\n)*--json upgrade --rebuild-cli/);
     expect(applyEvent()).toMatchObject({ outcome: 'applied', previousImage: null, health: { healthy: true } });
     expect(steps(applyEvent())).toEqual(['sync:done', 'gate-worktree:done', 'gate-ci:done', 'gate-typecheck:done', 'gate-test:done', 'upgrade:done', 'health:done']);
   });

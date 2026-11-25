@@ -76,10 +76,10 @@ function setup(): Fx {
     'case "$*" in',
     '  *"settings --explain"*) cat "$FAKE/config.json" ;;',
     '  *"settings requests"*) cat "$FAKE/requests.json" ;;',
-    '  *"upgrade --sync-only"*)',
-    '    if [ -f "$FAKE/sync-refuse" ]; then echo \'{"ok":false,"error":{"code":"PRECONDITION","message":"main has diverged from minions/main; nothing is forced"}}\'; exit 1; fi',
+    '  "--json pull")',
+    '    if [ -f "$FAKE/sync-refuse" ]; then echo \'{"ok":true,"data":{"changes":[],"tasks":[],"ff":{"action":"skipped","reason":"main and minions/main have diverged: merge it yourself (git merge minions/main)","applied":false}}}\'; exit 0; fi',
     '    sh "$FAKE/sync-action" || exit 1',
-    '    echo \'{"ok":true,"data":{"ok":true,"steps":[{"id":"sync","status":"done","detail":"fast-forward"}],"sync":{"action":"fast-forward"},"stopped":null}}\' ;;',
+    '    echo \'{"ok":true,"data":{"changes":[],"tasks":[],"ff":{"action":"fast-forward","reason":"main a -> b","applied":true}}}\' ;;',
     '  *"upgrade --rebuild-cli"*)',
     // As applyCli: back up the installed CLI before replacing it; then the image ($FAKE/new-image) and the recreate.
     // The stamp's milliseconds are a running count: BSD date (macOS) has no `%3N` (task-105).
@@ -162,7 +162,7 @@ describe('self-update end to end', () => {
     expect(to).not.toBe(from);
 
     // Order: sync, then the gate, then the image tag, then the rebuild.
-    expect(minionsLog()).toMatch(/--json upgrade --sync-only\n(.|\n)*--json upgrade --rebuild-cli/);
+    expect(minionsLog()).toMatch(/--json pull\n(.|\n)*--json upgrade --rebuild-cli/);
     const gate = npmLog().split('\n').filter((l) => /^(ci|run typecheck|test) \|/.test(l));
     expect(gate.map((l) => l.split(' |')[0])).toEqual(['ci', 'run typecheck', 'test']);
     for (const l of gate) {
@@ -229,7 +229,7 @@ describe('self-update end to end', () => {
     expect(statuses()).toEqual(['confirmed', 'failed']);
     expect(marks()[1]).toMatch(/the script stopped while handling this request/);
     expect(readState().current).toBeNull();
-    expect(minionsLog().match(/upgrade --sync-only/g)).toHaveLength(1);
+    expect(minionsLog().match(/--json pull\n/g)).toHaveLength(1);
   });
 
   it('a gate step ended by an outside SIGKILL is transient: the SHA is not recorded as bad', () => {

@@ -51,7 +51,7 @@ function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { current
 describe('upgrade --all', () => {
   it('refuses the source-phase flags with --all (they belong to one checkout)', () => {
     expect(() => refuseFleetFlags({ fromContainer: true })).toThrow(/--from-container: not available with --all \(they belong to one checkout\)/);
-    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true, syncOnly: true })).toThrow(/--from-container, --rebuild-cli, --sync-only: not available with --all/);
+    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true })).toThrow(/--from-container, --rebuild-cli: not available with --all/);
     expect(() => refuseFleetFlags({})).not.toThrow();
   });
 

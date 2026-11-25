@@ -230,10 +230,12 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(buildProgram().commands.find((c) => c.name() === 'export')?.options.map((o) => o.long)).toContain('--state');
   });
 
-  it('the removed `status --check` fails with the unknown-option error', async () => {
-    const { out, code } = await run(['status', '--check']);
-    expect(code).not.toBe(0);
-    expect(out).toMatch(/unknown option '--check'/);
+  it('the removed options `status --check` and `upgrade --sync-only` fail with the unknown-option error', async () => {
+    for (const [args, option] of [[['status', '--check'], '--check'], [['upgrade', '--sync-only'], '--sync-only']] as const) {
+      const { out, code } = await run([...args]);
+      expect(code, args.join(' ')).not.toBe(0);
+      expect(out).toContain(`unknown option '${option}'`);
+    }
   });
 
   it('`minions help <unknown>` fails with NOT_FOUND', async () => {

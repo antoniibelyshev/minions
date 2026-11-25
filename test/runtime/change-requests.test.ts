@@ -116,7 +116,7 @@ describe('upgrade in the runtime records a request', () => {
     const fcb = await cli(['upgrade', '--from-container', 'release/1.2', '--reason', 'sync']);
     expect(fcb.env.data.request).toMatchObject({ payload: { fromContainer: 'release/1.2' }, summary: 'upgrade --from-container release/1.2' });
     expect((await cli(['upgrade', '--from-container', '--evil', '--reason', 'x'])).env.ok).toBe(false);
-    for (const flag of [['--now'], ['--timeout', '10'], ['--rebuild-cli'], ['--sync-only']]) {
+    for (const flag of [['--now'], ['--timeout', '10'], ['--rebuild-cli']]) {
       const r = await cli(['upgrade', ...flag, '--reason', 'x']);
       expect(r.env.error!.code, flag.join(' ')).toBe('PRECONDITION');
       expect(r.env.error!.message).toMatch(/not available in an upgrade request/);

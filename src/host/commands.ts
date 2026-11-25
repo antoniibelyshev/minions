@@ -39,7 +39,7 @@ import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
 import { checkRestartRequired } from './restart-required.js';
-import { HANDOFF_ENV, formatSyncOnly, isMinionsCheckout, runSourcePhase, runSyncOnly, upgradeSourceMode } from './upgrade-source.js';
+import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase, upgradeSourceMode } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
 import { registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
@@ -496,7 +496,6 @@ export function register(program: Command): void {
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
     .option('--from-container [branch]', 'first export the container branches and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
-    .option('--sync-only', 'only the source sync: export the container branches and fast-forward the base branch; no CLI or container steps')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--reason <text>', 'runtime: why the upgrade is needed (shown to the owner)')
     .option('--all', 'upgrade every project registered on this machine, one after another (stopped ones are skipped)')
@@ -504,7 +503,7 @@ export function register(program: Command): void {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         // The container can only propose: record a request; the owner applies it on the host.
-        const hostOnly = [o.all ? '--all' : null, o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null, o.syncOnly ? '--sync-only' : null].filter(Boolean);
+        const hostOnly = [o.all ? '--all' : null, o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
         if (hostOnly.length) {
           throw new MinionsError('PRECONDITION', `${hostOnly.join(', ')}: not available in an upgrade request (the owner picks how to drain, and a CLI rebuild is never requested from the container).`, 'Request `minions upgrade [--from-container [branch]] --reason <text>`.');
         }
@@ -514,7 +513,6 @@ export function register(program: Command): void {
       }
       if (o.reason !== undefined) throw new MinionsError('PRECONDITION', '--reason is for upgrade requests recorded in the runtime; on the host the upgrade runs directly.');
       if (o.all) refuseFleetFlags(o);
-      if (o.syncOnly) { await upgradeSyncOnly(o, { json, dryRun }); return; }
       const timeoutSec = upgradeTimeout(o.timeout, !!o.now);
       if (o.all) { await upgradeAll(o, { json, dryRun, timeoutSec }); return; }
       const ref = await projectForPath(process.cwd());
@@ -523,7 +521,7 @@ export function register(program: Command): void {
       if (!r.ok) process.exitCode = 1;
     }));
 
-  type UpgradeFlags = { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean; syncOnly?: boolean };
+  type UpgradeFlags = { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean };
   /** The per-project upgrade of `project` (given explicitly; `source`: also the CLI source phase, single upgrade only). */
   async function upgradeProject(project: ProjectJson, repoPath: string, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number; source: boolean }) {
     const { json, dryRun, timeoutSec } = g;
@@ -608,31 +606,6 @@ export function register(program: Command): void {
       log: (m) => say(g.json, m),
     }, { dryRun: g.dryRun });
     emit(r, { json: g.json, human: formatFleetUpgrade });
-    if (!r.ok) process.exitCode = 1;
-  }
-
-  /** `minions upgrade --sync-only`: the source sync alone. */
-  async function upgradeSyncOnly(o: { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean }, g: { json: boolean; dryRun: boolean }): Promise<void> {
-    if (o.timeout !== undefined || o.now || o.rebuildCli) throw new MinionsError('PRECONDITION', '--sync-only takes no --timeout, --now or --rebuild-cli (it moves no container and builds nothing).');
-    const ref = await projectForPath(process.cwd());
-    const project = await loadProjectJson(ref.projectId);
-    const exportFrom = async () => {
-      if (runtimeOf(project) === 'host') {
-        const host = new HostRuntime(project);
-        if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project, so there is nothing to export.', 'Run `minions start --no-attach` first.');
-        await prepareHostRuntime(project);
-        return exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
-      }
-      await requireDocker();
-      const compose = new Compose(project.projectId);
-      if (!(await compose.isRunning())) throw new MinionsError('PRECONDITION', 'The sync needs the project container running (it exports from it).', 'Run `minions start --no-attach` first.');
-      return exportRepo(project, { repoPath: ref.repoPath, compose });
-    };
-    const r = await runSyncOnly({
-      dryRun: g.dryRun,
-      sync: { repo: ref.repoPath, baseBranch: project.baseBranch, branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch, exportRepo: exportFrom },
-    });
-    emit(r, { json: g.json, human: formatSyncOnly });
     if (!r.ok) process.exitCode = 1;
   }
 

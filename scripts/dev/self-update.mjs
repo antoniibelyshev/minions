@@ -7,7 +7,7 @@
 // Phase 1: start refusals, the lock, the log and state files, polling for `upgrade --from-container` change
 // requests, taking one (`settings requests mark <id> --status confirmed`, through this script's own `docker exec`
 // into the runtime container), idle detection and --dry-run.
-// Phase 2: the apply. Sync (`minions upgrade --sync-only`), the host gate (`npm ci`, `npm run typecheck`, `npm test`)
+// Phase 2: the apply. Sync (`minions pull`: export and strict fast-forward of the base), the host gate (`npm ci`, `npm run typecheck`, `npm test`)
 // on the exact synced commit in a throwaway worktree, the previous-image tag (`<imageTag>-prev`), the upgrade
 // (`minions upgrade --rebuild-cli`, a second run, so building the synced commits is allowed), outcome marking and
 // the owner notice (`notify enqueue`, own docker exec). A SHA that failed the gate is recorded as bad and is never
@@ -383,7 +383,7 @@ function planLines(ctx, reqId) {
   if (isHost(p)) {
     return [
       `${cmd} ${mark.join(' ')}   (in ${p.hostWorkspace})`,
-      `minions --json upgrade --sync-only   (in ${ctx.facts.repo}; the target is the new ${p.baseBranch})`,
+      `minions --json pull   (in ${ctx.facts.repo}; the base must be fast-forwarded or up to date; the target is the new ${p.baseBranch})`,
       `git worktree add --detach ${gate} <target>   (a target recorded as bad is not tried again)`,
       `npm ci && npm run typecheck && npm test   (in ${gate}, MINIONS_TEST_MAX_WORKERS=2, scratch MINIONS_HOME; then the worktree is removed)`,
       'host runtime: no image, so no previous-image tag',
@@ -395,7 +395,7 @@ function planLines(ctx, reqId) {
   }
   return [
     `${cmd} ${mark.join(' ')}`,
-    `minions --json upgrade --sync-only   (in ${ctx.facts.repo}; the target is the new ${p.baseBranch})`,
+    `minions --json pull   (in ${ctx.facts.repo}; the base must be fast-forwarded or up to date; the target is the new ${p.baseBranch})`,
     `git worktree add --detach ${gate} <target>   (a target recorded as bad is not tried again)`,
     `npm ci && npm run typecheck && npm test   (in ${gate}, MINIONS_TEST_MAX_WORKERS=2, scratch MINIONS_HOME; then the worktree is removed)`,
     `docker tag ${p.imageTag || '<imageTag>'} ${p.imageTag ? prevImageTag(p.imageTag) : '<imageTag>-prev'}`,
@@ -431,6 +431,22 @@ async function minionsUpgrade(repo, flags, timeoutMs) {
     return { ok: false, detail: failed.length ? `failed: ${failed.map((s) => `${clean(s.id, 30)} (${clean(s.detail, 200)})`).join(', ')}` : `not ok (exit ${r.code})` };
   }
   return { ok: true, detail: 'complete', data: env.data };
+}
+
+/**
+ * `minions --json pull` as a child in the checkout: exports the runtime branches and strictly fast-forwards the base
+ * (never forced). ok only when the base was fast-forwarded or is already up to date; a skipped fast-forward (divergence,
+ * tracked changes, a path in the way) refuses with pull's reason.
+ */
+async function minionsPull(repo, timeoutMs) {
+  const r = await run('minions', ['--json', 'pull'], { cwd: repo, timeoutMs });
+  const env = envelope(r.stdout);
+  if (!env) return { ok: false, detail: `no result (exit ${r.code}): ${tail(r)}` };
+  if (!env.ok) return { ok: false, detail: clean(env.error?.message ?? 'failed', 400) };
+  const ff = env.data?.ff;
+  if (!ff || typeof ff !== 'object') return { ok: false, detail: 'no fast-forward result' };
+  if (ff.action !== 'up-to-date' && !(ff.action === 'fast-forward' && ff.applied === true)) return { ok: false, detail: clean(ff.reason ?? `not moved (${ff.action})`, 400) };
+  return { ok: true, detail: clean(`${ff.action}: ${ff.reason ?? ''}`, 400) };
 }
 
 /** Host gate on the exact commit, in a throwaway detached worktree outside the checkout; always removed after. */
@@ -791,7 +807,7 @@ async function applyRequest(ctx, req) {
   apply.from = await git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${base}`]);
 
   // 1. Sync: export the container branches and strictly fast-forward host main (never forced).
-  const sync = await step('sync', () => minionsUpgrade(repo, ['--sync-only'], TIMEOUTS.sync));
+  const sync = await step('sync', () => minionsPull(repo, TIMEOUTS.sync));
   if (!sync.ok) return finishApply(ctx, apply, 'failed', `self-update: the sync was refused (${sync.detail}); nothing was built`);
   const to = await git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${base}`]);
   if (!to || !SHA.test(to)) return finishApply(ctx, apply, 'failed', `self-update: could not read ${base} after the sync; nothing was built`);
