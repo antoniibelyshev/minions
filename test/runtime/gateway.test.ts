@@ -24,13 +24,13 @@ const T0 = new Date('2026-10-31T10:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 
 function gateway(now = T0, o: { failSend?: boolean; failPoll?: boolean; config?: () => MinionsConfig } = {}) {
-  const sent: { kind: 'text' | 'poll'; text: string; replyTo: number | null | undefined; options?: string[] }[] = [];
+  const sent: { kind: 'text' | 'poll'; text: string; replyTo: number | null | undefined; options?: string[]; multiple?: boolean }[] = [];
   let next = 500;
   const d: GatewayDeps = {
     db, state, config: async () => (o.config ?? cfg)(), knownTasks: async () => ['task-7'], log: () => undefined, now: () => now,
     sender: {
       send: async ({ text, replyTo }) => { if (o.failSend) throw new Error('network down'); sent.push({ kind: 'text', text, replyTo }); return next++; },
-      sendPoll: async ({ question, options, replyTo }) => { if (o.failPoll) throw new Error('poll refused'); sent.push({ kind: 'poll', text: question, replyTo, options }); return { messageId: next++, pollId: 'p1' }; },
+      sendPoll: async ({ question, options, multiple, replyTo }) => { if (o.failPoll) throw new Error('poll refused'); sent.push({ kind: 'poll', text: question, replyTo, options, ...(multiple !== undefined ? { multiple } : {}) }); return { messageId: next++, pollId: 'p1' }; },
     },
   };
   return { d, sent };
@@ -72,6 +72,55 @@ describe('gateway: inbound', () => {
     const down = gateway(at(1), { failSend: true });
     expect(await deliverDue(down.d)).toEqual({ sent: [], failed: 'status:thread:300:1' });
     expect(db.get<{ attempts: number }>("SELECT attempts FROM outbox WHERE dedup_key = 'status:thread:300:1'")?.attempts).toBe(1);
+  });
+});
+
+describe('gateway: multi-choice polls and split texts (task-175)', () => {
+  it('a question enqueued with multiple goes out with multiple: true; without it the poll is sent as before', async () => {
+    enqueue(db, { key: 'question:general:m', kind: 'question', session: 'general', text: 'Which audits?', options: ['a', 'b', 'c'], multiple: true }, () => at(1));
+    enqueue(db, { key: 'question:general:s', kind: 'question', session: 'general', text: 'Which host?', options: ['x', 'y'] }, () => at(2));
+    const out = gateway(at(3));
+    await deliverDue(out.d);
+    expect(out.sent).toEqual([
+      { kind: 'poll', text: 'Which audits?', replyTo: null, options: ['a', 'b', 'c', 'Other'], multiple: true },
+      { kind: 'poll', text: 'Which host?', replyTo: 500, options: ['x', 'y', 'Other'] },
+    ]);
+  });
+
+  it('a several-answer vote reaches the asking session as one "[poll answer] q: a; b" message', async () => {
+    const { d } = gateway();
+    await routeInbound(d, msg('audit please', { message_id: '200' }));
+    enqueue(db, { key: 'question:thread:200:m', kind: 'question', session: 'thread:200', text: 'Which audits?', options: ['a', 'b', 'c'], multiple: true }, () => at(1));
+    await deliverDue(gateway(at(1)).d);
+    expect(await routeInbound(d, msg('[poll answer] Which audits?: a; c', { poll_id: 'p1', option_ids: '0,2', message_id: '500', reply_to_message_id: '500' }))).toEqual({ key: 'thread:200', rule: 'reply' });
+    expect(pendingInbox(db, 'thread:200').at(-1)!.text).toContain('[poll answer] Which audits?: a; c');
+  });
+
+  it('a digest question with multiple is marked "(several allowed)" and its poll allows several answers', async () => {
+    const routineCfg = (): MinionsConfig => ({ ...cfg(), routine: { enabled: true, digestAt: ['10:00'], timezone: 'UTC' } });
+    enqueue(db, { key: 'question:general:m', kind: 'question', session: 'general', text: 'Which audits?', options: ['a', 'b'], multiple: true, holdUntil: '2026-10-31T10:00:00.000Z' }, () => at(-60));
+    const g = gateway(T0, { config: routineCfg });
+    g.d.digest = async () => { const r = prepareDigest(db, routineCfg(), { tasks: null, runnable: [], spend: null, polls: true }, T0); return { text: r.text, keys: r.keys, questions: r.questions }; };
+    await deliverDue(g.d);
+    expect(g.sent[0]!.text).toContain('Q1 Which audits? (several allowed) (answer in the poll below)');
+    expect(g.sent[1]).toEqual({ kind: 'poll', text: 'Which audits?', replyTo: 500, options: ['a', 'b', 'Other'], multiple: true });
+  });
+
+  it('a sender that split a text records every chunk, so a reply to an earlier chunk routes back; the thread goes on under the last', async () => {
+    const { d } = gateway();
+    await routeInbound(d, msg('long report please', { message_id: '100' }));
+    enqueue(db, { key: 'status:thread:100:long', kind: 'status', text: 'part one\n\npart two', session: 'thread:100' }, () => at(1));
+    const out = gateway(at(1));
+    const chunks: { replyTo: number | null | undefined }[] = [];
+    out.d.sender.sendChunks = async ({ replyTo }) => { chunks.push({ replyTo }); return [700, 701]; };
+    expect(await deliverDue(out.d)).toEqual({ sent: ['status:thread:100:long'], failed: null });
+    expect(chunks).toEqual([{ replyTo: 100 }]);
+    expect(db.all<{ message_id: number }>("SELECT message_id FROM tg_messages WHERE outbox_key = 'status:thread:100:long' ORDER BY id").map((r) => r.message_id)).toEqual([700, 701]);
+    enqueue(db, { key: 'status:thread:100:next', kind: 'status', text: 'next', session: 'thread:100' }, () => at(2));
+    const after = gateway(at(2));
+    await deliverDue(after.d);
+    expect(after.sent).toEqual([{ kind: 'text', text: 'next', replyTo: 701 }]);
+    expect(await routeInbound(d, msg('about part one', { message_id: '102', reply_to_message_id: '700' }))).toEqual({ key: 'thread:100', rule: 'reply' });
   });
 });
 

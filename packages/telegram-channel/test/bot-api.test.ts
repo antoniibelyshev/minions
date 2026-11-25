@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotApi, nextOffset, OffsetFile } from '../src/bot-api.js';
+import { BotApi, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, splitMessage } from '../src/bot-api.js';
 import { ChannelError } from '../src/util/errors.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
@@ -120,5 +120,51 @@ describe('OffsetFile', () => {
     expect(nextOffset(undefined, [{ update_id: 5 }, { update_id: 3 }])).toBe(6);
     expect(nextOffset(10, [{ update_id: 3 }])).toBe(10);
     expect(nextOffset(10, [])).toBe(10);
+  });
+});
+
+describe('splitMessage (task-175)', () => {
+  it('keeps text up to the limit whole, exactly at the limit too', () => {
+    expect(splitMessage('short')).toEqual(['short']);
+    const exact = 'x'.repeat(MESSAGE_MAX_CHARS);
+    expect(splitMessage(exact)).toEqual([exact]);
+    expect(splitMessage('')).toEqual(['']);
+  });
+
+  it('prefers a paragraph break in the second half, else the last line break', () => {
+    const a = 'a'.repeat(60); const b = 'b'.repeat(20); const c = 'c'.repeat(15);
+    expect(splitMessage(`${a}\n\n${b}\n${c}`, 100)).toEqual([`${a}\n\n${b}\n${c}`]);
+    // Over the limit: the paragraph break at 60 (second half of 100) wins over the later line break.
+    expect(splitMessage(`${a}\n\n${b}\n${c}${'d'.repeat(10)}`, 100)).toEqual([a, `${b}\n${c}${'d'.repeat(10)}`]);
+    // A paragraph break early in the window loses to the last line break.
+    const early = `${'e'.repeat(10)}\n\n${'f'.repeat(70)}\n${'g'.repeat(40)}`;
+    expect(splitMessage(early, 100)).toEqual([`${'e'.repeat(10)}\n\n${'f'.repeat(70)}`, 'g'.repeat(40)]);
+  });
+
+  it('cuts a single very long line hard at the limit, never inside a surrogate pair, dropping nothing', () => {
+    const line = 'x'.repeat(250);
+    expect(splitMessage(line, 100)).toEqual(['x'.repeat(100), 'x'.repeat(100), 'x'.repeat(50)]);
+    const emoji = `${'y'.repeat(99)}😀${'z'.repeat(10)}`;
+    const parts = splitMessage(emoji, 100);
+    expect(parts).toEqual(['y'.repeat(99), `😀${'z'.repeat(10)}`]);
+    expect(parts.join('')).toBe(emoji);
+  });
+
+  it('every chunk of a long mixed text fits and nothing but break whitespace is lost', () => {
+    const text = Array.from({ length: 300 }, (_, i) => (i % 7 === 0 ? '' : `line ${i} ${'w'.repeat(i % 50)}`)).join('\n') + 'q'.repeat(9000);
+    const parts = splitMessage(text);
+    expect(parts.every((p) => p.length > 0 && p.length <= MESSAGE_MAX_CHARS)).toBe(true);
+    expect(parts.join('').replace(/\s+/g, '')).toBe(text.replace(/\s+/g, ''));
+  });
+});
+
+describe('BotApi.sendMessage limit', () => {
+  it('sends the text as given up to Telegram\'s 4096 and cuts hard beyond, with no note', async () => {
+    const bodies: string[] = [];
+    const f = (async (_url: string | URL | Request, init?: RequestInit) => { bodies.push(JSON.parse(String(init!.body)).text); return json(200, { ok: true, result: { message_id: 1 } }); }) as typeof fetch;
+    const b = new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async () => undefined });
+    await b.sendMessage(1, 'a'.repeat(4096));
+    await b.sendMessage(1, 'b'.repeat(5000));
+    expect(bodies).toEqual(['a'.repeat(4096), 'b'.repeat(4096)]);
   });
 });

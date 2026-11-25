@@ -38,6 +38,8 @@ export interface ChannelConfig {
   serverName: string;
   toolPrefix: string;
   refFooter: boolean;
+  /** Split an outbound text longer than 4,000 characters into several threaded messages (off: one message, cut hard at Telegram's limit). */
+  messageSplit: boolean;
   botCommands: BotMenuCommand[];
   extraCommands: BotMenuCommand[];
   pollerPolicy: PollerPolicy;
@@ -138,6 +140,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     serverName,
     toolPrefix: prefix,
     refFooter: bool('refFooter', p.refFooter ?? true),
+    messageSplit: bool('messageSplit', p.messageSplit ?? true),
     botCommands: commands('botCommands', p.botCommands ?? SERVER_COMMANDS),
     extraCommands: commands('extraCommands', p.extraCommands ?? []),
     pollerPolicy: oneOf('pollerPolicy', p.pollerPolicy ?? 'lock', POLLER_POLICIES),

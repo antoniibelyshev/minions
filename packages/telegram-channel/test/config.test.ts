@@ -12,7 +12,7 @@ describe('resolveConfig', () => {
     const state = '/home/u/.claude-x/channels/telegram-channel';
     expect(c).toEqual({
       token: { file: join(state, 'bot-token') }, stateDir: state, logFile: join(state, 'channel.log'), access: { policy: 'pairing' },
-      serverName: 'telegram', toolPrefix: 'mcp__telegram__', refFooter: true, botCommands: SERVER_COMMANDS, extraCommands: [],
+      serverName: 'telegram', toolPrefix: 'mcp__telegram__', refFooter: true, messageSplit: true, botCommands: SERVER_COMMANDS, extraCommands: [],
       pollerPolicy: 'lock', pollSeconds: 25, hints: DEFAULT_HINTS,
     });
     expect(c.groups).toBeUndefined();
@@ -48,6 +48,7 @@ describe('resolveConfig', () => {
     [{ stateDir: 'relative' }, /stateDir: must be an absolute path/],
     [{ serverName: 'has space' }, /serverName/],
     [{ refFooter: 'yes' }, /refFooter: must be true or false/],
+    [{ messageSplit: 'no' }, /messageSplit: must be true or false/],
     [{ pollSeconds: 90 }, /pollSeconds/],
     [{ botCommands: [{ command: 'Help!', description: 'x' }] }, /botCommands\[0\]\.command/],
     [{ hints: { token: '' } }, /hints\.token/],

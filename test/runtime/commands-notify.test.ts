@@ -76,6 +76,38 @@ describe('minions notify (runtime)', () => {
   });
 });
 
+describe('notify enqueue --multiple (task-175)', () => {
+  it('records a multi-choice poll; options_json stays a plain string array; without the flag the poll is single-choice', async () => {
+    const q = join(root, 'multi.txt');
+    writeFileSync(q, 'Which audits should run?\n');
+    const multi = await run('notify', 'enqueue', '--key', 'q:multi', '--kind', 'question', '--option', 'a', '--option', 'b', '--option', 'c', '--multiple', '--text-file', q);
+    expect(multi).toMatchObject({ ok: true, data: { created: true, item: { options: ['a', 'b', 'c'], multiple: true } } });
+    const single = await run('notify', 'enqueue', '--key', 'q:single', '--kind', 'question', '--option', 'a', '--option', 'b', '--text-file', q);
+    expect(single.ok).toBe(true);
+    expect(single.data.item.multiple).toBeUndefined();
+    const { RuntimeDb } = await import('../../src/runtime/db.js');
+    const db = new RuntimeDb(join(root, 'state', 'minions.db'));
+    try {
+      const row = db.get<{ options_json: string; poll_multiple: number }>('SELECT options_json, poll_multiple FROM outbox WHERE dedup_key = ?', 'q:multi');
+      expect(JSON.parse(row!.options_json)).toEqual(['a', 'b', 'c']);
+      expect(row!.poll_multiple).toBe(1);
+    } finally { db.close(); }
+  });
+
+  it('refuses --multiple without --option or on another kind; --option validation is unchanged', async () => {
+    const q = join(root, 'multi-bad.txt');
+    writeFileSync(q, 'Which ones?\n');
+    expect(await run('notify', 'enqueue', '--key', 'q:noopt', '--kind', 'question', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('Only a poll allows several answers') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:status', '--kind', 'status', '--option', 'a', '--option', 'b', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('Only a question has options') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:one', '--kind', 'question', '--option', 'a', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('2 to 10 options') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:dup', '--kind', 'question', '--option', 'a', '--option', 'a', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('distinct') } });
+  });
+});
+
 describe('minions work cancel argument validation', () => {
   it('needs task ids or --all, not both, and never neither', async () => {
     expect(await run('work', 'cancel')).toMatchObject({ ok: false, error: { code: 'PRECONDITION' } });

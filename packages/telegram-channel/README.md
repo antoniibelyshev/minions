@@ -28,6 +28,7 @@ Minions builds its own object from its settings and paths (`src/telegram/channel
 | `serverName` | `telegram` | MCP server name: `serverInfo.name` and the `<channel source=...>` tag; minions passes `minions-telegram`. |
 | `toolPrefix` | `mcp__<serverName>__` (`toolPrefix()`) | Prefix of the server's tools as Claude Code names them, for a host's hook matcher and allow list. |
 | `refFooter` | `true` | Append `ref: #<ref>` to replies; off also stops `reply_to_ref` in owner replies (threading by `reply_to` only). |
+| `messageSplit` | `true` | Split an outbound text longer than 4,000 characters (`ref` footer included) into several messages, at a paragraph break, else a line break, else a hard cut; later chunks reply to the previous one and the footer goes on the last. Off: one message, cut hard at Telegram's 4,096. |
 | `botCommands` | `/help`, `/status`, `/start` | The server's own commands listed in an owner's `/help` (and a host's bot menu). |
 | `extraCommands` | `[]` | Commands the host handles itself, listed before `botCommands` (minions: the gateway's). |
 | `pollerPolicy` | `lock` | `lock`: one poller per state dir via `channel.lock`, taken when the `eligible` hook allows (default: first live session wins); `none`: no lock file and no eligibility check. |

@@ -20,6 +20,6 @@ export function minionsChannelConfig(o: { env: NodeJS.ProcessEnv; stateDir: stri
   if (!file) throw new MinionsError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
   return resolveConfig({
     token: { file }, stateDir: o.stateDir, logFile: o.logFile, access: { policy: 'pairing' }, serverName: CHANNEL_SERVER_NAME,
-    refFooter: true, pollerPolicy: 'lock', pollSeconds: 25, hints: MINIONS_CHANNEL_HINTS, ...(o.extraCommands ? { extraCommands: o.extraCommands } : {}),
+    refFooter: true, messageSplit: true, pollerPolicy: 'lock', pollSeconds: 25, hints: MINIONS_CHANNEL_HINTS, ...(o.extraCommands ? { extraCommands: o.extraCommands } : {}),
   }, {});
 }

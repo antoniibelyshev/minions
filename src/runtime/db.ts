@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -249,6 +249,8 @@ const MIGRATIONS: Record<number, Migration> = {
       option_ids TEXT NOT NULL, at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS poll_votes_message ON poll_votes(message_id, id);
   `,
+  // Multi-choice polls (task-175): 1 when a question's poll allows several answers; options_json stays a string array.
+  18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
 };
 
 let warningFilterInstalled = false;

@@ -30,12 +30,14 @@ export interface OutboxItem {
   answeredAt: string | null;
   /** A question's choices (2 to 10): the router sends it as a native poll. */
   options?: string[];
+  /** A poll that allows several answers (only with options). */
+  multiple?: boolean;
 }
 
 interface OutboxRow {
   dedup_key: string; kind: string; task_id: string | null; text: string; created_at: string;
   attempts: number; last_error: string | null; next_attempt_at: string | null; delivered_at: string | null; delivered_via: string | null;
-  session: string | null; answered_at: string | null; options_json?: string | null;
+  session: string | null; answered_at: string | null; options_json?: string | null; poll_multiple?: number | null;
 }
 
 const toItem = (r: OutboxRow): OutboxItem => ({
@@ -43,6 +45,7 @@ const toItem = (r: OutboxRow): OutboxItem => ({
   attempts: r.attempts, lastError: r.last_error, nextAttemptAt: r.next_attempt_at, deliveredAt: r.delivered_at, deliveredVia: r.delivered_via,
   session: r.session ?? null, answeredAt: r.answered_at ?? null,
   ...(r.options_json ? { options: parseOptions(r.options_json) } : {}),
+  ...(r.options_json && r.poll_multiple ? { multiple: true } : {}),
 });
 
 function parseOptions(json: string): string[] {
@@ -308,6 +311,8 @@ export interface EnqueueInput {
   session?: string | null;
   /** A question's choices: sent as a native poll (the text is the poll question, at most 300 characters). */
   options?: string[] | null;
+  /** The poll allows several answers (needs options). */
+  multiple?: boolean;
 }
 export interface EnqueueResult { created: boolean; item: OutboxItem }
 
@@ -324,6 +329,7 @@ export function enqueue(db: RuntimeDb, input: EnqueueInput, clock: Clock = syste
   if (!text) throw new MinionsError('PRECONDITION', 'The notification text is empty.', 'Pass the text on stdin.');
   if (text.length > MAX_TEXT_LENGTH) throw new MinionsError('PRECONDITION', `The notification text is ${text.length} characters (max ${MAX_TEXT_LENGTH}).`, 'Shorten it: report outcomes, not logs.');
   const options = input.options?.length ? input.options.map((o) => o.trim()) : null;
+  if (input.multiple && !options) throw new MinionsError('PRECONDITION', 'Only a poll allows several answers.', 'Pass the choices with --option (and --kind question).');
   if (options) {
     if (input.kind !== 'question') throw new MinionsError('PRECONDITION', 'Only a question has options.', 'Use --kind question.');
     if (options.length < 2 || options.length > MAX_POLL_OPTIONS) throw new MinionsError('PRECONDITION', `A poll has 2 to ${MAX_POLL_OPTIONS} options (got ${options.length}).`);
@@ -334,8 +340,8 @@ export function enqueue(db: RuntimeDb, input: EnqueueInput, clock: Clock = syste
   return db.transaction(() => {
     const existing = get(db, key);
     if (existing) return { created: false, item: existing };
-    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, next_attempt_at, session, options_json) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)',
-      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.holdUntil ?? null, input.session ?? null, options ? JSON.stringify(options) : null);
+    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, next_attempt_at, session, options_json, poll_multiple) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
+      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.holdUntil ?? null, input.session ?? null, options ? JSON.stringify(options) : null, options && input.multiple ? 1 : 0);
     db.addEvent('notify-enqueue', input.taskId ?? null, { key, kind: input.kind, ...(input.holdUntil ? { holdUntil: input.holdUntil } : {}), ...(input.session ? { session: input.session } : {}) });
     return { created: true, item: get(db, key)! };
   });

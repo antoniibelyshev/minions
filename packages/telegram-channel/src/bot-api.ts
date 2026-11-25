@@ -17,16 +17,41 @@ import { redact } from './util/redact.js';
 
 export type Fetch = typeof fetch;
 
-/** Telegram allows 4096 characters per message; longer text is cut with a note. */
+/** The size of one outbound chunk: ChannelServer.send splits longer text into several messages (splitMessage). */
 export const MESSAGE_MAX_CHARS = 4000;
+/** Telegram's own limit per message; BotApi cuts longer text hard there only so the call is not rejected. */
+export const TELEGRAM_MAX_CHARS = 4096;
 
 /** One line, plain, bounded. */
 export const oneLine = (s: string, max = 300): string => {
   const t = displayText(s).replace(/\s+/g, ' ').trim();
   return t.length > max ? `${truncateCodePoints(t, max - 1)}…` : t;
 };
-/** Text cut to MESSAGE_MAX_CHARS with a note. */
-export const clip = (s: string): string => (s.length > MESSAGE_MAX_CHARS ? `${truncateCodePoints(s, MESSAGE_MAX_CHARS - 40)}\n… (cut: the message was too long)` : s);
+/**
+ * Text split into chunks of at most `max` characters, nothing dropped but the whitespace at a break: at the last
+ * paragraph break (blank line) in the second half of the window, else at the last line break, else a hard cut at
+ * `max` (never inside a surrogate pair). Text of at most `max` characters is one chunk, unchanged.
+ */
+export function splitMessage(text: string, max = MESSAGE_MAX_CHARS): string[] {
+  const chunks: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const window = rest.slice(0, max + 1);
+    const para = window.lastIndexOf('\n\n');
+    const cut = para >= max / 2 ? para : window.lastIndexOf('\n');
+    let chunk: string;
+    if (cut > 0 && rest.slice(0, cut).trim()) {
+      chunk = rest.slice(0, cut).replace(/\s+$/, '');
+      rest = rest.slice(cut).replace(/^\n+/, '');
+    } else {
+      chunk = truncateCodePoints(rest, max) || rest.slice(0, 2);
+      rest = rest.slice(chunk.length);
+    }
+    chunks.push(chunk);
+  }
+  if (rest.trim() || !chunks.length) chunks.push(rest);
+  return chunks;
+}
 
 /** The parts of a Bot API user / chat / message / update minions reads. */
 export interface TelegramUser { id: number; is_bot?: boolean; username?: string; first_name?: string }
@@ -153,10 +178,10 @@ export class BotApi {
     return (updates as TelegramUpdate[]).filter((u) => typeof u?.update_id === 'number' && Number.isSafeInteger(u.update_id));
   }
 
-  /** sendMessage (plain text, cut, no link preview); the new message id, or null when Telegram sent none. */
+  /** sendMessage (plain text, no link preview; cut hard at Telegram's limit, callers split first); the new message id, or null when Telegram sent none. */
   async sendMessage(chatId: number | string, text: string, o: { keyboard?: InlineKeyboard; replyTo?: number } = {}): Promise<number | null> {
     const r = await this.callRetry('sendMessage', {
-      chat_id: chatId, text: clip(text), disable_web_page_preview: true,
+      chat_id: chatId, text: truncateCodePoints(text, TELEGRAM_MAX_CHARS), disable_web_page_preview: true,
       ...(o.replyTo !== undefined ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
       ...(o.keyboard ? { reply_markup: { inline_keyboard: o.keyboard } } : {}),
     }) as { message_id?: unknown } | null;
@@ -185,7 +210,7 @@ export class BotApi {
   /** editMessageText (drops the buttons unless a keyboard is given). */
   async editMessageText(chatId: number | string, messageId: number, text: string, keyboard?: InlineKeyboard): Promise<void> {
     await this.callRetry('editMessageText', {
-      chat_id: chatId, message_id: messageId, text: clip(text), ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+      chat_id: chatId, message_id: messageId, text: truncateCodePoints(text, TELEGRAM_MAX_CHARS), ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
     });
   }
 

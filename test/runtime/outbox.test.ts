@@ -34,6 +34,22 @@ class FakeTransport implements NotificationTransport {
   }
 }
 
+describe('multi-choice polls in the outbox (task-175)', () => {
+  it('stores multiple in its own column, options_json stays a plain string array; only a poll may allow several answers', () => {
+    const db = new RuntimeDb(dbPath());
+    try {
+      const multi = enqueue(db, { key: 'q:m', kind: 'question', text: 'Which?', options: ['a', 'b'], multiple: true });
+      expect(multi.item).toMatchObject({ options: ['a', 'b'], multiple: true });
+      expect(enqueue(db, { key: 'q:s', kind: 'question', text: 'Which?', options: ['a', 'b'] }).item.multiple).toBeUndefined();
+      const row = db.get<{ options_json: string; poll_multiple: number }>("SELECT options_json, poll_multiple FROM outbox WHERE dedup_key = 'q:m'")!;
+      expect(JSON.parse(row.options_json)).toEqual(['a', 'b']);
+      expect(row.poll_multiple).toBe(1);
+      expect(db.get<{ poll_multiple: number }>("SELECT poll_multiple FROM outbox WHERE dedup_key = 'q:s'")!.poll_multiple).toBe(0);
+      expect(() => enqueue(db, { key: 'q:x', kind: 'question', text: 'Which?', multiple: true })).toThrow(/Only a poll allows several answers/);
+    } finally { db.close(); }
+  });
+});
+
 describe('notification outbox', () => {
   it('survives a transport outage (and a restart) and delivers each notification exactly once after recovery', async () => {
     const path = dbPath();
