@@ -63,7 +63,9 @@ describe('session keys (MINIONS_SESSION)', () => {
     expect(sessionScope({ MINIONS_SESSION: '' })).toBeNull();
     expect(parseScope('general')).toEqual({ key: 'general', kind: 'general', taskId: null });
     expect(parseScope('task:task-57.10')).toEqual({ key: 'task:task-57.10', kind: 'task', taskId: 'task-57.10' });
-    for (const bad of ['router', 'task:', 'task:../x', 'Task:1', 'general ', 'task:a/b']) {
+    expect(parseScope('session:terminal')).toEqual({ key: 'session:terminal', kind: 'interactive', taskId: null });
+    // Only the terminal session is interactive: the extra interactive sessions (`minions session new`) are gone.
+    for (const bad of ['router', 'task:', 'task:../x', 'Task:1', 'general ', 'task:a/b', 'session:alice', 'session:']) {
       expect(() => sessionScope({ MINIONS_SESSION: bad })).toThrow(/not a session key/);
       expect(hookScope({ MINIONS_SESSION: bad })).toEqual({ scope: null, invalid: true });
     }

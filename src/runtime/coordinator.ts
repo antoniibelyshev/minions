@@ -28,7 +28,7 @@ import { runtimePaths, type RuntimePaths } from './paths.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
-import { SESSION_ENV } from './session-scope.js';
+import { SESSION_ENV, TERMINAL_SESSION } from './session-scope.js';
 
 export const TMUX_SESSION = 'coordinator';
 /** A bot token in the env (an old setup or the owner's shell): never passed on to claude or the channel server. */
@@ -501,7 +501,7 @@ export const HOST_CLAUDE_FLAGS = ['--setting-sources=', '--strict-mcp-config'];
  * Stop guard, no automatic context reset, its own handoff file. Never Telegram tools: with Telegram the gateway runs
  * next to it; without, the due notifications are shown at the owner's next prompt (`notices`, `minions hook prompt`).
  */
-export const TERMINAL_SESSION = 'session:terminal';
+export { TERMINAL_SESSION };
 
 export const terminalPromptNote = `
 
