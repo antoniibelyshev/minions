@@ -432,7 +432,7 @@ The coordinator Claude Code session (and the workers it spawns) runs in permissi
 
 **Trade-off.** With `auto`, the classifier judges calls you would otherwise have reviewed yourself; with `bypassPermissions` nothing judges them. The deny rules are command patterns, so other commands with the same effect (for example `sh -c 'git push ...'`) are not caught by them.
 
-`minions coordinator --probe` (and `doctor`) report which mode the launch will use. If the installed Claude Code doesn't offer `--permission-mode auto`, the coordinator falls back to `acceptEdits`, prints why when it starts, and `doctor` shows a warning. A mode change takes effect when the coordinator restarts. The legacy top-level `permissionMode` key now matters only when it is `"default"` (stricter, still honoured; passed as `manual` where Claude Code lists only that name).
+`minions coordinator --probe` (and `doctor`) report which mode the launch will use. If the installed Claude Code doesn't offer `--permission-mode auto`, the coordinator falls back to `acceptEdits`, prints why when it starts, and `doctor` shows a warning. A mode change takes effect when the coordinator restarts.
 
 ### Coordinator startup context
 
@@ -514,9 +514,7 @@ Tightening permissions suspends the affected external actions immediately. A wor
   "projectId": "3f1c…",
   "mode": "independent",
   "visibility": "shared",
-  "backlog": { "backend": "backlogmd", "ownership": "direct" },
   "intake": {
-    "sources": ["user", "milestone"],
     "startReady": true,
     "scope": { "requiredLabels": ["minions:ready"], "allowedPaths": ["**"] }
   },
@@ -546,11 +544,11 @@ The full shape is defined by the JSON Schema shipped with the package. Unknown f
 
 ## Other agents (OpenAI Codex)
 
-By default every worker is a Claude Code subagent. minions can also run workers on another agent harness as a separate, sandboxed process: OpenAI Codex CLI today, JetBrains Junie later (its adapter is not built yet). The design is in [docs/design/agent-runtimes.md](design/agent-runtimes.md).
+By default every worker is a Claude Code subagent. minions can also run workers on another agent harness as a separate, sandboxed process: OpenAI Codex CLI. The design is in [docs/design/agent-runtimes.md](design/agent-runtimes.md).
 
 **What this version allows (phase 1, option b).** Codex runs only as a read-only extra reviewer: a project role `codex-reviewer` (contract `gate`, harness `codex`) is added as a stage after the Claude reviewer in one workflow you pick, and both must approve. Engineering, testing, the built-in review and coordination stay on Claude Code, so Claude credentials are still needed. Nothing a Codex worker writes reaches a branch: a gate on a process harness has a review worktree, no edits and no commits.
 
-**Turning it on.** `minions setup` asks "Which agent should do the work?" (Claude Code, OpenAI Codex CLI, JetBrains Junie, or later). Choosing Codex:
+**Turning it on.** `minions setup` asks "Which agent should do the work?" (Claude Code, OpenAI Codex CLI, or later). Choosing Codex:
 
 1. stores an OpenAI API key (prompted without echo; the same as `minions auth codex`). Use a key of a dedicated OpenAI project with a usage limit: it is billed at API prices;
 2. asks for the Codex model (an OpenAI model id your key can use) and writes `harnesses.codex.models`;

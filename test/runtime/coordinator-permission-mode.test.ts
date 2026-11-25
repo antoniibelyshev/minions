@@ -44,8 +44,8 @@ const stubRunner = (help: string): Runner => async (cmd, args) => {
   if (cmd === 'tmux') return ok('tmux 3.4\n');
   return { code: 127, stdout: '', stderr: `unexpected ${cmd}` };
 };
-const withCoord = (permissionMode?: 'auto' | 'acceptEdits', legacy?: MinionsConfig['permissionMode']): MinionsConfig => ({
-  ...defaults(), ...(permissionMode ? { coordinator: { permissionMode } } : {}), ...(legacy ? { permissionMode: legacy } : {}),
+const withCoord = (permissionMode?: 'auto' | 'acceptEdits'): MinionsConfig => ({
+  ...defaults(), ...(permissionMode ? { coordinator: { permissionMode } } : {}),
 });
 const modeOf = (args: string[]) => args[args.indexOf('--permission-mode') + 1];
 
@@ -75,21 +75,12 @@ describe('coordinator permission mode: config', () => {
     expect(() => validateConfig({ ...defaults(), coordinator: { other: 1 } })).toThrow();
   });
 
-  it('legacy top-level permissionMode: "default" stays (stricter); "acceptEdits" (the old profile default) means auto', () => {
-    expect(configuredPermissionMode(withCoord(undefined, 'default'))).toBe('default');
-    expect(configuredPermissionMode(withCoord(undefined, 'acceptEdits'))).toBe('auto');
-    expect(configuredPermissionMode(withCoord('acceptEdits', 'auto'))).toBe('acceptEdits');
-    expect(validateConfig(withCoord(undefined, 'acceptEdits')).permissionMode).toBe('acceptEdits'); // existing configs stay valid
-  });
-
-  it('legacy top-level permissionMode "acceptEdits" is reported as ignored by --probe/doctor (decision reason)', () => {
-    const note = /legacy permissionMode "acceptEdits" is ignored; set coordinator\.permissionMode "acceptEdits" to opt out/;
-    const legacy = withCoord(undefined, 'acceptEdits');
-    expect(decidePermissionMode(legacy, { modes: ['acceptEdits', 'auto'] })).toMatchObject({ mode: 'auto', reason: expect.stringMatching(note) });
-    expect(decidePermissionMode(legacy, { modes: ['acceptEdits'] })).toMatchObject({ mode: 'acceptEdits', fallback: true, reason: expect.stringMatching(note) });
-    expect(decidePermissionMode(withCoord('acceptEdits', 'acceptEdits'), {}).reason).not.toMatch(note);
-    expect(decidePermissionMode(withCoord(undefined, 'default'), {}).reason).not.toMatch(note);
-    expect(decidePermissionMode(defaults(), {}).reason).not.toMatch(note);
+  it('a removed top-level permissionMode in a loaded config is dropped and selects nothing', () => {
+    for (const legacy of ['default', 'acceptEdits', 'auto']) {
+      const c = validateConfig({ ...defaults(), permissionMode: legacy });
+      expect(c).not.toHaveProperty('permissionMode');
+      expect(configuredPermissionMode(c)).toBe('auto');
+    }
   });
 
   it('bypassPermissions is a valid owner choice; only config.local.json may select it', () => {
@@ -120,8 +111,6 @@ describe('coordinator permission mode: Claude Code support', () => {
     expect(decidePermissionMode(defaults(), { modes: null })).toMatchObject({ mode: 'acceptEdits', fallback: true, reason: expect.stringMatching(/could not read/) });
     // An explicit acceptEdits opt-out is not a fallback.
     expect(decidePermissionMode(withCoord('acceptEdits'), { modes: null })).toMatchObject({ mode: 'acceptEdits', fallback: false });
-    // Legacy "default" with neither name listed: fail closed, never auto or acceptEdits.
-    expect(() => decidePermissionMode(withCoord(undefined, 'default'), { modes: ['auto'] })).toThrow(/neither --permission-mode default nor manual/);
   });
 
   it('--probe reports auto when supported and falls back to acceptEdits (not an error) when not', async () => {

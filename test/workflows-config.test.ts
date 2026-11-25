@@ -27,15 +27,6 @@ describe('workflow config', () => {
     expect(derivedDefaultWorkflow(noReview)).toEqual([{ role: 'engineer' }]);
   });
 
-  it('old configs load: testerRequired and qaLabels are dropped, and so are `when: "qa"` stages', () => {
-    const d = defaults();
-    const cfg = validateConfig({ ...d, verification: { ...d.verification, testerRequired: true, qaLabels: ['qa'] },
-      workflows: { docs: ['engineer', { role: 'tester', when: 'qa' }, { role: 'reviewer', model: 'haiku' }] } });
-    expect(cfg.verification).not.toHaveProperty('testerRequired');
-    expect(cfg.verification).not.toHaveProperty('qaLabels');
-    expect(resolveWorkflow(cfg, 'docs')!.stages).toEqual([{ role: 'engineer' }, { role: 'reviewer', model: 'haiku' }]);
-  });
-
   it('accepts the documented workflows and a workflows.default override', () => {
     const cfg = validateConfig({
       ...defaults(), roles: { researcher, writer },

@@ -294,3 +294,46 @@ under `src/` (`git diff --numstat`).
 | Usage | coordinator-usage no longer detects the single coordinator's recovery or wake prompt (`recovered`, `overhead`, `isRecoverTurn`, `isWakeTurn`) nor ends a session by `coordinator_restart` (`restart`, `wake`): a session ends by its own reset request or `exit`. The baseline drops `resetOverhead` and `wakes`; `woken` stays as a read-only field of older states for the digest's wake tokens (package 3) | runtime/coordinator-usage.ts, spend.ts | -60 |
 
 Total: **-174** non-test lines under `src/` (+56, -230).
+
+## Removals (package 2)
+
+Decision record of package 2 (task-144.2): inventory B, approved by the owner on 2026-11-16 (poll on task-144,
+option 3). One commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of
+the commit).
+
+| Item | What was done | Removed keys | Files | Lines |
+|---|---|---|---|---|
+| B1 | Deleted `models.router`, `routerModel`, `DEFAULT_ROUTER_MODEL`, its `models.allowed` check, its `COORDINATOR_KEYS` entry and setting class | `models.router` | config/schema.ts, config/resolve.ts, config/setting-classes.ts, runtime/sessions.ts, runtime/control.ts | -12 |
+| B2 | Deleted `routine.autoPromote` (accepted and ignored since task-130) | `routine.autoPromote` | config/schema.ts, config/resolve.ts | -1 |
+| B3 | Deleted the `backlog` section (its only keys), `SUPPORTED.backlog` with its check and `listUnavailable` entry, and the mode-defaults writer | `backlog.backend`, `backlog.ownership` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -6 |
+| B4 | Deleted both keys and their writers in the mode defaults and `MODE_KEYS` | `intake.sources`, `intake.scope.externalAssignee` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -1 |
+| B5 | Deleted the four constants, the two mount checks and the session-override exception; the one-active-stage rule stays as code | `container.required`, `container.mountHostRepository`, `container.mountDockerSocket`, `execution.oneActiveStagePerTask` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -2 |
+| B6 | Deleted `junie` from the harness registry (`HARNESS_IDS`, `PROCESS_HARNESS_IDS`, `HARNESSES`), the binary probe (`MINIONS_JUNIE_VERSION`), the session env list and the setup question, which now offers claude, codex or later | `harnesses.junie` | config/harnesses.ts, config/schema.ts, config/resolve.ts, config/roles.ts, host/harness-setup.ts, runtime/sandbox/probe.ts, runtime/sessions.ts, runtime/runner/adapter(s).ts | -10 |
+| B7 | Deleted `stripLegacyKeys`/`LEGACY_KEYS` (and with them the profile -> mode, `delivery.merge` "manual", `backlog.backend` "github", `{ when: "qa" }` stage and barrier-token rewrites), the legacy profiles (`--profile` on `init`/`setup`, `LEGACY_PROFILES`, the `profile` of project.json and of project configs) and the legacy top-level `permissionMode` with its strict-mode mapping (`default`/`manual`, `strictPermissionModeArg`); `REMOVED_KEYS` replaces `LEGACY_KEYS` (below) | `permissionMode` (top level; `coordinator.permissionMode` is the live setting and stays) | config/resolve.ts, config/modes.ts, config/schema.ts, config/setting-classes.ts, host/commands.ts, host/install.ts, host/project.ts, runtime/control.ts, runtime/coordinator.ts, runtime/permission-modes.ts, runtime/sessions.ts | -114 |
+
+Total: **-146** non-test lines under `src/`, 12 settings keys and the hidden `--profile` flag.
+
+**Decision: removed keys are dropped on load, refused on write.** The schema parse is strict, so a removed key left in
+an existing config (written by `modes.ts` before this change, or by an earlier minions) would make the project fail to
+load after the upgrade. `REMOVED_KEYS` in src/config/resolve.ts is a short list of the dotted paths this package
+removed (`backlog` stands for its two keys, the only ones of the section), plus the three keys that main had added to
+the old shim in the meantime (`coordinator.sessions.enabled`, task-152.1; `routine.minWakeGapMinutes` and
+`routine.maxWakesPerDay`, task-152.3); `dropRemovedKeys` deletes them from every layer (project, local, control overlay, the runtime config.json) before the parse, with no renaming or remapping. A
+write is refused as an unknown key: `settings set` has no catalog entry for them (`Unknown setting`), and `control
+set`/`control apply` refuse them as `unknown field` (`control unset` may still clear one from an old overlay). Keys
+removed before this package (`LEGACY_KEYS`: the GitHub delivery keys, `dispatch.mode`, the QA stages, `profile`) are not
+in the list: a config that still holds one fails to load with `unknown field` and must be edited.
+
+**This repository's own config** (`.minions/config.json`) still used `profile` and the GitHub delivery keys, so it was
+rewritten in the current shape in its own commit (`mode: independent`, the `LEGACY_KEYS` and the top-level
+`permissionMode` removed). Its effective config is unchanged: `delivery.merge` stays `disabled`, and the legacy
+`permissionMode: "acceptEdits"` was already ignored (auto).
+
+**Kept:** nothing of B1-B7. Junie values elsewhere (`harnesses.default: "junie"`, `roles.<r>.harness: "junie"`) are not
+keys and are not dropped: they now fail validation like any unknown harness id (setup never offered Junie).
+
+**Re-measured** on the branch of task-144.2 merged with main `8b55c660` (main's own counts are 41,504 lines in 153 files
+and 122 keys in 28 sections): command 1 gives **41,355** non-test lines in 153 files (-149, -0.4%). Command 5 still
+finds one alias (`down` = `stop`). Command 6 gives **113** keys in 26 sections: the 12 removed keys, minus 3 because
+`harnesses.codex` is now written inline instead of as a shared `$ref` (it was shared with `harnesses.junie`), so its 4
+leaves count instead of 1; `backlog` and the top-level `permissionMode` were the 2 sections.

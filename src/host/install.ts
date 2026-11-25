@@ -241,7 +241,7 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
   const defaults = await loadDefaults();
   const interactive = !!opts.io && !opts.yes && !opts.configFile;
   const reconfigure = !!opts.reconfigure && !!existingRaw && !opts.configFile && !opts.yes;
-  const existingMode = existingRaw ? toMode(existingRaw.mode) ?? toMode(existingRaw.profile) : undefined;
+  const existingMode = existingRaw ? toMode(existingRaw.mode) : undefined;
   // The mode: the existing configuration's (a rerun), else --mode, else asked first; never a default.
   let mode: Mode | undefined = existingRaw && !opts.configFile && !reconfigure ? existingMode : opts.mode;
   if (existingRaw && !opts.configFile && !reconfigure && opts.mode && opts.mode !== existingMode) {
@@ -250,7 +250,7 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
   if (!mode && interactive) mode = await askMode(opts.io!, reconfigure ? existingMode : undefined);
   if (!mode && opts.configFile) {
     const raw = await readJsonIfExists<Record<string, unknown>>(opts.configFile);
-    mode = toMode(raw?.mode) ?? toMode(raw?.profile);
+    mode = toMode(raw?.mode);
   }
   if (!mode) {
     if (existingRaw && !opts.configFile) throw new MinionsError('INVALID_CONFIG', `${existingFile} has no valid mode.`, 'Set "mode" to independent or supervised, then rerun init.');

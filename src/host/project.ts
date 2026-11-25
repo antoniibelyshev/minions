@@ -12,7 +12,7 @@ import { RuntimeKindSchema } from './runtime-kind.js';
 
 const port = z.number().int().min(1).max(65535);
 
-const ProjectJsonObject = z.object({
+export const ProjectJsonSchema = z.object({
   version: z.literal(1),
   projectId: z.uuid(),
   repoPath: z.string().min(1),
@@ -49,14 +49,7 @@ const ProjectJsonObject = z.object({
   /** Telegram user id allowlisted when the project's bot first starts (from `minions defaults set telegram.owner`). */
   telegramOwner: z.string().regex(/^\d{1,20}$/).optional(),
 }).strict();
-export type ProjectJson = z.infer<typeof ProjectJsonObject>;
-
-/** project.json written before the two modes has `profile` (Decision 11): read it as the mode it maps to. */
-export const ProjectJsonSchema = z.preprocess((raw) => {
-  if (typeof raw !== 'object' || raw === null || !('profile' in raw)) return raw;
-  const { profile, ...rest } = raw as Record<string, unknown>;
-  return { ...rest, mode: rest.mode ?? toMode(profile) ?? profile };
-}, ProjectJsonObject);
+export type ProjectJson = z.infer<typeof ProjectJsonSchema>;
 
 export const loadProjectJson = (projectId: string) => readJson(projectPaths(projectId).projectJson, ProjectJsonSchema);
 
@@ -96,7 +89,7 @@ type Ctx = Pick<ProjectJson, 'projectId' | 'mode' | 'baseBranch' | 'gitIdentity'
 
 /** Effective config from raw layers; defaults carry the host-side identity and base branch. */
 export function resolveEffective(project: Ctx, projectRaw: Record<string, unknown>, local: unknown, sources?: Record<string, string>): EffectiveConfig {
-  const mode = toMode(projectRaw.mode) ?? toMode(projectRaw.profile) ?? project.mode;
+  const mode = toMode(projectRaw.mode) ?? project.mode;
   const defaults = modeDefaults(mode, {
     baseBranch: project.baseBranch, identity: project.gitIdentity,
     projectId: project.projectId, packageVersion: VERSION,

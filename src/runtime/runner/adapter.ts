@@ -1,6 +1,6 @@
 // Process-harness adapters (docs/design/agent-runtimes.md D1, D6). An adapter only translates: lease + role +
 // config -> how to start the process (a pure `plan`), plus usage parsing. The lease, permission, isolation and
-// git logic lives once in the runner (run.ts). Production adapters (Codex, Junie) are child tasks 4 and 5; this
+// git logic lives once in the runner (run.ts). The production adapter (Codex) is child task 4; this
 // file defines the contract. The test-only `fake` adapter lives in test/runtime/fake-adapter.ts.
 import { MinionsError } from '../../core/errors.js';
 

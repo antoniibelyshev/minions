@@ -1,15 +1,12 @@
-// task-70: Claude Code 2.1.292 lists `manual` instead of `default` for --permission-mode. Every place
-// that passes the strict mode maps it to the name the installed CLI lists and fails closed when it lists
-// neither (never a looser mode).
+// task-70: Claude Code 2.1.292 lists `manual` instead of `default` for --permission-mode; the choices are
+// parsed from both --help formats. The legacy strict mode that needed them is gone (smaller-minions B7).
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
-import type { MinionsConfig } from '../../src/config/schema.js';
-import { validateConfig } from '../../src/config/resolve.js';
-import { buildClaudeCommand, decidePermissionMode, permissionModesNeeded, probeRuntime, runCoordinator, type Runner } from '../../src/runtime/coordinator.js';
-import { parsePermissionModes, strictPermissionModeArg } from '../../src/runtime/permission-modes.js';
+import { buildClaudeCommand, decidePermissionMode, permissionModesNeeded, probeRuntime, type Runner } from '../../src/runtime/coordinator.js';
+import { parsePermissionModes } from '../../src/runtime/permission-modes.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 
@@ -39,7 +36,6 @@ const stubRunner = (help: string): Runner => async (cmd, args) => {
   return { code: 127, stdout: '', stderr: `unexpected ${cmd}` };
 };
 const modeOf = (args: string[]) => args[args.indexOf('--permission-mode') + 1];
-const legacyDefault = (): MinionsConfig => validateConfig({ ...defaults(), permissionMode: 'default' });
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -54,59 +50,25 @@ function pluginPaths() {
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
   return runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets') });
 }
-const fakeSpawn = (calls: string[][]) => ((_c: string, args: string[]) => {
-  calls.push(args);
-  const listeners: Record<string, (...a: unknown[]) => void> = {};
-  setImmediate(() => listeners.exit?.(0, null));
-  return { on: (e: string, f: (...a: unknown[]) => void) => { listeners[e] = f; }, kill: () => true };
-}) as never;
-const terminal = (c: MinionsConfig) => { c.communication.channel = 'terminal'; return c; };
-
-describe('strictPermissionModeArg: both --help formats', () => {
-  it('parses each format and maps default to the listed name', () => {
+describe('parsePermissionModes: both --help formats', () => {
+  it('parses each format', () => {
     expect(parsePermissionModes(HELP_MANUAL)).toEqual(['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan']);
-    expect(strictPermissionModeArg(parsePermissionModes(HELP_MANUAL))).toEqual({ ok: true, mode: 'manual' });
-    expect(strictPermissionModeArg(parsePermissionModes(HELP_DEFAULT))).toEqual({ ok: true, mode: 'default' });
-    // Both listed: the historical name wins.
-    expect(strictPermissionModeArg(parsePermissionModes(HELP_BOTH))).toEqual({ ok: true, mode: 'default' });
-  });
-
-  it('fails closed when neither name is listed; never picks another mode', () => {
-    const r = strictPermissionModeArg(parsePermissionModes(HELP_NEITHER));
-    expect(r).toEqual({ ok: false, reason: expect.stringMatching(/neither --permission-mode default nor manual \(choices: acceptEdits, auto, bypassPermissions, dontAsk, plan\)/) });
-    expect(strictPermissionModeArg([])).toMatchObject({ ok: false });
-    // Near misses are not the strict mode.
-    expect(strictPermissionModeArg(['Default', 'manualEdits', 'defaults'])).toMatchObject({ ok: false });
-  });
-
-  it('unreadable or unchecked choices keep the historical `default` (a CLI that rejects it fails the launch)', () => {
-    expect(strictPermissionModeArg(null)).toEqual({ ok: true, mode: 'default' });
-    expect(strictPermissionModeArg(undefined)).toEqual({ ok: true, mode: 'default' });
-    expect(strictPermissionModeArg(parsePermissionModes('no such flag'))).toEqual({ ok: true, mode: 'default' });
+    expect(parsePermissionModes(HELP_DEFAULT)).toEqual(['acceptEdits', 'bypassPermissions', 'default', 'dontAsk', 'plan']);
+    expect(parsePermissionModes('no such flag')).toBeNull();
   });
 });
 
-describe('coordinator: strict mode under the listed name', () => {
+describe('coordinator: configured mode on the host runtime', () => {
   it('the host runtime uses the configured mode like the container (no forced strict mode)', () => {
     const host = (help: string) => decidePermissionMode(defaults(), { modes: parsePermissionModes(help) });
     expect(host(HELP_MANUAL)).toMatchObject({ configured: 'auto', mode: 'auto', fallback: false });
+    expect(host(HELP_BOTH)).toMatchObject({ configured: 'auto', mode: 'auto', fallback: false });
     expect(decidePermissionMode({ ...defaults(), coordinator: { permissionMode: 'bypassPermissions' } }, { modes: parsePermissionModes(HELP_MANUAL) }))
       .toMatchObject({ configured: 'bypassPermissions', mode: 'bypassPermissions', fallback: false });
   });
 
-  it('legacy container permissionMode "default" maps the same way', () => {
-    const c = (help: string) => decidePermissionMode(legacyDefault(), { modes: parsePermissionModes(help) });
-    expect(c(HELP_MANUAL)).toMatchObject({ configured: 'default', mode: 'manual', fallback: false });
-    expect(c(HELP_DEFAULT)).toMatchObject({ configured: 'default', mode: 'default' });
-    expect(() => c(HELP_NEITHER)).toThrow(/permissionMode "default".*neither --permission-mode default nor manual/);
-    // Auto and acceptEdits are untouched by the mapping.
-    expect(decidePermissionMode(defaults(), { modes: parsePermissionModes(HELP_MANUAL) })).toMatchObject({ mode: 'auto' });
-    expect(decidePermissionMode(defaults(), { modes: parsePermissionModes(HELP_NEITHER) })).toMatchObject({ mode: 'auto' });
-  });
-
-  it('asks Claude Code for its choices only for auto and the legacy default', () => {
+  it('asks Claude Code for its choices only for auto', () => {
     expect(permissionModesNeeded(defaults())).toBe(true);
-    expect(permissionModesNeeded(legacyDefault())).toBe(true);
     expect(permissionModesNeeded({ ...defaults(), coordinator: { permissionMode: 'acceptEdits' } })).toBe(false);
     expect(permissionModesNeeded({ ...defaults(), coordinator: { permissionMode: 'bypassPermissions' } })).toBe(false);
   });
@@ -115,25 +77,8 @@ describe('coordinator: strict mode under the listed name', () => {
     process.env.MINIONS_RUNTIME = 'host';
     const paths = pluginPaths();
     expect(modeOf((await buildClaudeCommand(defaults(), paths, { permissionModes: parsePermissionModes(HELP_MANUAL) })).args)).toBe('auto');
-    expect(modeOf((await buildClaudeCommand(legacyDefault(), paths, { permissionModes: parsePermissionModes(HELP_MANUAL) })).args)).toBe('manual');
     expect(modeOf((await buildClaudeCommand({ ...defaults(), coordinator: { permissionMode: 'bypassPermissions' } }, paths)).args)).toBe('bypassPermissions');
-    await expect(buildClaudeCommand(legacyDefault(), paths, { permissionModes: parsePermissionModes(HELP_NEITHER) })).rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
     expect((await probeRuntime(defaults(), { runner: stubRunner(HELP_MANUAL) })).permission).toMatchObject({ mode: 'auto', fallback: false });
-    expect((await probeRuntime(legacyDefault(), { runner: stubRunner(HELP_DEFAULT) })).permission).toMatchObject({ mode: 'default' });
-    await expect(probeRuntime(legacyDefault(), { runner: stubRunner(HELP_NEITHER) })).rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
-  });
-
-  it('runCoordinator (legacy default) launches with manual on 2.1.292 and does not start claude when neither is listed', async () => {
-    const paths = pluginPaths();
-    const calls: string[][] = [];
-    await runCoordinator(terminal(legacyDefault()), { paths, spawn: fakeSpawn(calls), env: {}, log: () => {}, permissionModes: async () => parsePermissionModes(HELP_MANUAL) });
-    expect(modeOf(calls[0]!)).toBe('manual');
-    const old: string[][] = [];
-    await runCoordinator(terminal(legacyDefault()), { paths, spawn: fakeSpawn(old), env: {}, log: () => {}, permissionModes: async () => parsePermissionModes(HELP_DEFAULT) });
-    expect(modeOf(old[0]!)).toBe('default');
-    const none: string[][] = [];
-    await expect(runCoordinator(terminal(legacyDefault()), { paths, spawn: fakeSpawn(none), env: {}, log: () => {}, permissionModes: async () => parsePermissionModes(HELP_NEITHER) }))
-      .rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
-    expect(none).toEqual([]);
+    expect((await probeRuntime(defaults(), { runner: stubRunner(HELP_NEITHER) })).permission).toMatchObject({ mode: 'auto', fallback: false });
   });
 });

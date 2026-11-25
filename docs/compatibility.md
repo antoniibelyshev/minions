@@ -138,10 +138,10 @@ Design for the open ownership cases (not implemented; needs live validation):
 - **Repository import** copies committed history of the base branch only (Git bundle). Uncommitted,
   untracked, and ignored files are never imported; tracked secret-looking files trigger a warning
   but detection is best effort.
-- **Downgrade after task-36 (coordinator permission mode)**: older builds' strict config schema
-  requires the top-level `permissionMode` and rejects the `coordinator` key. Before reinstalling an
-  older build, remove `coordinator` from the project config and set `permissionMode` (for example
-  `"acceptEdits"`), otherwise config validation fails.
+- **Downgrade**: an older build's strict config schema rejects keys added after it (for example
+  `coordinator`, task-36) and may require keys removed since (docs/design/smaller-minions.md, "Removals
+  (package 2)"). Before reinstalling an older build, make the project config match its schema, otherwise
+  config validation fails. A newer build drops the removed keys when it loads a config.
 - **Deferred features** (reported as unavailable by `minions doctor`): the notification outbox, config plan/apply
   transactions, backlog migration, upgrade plan and schema migration (drift checks, journal), budgets, companion
   containers, shared backlog versioned in Git.

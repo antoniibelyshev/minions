@@ -232,7 +232,7 @@ export function deepVariantEffort(cfg: Pick<MinionsConfig, 'models'> & RolesCfg,
 export interface HarnessEffort {
   /** minions scale (EFFORTS); undefined = the harness's own default. */
   effort: Effort | undefined;
-  /** The harness's value for `effort` (Codex model_reasoning_effort, Junie --effort, clamped); null = none passed. */
+  /** The harness's value for `effort` (Codex model_reasoning_effort, clamped); null = none passed. */
   native: string | null;
   /** False when `-deep` was asked for but the harness has no effort control: it runs like the base role. */
   deepApplied: boolean;

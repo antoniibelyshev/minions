@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { validateConfig } from '../src/config/resolve.js';
+import { isRemovedKey, REMOVED_KEYS, validateConfig } from '../src/config/resolve.js';
 import { MinionsConfigSchema, type MinionsConfig } from '../src/config/schema.js';
 import { KEY_CLASSES, SETTING_CLASSES, classifyKey, schemaKeyPaths } from '../src/config/setting-classes.js';
-import { SETTINGS, getPath, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
+import { SETTINGS, getPath, requireSetting, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
 import { generatePlugin } from '../src/plugin/generate.js';
 import { defaults } from './helpers.js';
 
@@ -24,12 +24,18 @@ describe('schema walk', () => {
   it('finds the leaf keys of every section (so the guard below is not vacuous)', () => {
     expect(paths.length).toBeGreaterThan(60);
     for (const k of ['schemaVersion', 'execution.maxActiveTasks', 'execution.maxByRole', 'verification.commands', 'models.effortByRole.coordinator',
-      'container.cpus', 'container.mountDockerSocket', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
+      'container.cpus', 'container.network', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
       'coordinator.contextReset.enabled', 'coordinator.contextReset.contextTokens', 'intake.scope.allowedPaths',
-      'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'permissionMode', 'budgets.dailyUsd']) {
+      'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'budgets.dailyUsd']) {
       expect(paths, k).toContain(k);
     }
     expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it('holds none of the removed keys (REMOVED_KEYS), so writing one is an unknown key', () => {
+    expect(paths.filter(isRemovedKey)).toEqual([]);
+    expect(KEY_CLASSES.map((e) => e.key).filter(isRemovedKey)).toEqual([]);
+    for (const key of REMOVED_KEYS) expect(() => requireSetting(key), key).toThrow(/Unknown setting/);
   });
 
   it('reports a key added to the schema as unclassified', () => {
@@ -63,21 +69,21 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
     const owned = (k: string) => classifyKey(k)?.hostOwned;
     for (const k of ['execution.maxActiveTasks', 'execution.maxEngineers', 'execution.maxByRole', 'execution.maxRepairCyclesBeforeReplan',
       'coordinator.contextReset.enabled', 'verification.commands', 'verification.periodic',
-      'verification.setupCommands', 'delivery.integrationTimeoutMinutes', 'intake.scope.milestone', 'intake.sources']) expect(cls(k), k).toBe('live');
+      'verification.setupCommands', 'delivery.integrationTimeoutMinutes', 'intake.scope.milestone']) expect(cls(k), k).toBe('live');
     for (const k of ['budgets.taskUsd', 'budgets.dailyUsd', 'budgets.taskTokens', 'budgets.dailyTokens']) expect([cls(k), owned(k)], k).toEqual(['live', true]);
     for (const k of ['execution.attemptMaxTurns', 'communication.progress', 'models.default', 'models.allowed',
       'models.selection', 'models.effortByRole.engineer', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator',
       'coordinator.toolSearch']) expect([cls(k), owned(k)], k).toEqual(['restart', false]);
     for (const k of ['communication.channel', 'capabilities.base.merge', 'sensitivePaths', 'architecture', 'intake.startReady',
       'delivery.merge', 'verification.reviewerRequired', 'coordinator.permissionMode',
-      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'permissionMode', 'roles.engineer.tools', 'roles.researcher', 'workflows',
+      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'roles.engineer.tools', 'roles.researcher', 'workflows',
       'harnesses.default']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
     for (const k of ['git.identity.email', 'container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', false]);
-    for (const k of ['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'])
+    for (const k of ['container.network', 'container.publishPorts'])
       expect([cls(k), owned(k)], k).toEqual(['recreate', true]);
-    for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'backlog.backend',
-      'git.baseBranch', 'container.required', 'container.workspace', 'execution.oneActiveStagePerTask']) expect(cls(k), k).toBe('fixed');
+    for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility',
+      'git.baseBranch', 'container.workspace']) expect(cls(k), k).toBe('fixed');
     // The most specific entry wins: git.identity (recreate) under git, effortByRole.coordinator (launch) next to the worker roles.
     expect(classifyKey('git.identity.name')?.key).toBe('git.identity');
     expect(classifyKey('models.effortByRole.coordinator')?.reason).toMatch(/--effort/);
