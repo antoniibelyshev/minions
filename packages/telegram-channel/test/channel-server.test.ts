@@ -425,6 +425,65 @@ describe('polls and threaded replies (autonomy.md Decision 5)', () => {
   });
 });
 
+describe('long messages (task-175)', () => {
+  const para = (c: string, n: number) => Array.from({ length: n }, (_, i) => `${c}${i} ${c.repeat(70)}`).join('\n');
+
+  it('a reply over 4000 characters (footer included) goes out as threaded chunks, footer on the last, every chunk in the map with the ref', async () => {
+    ownerAccess();
+    const bot = fakeBot([[dm(1, 'report please')]]);
+    const { s } = server(bot);
+    await s.activate();
+    await s.pollOnce();
+    const text = [para('a', 40), para('b', 40), para('c', 40)].join('\n\n');
+    expect(text.length).toBeGreaterThan(8000);
+    const r = await s.callTool('reply', { text, ref: 'task-9' });
+    const sends = bot.sends();
+    expect(sends.length).toBeGreaterThanOrEqual(3);
+    expect(r.content[0]!.text).toBe(`sent (id: ${99 + sends.length})`);
+    expect(sends.map((x) => x.body.reply_parameters?.message_id)).toEqual([1001, ...sends.slice(0, -1).map((_, i) => 100 + i)]);
+    expect(sends.every((x) => x.body.text.length <= 4000)).toBe(true);
+    expect(sends.slice(0, -1).some((x) => x.body.text.includes('ref: #'))).toBe(false);
+    expect(sends.at(-1)!.body.text.endsWith('\n\nref: #task-9')).toBe(true);
+    expect(sends.some((x) => x.body.text.includes('(cut:'))).toBe(false);
+    // Nothing lost: the chunks joined back give the text (only whitespace at the breaks differs).
+    const joined = sends.map((x) => x.body.text).join('\n').replace('\n\nref: #task-9', '');
+    expect(joined.replace(/\s+/g, ' ')).toBe(text.replace(/\s+/g, ' '));
+    // Paragraph breaks are preferred: the first chunk ends with the a-paragraph.
+    expect(sends[0]!.body.text.endsWith('a'.repeat(70))).toBe(true);
+    const map = JSON.parse(readFileSync(join(dir, 'channel-messages.json'), 'utf8')).messages as { messageId: number; ref: string | null; textHead: string }[];
+    expect(map.map((m) => [m.messageId, m.ref])).toEqual(sends.map((_, i) => [100 + i, 'task-9']));
+    expect(map[1]!.textHead.startsWith('b0 ')).toBe(true);
+
+    // A reply to the first chunk resolves the thread like a reply to the last.
+    const seen: { meta: Record<string, string> }[] = [];
+    s.onNotification((n) => seen.push(n));
+    bot.queue.push([dm(2, 'about the a part', { reply: { message_id: 100, text: sends[0]!.body.text, from: { id: Number(BOT_ID), is_bot: true } } })]);
+    await s.pollOnce();
+    expect(seen[0]!.meta).toMatchObject({ reply_to_message_id: '100', reply_to_ref: 'task-9' });
+  });
+
+  it('a text of exactly 4000 characters with no footer is one message; with the footer it is split so each fits', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot);
+    await s.activate();
+    const exact = `${'x'.repeat(1999)}\n${'y'.repeat(2000)}`;
+    await s.send({ text: exact, replyTo: null });
+    expect(bot.sends().map((x) => x.body.text)).toEqual([exact]);
+    expect(await s.send({ text: exact, replyTo: 5, ref: 'r1' })).toBe(102);
+    expect(bot.sends().slice(1).map((x) => [x.body.text, x.body.reply_parameters?.message_id])).toEqual([['x'.repeat(1999), 5], [`${'y'.repeat(2000)}\n\nref: #r1`, 101]]);
+  });
+
+  it('messageSplit off: one message, cut hard at Telegram\'s limit, no note', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot, { config: { messageSplit: false } });
+    await s.activate();
+    await s.send({ text: 'z'.repeat(5000), replyTo: null });
+    expect(bot.sends().map((x) => x.body.text)).toEqual(['z'.repeat(4096)]);
+  });
+});
+
 describe('token sources', () => {
   it('a file source reads only that file, never TELEGRAM_BOT_TOKEN, and never echoes a bad file', async () => {
     const file = join(dir, 'token');

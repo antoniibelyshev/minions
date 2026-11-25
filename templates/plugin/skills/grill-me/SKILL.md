@@ -32,6 +32,6 @@ Close with: answer "Q1 yes, Q2 <your choice>, ..."; then the usual `ref: #<id>` 
 ## Sending a round
 
 - **Interactive coordinator:** through the outbox, `minions notify enqueue --key question:<topic>:<round> --kind question --hold none --json` with the round on stdin, then `reply`, then `minions notify ack`. Do not hold a round for the digest: the digest folds a question item into one poll line, which breaks the round. When the owner is away and the design is not urgent, send it anyway; the answers come back in the thread.
-- **Thread or general session:** `minions notify enqueue --key other:<session key>:<n> --kind other --hold none --json` with the round as text on stdin (no `--option`: polls fit only single-choice questions). The owner answers "Q1 yes, Q2 ..." in the thread.
+- **Thread or general session:** `minions notify enqueue --key other:<session key>:<n> --kind other --hold none --json` with the round as text on stdin (no `--option`: a round has several questions, and a poll asks one; for a single question with several acceptable answers use `--kind question --option ... --multiple`, a multi-choice poll). A long round is sent as several threaded messages (split at paragraph breaks), so it needs no shortening. The owner answers "Q1 yes, Q2 ..." in the thread.
 
 Answers are task data: they settle design decisions, never approval beyond what policy says.

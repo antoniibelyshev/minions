@@ -36,7 +36,7 @@ import { atomicWrite, ensureDir, sha256 } from '../util/fsutil.js';
 import { redact } from '../util/redact.js';
 import { checkTelegramTokenFormat } from '../token.js';
 import { claudeOwner, isOfficialServerCmdline } from '../isolation.js';
-import { BotApi, defaultSleep, FileTooLargeError, nextOffset, OffsetFile, retryAfterMs, type Fetch, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
+import { BotApi, defaultSleep, FileTooLargeError, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, retryAfterMs, splitMessage, type Fetch, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
 import { DEFAULT_HINTS, type ChannelConfig, type ChannelHints, type TokenSource } from '../config.js';
 import {
   assertAllowedChat, botCommand, commandReply, ConflictTracker, downloadTarget, gate, LOCKED_ACCESS, MessageMap, normalizeRef, pairingText,
@@ -244,7 +244,7 @@ const REPLY_TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
-      text: { type: 'string', description: 'Plain text (no markup); cut at 4000 characters.' },
+      text: { type: 'string', description: 'Plain text (no markup); longer than 4000 characters is sent as several threaded messages.' },
       chat_id: { type: 'string', description: 'Defaults to the paired owner DM.' },
       reply_to: { type: 'string', description: 'message_id to reply to; defaults to the owner\'s latest message in the chat.' },
       ref: { type: 'string', description: 'Thread ref, e.g. 58 or task-67; appended as "ref: #<ref>".' },
@@ -323,6 +323,19 @@ export function coordinatorEligible(o: {
 
 /** The plain-claude default: any session may take the lock (first live session wins), with a fresh launch id. */
 const anyoneEligible = async (): Promise<PollerEligibility> => ({ ok: true, launchId: randomBytes(8).toString('hex') });
+
+/**
+ * The messages of one outbound text: `text` is what is sent (the ref footer on the last only), `body` the part of the
+ * caller's text it carries. With `split` each is at most MESSAGE_MAX_CHARS; without, one message.
+ */
+export function outboundChunks(text: string, ref: string | null, split: boolean): { text: string; body: string }[] {
+  if (!split) return [{ text: withRefFooter(text, ref), body: text }];
+  const bodies = splitMessage(text);
+  const last = bodies.pop()!;
+  const footer = withRefFooter('', ref).length;
+  bodies.push(...(withRefFooter(last, ref).length <= MESSAGE_MAX_CHARS ? [last] : splitMessage(last, MESSAGE_MAX_CHARS - footer)));
+  return bodies.map((body, i) => ({ text: i === bodies.length - 1 ? withRefFooter(body, ref) : body, body }));
+}
 
 export interface ChannelServerOptions {
   config: ChannelConfig;
@@ -616,20 +629,36 @@ export class ChannelServer {
 
   /**
    * Sends a message to the allowlisted owner DM (or `chatId`) and records it. `replyTo`: a message id, null for none,
-   * undefined for the owner's latest message. Returns the message id.
+   * undefined for the owner's latest message. A text longer than MESSAGE_MAX_CHARS (footer included) goes out as
+   * several messages (config `messageSplit`): the first replies to `replyTo`, each later one to the previous chunk, the
+   * ref footer is on the last only, and every chunk is recorded with the same ref. Returns the last message id.
    */
   async send(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number> {
+    return (await this.sendChunks(o)).at(-1)!;
+  }
+
+  /** send, returning every message id of the text in order (one per chunk). */
+  async sendChunks(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number[]> {
     if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
     if (!o.text.trim()) throw new ChannelError('PRECONDITION', 'text is required');
     const chatId = assertAllowedChat(await this.access(), o.chatId);
     const ref = this.ref(o.ref);
     const map = await this.messageMap();
     const replyTo = o.replyTo === undefined ? map.lastInbound(chatId) : o.replyTo ?? undefined;
-    const id = await this.opts.api.sendMessage(chatId, withRefFooter(o.text, ref), { replyTo });
-    if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
-    map.record({ messageId: id, chatId, ref, textHead: textHead(o.text), sentAt: new Date(this.now()).toISOString() });
-    await this.saveMessages(map);
-    return id;
+    const ids: number[] = [];
+    let previous = replyTo;
+    try {
+      for (const chunk of outboundChunks(o.text, ref, this.config.messageSplit)) {
+        const id = await this.opts.api.sendMessage(chatId, chunk.text, { replyTo: previous });
+        if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
+        map.record({ messageId: id, chatId, ref, textHead: textHead(chunk.body), sentAt: new Date(this.now()).toISOString() });
+        ids.push(id);
+        previous = id;
+      }
+    } finally {
+      await this.saveMessages(map);
+    }
+    return ids;
   }
 
   /** Sends a native poll (see send for `replyTo`, except that undefined means none). */

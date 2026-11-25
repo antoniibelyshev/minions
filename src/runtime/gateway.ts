@@ -47,8 +47,11 @@ import { parseSessionKey, sessionConfigDir, threadSettings } from './sessions.js
 import { closeSession } from './task-sessions.js';
 
 export interface GatewaySender {
+  /** Sends a text (split into several threaded messages when long); the last message id. */
   send(o: { text: string; replyTo?: number | null }): Promise<number>;
-  sendPoll(o: { question: string; options: string[]; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
+  /** Like send, but every message id of the text in order (a long text is several messages); without it only the last is recorded. */
+  sendChunks?(o: { text: string; replyTo?: number | null }): Promise<number[]>;
+  sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
   /** Stops a poll the bot sent (no more votes); without it closed goal polls stay open in the chat. */
   stopPoll?(messageId: number): Promise<void>;
 }
@@ -64,7 +67,7 @@ export interface GatewayDeps {
    * Composes the due digest (`notify digest`, with polls): its text, the keys to ack, and its questions (each with 2+
    * options goes out as a poll after the text, acked on its own).
    */
-  digest?: () => Promise<{ text: string; keys: string[]; questions?: { key: string; question: string; options: string[] }[] } | null>;
+  digest?: () => Promise<{ text: string; keys: string[]; questions?: { key: string; question: string; options: string[]; multiple?: boolean }[] } | null>;
   log: (line: string) => void;
   now?: () => Date;
   /** The config below the control overlay (`/budget` writes the overlay); without it `/budget` changes are refused. */
@@ -175,6 +178,11 @@ function questionOf(db: RuntimeDb, messageId: number): string | null {
   return db.get<{ outbox_key: string }>("SELECT t.outbox_key FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND o.kind = 'question' AND o.answered_at IS NULL", messageId)?.outbox_key ?? null;
 }
 
+/** The message ids of one sent text, in order (several when the sender split it). */
+async function sendText(sender: GatewaySender, o: { text: string; replyTo: number | null }): Promise<number[]> {
+  return sender.sendChunks ? sender.sendChunks(o) : [await sender.send(o)];
+}
+
 /** Sends every due outbox item (and a due digest); a failed send stops the round. */
 export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; failed: string | null }> {
   const now = d.now?.() ?? new Date();
@@ -192,11 +200,11 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
     const replyTo = threadReplyTarget(d.db, item.session);
     try {
       const poll = item.kind === 'question' || item.options?.length ? questionPoll(item) : null;
-      const id = poll
-        ? (await d.sender.sendPoll({ ...poll, replyTo })).messageId
-        : await d.sender.send({ text: item.text, replyTo });
+      const ids = poll
+        ? [(await d.sender.sendPoll({ ...poll, replyTo })).messageId]
+        : await sendText(d.sender, { text: item.text, replyTo });
       ack(d.db, item.key, 'telegram', clock);
-      recordSent(d.db, { messageId: id, keys: [item.key], now });
+      for (const id of ids) recordSent(d.db, { messageId: id, keys: [item.key], now });
       sent.push(item.key);
     } catch (e) {
       const msg = (e as Error).message;
@@ -213,9 +221,10 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
       const textKeys = dg.keys.filter((k) => !polls.some((p) => p.key === k));
       let id: number;
       try {
-        id = await d.sender.send({ text: dg.text, replyTo: null });
+        const ids = await sendText(d.sender, { text: dg.text, replyTo: null });
+        id = ids.at(-1)!;
         for (const k of textKeys) ack(d.db, k, 'telegram', clock);
-        recordSent(d.db, { messageId: id, keys: textKeys, now });
+        for (const mid of ids) recordSent(d.db, { messageId: mid, keys: textKeys, now });
         sent.push(...textKeys);
       } catch (e) {
         d.log(`minions gateway: sending the digest failed: ${(e as Error).message}`);
@@ -223,7 +232,7 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
       }
       for (const [n, p] of polls.entries()) {
         try {
-          const pid = (await d.sender.sendPoll({ question: p.question, options: p.options, replyTo: id })).messageId;
+          const pid = (await d.sender.sendPoll({ question: p.question, options: p.options, ...(p.multiple ? { multiple: true } : {}), replyTo: id })).messageId;
           ack(d.db, p.key, 'telegram', clock);
           recordSent(d.db, { messageId: pid, keys: [p.key], now });
           sent.push(p.key);

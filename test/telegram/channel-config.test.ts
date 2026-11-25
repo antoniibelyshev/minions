@@ -10,7 +10,7 @@ describe('minionsChannelConfig', () => {
     const c = minionsChannelConfig({ env: { [TOKEN_FILE_ENV]: '/secrets/telegram-bot-token' }, stateDir: '/state/tg', logFile: '/state/logs/telegram-channel.log' });
     expect(c).toMatchObject({
       token: { file: '/secrets/telegram-bot-token' }, stateDir: '/state/tg', logFile: '/state/logs/telegram-channel.log', access: { policy: 'pairing' },
-      serverName: 'minions-telegram', toolPrefix: MINIONS_TELEGRAM_TOOL_PREFIX, refFooter: true, pollerPolicy: 'lock', pollSeconds: 25,
+      serverName: 'minions-telegram', toolPrefix: MINIONS_TELEGRAM_TOOL_PREFIX, refFooter: true, messageSplit: true, pollerPolicy: 'lock', pollSeconds: 25,
       botCommands: SERVER_COMMANDS, extraCommands: [],
     });
     expect(MINIONS_TELEGRAM_HOOK_MATCHER).toBe(`${c.toolPrefix}.*`);
