@@ -10,8 +10,9 @@
 // - the handoff file is `<state>/coordinator-handoff.<key>.json`;
 // - a lease's holder is the key, and a task session claims only its own task's stages.
 //
-// Unset (or empty), nothing changes: every helper here returns the single-coordinator value. A malformed value is
-// never trusted: commands refuse it (sessionScope throws), hooks fall back to allowing the stop and record nothing.
+// Unset (or empty): no Stop guard and no reset (contextResetCheck reports the sessions' overview); meta keys and the
+// handoff file are unkeyed. A malformed value is never trusted: commands refuse it (sessionScope throws), hooks fall
+// back to allowing the stop and record nothing.
 import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { parseSessionKey } from './sessions.js';
@@ -19,7 +20,7 @@ import { parseSessionKey } from './sessions.js';
 export const SESSION_ENV = 'MINIONS_SESSION';
 export type SessionScopeKind = 'task' | 'general' | 'thread' | 'interactive';
 
-/** An extra interactive coordinator the owner opened in the terminal (`minions session new`): `session:<name>`, no DB row. */
+/** The owner's terminal session (`session:terminal`, the coordinator wrapper's claude): `session:<name>`, no DB row, no Stop guard, no automatic reset. */
 export const INTERACTIVE_PREFIX = 'session:';
 export const INTERACTIVE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
 export interface SessionScope { key: string; kind: SessionScopeKind; taskId: string | null }
@@ -32,7 +33,7 @@ export function parseScope(raw: string): SessionScope {
 }
 
 /**
- * The session this process belongs to: null when MINIONS_SESSION is unset or empty (the single coordinator).
+ * The session this process belongs to: null when MINIONS_SESSION is unset or empty (no session).
  * Throws INVALID_CONFIG on a malformed value (commands refuse to run with it).
  */
 export function sessionScope(env: NodeJS.ProcessEnv = process.env): SessionScope | null {

@@ -130,6 +130,33 @@ describe('publisher token', () => {
     expect(await runPublisher({ log: () => undefined, cliChanged: () => true })).toBe(75);
   });
 
+  it('without a remote or a token: installs, visits every project each minute with publishing off, and says so once', async () => {
+    // A registered project with no git remote, no publisher token: the unit is installed all the same.
+    const { host, calls } = fakeHost('darwin', (cmd, args) => (args[0] === 'print' ? { code: 113 } : {}));
+    expect(await installPublisherService(host)).toMatchObject({ action: 'installed', kind: 'launchd', started: true });
+    expect(calls.some((c) => c.startsWith('launchctl bootstrap gui/501 '))).toBe(true);
+    const { runPublisher } = await import('../../src/host/publisher.js');
+    const { readHeartbeat } = await import('../../src/host/publisher-service.js');
+    const p = { projectId: '44444444-4444-4444-8444-444444444444', name: 'local-only', repoPath: '/r/local-only', baseBranch: 'main' };
+    const unused = async () => { throw new Error('publishing is off: not called'); };
+    const ops = { projects: async () => [p, { ...p, projectId: '55555555-5555-4555-8555-555555555555', name: 'second' }], requests: unused, mark: unused, prepare: unused, mode: unused, publish: unused };
+    const visits: string[] = [];
+    const logs: string[] = [];
+    const sleeps: number[] = [];
+    const ac = new AbortController();
+    const code = await runPublisher({
+      signal: ac.signal, log: (l) => logs.push(l), cliChanged: () => false, ops,
+      passes: [{ name: 'boom', run: async () => { throw new Error('boom'); } }, { name: 'seen', run: async (x, ctx) => { visits.push(`${x.name}:${ctx.publisher === null}`); } }],
+      sleep: async (ms) => { sleeps.push(ms); if (sleeps.length === 3) ac.abort(); },
+    });
+    expect(code).toBe(0);
+    expect(sleeps).toEqual([60_000, 60_000, 60_000]); // each minute, never a retry loop
+    expect(visits).toEqual(['local-only:true', 'second:true', 'local-only:true', 'second:true', 'local-only:true', 'second:true']);
+    expect(logs.filter((l) => /publishing is off/.test(l))).toEqual(['host service: publishing is off: no publisher bot token (`minions auth publisher`)']);
+    expect(logs.filter((l) => !/publishing is off/.test(l)).every((l) => /boom pass failed: boom/.test(l))).toBe(true);
+    expect(await readHeartbeat()).toMatchObject({ state: 'waiting', detail: expect.stringMatching(/no publisher bot token/) });
+  });
+
   it('push credentials as the service sees them', () => {
     expect(isSshUrl('git@github.com:o/r.git')).toBe(true);
     expect(isSshUrl('ssh://git@host/r.git')).toBe(true);

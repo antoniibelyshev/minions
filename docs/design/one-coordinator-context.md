@@ -1,6 +1,9 @@
 # One coordinator context mechanism: design
 
-Status: **design only (task-152), nothing removed, awaiting the owner's [poll](#poll-for-the-owner).** Goal: "A smaller
+Status: **decided: option 1, headless sessions only** (the owner's [poll](#poll-for-the-owner) on task-152; recorded as
+[autonomy.md](autonomy.md) Decision 22). **All five [packages](#implementation-packages-option-1) are done**
+(task-152.1 to task-152.5; decision records of packages 1 to 4 in [smaller-minions.md](smaller-minions.md)). The
+facts and tables below describe the code before the change. Goal: "A smaller
 minions" ([smaller-minions.md](smaller-minions.md), "Gap to the goal"). Read against `main` at `17ed552f`. Related:
 [coordinator-sessions.md](coordinator-sessions.md), [autonomy.md](autonomy.md) Decisions 1, 6, 7, 10 and 18.2.
 
@@ -60,7 +63,7 @@ context-reset.ts is shared with (b).
 
 ## Options
 
-### Option 1. Headless sessions only (recommended)
+### Option 1. Headless sessions only (recommended; decided and built)
 
 Sessions are always on; the supervisor always runs; no claude is ever restarted to reset or wake.
 
@@ -160,21 +163,23 @@ changes used behaviour, so it is a poll option, not the recommendation. Option 1
 ## Implementation packages (option 1)
 
 Each is one task within the cap (at most 3-4 removals or about 400 changed lines), with its decision record in
-smaller-minions.md. Order: 1, then 2 to 4 in any order, then 5.
+smaller-minions.md. Order: 1, then 2 to 4 in any order, then 5. **All done:** 1 = task-152.1 (-38 non-test lines),
+2 = task-152.2 (+1), 3 = task-152.3 (-140), 4 = task-152.4 (-174), 5 = task-152.5 (docs only); about -350 net
+non-test lines under `src/` against the ~470 estimated.
 
-1. **Sessions always on.** Drop `coordinator.sessions.enabled` (schema, setting-classes, host/settings.ts, modes.ts;
+1. **Sessions always on** (done, task-152.1). Drop `coordinator.sessions.enabled` (schema, setting-classes, host/settings.ts, modes.ts;
    an old value is dropped on load) and the `sessionsOn` branches in coordinator.ts, routine.ts, hooks.ts, router.ts
    and status; the supervisor watch always starts. ~150 lines changed. Tests: supervisor, router, routine, config.
-2. **The terminal session.** The wrapper's child without Telegram is the interactive `session:terminal` launch;
+2. **The terminal session** (done, task-152.2). The wrapper's child without Telegram is the interactive `session:terminal` launch;
    with Telegram the gateway moves to window 1 next to it; the due-notices hook; `minions session new|attach|list`
    removed (C7). ~250 changed. Tests: interactive, coordinator launch, host start, hooks.
-3. **No routine restarts.** Remove the wake reasons, the wake branch of `decideWake`, `endedByCrash`,
+3. **No routine restarts** (done, task-152.3). Remove the wake reasons, the wake branch of `decideWake`, `endedByCrash`,
    `scheduleCrashStart`, `restart --wake` and `routine.minWakeGapMinutes`/`maxWakesPerDay`. ~250 changed. Tests:
    routine, commands-routine, routine-hooks.
-4. **No unscoped reset.** Remove the global Stop guard, the unscoped branch of `contextResetCheck`, its restart
+4. **No unscoped reset** (done, task-152.4). Remove the global Stop guard, the unscoped branch of `contextResetCheck`, its restart
    guidance in generate.ts and the single-session wake/recover detection in coordinator-usage. ~200 changed. Tests:
    context-reset, routine-hooks, coordinator-usage, plugin generation.
-5. **Docs.** autonomy.md decision record, coordinator-sessions.md status, docs/cli.md and the guide. No `src/`.
+5. **Docs** (done, task-152.5). autonomy.md decision record, coordinator-sessions.md status, docs/cli.md and the guide. No `src/`.
 
 If the poll picks option 2 instead: (1) move `/budget` and the lock helpers out, (2) remove gateway, router and
 router-prompt with `telegram gateway`, (3) remove supervisor, session-store and task-sessions with

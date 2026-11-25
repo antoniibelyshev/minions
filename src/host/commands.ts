@@ -16,16 +16,17 @@ import {
   backendLabel, clearSecrets, upClearingSecretsOnFailure, materializeSecrets, provisionTelegramToken,
   removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
 } from './credentials.js';
-import { assertBotFree, startBotCheck } from './bot-guard.js';
+import { assertBotFree, ownCoordinatorRunning, startBotCheck } from './bot-guard.js';
 import { dockerProbe } from './discovery.js';
 import { Compose, ensureAptImage, ensureImage, packageRoot, runtimeImageTag } from './docker.js';
 import { describeAptChange, formatToolsReset, planAptPackages, readControlOverlay, syncAptPackages, toolsReset } from './tools.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
-import { checkPlugin, dockerUnavailable, formatInit, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
+import { checkPlugin, dockerUnavailable, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
-import { projectForPath } from './registry.js';
+import { projectForPath, setAutostart } from './registry.js';
 import { composeTarget, exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
+import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HOST_RUNTIME_WARNING, HostRuntime, RUNTIMES, prepareHostRuntime, requireHostTools, runtimeOf, type RuntimeKind } from './runtime.js';
@@ -36,7 +37,8 @@ import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, reg
 import { formatChannel } from '../telegram/channel.js';
 import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
-import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
+import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
+import { checkRestartRequired } from './restart-required.js';
 import { HANDOFF_ENV, formatSyncOnly, isMinionsCheckout, runSourcePhase, runSyncOnly, upgradeSourceMode } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
 import { addListCommand, addSetCommand, registerSettings } from './settings-cli.js';
@@ -56,6 +58,18 @@ async function openProject(json: boolean, cwd: string = process.cwd()) {
   const eff = await loadEffectiveConfig(project);
   for (const w of await refreshDerived(project, eff.config)) say(json, `warning: ${w}`);
   return { project, config: eff.config, compose: new Compose(projectId) };
+}
+
+/**
+ * Goals adopted from Telegram into the owner's goals.md (docs/design/autonomy.md Decision 20), at pull and start once
+ * the runtime answers; a write is copied into the runtime (refreshDerived) before the records are marked exported.
+ */
+async function exportGoals(json: boolean, project: ProjectJson, config: MinionsConfig | null, exec: RuntimeExec, opts: { print?: boolean } = {}): Promise<GoalsExportResult> {
+  const r = await exportAdoptedGoals(goalsSourcePath(project), exec, async () => {
+    for (const w of await refreshDerived(project, config ?? (await loadEffectiveConfig(project)).config)) say(json, `warning: ${w}`);
+  });
+  if (opts.print !== false) for (const l of goalsExportLines(r)) say(json, l);
+  return r;
 }
 
 /** Writes the provisioned tokens into the mounted secrets dir; a store read failure only warns. */
@@ -194,6 +208,7 @@ async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: stri
 
 async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const { project, config, host } = await ensureHost(json, { provision: true });
+  await exportGoals(json, project, config, (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
   // Helpers left over from a state restore keep looping on a replaced DB: stop them before the coordinator starts.
   for (const line of orphanStopLines(await stopStateDirOrphans(host.paths.state, join(host.paths.state, DB_NAME)))) say(json, line);
   let imported: unknown = null;
@@ -436,6 +451,7 @@ export function register(program: Command): void {
       const { json } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
       const registered = await loadProjectJson(projectId);
+      await setAutostart(projectId, true); // the host service starts it again after a reboot (multi-project.md part 4)
       if (runtimeOf(registered) === 'host') return startHost(json, o);
       // One bot, one coordinator: refuse before anything starts (terminal mode is never refused). When
       // this project's own coordinator already runs, attaching adds no poller: warn and attach only.
@@ -443,6 +459,7 @@ export function register(program: Command): void {
       if (bot.action === 'attach-existing') say(json, bot.warning);
       const attachOnly = bot.action === 'attach-existing';
       const { project, compose, config } = await ensureUp(json, { provision: true });
+      await exportGoals(json, project, config, (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
       let imported: unknown = null;
       if (!(await repoPresent(compose))) {
         say(json, `Importing committed history of ${project.baseBranch} into the container…`);
@@ -482,11 +499,12 @@ export function register(program: Command): void {
     .option('--sync-only', 'only the source sync: export the container branches and fast-forward the base branch; no CLI or container steps')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--reason <text>', 'runtime: why the upgrade is needed (shown to the owner)')
-    .action(action(async (o: { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean; syncOnly?: boolean; reason?: string }, cmd: Command) => {
+    .option('--all', 'upgrade every project registered on this machine, one after another (stopped ones are skipped)')
+    .action(action(async (o: UpgradeFlags & { reason?: string; all?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         // The container can only propose: record a request; the owner applies it on the host.
-        const hostOnly = [o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null, o.syncOnly ? '--sync-only' : null].filter(Boolean);
+        const hostOnly = [o.all ? '--all' : null, o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null, o.syncOnly ? '--sync-only' : null].filter(Boolean);
         if (hostOnly.length) {
           throw new MinionsError('PRECONDITION', `${hostOnly.join(', ')}: not available in an upgrade request (the owner picks how to drain, and a CLI rebuild is never requested from the container).`, 'Request `minions upgrade [--from-container [branch]] --reason <text>`.');
         }
@@ -495,64 +513,103 @@ export function register(program: Command): void {
         return;
       }
       if (o.reason !== undefined) throw new MinionsError('PRECONDITION', '--reason is for upgrade requests recorded in the runtime; on the host the upgrade runs directly.');
+      if (o.all) refuseFleetFlags(o);
       if (o.syncOnly) { await upgradeSyncOnly(o, { json, dryRun }); return; }
       const timeoutSec = upgradeTimeout(o.timeout, !!o.now);
+      if (o.all) { await upgradeAll(o, { json, dryRun, timeoutSec }); return; }
       const ref = await projectForPath(process.cwd());
-      const project = await loadProjectJson(ref.projectId);
-      // Host runtime (task-7): no image or container; the same phases run through the shim (src/host/upgrade-host.ts).
-      const hostRt = runtimeOf(project) === 'host' ? new HostRuntime(project) : null;
-      const hostTarget = hostRt ? hostUpgradeTarget(project, hostRt) : null;
-      if (!dryRun && !hostRt) await requireDocker();
-      const compose = hostRt ? null : new Compose(project.projectId);
-      // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
-      const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
-      const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
-      const flags = [...(o.timeout !== undefined ? ['--timeout', String(timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
-      // container.aptPackages after the files step (Decision 14): the image step builds the derived image for them.
-      let aptPackages = project.container.aptPackages;
-      const r = await runUpgrade({
-        source: () => runSourcePhase({
-          dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: !!o.rebuildCli, runningRoot: packageRoot(), log: (m) => say(json, m),
-          checkout,
-          sync: mode !== 'container' ? null : {
-            repo: ref.repoPath, baseBranch: project.baseBranch,
-            branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch,
-            exportRepo: async () => {
-              if (hostRt) {
-                if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-                // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
-                // source phase. The shim is left as it is here; the transfer target creates its own dirs.
-                const problem = await hostTarget!.cliProblem();
-                if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
-                return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
-              }
-              if (!(await compose!.isRunning())) throw new MinionsError('PRECONDITION', '--from-container needs the project container running (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-              return exportRepo(project, { repoPath: ref.repoPath, compose: compose! });
-            },
-          },
-          ...(hostRt ? { agentWritable: agentWritableDirs(project.projectId) } : {}),
-          continueArgs: ['--json', 'upgrade', ...flags],
-          rerun: ['minions', 'upgrade', ...flags].join(' '),
-        }),
-        projectId: project.projectId, imageTag: project.imageTag, timeoutSec, now: o.now, dryRun,
-        ...(hostTarget ? { host: hostTarget } : { compose: compose!, importRepo: () => importRepo(project, { repoPath: ref.repoPath }) }),
-        refresh: async () => {
-          if (hostRt) return refreshForUpgrade(project);
-          const apt = await planAptPackages(project, (await loadEffectiveConfig(project)).config,
-            () => readControlOverlay(project.projectId, project.imageTag, { compose: compose! }));
-          if (apt.changed) say(json, `Image rebuild: container.aptPackages changed (${describeAptChange(apt)}).`);
-          const next = apt.changed ? await syncAptPackages(project, apt.desired) : project;
-          aptPackages = next.container.aptPackages;
-          return [...(apt.warning ? [apt.warning] : []), ...await refreshForUpgrade(next)];
-        },
-        aptPackages: () => aptPackages,
-        checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
-        materialize: () => materializeSecrets(project.projectId),
-        log: (m) => say(json, m),
-      });
+      const r = await upgradeProject(await loadProjectJson(ref.projectId), ref.repoPath, o, { json, dryRun, timeoutSec, source: true });
       emit(r, { json, human: formatUpgrade });
       if (!r.ok) process.exitCode = 1;
     }));
+
+  type UpgradeFlags = { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean; syncOnly?: boolean };
+  /** The per-project upgrade of `project` (given explicitly; `source`: also the CLI source phase, single upgrade only). */
+  async function upgradeProject(project: ProjectJson, repoPath: string, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number; source: boolean }) {
+    const { json, dryRun, timeoutSec } = g;
+    const ref = { repoPath };
+    // Host runtime (task-7): no image or container; the same phases run through the shim (src/host/upgrade-host.ts).
+    const hostRt = runtimeOf(project) === 'host' ? new HostRuntime(project) : null;
+    const hostTarget = hostRt ? hostUpgradeTarget(project, hostRt) : null;
+    if (!dryRun && !hostRt) await requireDocker();
+    // A team running at upgrade time comes back after a reboot (multi-project.md part 4, open question 2).
+    if (!dryRun && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
+    const compose = hostRt ? null : new Compose(project.projectId);
+    // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
+    const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
+    const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
+    const flags = [...(o.timeout !== undefined ? ['--timeout', String(timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
+    // container.aptPackages after the files step (Decision 14): the image step builds the derived image for them.
+    let aptPackages = project.container.aptPackages;
+    return runUpgrade({
+      source: !g.source ? undefined : () => runSourcePhase({
+        dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: !!o.rebuildCli, runningRoot: packageRoot(), log: (m) => say(json, m),
+        checkout,
+        sync: mode !== 'container' ? null : {
+          repo: ref.repoPath, baseBranch: project.baseBranch,
+          branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch,
+          exportRepo: async () => {
+            if (hostRt) {
+              if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
+              // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
+              // source phase. The shim is left as it is here; the transfer target creates its own dirs.
+              const problem = await hostTarget!.cliProblem();
+              if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
+              return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
+            }
+            if (!(await compose!.isRunning())) throw new MinionsError('PRECONDITION', '--from-container needs the project container running (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
+            return exportRepo(project, { repoPath: ref.repoPath, compose: compose! });
+          },
+        },
+        ...(hostRt ? { agentWritable: agentWritableDirs(project.projectId) } : {}),
+        continueArgs: ['--json', 'upgrade', ...flags],
+        rerun: ['minions', 'upgrade', ...flags].join(' '),
+      }),
+      projectId: project.projectId, imageTag: project.imageTag, timeoutSec, now: o.now, dryRun,
+      ...(hostTarget ? { host: hostTarget } : { compose: compose!, importRepo: () => importRepo(project, { repoPath: ref.repoPath }) }),
+      refresh: async () => {
+        if (hostRt) return refreshForUpgrade(project);
+        const apt = await planAptPackages(project, (await loadEffectiveConfig(project)).config,
+          () => readControlOverlay(project.projectId, project.imageTag, { compose: compose! }));
+        if (apt.changed) say(json, `Image rebuild: container.aptPackages changed (${describeAptChange(apt)}).`);
+        const next = apt.changed ? await syncAptPackages(project, apt.desired) : project;
+        aptPackages = next.container.aptPackages;
+        return [...(apt.warning ? [apt.warning] : []), ...await refreshForUpgrade(next)];
+      },
+      aptPackages: () => aptPackages,
+      checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
+      materialize: () => materializeSecrets(project.projectId),
+      log: (m) => say(json, m),
+    });
+  }
+
+  /** `minions upgrade --all`: the source phase once (current checkout), then each registered project in turn. */
+  async function upgradeAll(o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number }): Promise<void> {
+    const cwdRef = await projectForPath(process.cwd()).catch(() => null);
+    const cwdProject = cwdRef ? await loadProjectJson(cwdRef.projectId).catch(() => null) : null;
+    const flags = ['--all', ...(o.timeout !== undefined ? ['--timeout', String(g.timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
+    const r = await runFleetUpgrade({
+      ...realFleetDoctorOps(process.cwd()),
+      source: async () => !cwdRef ? null : runSourcePhase({
+        dryRun: g.dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: false, runningRoot: packageRoot(), log: (m) => say(g.json, m),
+        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null, sync: null,
+        ...(cwdProject && runtimeOf(cwdProject) === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
+        continueArgs: ['--json', 'upgrade', ...flags], rerun: ['minions', 'upgrade', ...flags].join(' '),
+      }),
+      running: async (p) => (runtimeOf(p.project!) === 'host' ? new HostRuntime(p.project!).isRunning() : new Compose(p.projectId).isRunning()),
+      current: async (p) => {
+        if (runtimeOf(p.project!) === 'host') return false; // no restart check for the host runtime: always upgraded
+        const compose = new Compose(p.projectId);
+        const config = await loadEffectiveConfig(p.project!).then((e) => e.config).catch(() => null);
+        const rr = await checkRestartRequired({ projectId: p.projectId, imageTag: runtimeImageTag(p.project!), compose, ...(config ? { apt: { project: p.project!, config } } : {}) });
+        return rr.state === 'current' && !(await openUpgradeRequests((args, ro) => compose.exec(args, ro))).length;
+      },
+      upgrade: (p) => upgradeProject(p.project!, p.repoPath, o, { ...g, source: false }),
+      log: (m) => say(g.json, m),
+    }, { dryRun: g.dryRun });
+    emit(r, { json: g.json, human: formatFleetUpgrade });
+    if (!r.ok) process.exitCode = 1;
+  }
 
   /** `minions upgrade --sync-only`: the source sync alone. */
   async function upgradeSyncOnly(o: { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean }, g: { json: boolean; dryRun: boolean }): Promise<void> {
@@ -587,6 +644,7 @@ export function register(program: Command): void {
       const { json, dryRun } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
       const project = await loadProjectJson(projectId);
+      if (!dryRun) await setAutostart(projectId, false); // stopped on purpose: not started again after a reboot
       if (runtimeOf(project) === 'host') {
         const host = new HostRuntime(project);
         const was = dryRun ? false : await host.down();
@@ -649,25 +707,30 @@ export function register(program: Command): void {
     if (dryRun) { emit({ dryRun: true, target: 'refs/remotes/minions/*', ffMain }, { json }); return; }
     const project = await loadProjectJson(ref.projectId);
     let r;
+    let exec: RuntimeExec;
     if (runtimeOf(project) === 'host') {
       const host = new HostRuntime(project);
       if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
       await prepareHostRuntime(project);
       r = await exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
+      exec = (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
     } else {
       await requireDocker();
       const compose = new Compose(ref.projectId);
       if (!(await compose.isRunning())) throw new MinionsError('PRECONDITION', 'The project container is not running.', 'Run `minions start --no-attach` first.');
       r = await exportRepo(project, { repoPath: ref.repoPath, compose });
+      exec = (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 });
     }
     const ff = ffMain ? await fastForwardBase(ref.repoPath, project.baseBranch) : null;
-    const out = { ...r, ff };
+    const goals = await exportGoals(json, project, null, exec, { print: false });
+    const out = { ...r, ff, goals };
     const name = (full: string) => full.replace(/^refs\/remotes\//, '');
     emit(out, { json, human: (d: typeof out) => [
       ...(d.changes.length ? d.changes.map((c) => `  ${name(c.ref)}: ${c.from?.slice(0, 12) ?? '(new)'} -> ${c.to?.slice(0, 12) ?? '(deleted)'}`) : ['  no ref changes']),
       d.tasks.length ? `Delivered/landed tasks (git merge <ref>): ${d.tasks.map((t) => name(t.ref)).join(', ')}` : 'No delivered or landed task branches.',
       d.ff ? `${project.baseBranch}: ${d.ff.applied ? `fast-forwarded (${d.ff.reason})` : `${d.ff.action === 'up-to-date' ? 'up to date' : 'not moved'}: ${d.ff.reason}`}` : `${project.baseBranch}: not touched (--no-ff-main); minions/${project.baseBranch} has the agents' base`,
-      d.ff?.applied ? 'No other local branch was modified.' : 'Local branches and the working tree were not modified.'].join('\n') });
+      d.ff?.applied ? 'No other local branch was modified.' : d.goals.added.length ? 'Local branches were not modified.' : 'Local branches and the working tree were not modified.',
+      ...goalsExportLines(d.goals)].join('\n') });
   };
 
   program.command('pull')

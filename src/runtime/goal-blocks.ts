@@ -19,7 +19,7 @@ import type { RuntimeDb } from './db.js';
 import { holdFor } from './digest.js';
 import { activeJobOf, cancelJob, queueJob } from './jobs.js';
 import {
-  COMPUTE_OPTIONS, computeKey, goalHashOf, goalsView, jobFingerprint, JobDraftSchema, readGoalsState, writeGoalsState,
+  COMPUTE_OPTIONS, computeKey, goalHashOf, goalsView, jobFingerprint, JobDraftSchema, readAdoptedGoals, readGoalsState, withGoalsLock, writeGoalsState,
   type BlockContext, type BlockReason, type BlockRecord, type ComputeChoice, type GoalsState, type JobDraft,
 } from './goals.js';
 import { enqueue, MAX_POLL_QUESTION_LENGTH } from './outbox.js';
@@ -108,8 +108,8 @@ export interface RecordBlockedResult {
   skipped: boolean;
 }
 
-function openGoal(text: string | null, state: GoalsState, goalId: string) {
-  const v = goalsView(text, state);
+function openGoal(text: string | null, state: GoalsState, goalId: string, stateDir: string) {
+  const v = goalsView(text, state, null, {}, readAdoptedGoals(stateDir));
   const g = v.goals.find((x) => x.id === goalId);
   if (!g) throw new MinionsError('NOT_FOUND', `No goal "${goalId}"${v.present ? '' : ' (no goals file)'}.`, `Goals: ${v.goals.map((x) => x.id).join(', ') || 'none'}.`);
   if (g.status !== 'open') throw new MinionsError('PRECONDITION', `Goal "${goalId}" is ${g.status}, not open.`, 'Only an open goal can be blocked.');
@@ -129,12 +129,16 @@ export function parseJobDraft(job: unknown): JobDraft {
   return r.data;
 }
 
-/** `backlog goals record blocked`: records the block; a compute block asks the owner once (unless they skipped this job). */
-export async function recordBlocked(d: BlockDeps, input: RecordBlockedInput): Promise<RecordBlockedResult> {
+/** `backlog goals record blocked`: records the block; a compute block asks the owner once (unless they skipped this job). Under the goals lock. */
+export function recordBlocked(d: BlockDeps, input: RecordBlockedInput): Promise<RecordBlockedResult> {
+  return withGoalsLock(d.state, () => recordBlockedLocked(d, input));
+}
+
+async function recordBlockedLocked(d: BlockDeps, input: RecordBlockedInput): Promise<RecordBlockedResult> {
   const now = d.now ?? new Date();
   const at = now.toISOString();
   const state = readGoalsState(d.state);
-  const g = openGoal(d.text, state, input.goalId);
+  const g = openGoal(d.text, state, input.goalId, d.state);
   const goalHash = goalHashOf(g);
   const detail = input.detail.slice(0, 500);
   const prev = state.blocked[g.id];
@@ -189,11 +193,15 @@ function jobDescription(goalId: string, rec: BlockRecord, choice: ComputeChoice,
  * `backlog goals answer` and the gateway's poll vote: applies the owner's choice to a compute block. `fingerprint`
  * (from a poll key) must match the record's job, so an answer to an old poll changes nothing.
  */
-export async function answerCompute(d: BlockDeps & { backlog: () => Promise<BacklogAdapter> }, goalId: string, choice: ComputeChoice, fingerprint?: string): Promise<AnswerResult> {
+export function answerCompute(d: BlockDeps & { backlog: () => Promise<BacklogAdapter> }, goalId: string, choice: ComputeChoice, fingerprint?: string): Promise<AnswerResult> {
+  return withGoalsLock(d.state, () => answerComputeLocked(d, goalId, choice, fingerprint));
+}
+
+async function answerComputeLocked(d: BlockDeps & { backlog: () => Promise<BacklogAdapter> }, goalId: string, choice: ComputeChoice, fingerprint?: string): Promise<AnswerResult> {
   const now = d.now ?? new Date();
   const at = now.toISOString();
   const state = readGoalsState(d.state);
-  const g = openGoal(d.text, state, goalId);
+  const g = openGoal(d.text, state, goalId, d.state);
   const rec = state.blocked[g.id];
   if (!rec || rec.reason !== 'compute' || !rec.job) throw new MinionsError('NOT_FOUND', `Goal "${g.id}" is not blocked on compute.`, 'Record it first: `minions backlog goals record blocked <id> --reason compute --job …`.');
   if (rec.goalHash !== goalHashOf(g)) throw new MinionsError('CONFLICT', `The goal "${g.id}" changed since it was blocked: the record lapsed.`, 'Plan it again.');

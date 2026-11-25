@@ -97,12 +97,12 @@ describe('schema 10: sessions and session_inbox', () => {
 });
 
 describe('session settings', () => {
-  it('sessions are off by default; max defaults to maxActiveTasks + 1', () => {
+  it('max defaults to maxActiveTasks + 1', () => {
     const cfg = defaults();
     expect(cfg.coordinator?.sessions).toBeUndefined();
-    expect(sessionsSettings(cfg)).toEqual({ enabled: false, max: cfg.execution.maxActiveTasks + 1 });
-    const on = validateConfig({ ...cfg, coordinator: { sessions: { enabled: true, max: 2 } } });
-    expect(sessionsSettings(on)).toEqual({ enabled: true, max: 2 });
+    expect(sessionsSettings(cfg)).toEqual({ max: cfg.execution.maxActiveTasks + 1 });
+    const on = validateConfig({ ...cfg, coordinator: { sessions: { max: 2 } } });
+    expect(sessionsSettings(on)).toEqual({ max: 2 });
   });
 
   it('rejects a zero session cap', () => {
@@ -111,7 +111,6 @@ describe('session settings', () => {
   });
 
   it('the new keys are registered with setting classes', () => {
-    expect(classifyKey('coordinator.sessions.enabled')).toMatchObject({ class: 'restart', hostOwned: true });
     expect(classifyKey('coordinator.sessions.max')).toMatchObject({ class: 'live', hostOwned: false });
   });
 });

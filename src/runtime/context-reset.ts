@@ -3,29 +3,26 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { DISPATCH_HOLDER, type RuntimeDb } from './db.js';
+import type { RuntimeDb } from './db.js';
 import { withOpenRuns } from './runner/record.js';
 import { parseScope, scopedMetaKey, sessionScope, type SessionScope } from './session-scope.js';
 
 /**
- * Routine coordinator context resets (task-45). The coordinator session's context grows with every turn;
- * instead of one long session it restarts itself often, carrying over only a short handoff.
+ * Routine context resets of the headless coordinator sessions (task-45; per session since phase 6, only scoped since
+ * task-152.4). A session's context grows with every turn; instead of one long session it restarts often, carrying
+ * over only a short handoff.
  *
  * - Handoff: `minions coordinator handoff` (text on stdin) stores a capped (HANDOFF_MAX_BYTES), redacted
- *   note at `<state>/coordinator-handoff.json`, replacing the previous one (atomic write, 0600). A fresh
- *   coordinator reads it with `--read` at startup (the recovery prompt and the recover skill say so),
- *   together with `minions status`. Everything else (backlog, leases, results, outbox, spend) is already
+ *   note at the session's handoff file, replacing the previous one (atomic write, 0600). A fresh
+ *   session reads it with `--read` at startup. Everything else (backlog, leases, results, outbox, spend) is already
  *   durable; the handoff only holds what lives in the conversation: open owner questions, pending
  *   decisions, what the session waits on.
- * - Triggers (contextResetCheck): evaluated from durable state on demand, never by a timer. A reset is due
- *   only with no active lease and no drain, and when one trigger holds for the current session (since the
- *   coordinator lock was taken): a task was delivered, the context reached `contextTokens` (latest
- *   main-session usage in the transcript the Stop hook recorded), or `handoffs` worker records/releases
- *   happened (also the fallback when no transcript usage is readable). `work record|release` responses
- *   carry `contextReset` only when due; `coordinator handoff --check` and `status` show the full state.
- * - The runtime never restarts the coordinator by itself for a reset (the opt-in routine wakes of
- *   src/runtime/routine.ts are separate): the coordinator, told by the response, writes
- *   the handoff and runs `coordinator restart --recover`, which still refuses while leases are active.
+ * - Triggers (contextResetCheck): evaluated from durable state on demand, never by a timer, for the calling session
+ *   (MINIONS_SESSION). A reset is due only with no active lease of the session and no drain, and when one trigger
+ *   holds since the session's transcript was first seen: a task was delivered, the context reached `contextTokens`
+ *   (latest main-session usage in the transcript the Stop hook recorded), or `handoffs` worker records/releases
+ *   happened. `work record|release` responses carry `contextReset` only when due; `coordinator handoff --check` and
+ *   `status` show the full state. Without a session the check is the overview of all sessions, never due.
  */
 
 export const HANDOFF_MAX_BYTES = 4096;
@@ -237,24 +234,12 @@ export interface ContextResetDeps {
   readTranscript?: (path: string) => string | null;
   /**
    * The session to check (phase 6): only its own leases (holder = key), events and transcript count. Undefined:
-   * read from MINIONS_SESSION (a malformed value throws); null: the single coordinator.
+   * read from MINIONS_SESSION (a malformed value throws); null: the overview of all sessions (sessionsResetOverview).
    */
   session?: SessionScope | null;
 }
 
 interface EventRow { kind: string; task_id: string | null; data_json: string | null }
-
-/** Id of the `coordinator-lock` event that started the current holder's session, or null when none is found. */
-export function sessionStartEventId(db: RuntimeDb, lock: { pid: number; session: string }): number | null {
-  const rows = db.all<{ id: number; data_json: string | null }>("SELECT id, data_json FROM events WHERE kind = 'coordinator-lock' ORDER BY id DESC LIMIT 20");
-  for (const r of rows) {
-    try {
-      const d = r.data_json ? JSON.parse(r.data_json) as { pid?: number; session?: string } : null;
-      if (d && d.pid === lock.pid && d.session === lock.session) return r.id;
-    } catch { /* unreadable event: keep looking */ }
-  }
-  return null;
-}
 
 /** The restart the coordinator runs on itself: detached, because the restart ends the calling session; refused with active leases. */
 export const RESET_RESTART_COMMAND = 'minions coordinator restart --recover --detach --json';
@@ -284,6 +269,8 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   const since = rec?.firstSeen ?? null;
   const blockers: string[] = [];
   if (!settings.enabled) blockers.push('context resets are off (coordinator.contextReset.enabled)');
+  // The terminal session (session:<name>) is the owner's conversation: never reset automatically (the owner uses /clear).
+  if (scope.kind === 'interactive') blockers.push(`session ${scope.key} is the owner's terminal conversation (cleared with /clear, never reset automatically)`);
   const own = () => db.activeLeases().filter((l) => l.holder === scope.key);
   const runId = (id: string) => id.split(' ')[0]!;
   const leases = deps.state !== undefined
@@ -319,68 +306,19 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   return resetVerdict({ settings, since, blockers, handoffs, handoffWritten, delivered, contextTokens });
 }
 
+/**
+ * The reset check of the calling session (MINIONS_SESSION, or `deps.session`). Without a session there is no main
+ * coordinator session to reset (task-152.4): each session resets itself, so the result is the overview (never due).
+ */
 export function contextResetCheck(deps: ContextResetDeps): ContextResetCheck {
   const scope = deps.session === undefined ? sessionScope() : deps.session;
-  if (scope) return sessionResetCheck(deps, scope);
-  const { db } = deps;
-  const settings = contextResetSettings(deps.config);
-  const lock = db.coordinatorLock();
-  const since = lock?.acquiredAt ?? null;
-  const blockers: string[] = [];
-  if (!settings.enabled) blockers.push('context resets are off (coordinator.contextReset.enabled)');
-  // The workers a restart would count (the restart refuses while any exist): active leases, plus unfinished runs.
-  // Dispatcher workers (docs/design/autonomy.md Decision 1) are not the coordinator's: they never block its reset.
-  const own = (l: { id: string }) => db.lease(l.id.split(' ')[0]!)?.holder !== DISPATCH_HOLDER;
-  const leases = (deps.state !== undefined ? withOpenRuns(() => db.activeLeases(), deps.state)() : db.activeLeases()).filter(own);
-  if (leases.length) blockers.push(`${leases.length} active worker lease(s) (${leases.map((l) => l.id).join(', ')})`);
-  const draining = !!db.drain();
-  if (draining) blockers.push('a drain is in progress (the upgrade restarts the coordinator itself)');
-  if (!since) blockers.push('no coordinator session holds the project lock');
-
-  // Scope by event id, not timestamp: events from the same millisecond as the lock would otherwise leak in.
-  // acquireCoordinatorLock (the only writer of the lock) adds a `coordinator-lock` event on every holder
-  // change; re-entrant acquires keep the lock and add none. The latest such event naming the current holder
-  // marks the session start. Without one (a DB older than the event), fall back to the lock's timestamp.
-  const sinceId = lock ? sessionStartEventId(db, lock) : null;
-  const kinds = "kind IN ('record', 'release', 'coordinator-handoff')";
-  const rows = !lock ? []
-    : sinceId !== null
-      ? db.all<EventRow>(`SELECT kind, task_id, data_json FROM events WHERE id > ? AND ${kinds} ORDER BY id`, sinceId)
-      : db.all<EventRow>(`SELECT kind, task_id, data_json FROM events WHERE at >= ? AND ${kinds} ORDER BY id`, lock.acquiredAt);
-  let handoffs = 0;
-  let handoffWritten = false;
-  const delivered: string[] = [];
-  // Records and releases of dispatcher leases are not the coordinator's hand-offs (they do not block it either).
-  const holders = new Map<string, string | null>();
-  const dispatched = (leaseId: string | undefined): boolean => {
-    if (!leaseId) return false;
-    if (!holders.has(leaseId)) holders.set(leaseId, db.lease(leaseId)?.holder ?? null);
-    return holders.get(leaseId) === DISPATCH_HOLDER;
-  };
-  for (const r of rows) {
-    if (r.kind === 'coordinator-handoff') { handoffWritten = true; continue; }
-    let d: { to?: string; leaseId?: string } | null = null;
-    try { d = r.data_json ? JSON.parse(r.data_json) as { to?: string; leaseId?: string } : null; } catch { d = null; }
-    if (dispatched(d?.leaseId)) continue;
-    handoffs++;
-    if (r.kind === 'record' && d && (d.to === 'delivered' || d.to === 'done')) delivered.push(r.task_id ?? d.leaseId ?? '?');
-  }
-
-  let contextTokens: number | null = null;
-  try {
-    const t = db.getMeta(TRANSCRIPT_META);
-    const rec = t ? JSON.parse(t) as { path?: string; at?: string } : null;
-    // Only this session's transcript: the Stop hook saw it after the current lock was taken.
-    if (rec?.path && since && rec.at && rec.at >= since) contextTokens = contextTokensFromTranscript((deps.readTranscript ?? readTail)(rec.path));
-  } catch { contextTokens = null; }
-  return resetVerdict({ settings, since, blockers, handoffs, handoffWritten, delivered, contextTokens });
+  return scope ? sessionResetCheck(deps, scope) : sessionsResetOverview(deps);
 }
 
 /**
- * `minions status` in a gateway launch (coordinator sessions + Telegram gateway, isGatewayLaunch): there is no main
- * coordinator session, so the single-coordinator check would only count everyone's hand-offs against a context that
- * is never recorded. Each session resets itself (its own contextResetCheck on its records and releases); this reports
- * how many sessions have a transcript recorded and which of them have a reset due. Never due itself.
+ * The unscoped check (`minions status`, the coordinator wrapper): there is no main coordinator session; each session
+ * resets itself (its own contextResetCheck on its records and releases). This reports how many sessions have a
+ * transcript recorded and which of them have a reset due. Never due itself.
  */
 export function sessionsResetOverview(deps: Omit<ContextResetDeps, 'session'>): ContextResetCheck {
   const settings = contextResetSettings(deps.config);
@@ -406,7 +344,7 @@ interface VerdictInput {
   handoffs: number; handoffWritten: boolean; delivered: string[]; contextTokens: number | null;
 }
 
-/** Triggers and verdict from the counted inputs (shared by the single coordinator and the sessions). */
+/** Triggers and verdict from a session's counted inputs. */
 function resetVerdict(v: VerdictInput): ContextResetCheck {
   const { settings, since, blockers, handoffs, handoffWritten, delivered, contextTokens } = v;
   const triggers: ResetTrigger[] = [];

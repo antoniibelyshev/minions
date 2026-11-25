@@ -169,18 +169,18 @@ Built on the minions channel server (src/telegram/channel, task-67), which the h
 
 - A **thread** is a reply chain: its id is the message id of its root. A message that replies to a message of a
   known thread joins that thread; a top-level message (no reply) starts a **new thread**.
-- With `coordinator.sessions.enabled`, each thread gets its own session `thread:<rootId>`; a new thread gets a new
+- Each thread gets its own session `thread:<rootId>`; a new thread gets a new
   session. Task sessions stay (`task:<id>`); a thread that creates or discusses a task keeps talking to the owner,
   and the task's decisions are posted as replies into the thread that created the task.
 - Thread sessions close after `coordinator.sessions.threadIdleMinutes` (default 240) without traffic; a later reply
   into the thread reopens it with its handoff note.
-- **On by default with Telegram** (owner, 2026-10-31): storing a bot token (`minions auth telegram`, the init and
-  setup steps) sets `coordinator.sessions.enabled: true` in the project config unless the owner set it. Terminal-only
-  projects keep the single coordinator.
+- **Always on** (Decision 22; first "on by default with Telegram", owner, 2026-10-31): the `coordinator.sessions.enabled`
+  key is gone. Terminal-only projects run the supervisor's task and `general` sessions too, next to the terminal
+  session.
 
 ## Decision 7. The gateway: no router model (owner, 2026-10-31)
 
-A resident router model collects every message and gets messy. With coordinator sessions on and Telegram, the wrapper
+A resident router model collects every message and gets messy. With Telegram, the wrapper
 runs `minions telegram gateway` instead of a router claude (the router claude, its prompt and skill are gone):
 
 - **Inbound, deterministic first:** a reply goes to the session of the message it replies to (tg_messages), a poll
@@ -195,8 +195,8 @@ runs `minions telegram gateway` instead of a router claude (the router claude, i
 - **Outbound without a model:** the gateway sends each due outbox item as a reply in its session's thread, a question
   with options as a poll, and the due digest; it acks and records each in tg_messages. A failed send stops the round
   (the item's retry backoff applies).
-- The tmux window shows the gateway's log; the owner talks through Telegram. Sessions on without Telegram run the
-  single coordinator.
+- Window 1 of the tmux session shows the gateway's log; window 0 is the terminal session (Decision 22). Without
+  Telegram there is no gateway.
 - **One Telegram setup for both runtimes** (owner, 2026-10-31): Docker uses the minions channel server too (`minions`
   on PATH in the container, the token from the mounted file); the official plugin, its install, probe and user-scope
   handling are gone. Pairing is `minions telegram access pair <code>` on the host in both runtimes.
@@ -303,7 +303,8 @@ them.
   work queues one owner notice per cap value (per UTC day for the daily cap), since a silent wait looks like a hang.
   The verify step still runs for stages a cap holds back: it spends no tokens, and the stage is ready when the owner
   raises the cap. A claim-time check cannot stop a stage already running, so one stage can overshoot the cap.
-- **`minions session new` runs outside the wrapper.** The wrapper owns the coordinator lock, the launch record,
+- **Extra terminal sessions run outside the wrapper** (removed by Decision 22: `minions session` is gone, the wrapper's
+  own child is the one terminal session). The wrapper owns the coordinator lock, the launch record,
   Telegram and the helpers; a second interactive coordinator needs none of them and must not take them over. It is its
   own tmux session on the runtime's server, not a window of `coordinator`: windows of one tmux session share the
   current window across attached clients, so two terminals would switch each other. `session:<name>` is a scope with
@@ -874,9 +875,8 @@ at every start); this keeps that rule: the coordinator drafts, only the owner's 
   account). Workers are refused `goals propose|adopt` like every `backlog goals` write. **Limit:** the coordinator
   shares the runtime's uid and can write the DB with raw tools (Known limits); the host export is the backstop: it
   lists each goal it appends with its poll id, and the owner sees the diff. Option 2 closes this gap fully.
-- **Single coordinator (sessions off).** Votes go straight to the coordinator's channel and no vote row exists, so
-  `propose` is refused: "Goals from Telegram need thread sessions (coordinator.sessions.enabled)". On by default with
-  Telegram (Decision 6).
+- **Without Telegram.** Sessions are always on (Decision 22); without a bot there is no gateway, so no poll is posted
+  and no vote row exists: goals come from `goals.md` only.
 - **Failure modes.**
   - **None of these:** the proposal closes; the runtime acks "Tell me in your own words what you want" and the
     session's next `propose` (with the owner's wording as one draft) starts a new poll. A free-text reply instead of
@@ -938,15 +938,28 @@ the publisher's launchd service (an `autostart` registry mark, one start pass pe
 observation with a redacted evidence bundle into the project marked as the intake. No top-level command, no model on
 the host (Decision 9 stands); about 1,000 non-test lines in all, nine cap-sized tasks.
 
-## Decision 22. One coordinator context mechanism (design)
+## Decision 22. One coordinator context mechanism: headless sessions only (owner, task-152)
 
-Status: **design only (task-152), awaiting the owner's poll.** [one-coordinator-context.md](one-coordinator-context.md)
-compares the two coordinator context mechanisms as built: the single interactive coordinator that restarts itself to
-reset its context (and is restarted by routine wakes and crash starts), and the headless sessions under the supervisor
-with the Telegram gateway (Decisions 6 and 7). It recommends keeping headless sessions only: sessions always on, the
-`minions start` attach becomes an interactive terminal session, no claude is restarted to reset or wake (about 470
-non-test lines and 3 settings keys). The poll also offers the single coordinator only (about 2,150 lines, reverses
-Decision 6) and a smaller union; five cap-sized packages.
+Status: **decided and built** (owner's poll on task-152: option 1; packages task-152.1 to task-152.5). Design and
+options: [one-coordinator-context.md](one-coordinator-context.md); per-package records in
+[smaller-minions.md](smaller-minions.md). Goal "A smaller minions".
+
+- **One mechanism.** Of the two coordinator context mechanisms (the single interactive coordinator that restarted
+  itself to reset and was restarted by routine wakes and crash starts, and the headless sessions under the supervisor
+  with the gateway, Decisions 6 and 7), only the headless sessions stay. They are always on; the supervisor always
+  runs.
+- **The terminal session.** `minions start` attaches to window 0 of the tmux session `coordinator`: one interactive
+  claude scoped `session:terminal`, without Telegram tools, Stop guard or automatic reset (the owner uses `/clear`;
+  `coordinator handoff` stays). With Telegram the gateway is the wrapper's child and window 1 follows its log; without
+  Telegram a UserPromptSubmit hook (`minions hook prompt`) shows the due notices at the next prompt.
+- **No claude is restarted to reset or wake.** Gone: the routine's wake and crash start (`restart --wake`, `run
+  --wake`), the global Stop guard, the unscoped context reset and its restart guidance, `minions session
+  new|attach|list` (inventory C7). Plain `coordinator restart` (host upgrade, `--recover`) stays; the routine only
+  sends planning messages to the `general` session.
+- **Keys removed:** `coordinator.sessions.enabled`, `routine.minWakeGapMinutes`, `routine.maxWakesPerDay`; an old
+  config's value is dropped on load. `coordinator.contextReset.*` stays: the headless sessions use it.
+- **Trade-off accepted:** supervised (terminal-only) projects now spend model tokens in headless task sessions without
+  the owner present, and the terminal session's context grows until the owner clears it.
 
 ## Reversed decisions
 
@@ -959,6 +972,8 @@ Decision 6) and a smaller union; five cap-sized packages.
   container) and unattended-delivery.md (PR and CI sync, GitHub intake in the routine pass): removed by Decision 8.
 - Risk-based testing (per-task tester on QA labels, sensitive paths or a reviewer's `needsQa`; README Testing):
   replaced by Decision 12.
+- Decision 6 ("terminal-only projects keep the single coordinator") and Decision 13 (extra terminal sessions with
+  `minions session`): replaced by Decision 22, headless sessions only.
 - coordinator-sessions.md phase 7 (task sessions dispatch their stages) and the reset barrier, and unattended-delivery.md
   item 6 (`work advance`) and the routine's runnable wakes: removed by Decision 10.
 - spec.md and bootstrap.md (three init profiles, the full init wizard, setup's opt-in local integration question):

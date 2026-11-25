@@ -1,6 +1,7 @@
 // `minions defaults show|set|unset` (host only): <MINIONS_HOME>/defaults.json, the answers `minions init` takes instead
 // of asking. Claude authorization reuses `minions auth set --global` (buildAuth); the runtime default stays with
 // `minions runtime set --global`.
+import { basename } from 'node:path';
 import { Argument, type Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -8,18 +9,23 @@ import { emit } from '../core/output.js';
 import { defaultsPath } from '../core/paths.js';
 import { AUTH_SET_METHODS, buildAuth } from './auth-cli.js';
 import { DefaultsSchema, loadDefaults, saveDefaults, summarize, type Defaults } from './auth.js';
+import { intakeOf, loadRegistry, projectForPath, setIntake } from './registry.js';
 
 export const DEFAULT_KEYS = ['auth', 'git.name', 'git.email', 'telegram.owner'] as const;
 export type DefaultKey = (typeof DEFAULT_KEYS)[number];
 
-export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null } }
+export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null }; intake: string | null }
 
-const view = (d: Defaults): DefaultsView => ({
+/** The intake project as `<name> (<repo path>)`, or null. */
+const intakeName = async () => { const e = intakeOf(await loadRegistry().catch(() => ({ version: 1 as const, projects: {} })))?.[1]; return e ? `${basename(e.repoPath)} (${e.repoPath})` : null; };
+
+const view = (d: Defaults, intake: string | null = null): DefaultsView => ({
   path: defaultsPath(),
   auth: d.claudeAuth ? `${d.claudeAuth.method}${d.claudeAuth.preset ? ` (preset ${d.claudeAuth.preset})` : ''}: ${summarize(d.claudeAuth).source}` : null,
   runtime: d.runtime ?? null,
   git: { name: d.git?.name ?? null, email: d.git?.email ?? null },
   telegram: { owner: d.telegram?.owner ?? null },
+  intake,
 });
 
 /** Sets (value) or removes (undefined) one default; validated before anything is written. */
@@ -43,7 +49,7 @@ export async function runDefaultsSet(key: string, value: string | undefined, dep
   const parsed = DefaultsSchema.safeParse(d);
   if (!parsed.success) throw new MinionsError('INVALID_CONFIG', `${key}: ${parsed.error.issues[0]?.message ?? 'invalid value'}.`);
   await saveDefaults(parsed.data);
-  return view(parsed.data);
+  return view(parsed.data, await intakeName());
 }
 
 export function formatDefaults(v: DefaultsView): string {
@@ -55,15 +61,24 @@ export function formatDefaults(v: DefaultsView): string {
     `  git.name        ${show(v.git.name)}`,
     `  git.email       ${show(v.git.email)}`,
     `  telegram.owner  ${show(v.telegram.owner)}`,
+    `  intake          ${show(v.intake)}  (\`minions defaults intake here\`)`,
   ].join('\n');
 }
 
 export function registerDefaults(program: Command): Command {
   const df = program.command('defaults').description('Host-wide answers for `minions init`: Claude auth, git identity of agent commits, Telegram owner');
-  df.command('show').description('Show the defaults new projects take')
-    .action(action(async (_o: unknown, cmd: Command) => {
+  const show = action(async (_o: unknown, cmd: Command) => {
+    requireMode('host');
+    emit(view(await loadDefaults(), await intakeName()), { json: globalOpts(cmd).json, human: formatDefaults });
+  });
+  df.action(show);
+  df.command('show').description('Show the defaults new projects take and the intake project').action(show);
+  df.command('intake').description('Mark the project of the current repository as the intake project: observations from every project are filed into its backlog')
+    .addArgument(new Argument('<where>', 'here').choices(['here']))
+    .action(action(async (_w: string, _o: unknown, cmd: Command) => {
       requireMode('host');
-      emit(view(await loadDefaults()), { json: globalOpts(cmd).json, human: formatDefaults });
+      await setIntake((await projectForPath(process.cwd())).projectId);
+      emit(view(await loadDefaults(), await intakeName()), { json: globalOpts(cmd).json, human: formatDefaults });
     }));
   df.command('set').description('Set a default: auth <method>, git.name <name>, git.email <email>, telegram.owner <Telegram user id>')
     .addArgument(new Argument('<key>', DEFAULT_KEYS.join(' | ')).choices([...DEFAULT_KEYS]))

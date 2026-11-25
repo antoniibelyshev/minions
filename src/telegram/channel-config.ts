@@ -1,0 +1,25 @@
+// The ChannelConfig minions passes to the Telegram channel package (docs/design/telegram-plugin.md section 3, "Minions
+// passes"; task-182). Built from minions' own launch env and paths, never from the package's env or config file, so
+// the channel server and the gateway behave exactly as before the config object: the token file named by
+// MINIONS_TELEGRAM_TOKEN_FILE, the runtime's state dir and log file, server name minions-telegram (its tool prefix,
+// hook matcher and launch spec derive from the same constant), the ref footer on, the lock with coordinator wins.
+import { MinionsError } from '../core/errors.js';
+import {
+  CHANNEL_SERVER_NAME, resolveConfig, TOKEN_FILE_ENV, type BotMenuCommand, type ChannelConfig, type ChannelHints,
+} from '../../packages/telegram-channel/src/index.js';
+
+/** The minions wording of the channel's error hints. */
+export const MINIONS_CHANNEL_HINTS: ChannelHints = {
+  token: 'Run `minions auth telegram` on the host.',
+  auth: 'Store the token again with `minions auth telegram` on the host.',
+  conflict: 'Stop the other poller or remove the webhook.',
+};
+
+export function minionsChannelConfig(o: { env: NodeJS.ProcessEnv; stateDir: string; logFile: string; extraCommands?: BotMenuCommand[] }): ChannelConfig {
+  const file = o.env[TOKEN_FILE_ENV];
+  if (!file) throw new MinionsError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
+  return resolveConfig({
+    token: { file }, stateDir: o.stateDir, logFile: o.logFile, access: { policy: 'pairing' }, serverName: CHANNEL_SERVER_NAME,
+    refFooter: true, pollerPolicy: 'lock', pollSeconds: 25, hints: MINIONS_CHANNEL_HINTS, ...(o.extraCommands ? { extraCommands: o.extraCommands } : {}),
+  }, {});
+}

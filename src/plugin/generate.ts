@@ -19,7 +19,6 @@ import { controlsTable } from '../runtime/controls.js';
 import { NOTIFICATION_KINDS } from '../runtime/outbox.js';
 import { PLAN_PROMPT, routineSettings } from '../runtime/routine.js';
 import { SMALL_LABEL } from '../backlog/ready.js';
-import { contextResetSettings, HANDOFF_MAX_BYTES, RESET_RESTART_COMMAND } from '../runtime/context-reset.js';
 
 export interface GeneratedFile { path: string; sha256: string }
 
@@ -275,7 +274,7 @@ function decisionGuidance(): string {
   return [
     'Ask the user only about high-level decisions: product scope and goals, architecture direction, security/privacy trade-offs, anything outward-facing that the policy does not already allow, and every approval the policy requires. ' + ASK_GATED,
     'Make lower-level decisions yourself within the task\'s scope and policy: task splits, follow-up tasks, risk labels and workflows, test fixes, implementation approach, review nits, ordering and retries. Record each meaningful one as a backlog note (`minions backlog note <taskId>`) or a decision file (`/minions:maintain-context`) with a short reason; do not ask about it or report it separately.',
-    'Ask decisions as numbered polls: the recommended option first, marked "(recommended)", then the alternatives, and "Other" as the last option. A reply that is only a number answers the latest poll only when exactly one poll is open and it carries no ref; otherwise ask which poll it answers. Use a poll for every real choice you put to the user.',
+    'Ask decisions as numbered polls: the recommended option first, marked "(recommended)", then the alternatives, and "Other" as the last option. A reply that is only a number answers the latest poll only when exactly one poll is open and it carries no ref; otherwise ask which poll it answers. Use a poll for every real choice you put to the user. A design with several open decisions goes through `/minions:grill-me` instead (Owner defaults, Grilling).',
   ].join('\n\n');
 }
 
@@ -325,7 +324,7 @@ function goalsGuidance(cfg: MinionsConfig): string {
     ? `When the queue runs empty with a goal open, the routine wakes you to plan (\`plan\` among the wake reasons, or the message \`${PLAN_PROMPT}\`; at most ${r.maxPlanWakesPerDay} a day, ${r.minPlanGapMinutes} min apart).`
     : `The routine does not wake you to plan here (${r.enabled ? '`routine.planWhenIdle` is off' : 'the routine is off'}): when the queue is empty and you are awake anyway, plan with \`${PLAN_PROMPT}\`.`;
   return [
-    `- **Standing goals.** The owner keeps measurable objectives in ${goalsFileText(cfg)}: one \`## <goal>\` heading each, free text, optional \`Status: open|done|paused\` and \`Measure: <how it is measured>\` lines. \`minions backlog goals --json\` lists them with your marks. You cannot edit the file: mark a goal with \`minions backlog goals set <id> done|paused|open --reason <text> --json\` and tell the owner, who updates the file. When the owner states a lasting objective in chat, suggest the goals entry to them.`,
+    `- **Standing goals.** The owner keeps measurable objectives in ${goalsFileText(cfg)}: one \`## <goal>\` heading each, free text, optional \`Status: open|done|paused\` and \`Measure: <how it is measured>\` lines. \`minions backlog goals --json\` lists them with your marks. You cannot edit the file: mark a goal with \`minions backlog goals set <id> done|paused|open --reason <text> --json\` and tell the owner, who updates the file. Goals come only from that file or an owner vote on a goal proposal (\`minions backlog goals propose\`, from a \`goal: ...\` message; adopted goals show \`source: adopted\`); never add or write one yourself.`,
     `- **Planning.** ${wakes} The plan procedure is in \`/minions:orchestrate\` (Plan): read the goals and recent outcomes, file the next 1-3 tasks toward open goals (ideas first), mark goals met; a goal whose next step needs long compute or the owner is recorded blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted.`,
     '- **Experiments.** Work whose value is a number (speed, strength, accuracy, cost) runs as an experiment (label `experiment`): hypothesis, measurement command, acceptance threshold and a numbered record in the project\'s experiment records directory; the change lands only when the threshold is met, otherwise only the record does. Pursue every goal with a `Measure:` this way (`/minions:orchestrate`, Experiments).',
     '- **Retrospectives.** After a goal is met or about ten tasks landed (`retro.due` in `minions backlog goals --json`), run the short retrospective in `/minions:orchestrate` (Retrospective): repair cycles, budget overruns, flaky or slow checks, cancelled work; file improvements as `idea` tasks, and minions problems as a digest note for the owner.',
@@ -350,6 +349,7 @@ function ownerDefaults(cfg: MinionsConfig): string {
   return [
     `- **Intake.** Turn owner requests into backlog tasks yourself (\`/minions:intake\`) without asking first; ask only when the goal itself is unclear.${cfg.intake.startReady ? '' : ' Starting them still needs the owner\'s authorization in this project.'} Capabilities marked \`ask\` and sensitive paths still need explicit approval.`,
     '- **Big features.** Design first: for a feature spanning several tasks or changing the architecture, write a short design (a design task or a `/minions:maintain-context` decision), show it to the owner, and build only after they agree.',
+    '- **Grilling.** Before writing that design, run `/minions:grill-me` (rounds of numbered questions with recommended answers until the owner confirms); also for an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks ("grill me"). Not for a clear goal, your own decisions, controls, status, or a single choice (a poll).',
     '- **Task text is the brief.** Workers get only the brief (the task description, acceptance criteria, notes and prior findings), never a message from you. Write tasks for juniors growing into mid-levels: do the investigation yourself first, then give the context, the goal, where to look, pitfalls, what to preserve and how to verify (with exact environment workarounds, e.g. a `TMPDIR` that allows exec), not every step. Name what is out of scope, so engineers change only what the task needs. Add what a running or repeated stage must know as a note (`minions backlog note`).',
     `- **Staffing.** Keep cost proportional. Effort is per role, set on the host (\`models.effortByRole\`; now ${efforts}); label hard work \`risk:high\` (the deep engineer and a stronger model) and mechanical work \`risk:low\`.`,
     `- **Small tasks.** Label small, low-risk tasks (review nits, tiny fixes) \`${SMALL_LABEL}\` and file them readily instead of deferring them: not the priority, but little effort. With 2+ engineer slots \`work next\` keeps one for a ready \`${SMALL_LABEL}\` task (\`waitingOn: "small-task-slot"\`).`,
@@ -432,34 +432,6 @@ function holdGuidance(cfg: MinionsConfig): string {
   ].join(' ');
 }
 
-const RESET_RESTART = `\`${RESET_RESTART_COMMAND}\``;
-const HANDOFF_WRITE = `\`minions coordinator handoff --json\` with the note on stdin (a quoted heredoc; at most ${HANDOFF_MAX_BYTES / 1024} KB; secrets are redacted, but never include any)`;
-
-/**
- * Routine context resets (task-45, src/runtime/context-reset.ts): when and how the coordinator writes the
- * handoff and restarts itself. The runtime evaluates the triggers; the coordinator acts on `contextReset`.
- */
-function contextResetGuidance(cfg: MinionsConfig): string {
-  const s = contextResetSettings(cfg);
-  const handoff = [
-    `Write the handoff first: ${HANDOFF_WRITE}, short, under these headings: **Open owner questions** (each with your recommended answer and where you asked it), **Pending decisions**, **Waiting on** (approvals, CI, the owner), **Spend** (the tally from \`minions status --json\`), **Chat context** (anything the owner said that the backlog, notes and outbox do not hold). It replaces the previous handoff.`,
-    `Then restart detached (the restart ends this session): ${RESET_RESTART}. The new session reads the handoff and resumes the queue; backlog, leases, results, the outbox, the spend tally and the Telegram pairing are durable and survive.`,
-  ].join(' ');
-  if (!s.enabled) {
-    return `- Context resets are off (\`coordinator.contextReset.enabled\`). Only if the owner asks for one: when the queue is idle (no active leases: \`minions status --json\`), tell the owner, then reset. ${handoff} Never restart with active leases or while waiting on the owner mid-question.`;
-  }
-  const triggers = [
-    s.afterDelivery ? 'a task was delivered in this session' : null,
-    s.contextTokens !== null ? `this session's context reached ${Math.round(s.contextTokens / 1000)}k tokens` : null,
-    s.handoffs !== null ? `${s.handoffs} worker hand-offs happened in this session` : null,
-  ].filter(Boolean);
-  return [
-    `- Context resets (on, \`coordinator.contextReset\`): keep this session small by restarting it routinely with a fresh context. The runtime decides when: \`minions coordinator handoff --check --json\` (and \`contextReset\` in \`minions status --json\`) says \`due: true\`, with steps, only when no lease of yours is active (the dispatcher's workers never block it), no drain runs, and ${triggers.length ? triggers.join(', or ') : 'a trigger holds (all triggers are off)'}. Check it when you finish handling held decisions or an owner exchange; when it is due, reset without asking or announcing it:`,
-    `  finish the current owner exchange (never restart mid-answer; an unanswered owner question goes into the handoff), send pending notifications (your own session tokens are measured from the transcript; do not record them by hand). ${handoff}`,
-    '  Never restart while a lease of yours is active (the restart refuses; never use --force for a reset) or during a drain.',
-  ].join('\n');
-}
-
 /** Orchestrate step 0: the digest wake (task-68.5). */
 function digestRule(cfg: MinionsConfig): string {
   const r = routineSettings(cfg);
@@ -539,7 +511,6 @@ function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record
     telegramGuidance: telegramGuidance(cfg),
     outboxCheck: outboxCheck(cfg),
     digestRule: digestRule(cfg),
-    contextResetGuidance: contextResetGuidance(cfg),
     reportingGuidance: reportingGuidance(cfg),
     decisionGuidance: decisionGuidance(),
     ownerDefaults: ownerDefaults(cfg),

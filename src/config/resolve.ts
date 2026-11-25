@@ -64,6 +64,10 @@ export const REMOVED_KEYS: readonly string[] = [
   'container.mountDockerSocket',
   'execution.oneActiveStagePerTask',
   'harnesses.junie',
+  // Sessions are always on (task-152.1); the routine never restarts a claude to wake it (task-152.3).
+  'coordinator.sessions.enabled',
+  'routine.minWakeGapMinutes',
+  'routine.maxWakesPerDay',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */

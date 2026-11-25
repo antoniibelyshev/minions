@@ -23,7 +23,7 @@ describe('modes', () => {
       budgets: { dailyUsd: 20, taskUsd: 5 },
       container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512 },
       execution: { maxActiveTasks: 3, maxEngineers: 2 },
-      coordinator: { sessions: { enabled: true, threads: true } },
+      coordinator: { sessions: { threads: true } },
       routine: { enabled: true, digestAt: ['09:00'] },
       git: { baseBranch: 'main', identity: ctx.identity },
     });
@@ -139,6 +139,18 @@ describe('validation', () => {
     expect(e.message).toContain(path);
   });
 
+  it('accepts and drops coordinator.sessions.enabled (sessions are always on)', () => {
+    const { config } = resolve({ defaults: defaults(), project: { coordinator: { sessions: { enabled: false, max: 2 } } }, local: { coordinator: { sessions: { enabled: true } } } });
+    expect(config.coordinator?.sessions).toEqual({ max: 2 });
+    // The layer is stripped before the merge, so nothing of it lands (not even an empty sessions object).
+    expect(applyControl(defaults(), { coordinator: { sessions: { enabled: true } } }).coordinator?.sessions).toBeUndefined();
+  });
+
+  it('accepts and drops routine.minWakeGapMinutes and routine.maxWakesPerDay (no routine wake restarts)', () => {
+    const { config } = resolve({ defaults: defaults(), project: { routine: { enabled: true, minWakeGapMinutes: 30, maxWakesPerDay: 8 } }, local: { routine: { maxWakesPerDay: 2 } } });
+    expect(config.routine).toEqual({ enabled: true });
+    expect(applyControl(defaults(), { routine: { minWakeGapMinutes: 10, tickMinutes: 5 } }).routine).toEqual({ tickMinutes: 5 });
+  });
 });
 
 describe('layering and provenance', () => {

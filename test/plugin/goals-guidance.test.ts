@@ -8,7 +8,7 @@ import { generatePlugin } from '../../src/plugin/generate.js';
 import { currentValue, settingDef, type SettingsContext } from '../../src/host/settings.js';
 import { classifyKey } from '../../src/config/setting-classes.js';
 import { validateConfig } from '../../src/config/resolve.js';
-import { GENERAL_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
+import { GENERAL_SESSION_NOTE, threadSessionNote } from '../../src/runtime/router-prompt.js';
 import { defaults } from '../helpers.js';
 
 const dirs: string[] = [];
@@ -92,6 +92,26 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
 
   it('the general session (sessions on) knows the routine\'s plan message', () => {
     expect(GENERAL_SESSION_NOTE).toContain('The message `/minions:orchestrate plan` comes from the routine');
+  });
+
+  it('goals from Telegram (Decision 20): general and thread sessions propose drafts and never write goals or the poll', () => {
+    for (const [note, key] of [[GENERAL_SESSION_NOTE, 'general'], [threadSessionNote('thread:42'), 'thread:42']] as const) {
+      const g = note.slice(note.indexOf('**A raw goal idea**'));
+      expect(g).toMatch(/^\*\*A raw goal idea\*\* \(`goal: \.\.\.`.*it is not a task\. Read `minions backlog goals --json`/);
+      expect(g).toMatch(/refines an existing goal, say so and draft a replacement of it \(`--replaces <id>`\)\. Draft 2-3 formulations/);
+      expect(g).toContain('a title of at most 60 characters, 2-4 lines of text, how it is measured');
+      expect(g).toContain(`\`minions backlog goals propose --draft '<json>' --draft '<json>' [--replaces <id>] --session ${key} --json\``);
+      expect(g).toContain('Never write goals.md and never enqueue the goal poll yourself.');
+      expect(g).toMatch(/On \*\*None of these\*\*, ask the owner for their own words and propose again/);
+    }
+  });
+
+  it('goals from Telegram: the intake skill and the coordinator goals guidance', async () => {
+    const r = await gen(defaults('independent'));
+    expect(await r('skills/intake/SKILL.md')).toContain('A message starting `goal:` (or a new standing objective) is not a task but a goal proposal: create no task;');
+    const s = section(await r('coordinator.md'), '## Goals, planning, experiments', '## Testing');
+    expect(s).toContain('Goals come only from that file or an owner vote on a goal proposal (`minions backlog goals propose`');
+    expect(s).toContain('never add or write one yourself');
   });
 
   it('engineer and reviewer know the experiment label', async () => {

@@ -8,27 +8,38 @@
 //   thread session too, told the candidates.
 // - Outbound: each due item goes out as a reply in its session's thread (a question with options as a poll), then is
 //   acked and recorded in tg_messages, so the owner's reply routes back. A failed send stops the round (retry backoff).
+//   Every question with 2+ options (structured, or `1. ...` lines in its text) is a native poll, the digest's too: the
+//   digest text goes first (acked with its other keys), then one poll per question, each acked after its own send.
 // - The sessions index (<state>/sessions/index.md): every open session and those closed in the last day, with its topic
 //   (`coordinator topic`), last activity and first owner message. Rewritten when it changes; `/sessions` in the chat
 //   shows it.
 // - `/budget` (Decisions 13 and 15): shows and changes the owner's USD and token caps, handled here and never routed to a coordinator, so a
 //   coordinator cannot raise its own caps. Changes go to the control overlay as the owner's (journaled, live).
+// - Goal polls (Decision 20): an owner's vote on a runtime goal poll (`goal:<proposalId>`) is recorded in poll_votes
+//   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
+//   closed goal proposals are stopped.
+// - `/observe <text>` (docs/design/multi-project.md part 5): builds the evidence bundle (src/runtime/observation.ts) and
+//   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator.
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { BotApi, type BotMenuCommand } from '../telegram/bot-api.js';
-import { parseAccess, SERVER_COMMANDS, type ChannelNotification } from '../telegram/channel/core.js';
-import { CHANNEL_BOT_ERRORS, ChannelServer, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ChannelServerOptions } from '../telegram/channel/server.js';
+import { BotApi, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
+import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
+import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
+import { minionsChannelConfig } from '../telegram/channel-config.js';
+import type { Task } from '../backlog/types.js';
 import type { RuntimeDb, SessionRow } from './db.js';
-import { digestStatus, reholdExpired } from './digest.js';
+import { digestStatus, fitPoll, questionPoll, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
+import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
 import type { ComputeChoice } from './goals.js';
-import { ack, fail, pending } from './outbox.js';
+import { observationSections, parseObserveCommand, recordObservationRequest, renderObservation, repliedOutbox, resolveObservationTask } from './observation.js';
+import { ack, enqueue, fail, pending } from './outbox.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
@@ -38,6 +49,8 @@ import { closeSession } from './task-sessions.js';
 export interface GatewaySender {
   send(o: { text: string; replyTo?: number | null }): Promise<number>;
   sendPoll(o: { question: string; options: string[]; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
+  /** Stops a poll the bot sent (no more votes); without it closed goal polls stay open in the chat. */
+  stopPoll?(messageId: number): Promise<void>;
 }
 
 export interface GatewayDeps {
@@ -47,8 +60,11 @@ export interface GatewayDeps {
   /** The backlog's task ids (a mention of an unknown id is no session); null when unreadable. */
   knownTasks: () => Promise<string[] | null>;
   sender: GatewaySender;
-  /** Composes the due digest (`notify digest`): its text and the keys to ack. */
-  digest?: () => Promise<{ text: string; keys: string[] } | null>;
+  /**
+   * Composes the due digest (`notify digest`, with polls): its text, the keys to ack, and its questions (each with 2+
+   * options goes out as a poll after the text, acked on its own).
+   */
+  digest?: () => Promise<{ text: string; keys: string[]; questions?: { key: string; question: string; options: string[] }[] } | null>;
   log: (line: string) => void;
   now?: () => Date;
   /** The config below the control overlay (`/budget` writes the overlay); without it `/budget` changes are refused. */
@@ -58,6 +74,8 @@ export interface GatewayDeps {
   billing?: Billing;
   /** Applies the owner's answer to a compute poll (`compute:<goal>:<fingerprint>`, Decision 18.2) before it is forwarded. */
   computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
+  /** One backlog task with its notes (`/observe`'s bundle); null when unknown or unreadable. */
+  task?: (id: string) => Promise<Task | null>;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -65,7 +83,7 @@ const num = (v: string | undefined): number | null => {
   return v !== undefined && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' };
+export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' };
 
 /** Routes one owner message (a channel notification) to its session's inbox. */
 export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Promise<InboundResult> {
@@ -80,6 +98,11 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   if (budget) {
     await d.sender.send({ text: await budgetReply(d, budget, n.meta.user_id, now), replyTo: num(n.meta.message_id) });
     return { command: 'budget' };
+  }
+  const observe = n.meta.poll_id ? null : parseObserveCommand(text);
+  if (observe) {
+    await d.sender.send({ text: await observeReply(d, observe, n, now), replyTo: num(n.meta.message_id) });
+    return { command: 'observe' };
   }
   const cfg = await d.config();
   // A poll vote: its message id is the poll's, which belongs to the asking session; it starts no thread.
@@ -96,6 +119,8 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
     const list = route.candidates.filter((c) => c.key !== 'general').map((c) => `${c.key} (${c.why})`).join('; ');
     body = `(minions: ${route.why}.${list ? ` It may continue: ${list}. If so, hand it over: \`minions coordinator handover <key> --json\`.` : ''})\n${body}`;
   }
+  // A goal poll's vote: recorded (owner only) and applied here; never a free-text reply.
+  if (vote && replyTo) await applyGoalVote(d, n, replyTo, now);
   const answers = route.question ?? (vote && replyTo ? questionOf(d.db, replyTo) : null);
   // A compute poll's answer is applied here, without a model turn; the session still gets the vote for its context.
   const choice = answers?.startsWith('compute:') && d.computeAnswer ? choiceOfVote(text, vote ? n.meta.option_ids ?? '' : undefined) : null;
@@ -105,6 +130,44 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, quote: n.meta.quote === 'partial' ? 'partial' as const : 'full' as const } : null;
   sendToSession(d.db, cfg, { key, text: body, state: d.state, messageId, reply, answers, meta: { via: 'gateway' }, now });
   return { key, rule };
+}
+
+/**
+ * An owner's vote on a goal poll (Decision 20): only a sender passing isOwner gets a poll_votes row, and adoptGoal
+ * applies only that row; the outcome is acked in the proposal's thread. Never fails the routing.
+ */
+async function applyGoalVote(d: GatewayDeps, n: ChannelNotification, pollMessage: number, now: Date): Promise<void> {
+  const key = goalQuestionOf(d.db, pollMessage);
+  const proposalId = proposalOfKey(key);
+  if (!proposalId) return;
+  const userId = n.meta.user_id;
+  if (!userId || !d.isOwner || !(await d.isOwner(userId).catch(() => false))) {
+    d.log(`minions gateway: a vote on ${key} from a non-owner (${userId ?? 'unknown'}) was ignored`);
+    return;
+  }
+  try {
+    const optionIds = (n.meta.option_ids ?? '').split(',').filter((x) => /^\d+$/.test(x)).map(Number);
+    const voteId = recordPollVote(d.db, { pollId: n.meta.poll_id ?? '', messageId: pollMessage, userId, optionIds, at: now.toISOString() });
+    const r = await adoptGoal({ db: d.db, state: d.state, now }, voteId, proposalId);
+    d.log(`minions gateway: vote ${voteId} on ${key}: ${r.outcome}${r.goal ? ` (${r.goal.id})` : ''}`);
+    const text = adoptAck(r);
+    if (text && r.outcome !== 'unchanged') enqueue(d.db, { key: `goal-ack:${proposalId}:${voteId}`, kind: 'goal-ack', text, session: r.session }, () => now);
+  } catch (e) { d.log(`minions gateway: applying the vote on ${key} failed: ${(e as Error).message}`); }
+}
+
+export const OBSERVE_USAGE = 'Usage: /observe [--task task-N] <what you saw> (as a reply to a bot message, or alone).';
+
+/** `/observe`: builds the evidence bundle, stores an observation request and returns the ack. */
+async function observeReply(d: GatewayDeps, c: { text: string; task: string | null; badTask?: true }, n: ChannelNotification, now: Date): Promise<string> {
+  if (!c.text || c.badTask) return OBSERVE_USAGE;
+  const replied = repliedOutbox(d.db, num(n.meta.reply_to_message_id));
+  const taskId = resolveObservationTask({ explicit: c.task, replied, text: c.text });
+  const task = taskId && d.task ? await d.task(taskId).catch(() => null) : null;
+  const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, kind: replied?.kind ?? null } : null;
+  const bundle = renderObservation(observationSections({ db: d.db, state: d.state, config: await d.config(), text: c.text, taskId, reply, task, now }));
+  const r = recordObservationRequest(d.db, { text: c.text, taskId, bundle });
+  d.log(`minions gateway: observation ${r.id}${taskId ? ` on ${taskId}` : ''} queued`);
+  return `Observation queued as ${r.id}${taskId ? ` (${taskId})` : ''}; the host files it into the intake project.`;
 }
 
 /** The open question a sent message (a poll) carried, if any. */
@@ -118,12 +181,19 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
   const cfg = await d.config();
   const clock = () => now;
   try { reholdExpired(d.db, cfg, now); } catch { /* sending never fails on the hold-back */ }
+  if (d.sender.stopPoll) {
+    for (const p of (() => { try { return pollsToStop(d.db, d.state); } catch { return []; } })()) {
+      await d.sender.stopPoll(p.messageId).catch((e: unknown) => d.log(`minions gateway: stopping the poll of ${p.key} failed: ${(e as Error).message}`));
+      markPollStopped(d.db, p.key, now.toISOString());
+    }
+  }
   const sent: string[] = [];
   for (const item of pending(d.db, {}, clock)) {
     const replyTo = threadReplyTarget(d.db, item.session);
     try {
-      const id = item.options?.length
-        ? (await d.sender.sendPoll({ question: item.text, options: item.options, replyTo })).messageId
+      const poll = item.kind === 'question' || item.options?.length ? questionPoll(item) : null;
+      const id = poll
+        ? (await d.sender.sendPoll({ ...poll, replyTo })).messageId
         : await d.sender.send({ text: item.text, replyTo });
       ack(d.db, item.key, 'telegram', clock);
       recordSent(d.db, { messageId: id, keys: [item.key], now });
@@ -138,14 +208,33 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
   if (d.digest && routineSettings(cfg).enabled && digestStatus(d.db, cfg, now).due) {
     const dg = await d.digest().catch((e: unknown) => { d.log(`minions gateway: composing the digest failed: ${(e as Error).message}`); return null; });
     if (dg?.text.trim()) {
+      // A question with a poll is acked only after its poll went out; the text covers the other keys.
+      const polls = (dg.questions ?? []).flatMap((q) => { const p = dg.keys.includes(q.key) ? fitPoll(q) : null; return p ? [{ key: q.key, ...p }] : []; });
+      const textKeys = dg.keys.filter((k) => !polls.some((p) => p.key === k));
+      let id: number;
       try {
-        const id = await d.sender.send({ text: dg.text, replyTo: null });
-        for (const k of dg.keys) ack(d.db, k, 'telegram', clock);
-        recordSent(d.db, { messageId: id, keys: dg.keys, now });
-        sent.push(...dg.keys);
+        id = await d.sender.send({ text: dg.text, replyTo: null });
+        for (const k of textKeys) ack(d.db, k, 'telegram', clock);
+        recordSent(d.db, { messageId: id, keys: textKeys, now });
+        sent.push(...textKeys);
       } catch (e) {
         d.log(`minions gateway: sending the digest failed: ${(e as Error).message}`);
         return { sent, failed: dg.keys[0] ?? 'digest' };
+      }
+      for (const [n, p] of polls.entries()) {
+        try {
+          const pid = (await d.sender.sendPoll({ question: p.question, options: p.options, replyTo: id })).messageId;
+          ack(d.db, p.key, 'telegram', clock);
+          recordSent(d.db, { messageId: pid, keys: [p.key], now });
+          sent.push(p.key);
+        } catch (e) {
+          const msg = (e as Error).message;
+          fail(d.db, p.key, msg, clock);
+          // The digest is delivered: the polls not sent yet go out on their own next round, not at the next digest.
+          for (const rest of polls.slice(n + 1)) d.db.exec('UPDATE outbox SET next_attempt_at = NULL WHERE dedup_key = ? AND delivered_at IS NULL', rest.key);
+          d.log(`minions gateway: sending the digest poll ${p.key} failed: ${msg}`);
+          return { sent, failed: p.key };
+        }
       }
     }
   }
@@ -165,6 +254,7 @@ export type BudgetCommand =
 export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
   { command: 'budget', description: 'spend vs caps; /budget day|task <usd|tokens|off>' },
+  { command: 'observe', description: 'file what you saw, with the evidence, into the intake project' },
 ];
 
 export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps).';
@@ -338,7 +428,7 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
   telegramStateDir: string;
   logFile: string;
   proc: ChannelProc;
-  readLaunch: ChannelServerOptions['readLaunch'];
+  readLaunch: ReadLaunch;
   signal: AbortSignal;
   /** Seconds between outbound rounds (default 3). */
   tickSeconds?: number;
@@ -351,18 +441,21 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
  * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts.
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const { token, botId } = await readChannelToken(o.env);
-  const file = fileLog(o.logFile);
+  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
+  const { token, botId } = await readChannelToken(config.token, o.env, config.hints);
+  const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
-  const api = new BotApi({ token, errors: CHANNEL_BOT_ERRORS });
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
   const server = new ChannelServer({
-    api, botId, stateDir: o.telegramStateDir, launchId: o.env[LAUNCH_ENV], readLaunch: o.readLaunch, proc: o.proc, log,
-    owner: (self, launch) => { const p = o.proc.parentOf(self); return p === null ? 'unknown' : p === launch ? 'coordinator' : 'other'; },
-    extraCommands: GATEWAY_COMMANDS,
+    config, api, botId, proc: o.proc, log,
+    eligible: coordinatorEligible({
+      launchId: o.env[LAUNCH_ENV], readLaunch: o.readLaunch, proc: o.proc,
+      owner: (self, launch) => { const p = o.proc.parentOf(self); return p === null ? 'unknown' : p === launch ? 'coordinator' : 'other'; },
+    }),
   });
   const st = await server.activate();
   if (!st.active) throw new MinionsError('PRECONDITION', `The Telegram gateway is not active: ${st.reason}.`);
-  await api.setMyCommands([...GATEWAY_COMMANDS, ...SERVER_COMMANDS]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
+  await api.setMyCommands([...config.extraCommands, ...config.botCommands]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
   const accessFile = join(o.telegramStateDir, 'access.json');
   const isOwner = o.isOwner ?? (async (userId: string | undefined) => {
     if (!userId) return false;

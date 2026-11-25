@@ -7,6 +7,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { isGatewayLaunch } from '../../src/runtime/coordinator.js';
 import { BUDGET_USAGE, deliverDue, formatSessionsIndex, handoverSession, parseBudgetCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
+import { prepareDigest } from '../../src/runtime/digest.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
@@ -18,18 +19,18 @@ let state: string;
 beforeEach(() => { state = tmp('minions-gateway-'); db = new RuntimeDb(join(state, 'minions.db')); });
 afterEach(() => db.close());
 
-const cfg = (): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { enabled: true } }; return c; };
+const cfg = (): MinionsConfig => defaults();
 const T0 = new Date('2026-10-31T10:00:00.000Z');
 const at = (min: number) => new Date(T0.getTime() + min * 60_000);
 
-function gateway(now = T0, o: { failSend?: boolean } = {}) {
+function gateway(now = T0, o: { failSend?: boolean; failPoll?: boolean; config?: () => MinionsConfig } = {}) {
   const sent: { kind: 'text' | 'poll'; text: string; replyTo: number | null | undefined; options?: string[] }[] = [];
   let next = 500;
   const d: GatewayDeps = {
-    db, state, config: async () => cfg(), knownTasks: async () => ['task-7'], log: () => undefined, now: () => now,
+    db, state, config: async () => (o.config ?? cfg)(), knownTasks: async () => ['task-7'], log: () => undefined, now: () => now,
     sender: {
       send: async ({ text, replyTo }) => { if (o.failSend) throw new Error('network down'); sent.push({ kind: 'text', text, replyTo }); return next++; },
-      sendPoll: async ({ question, options, replyTo }) => { sent.push({ kind: 'poll', text: question, replyTo, options }); return { messageId: next++, pollId: 'p1' }; },
+      sendPoll: async ({ question, options, replyTo }) => { if (o.failPoll) throw new Error('poll refused'); sent.push({ kind: 'poll', text: question, replyTo, options }); return { messageId: next++, pollId: 'p1' }; },
     },
   };
   return { d, sent };
@@ -56,7 +57,7 @@ describe('gateway: inbound', () => {
     enqueue(db, { key: 'question:thread:200:1', kind: 'question', text: 'Where should the docs live?', session: 'thread:200', options: ['Pages', 'Netlify'] }, () => at(1));
     const out = gateway(at(1));
     await deliverDue(out.d);
-    expect(out.sent).toEqual([{ kind: 'poll', text: 'Where should the docs live?', replyTo: 200, options: ['Pages', 'Netlify'] }]);
+    expect(out.sent).toEqual([{ kind: 'poll', text: 'Where should the docs live?', replyTo: 200, options: ['Pages', 'Netlify', 'Other'] }]);
     expect(await routeInbound(d, msg('[poll answer] Where should the docs live?: Netlify', { poll_id: 'p1', message_id: '500', reply_to_message_id: '500' }))).toEqual({ key: 'thread:200', rule: 'reply' });
     expect(db.get<{ answered_at: string | null }>("SELECT answered_at FROM outbox WHERE dedup_key = 'question:thread:200:1'")?.answered_at).not.toBeNull();
     expect(getSession(db, 'thread:500')).toBeNull();
@@ -71,6 +72,92 @@ describe('gateway: inbound', () => {
     const down = gateway(at(1), { failSend: true });
     expect(await deliverDue(down.d)).toEqual({ sent: [], failed: 'status:thread:300:1' });
     expect(db.get<{ attempts: number }>("SELECT attempts FROM outbox WHERE dedup_key = 'status:thread:300:1'")?.attempts).toBe(1);
+  });
+});
+
+describe('gateway: every question is a poll (task-185)', () => {
+  // The digest at 10:00 UTC is due at T0; both questions are held for it.
+  const routineCfg = (): MinionsConfig => ({ ...cfg(), routine: { enabled: true, digestAt: ['10:00'], timezone: 'UTC' } });
+  const held = '2026-10-31T10:00:00.000Z';
+  const withDigest = (now: Date, o: { failPoll?: boolean } = {}) => {
+    const g = gateway(now, { ...o, config: routineCfg });
+    g.d.digest = async () => {
+      const r = prepareDigest(db, routineCfg(), { tasks: null, runnable: [], spend: null, polls: true }, now);
+      return { text: r.text, keys: r.keys, questions: r.questions };
+    };
+    return g;
+  };
+  const row = (key: string) => db.get<{ delivered_at: string | null; attempts: number; answered_at: string | null }>('SELECT delivered_at, attempts, answered_at FROM outbox WHERE dedup_key = ?', key)!;
+  const recorded = (key: string) => db.all<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE outbox_key = ?', key).map((r) => r.message_id);
+  const seed = () => {
+    enqueue(db, { key: 'question:task:task-7:1', kind: 'question', taskId: 'task-7', session: 'task:task-7', text: 'Which schema?', options: ['Postgres', 'SQLite'], holdUntil: held }, () => at(-60));
+    enqueue(db, { key: 'question:thread:200:1', kind: 'question', session: 'thread:200', text: 'Where should the docs live?\n1. Pages (recommended)\n2. Netlify', holdUntil: held }, () => at(-50));
+    enqueue(db, { key: 'feature:x', kind: 'feature', text: 'Shipped the login form', holdUntil: held }, () => at(-40));
+  };
+
+  it('a due digest sends its text once, then one poll per question with its key recorded; the vote routes back', async () => {
+    seed();
+    const { d, sent } = withDigest(T0);
+    const r = await deliverDue(d);
+    expect(sent.map((x) => x.kind)).toEqual(['text', 'poll', 'poll']);
+    expect(sent[0]!.text).toContain('Q1 (task-7) Which schema? (answer in the poll below)');
+    expect(sent[0]!.text).toContain('Q2 Where should the docs live? (answer in the poll below)');
+    expect(sent[0]!.text).not.toMatch(/Answer by number|^ {2}1\. /m);
+    expect(sent.slice(1)).toEqual([
+      { kind: 'poll', text: 'Which schema?', replyTo: 500, options: ['Postgres', 'SQLite', 'Other'] },
+      { kind: 'poll', text: 'Where should the docs live?', replyTo: 500, options: ['Pages (recommended)', 'Netlify', 'Other'] },
+    ]);
+    expect(r).toEqual({ sent: ['digest:2026-10-31T10:00', 'feature:x', 'question:task:task-7:1', 'question:thread:200:1'], failed: null });
+    expect(recorded('feature:x')).toEqual([500]);
+    expect(recorded('question:task:task-7:1')).toEqual([501]);
+    expect(recorded('question:thread:200:1')).toEqual([502]);
+    // Voting "Other" on the second poll reaches its session as a poll answer and answers that question.
+    expect(await routeInbound(d, msg('[poll answer] Where should the docs live?: Other', { poll_id: 'p1', message_id: '502', reply_to_message_id: '502' }))).toEqual({ key: 'thread:200', rule: 'reply' });
+    expect(row('question:thread:200:1').answered_at).not.toBeNull();
+    expect(row('question:task:task-7:1').answered_at).toBeNull();
+    // Nothing more is due: the digest is not sent twice.
+    const again = withDigest(at(1));
+    expect(await deliverDue(again.d)).toEqual({ sent: [], failed: null });
+  });
+
+  it('a failed digest poll leaves its question pending; the next round sends the polls alone, not the digest text', async () => {
+    seed();
+    const down = withDigest(T0, { failPoll: true });
+    expect(await deliverDue(down.d)).toEqual({ sent: ['digest:2026-10-31T10:00', 'feature:x'], failed: 'question:task:task-7:1' });
+    expect(row('question:task:task-7:1')).toMatchObject({ delivered_at: null, attempts: 1 });
+    expect(row('question:thread:200:1')).toMatchObject({ delivered_at: null, attempts: 0 });
+    expect(row('feature:x').delivered_at).not.toBeNull();
+    const up = withDigest(at(5));
+    expect(await deliverDue(up.d)).toEqual({ sent: ['question:task:task-7:1', 'question:thread:200:1'], failed: null });
+    expect(up.sent.map((x) => [x.kind, x.text])).toEqual([['poll', 'Which schema?'], ['poll', 'Where should the docs live?']]);
+    expect(recorded('question:task:task-7:1')).toEqual([500]);
+  });
+
+  it('the digest compute poll keeps its three choices and applies a vote without a model turn; Q<n> text still routes', async () => {
+    seed();
+    enqueue(db, { key: 'compute:g1:abc.12345678', kind: 'question', session: 'general', text: 'Goal Speed: run Benchmark (~3 h)?', options: ['Run now', 'Schedule overnight', 'Skip'], holdUntil: held }, () => at(-30));
+    const { d, sent } = withDigest(T0);
+    const applied: [string, string][] = [];
+    d.computeAnswer = async (key, choice) => { applied.push([key, choice]); };
+    await deliverDue(d);
+    expect(sent.at(-1)).toEqual({ kind: 'poll', text: 'Goal Speed: run Benchmark (~3 h)?', replyTo: 500, options: ['Run now', 'Schedule overnight', 'Skip'] });
+    const pollId = recorded('compute:g1:abc.12345678')[0]!;
+    await routeInbound(d, msg('[poll answer] Goal Speed: run Benchmark (~3 h)?: Schedule overnight', { poll_id: 'p1', option_ids: '1', message_id: String(pollId), reply_to_message_id: String(pollId) }));
+    expect(applied).toEqual([['compute:g1:abc.12345678', 'overnight']]);
+    // An owner who types instead of tapping: `Q1 <answer>` still reaches the asking session.
+    expect(await routeInbound(d, msg('Q1 Postgres', { message_id: '900' }))).toMatchObject({ key: 'task:task-7' });
+    expect(row('question:task:task-7:1').answered_at).not.toBeNull();
+  });
+
+  it('a text-only question with option lines goes out as a poll; one without options as text', async () => {
+    enqueue(db, { key: 'question:thread:300:1', kind: 'question', session: 'thread:300', text: 'Deploy now?\n- Yes (recommended)\n- No' }, () => at(-1));
+    enqueue(db, { key: 'question:thread:300:2', kind: 'question', session: 'thread:300', text: 'What should the docs site be called?' }, () => at(-1));
+    const { d, sent } = gateway();
+    await deliverDue(d);
+    expect(sent).toEqual([
+      { kind: 'poll', text: 'Deploy now?', replyTo: null, options: ['Yes (recommended)', 'No', 'Other'] },
+      { kind: 'text', text: 'What should the docs site be called?', replyTo: 500 }, // the thread's first message
+    ]);
   });
 });
 
@@ -195,9 +282,8 @@ describe('gateway: sessions index, topics and handover', () => {
   });
 
   it('the gateway replaces the router only with the minions channel server', () => {
-    expect(isGatewayLaunch(cfg(), { enabled: true, server: 'minions' })).toBe(true);
-    expect(isGatewayLaunch(cfg(), { enabled: true, server: 'official' })).toBe(false);
-    expect(isGatewayLaunch(cfg(), { enabled: false, server: 'minions' })).toBe(false);
-    expect(isGatewayLaunch(defaults(), { enabled: true, server: 'minions' })).toBe(false);
+    expect(isGatewayLaunch({ enabled: true, server: 'minions' })).toBe(true);
+    expect(isGatewayLaunch({ enabled: true, server: 'official' })).toBe(false);
+    expect(isGatewayLaunch({ enabled: false, server: 'minions' })).toBe(false);
   });
 });

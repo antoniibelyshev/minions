@@ -28,7 +28,7 @@ describe('runtime DB open under a held write lock', () => {
       const db = openDb(p.db);
       try {
         expect(db.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-        expect(db.guard().count).toBe(0);
+        expect(db.activeLeases()).toEqual([]);
       } finally { db.close(); }
       // Before the fix this blocked for the whole busy_timeout (5 s) and then threw "database is locked".
       expect(Date.now() - started).toBeLessThan(2000);

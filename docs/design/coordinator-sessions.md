@@ -1,6 +1,14 @@
 # Router plus per-task coordinator sessions: design
 
-Status: **agreed direction, build phases proposed** (task-57.4 design check against main @ 18486ec, 2026-10-28).
+Status: **built; sessions are always on** (task-152, [autonomy.md](autonomy.md) Decision 22). The owner chose
+headless sessions as the only coordinator context mechanism ([one-coordinator-context.md](one-coordinator-context.md),
+option 1): `coordinator.sessions.enabled` is gone and the supervisor always runs. The single interactive coordinator
+that restarted itself to reset, and was restarted by routine wakes and crash starts, is gone: `minions start` attaches
+to an interactive terminal session (`session:terminal`) that never resets itself, and no claude is restarted to reset
+or wake. The text below is the original design; where it describes the single coordinator, the wake path, the
+`sessions.enabled` rollback or `minWakeGapMinutes`/`maxWakesPerDay`, it is history.
+
+Original status: **agreed direction, build phases proposed** (task-57.4 design check against main @ 18486ec, 2026-10-28).
 Step 1 (token tracking, task-57.1) is built. The owner decided to build the router and per-task sessions (TG 427,
 2026-10-28) after this design check. Phases 3 (spike), 4 (schema and launch builder), 5 (supervisor), 6 (session-scoped
 hooks) and 7 (task sessions) are built; the router and the general session (phase 8) are next. The build phases are in [Phases](#phases). Three
@@ -257,8 +265,8 @@ itself and rule 1 works. Whether the server could then send due items without a 
 
 Limits: `coordinator.sessions.max` (default `maxActiveTasks + 1`), at most one process per session, and the
 existing budget gate in `work claim`. A session is not woken while starts are paused, except to answer the owner.
-Rollback: `coordinator.sessions.enabled: false` (default until phase 9) keeps today's single coordinator, with the
-reset barrier.
+Rollback (history; removed by task-152.1, sessions are always on): `coordinator.sessions.enabled: false` (default
+until phase 9) kept the single coordinator, with the reset barrier.
 
 ## Telegram ownership
 

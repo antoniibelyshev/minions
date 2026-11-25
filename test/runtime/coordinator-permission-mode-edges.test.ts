@@ -15,6 +15,9 @@ import {
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 
+// Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
+const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
+
 const dirs: string[] = [];
 const mkTmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });

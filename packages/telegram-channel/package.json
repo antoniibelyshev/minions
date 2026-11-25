@@ -1,0 +1,9 @@
+{
+  "name": "@minions/telegram-channel",
+  "version": "0.1.0",
+  "description": "Telegram channel for a Claude Code coordinator: Bot API client, access policy and the stdio MCP channel server",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {}
+}

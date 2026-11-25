@@ -305,7 +305,7 @@ export interface CoordinatorBaseline {
   sessions: number;
   /** Sessions still running (not yet ended). */
   open: number;
-  /** Ended sessions by what ended them: context-reset (self-restart), restart (upgrade, settings, sync), exit (no restart recorded). */
+  /** Ended sessions by what ended them: context-reset (the session's own reset), exit (anything else; older states may show restart or wake). */
   endedBy: Partial<Record<SessionEndTrigger, number>>;
   /** Context resets by the reset trigger that held (delivered, context, handoffs, requested). */
   resetTriggers: Record<string, number>;
@@ -318,10 +318,6 @@ export interface CoordinatorBaseline {
   deliveredTasks: number;
   tokensPerDeliveredTask: number | null;
   tokensPerOwnerMessage: number | null;
-  /** Tokens recovered sessions spent before their first claim or Telegram reply. */
-  resetOverhead: { recoveredSessions: number; tokens: number; perRecovery: number | null };
-  /** Sessions the routine pass started with the wake prompt (task-68.2) and their tokens (part of `tokens`). */
-  wakes: { sessions: number; tokens: number; perWake: number | null };
   /** Measured coordinator tokens / all tokens since `since` (0..1; null when nothing is counted). */
   share: number | null;
   /** API-key billing: USD with the components weighted (cache read 0.1x, cache write 1.25x, output 5x). */
@@ -357,8 +353,7 @@ export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fall
   const components: UsageComponents = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   const endedBy: Partial<Record<SessionEndTrigger, number>> = {};
   const resetTriggers: Record<string, number> = {};
-  let turns = 0; let contextSum = 0; let maxContext = 0; let ownerMessages = 0; let recovered = 0; let overhead = 0; let usd = 0;
-  let woken = 0; let wakeTokens = 0;
+  let turns = 0; let contextSum = 0; let maxContext = 0; let ownerMessages = 0; let usd = 0;
   const perRole: Partial<Record<CoordinatorRole, RoleBaseline & { usd: number }>> = {};
   for (const s of states) {
     const role = (perRole[s.role] ??= { sessions: 0, open: 0, tokens: 0, turns: 0, usd: 0 });
@@ -367,8 +362,6 @@ export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fall
     role.usd += weightedMTok(s.components) * (usdPerMTok(s.model) ?? usdPerMTok(ctx.fallbackModel) ?? 0);
     for (const k of COMPONENT_KEYS) components[k] += s.components[k];
     turns += s.turns; contextSum += s.contextSum; maxContext = Math.max(maxContext, s.maxContext); ownerMessages += s.ownerMessages;
-    if (s.recovered) { recovered++; overhead += s.overhead; }
-    if (s.woken) { woken++; wakeTokens += totalOf(s.components); }
     if (s.ended) {
       endedBy[s.ended.trigger] = (endedBy[s.ended.trigger] ?? 0) + 1;
       if (s.ended.trigger === 'context-reset') for (const t of (s.ended.detail ?? 'requested').split(',')) resetTriggers[t] = (resetTriggers[t] ?? 0) + 1;
@@ -391,8 +384,6 @@ export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fall
     contextPerTurn: { mean: ratio(contextSum, turns), max: maxContext },
     ownerMessages, deliveredTasks: delivered,
     tokensPerDeliveredTask: ratio(tokens, delivered), tokensPerOwnerMessage: ratio(tokens, ownerMessages),
-    resetOverhead: { recoveredSessions: recovered, tokens: overhead, perRecovery: ratio(overhead, recovered) },
-    wakes: { sessions: woken, tokens: wakeTokens, perWake: ratio(wakeTokens, woken) },
     share,
     ...(ctx.billing === 'api-key' ? { estimatedUsd: Math.round(usd * 100) / 100, usdShare } : {}),
     model: [...states].reverse().find((s) => s.model)?.model ?? null,
@@ -699,6 +690,6 @@ export function humanBaseline(b: CoordinatorBaseline): string {
     `coordinator baseline since ${b.since}: ${b.sessions} session(s) (${b.open} open; ended: ${ended}${resets ? `; resets by trigger: ${resets}` : ''}), ${b.turns.total} turns (${b.turns.perSession ?? '-'}/session)`,
     `  context/turn mean ${k(b.contextPerTurn.mean)}, max ${k(b.contextPerTurn.max)}; tokens/delivered task ${k(b.tokensPerDeliveredTask)} (${b.deliveredTasks} delivered); tokens/owner message ${k(b.tokensPerOwnerMessage)} (${b.ownerMessages})`,
     ...(b.perRole ? [`  per role: ${Object.entries(b.perRole).map(([r, v]) => `${r} ${k(v.tokens)} tokens (${v.sessions} session(s), ${v.turns} turns${v.estimatedUsd !== undefined ? `, ~$${v.estimatedUsd.toFixed(2)}` : ''})`).join('; ')}`] : []),
-    `  reset overhead ${k(b.resetOverhead.perRecovery)}/recovery (${b.resetOverhead.recoveredSessions} recovered); routine wakes ${b.wakes.sessions} (${k(b.wakes.perWake)}/wake); coordinator share ${pct(b.share)} of tokens${b.estimatedUsd !== undefined ? `, ~$${b.estimatedUsd.toFixed(2)} weighted est. (${pct(b.usdShare)} of USD)` : ''}`,
+    `  coordinator share ${pct(b.share)} of tokens${b.estimatedUsd !== undefined ? `, ~$${b.estimatedUsd.toFixed(2)} weighted est. (${pct(b.usdShare)} of USD)` : ''}`,
   ].join('\n');
 }

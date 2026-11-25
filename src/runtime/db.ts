@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -55,8 +55,11 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
  */
 export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'failed', 'rejected', 'expired'] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
-/** `upgrade` (`minions upgrade` in the runtime) and `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17). */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish'] as const;
+/**
+ * `upgrade` (`minions upgrade` in the runtime), `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17)
+ * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ */
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -82,7 +85,6 @@ export interface SessionRow {
 /** A message waiting for a session (router `coordinator send`, supervisor notices); delivered_at is set once handed over. */
 export interface SessionInboxRow { id: number; session_key: string; source: string; text: string; meta_json: string | null; created_at: string; delivered_at: string | null }
 
-export interface GuardRow { fingerprint: string | null; count: number; last_reason: string | null; updated_at: string | null }
 /** The last `controls` event that set one pause flag: its event id, time and the value it set. */
 export interface PauseChange { id: number; at: string; value: boolean }
 
@@ -237,6 +239,15 @@ const MIGRATIONS: Record<number, Migration> = {
     CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task_id, queued_at);
     CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_task ON jobs(task_id)
       WHERE state IN ('queued', 'starting', 'running', 'collecting');
+  `,
+  // Owner poll votes (docs/design/autonomy.md Decision 20, src/runtime/goal-intake.ts): one row per poll_answer whose
+  // sender passed isOwner, inserted only by the Telegram gateway. message_id is the poll message (a tg_messages row);
+  // option_ids the chosen indexes, comma-separated (empty: the vote was retracted).
+  17: `
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id TEXT NOT NULL, message_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+      option_ids TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS poll_votes_message ON poll_votes(message_id, id);
   `,
 };
 
@@ -667,11 +678,14 @@ export class RuntimeDb {
       ? this.all<ChangeRequestRow>('SELECT * FROM change_requests ORDER BY created_at, id')
       : this.all<ChangeRequestRow>("SELECT * FROM change_requests WHERE status IN ('proposed', 'confirmed', 'failed') ORDER BY created_at, id");
   }
-  /** Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer one replaces them. */
+  /**
+   * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
+   * one replaces them. Observations are independent: they never supersede each other.
+   */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);
@@ -727,13 +741,6 @@ export class RuntimeDb {
   }
   approval(taskId: string, scope: string, headSha: string): ApprovalRow | undefined {
     return this.get<ApprovalRow>('SELECT * FROM approvals WHERE task_id = ? AND scope = ? AND head_sha = ? ORDER BY id DESC LIMIT 1', taskId, scope, headSha);
-  }
-
-  // Stop guard
-  guard(): GuardRow { return this.get<GuardRow>('SELECT fingerprint, count, last_reason, updated_at FROM guard WHERE id = 1') ?? { fingerprint: null, count: 0, last_reason: null, updated_at: null }; }
-  setGuard(g: { fingerprint: string | null; count: number; last_reason: string | null }): void {
-    this.exec('INSERT INTO guard (id, fingerprint, count, last_reason, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, count = excluded.count, last_reason = excluded.last_reason, updated_at = excluded.updated_at',
-      g.fingerprint, g.count, g.last_reason, nowIso());
   }
 
   /** IdempotencyStore backed by the `idempotency` table (for the backlog adapter). */

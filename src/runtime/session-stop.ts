@@ -1,18 +1,19 @@
-// The Stop guard of a coordinator session (docs/design/coordinator-sessions.md decision 9, phase 6). The single
-// coordinator's guard (stopHook in ./hooks.ts) looks at every held decision; a session's looks only at its own task:
+// The Stop guard of a coordinator session (docs/design/coordinator-sessions.md decision 9, phase 6), the only Stop
+// guard (the global one is gone since task-152.4; stopHook in ./hooks.ts allows a process without a session). A
+// session's guard looks only at its own task:
 //
 // - `router`, `general` and `thread:<id>`: off (nothing is left undone when they stop);
 // - `task:<id>`: blocks only while the autopilot dispatcher holds that task for a decision (docs/design/autonomy.md
 //   Decision 10: holds are what a task session is opened for) and the hold changed since the last continuation. Its
-//   no-progress fingerprint is kept per session (meta `stop_guard:<key>`), never in the single coordinator's guard row.
+//   no-progress fingerprint is kept per session (meta `stop_guard:<key>`).
 //
-// Any failure allows the stop, like the single coordinator's guard.
+// Any failure allows the stop.
 import { readHolds } from './dispatch-state.js';
 import { holdsFingerprint, holdsReason, type HookDeps, type HookOutput } from './hooks.js';
 import { scopedMetaKey, type SessionScope } from './session-scope.js';
 
 export const SESSION_GUARD_META = 'stop_guard';
-/** Continuations without progress before the guard lets the session stop (as the single coordinator's NO_PROGRESS_LIMIT). */
+/** Continuations without progress before the guard lets the session stop. */
 const NO_PROGRESS_LIMIT = 2;
 
 interface GuardState { fingerprint: string | null; count: number; lastReason: string | null }

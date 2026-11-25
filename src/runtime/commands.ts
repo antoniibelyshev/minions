@@ -21,17 +21,18 @@ import { applyDoctorExit, formatDoctor, runDoctor } from '../host/doctor.js';
 import { formatRestartRequired, hostStatus, parseErrorEnvelope } from '../host/restart-required.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
-import { readTelegramAccess } from '../telegram/access.js';
+import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
-import { runChannelServer } from '../telegram/channel/server.js';
-import { formatAccessResult, runAccessCommand, type AccessAction } from '../telegram/channel/access-cli.js';
+import { coordinatorEligible, LAUNCH_ENV, runChannelServer } from '../../packages/telegram-channel/src/index.js';
+import { minionsChannelConfig } from '../telegram/channel-config.js';
+import { formatAccessResult, runAccessCommand, type AccessAction } from '../../packages/telegram-channel/src/index.js';
 import { createInterface } from 'node:readline/promises';
-import type { PollerCheck } from '../telegram/isolation.js';
+import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
-  buildClaudeCommand, buildCoordinatorCommand, hostChannelReport, isGatewayLaunch, printChannelServer, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
+  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
-  coordinatorPidAlive, procStartTime, readExitRecord, readPrompt, runtimeAuthMethod, systemProcessControl, scheduleCrashStart, TELEGRAM_TOKEN_ENV, WAKE_PROMPT,
+  coordinatorPidAlive, procStartTime, readExitRecord, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
@@ -42,7 +43,7 @@ import {
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { humanIdle, idleStatus } from './idle.js';
 import { humanOutcomes, outcomesStatus, TERMINAL_OUTCOME, type OutcomesStatus } from './outcomes.js';
-import { goalsView, humanGoals, QUEUED_STATUSES, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
+import { goalsView, humanGoals, QUEUED_STATUSES, readAdoptedGoals, readGoalsState, readGoalsText, runtimeGoalsPath, type GoalsView } from './goals.js';
 import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
 import { clearDrain, requestDrain } from './drain.js';
@@ -51,9 +52,8 @@ import { runHook } from './hooks.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
-import { attachArgs, checkSessionName, listSessionsArgs, newSessionCommand, nextSessionName, parseTmuxSessions, runInteractive } from './interactive.js';
 import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange } from './control.js';
-import { contextResetCheck, sessionsResetOverview, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
+import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
 import { handoffPathFor, sessionScope } from './session-scope.js';
 export { withContextReset } from './context-reset.js';
 import { capacityOf, Scheduler, type NextReport, type NextStage, type RoleCapacity, type UsageFlag } from './scheduler.js';
@@ -75,7 +75,7 @@ import { hasOpenRun, isAlive, openRunsSync, procIdentity, withOpenRuns } from '.
 import { clearHold, DISPATCH_HOLDER, dispatcherLockState, readHolds, runDispatcher, type DispatchHold } from './dispatcher.js';
 import { launchWorker } from './dispatch-launch.js';
 import { liveRun, liveRunExitCode, type LiveRunReport } from './headless.js';
-import { buildSessionCommand, sessionConfigDir, sessionsSettings, threadSettings } from './sessions.js';
+import { buildSessionCommand, sessionConfigDir, threadSettings } from './sessions.js';
 import { enqueueInbox, openSession, pendingInbox } from './session-store.js';
 import { formatSessionsIndex, handoverSession, runGateway, sessionsIndex, setSessionTopic } from './gateway.js';
 import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarget, type ReplyContext } from './router.js';
@@ -183,14 +183,12 @@ export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'leas
   });
 }
 
-/** How the coordinator stands: a live lock holder, a dead one, the exit record and the last recorded restart. */
+/** How the coordinator stands: a live lock holder and the exit record. */
 export async function coordinatorView(d: RuntimeDb, paths = runtimePaths()): Promise<CoordinatorView> {
   const lock = d.coordinatorLock();
   const running = !!lock && coordinatorPidAlive(lock.pid, lock);
   const exit = await readExitRecord(paths);
-  let lastRestartAt: string | null = null;
-  try { lastRestartAt = (JSON.parse(d.getMeta('coordinator_restart') ?? 'null') as { at?: string } | null)?.at ?? null; } catch { lastRestartAt = null; }
-  return { running, lockAcquiredAt: running ? lock!.acquiredAt : null, staleLock: !!lock && !running, exit: exit ? { at: exit.at, code: exit.code, ...(exit.error ? { error: exit.error } : {}) } : null, lastRestartAt };
+  return { running, lockAcquiredAt: running ? lock!.acquiredAt : null, exit: exit ? { at: exit.at, code: exit.code, ...(exit.error ? { error: exit.error } : {}) } : null };
 }
 
 /** An upgrade the host is applying right now (a confirmed upgrade request), or null. */
@@ -198,14 +196,13 @@ function upgradeInProgress(d: RuntimeDb): string | null {
   try { const u = listChangeRequests(d).find((r) => r.kind === 'upgrade' && r.status === 'confirmed'); return u ? `upgrade request ${u.id}` : null; } catch { return null; }
 }
 
-/** The routine pass with the runtime context: real process table and detached restarts. */
+/** The routine pass with the runtime context: real process table and the general session. */
 async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
   const d = getDb();
   const cfg = await getConfig();
   const paths = runtimePaths();
   const all = withOpenRuns(() => d.activeLeases(), paths.state);
-  const leases = () => leaseBlockers(d, all, { exceptSessions: sessionsSettings(cfg).enabled })().map((l) => l.id);
-  const log = join(paths.logs, 'routine.log');
+  const leases = () => leaseBlockers(d, all, { exceptSessions: true })().map((l) => l.id);
   return {
     db: d, config: cfg, now: () => new Date(), procStart: procStartTime,
     lockAlive: (l) => pidAlive(l.pid) && (!l.start || procStartTime(l.pid) === l.start),
@@ -213,17 +210,13 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     activeLeases: async () => leases(),
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
-    digestDue: (now) => digestStatus(d, cfg, now).due,
     holdBack: (now) => reholdExpired(d, cfg, now),
-    planFacts: async () => planFacts(d, cfg, paths, await getBacklog(), sessionsSettings(cfg).enabled),
+    planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
     planSession: async () => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
       enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, PLAN_PROMPT);
       return `${PLAN_PROMPT} queued for the general session`;
     },
-    // Never with force: scheduleDetachedRestart refuses with an active lease or a drain (and the detached restart checks again).
-    wake: async () => scheduleDetachedRestart({ activeLeases: () => leases().map((id) => ({ id })), drain: () => d.drain(), log, cwd: paths.state }, { wake: true }).reason,
-    crashStart: async () => scheduleCrashStart({ drain: () => d.drain(), upgrade: () => upgradeInProgress(d), log, cwd: paths.state }).reason,
   };
 }
 
@@ -235,7 +228,7 @@ const PLAN_INBOX_SOURCE = 'routine';
  * records; with the DB and config, a blocked goal's lapse rules (answered questions, recheck hours) apply too.
  */
 export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null, db?: RuntimeDb | null, cfg?: MinionsConfig | null): GoalsView {
-  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null));
+  return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null), readAdoptedGoals(paths.state));
 }
 
 /** The goals view for the digest's blocked-goal lines; null when it cannot be read. */
@@ -244,12 +237,12 @@ function digestGoals(tasks: Task[] | null, d: RuntimeDb, cfg: MinionsConfig): Go
 }
 
 /** What the routine pass needs to decide on planning (Decision 16; blocked goals, Decision 18.2). */
-async function planFacts(d: RuntimeDb, cfg: MinionsConfig, paths: ReturnType<typeof runtimePaths>, b: BacklogAdapter, sessionsOn: boolean): Promise<PlanFacts> {
+async function planFacts(d: RuntimeDb, cfg: MinionsConfig, paths: ReturnType<typeof runtimePaths>, b: BacklogAdapter): Promise<PlanFacts> {
   const first = runtimeGoals(paths, null, d, cfg);
   const tasks = first.counts.open ? await b.listTasks() : [];
   // With the backlog: a block whose job task ended lapses.
   const goals = first.counts.open ? runtimeGoals(paths, tasks, d, cfg) : first;
-  const pending = sessionsOn ? pendingInbox(d, 'general').length : 0;
+  const pending = pendingInbox(d, 'general').length;
   return {
     goals, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length, ideas: tasks.filter((t) => t.status === 'idea').length,
     intakePaused: d.paused().intake, sessionBusy: pending ? `the general session has ${pending} message(s) waiting` : null,
@@ -306,8 +299,8 @@ export function wrapperIntegrationWatch(_cfg: MinionsConfig, log: (line: string)
 }
 
 /**
- * The wrapper's session supervisor watch (task-57 phase 5): with coordinator.sessions.enabled it starts
- * `minions coordinator supervise` detached and again whenever its lock is stale; with sessions off it does nothing.
+ * The wrapper's session supervisor watch (task-57 phase 5): starts `minions coordinator supervise` detached and again
+ * whenever its lock is stale.
  */
 export function wrapperSupervisorWatch(cfg: MinionsConfig, log: (line: string) => void): () => void {
   const paths = runtimePaths();
@@ -315,12 +308,10 @@ export function wrapperSupervisorWatch(cfg: MinionsConfig, log: (line: string) =
 }
 
 /**
- * A dispatcher hold reaches the coordinator (docs/design/autonomy.md Decisions 1 and 10): with sessions on, the task's
- * own session is opened (or reopened) with it as its kickoff; otherwise the routine's wake reasons and the Stop hook
- * pick up the hold itself.
+ * A dispatcher hold reaches the coordinator (docs/design/autonomy.md Decisions 1 and 10): the task's own session is
+ * opened (or reopened) with it as its kickoff.
  */
-function notifyHold(d: RuntimeDb, hold: DispatchHold, cfg: MinionsConfig): void {
-  if (!sessionsSettings(cfg).enabled) return;
+function notifyHold(d: RuntimeDb, hold: DispatchHold): void {
   const key = `task:${hold.taskId}`;
   const paths = runtimePaths();
   openSession(d, key, { configDir: sessionConfigDir(paths, key) });
@@ -391,7 +382,6 @@ export interface StatusReport {
   activeLeases: Pick<Lease, 'id' | 'task_id' | 'role' | 'attempt' | 'branch' | 'worktree' | 'head_sha' | 'started_at'>[];
   /** byRole: lease usage per worker role (`limited` = an execution.maxByRole / maxEngineers limit applies). */
   capacity: { activeTasks: number; maxActiveTasks: number; activeEngineers: number; maxEngineers: number; byRole: Record<string, RoleCapacity> } | null;
-  guard: { lastReason: string | null; updatedAt: string | null };
   coordinatorLock: unknown;
   /** communication.channel: configured vs effective (running coordinator's launch decision, else predicted). */
   channel?: ChannelStatus;
@@ -449,8 +439,6 @@ export async function runtimeChannelStatus(cfg: MinionsConfig, paths = runtimePa
 export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig; state?: string; backlog: () => Promise<BacklogAdapter>; channel?: () => Promise<ChannelStatus>; launch?: () => Promise<LaunchStatus>; poller?: () => Promise<PollerCheck>;
   /** The local integrator's block (the CLI passes collectIntegrationStatus for /workspace/repo); omitted: no block. */
   integration?: (tasks: Task[] | null) => Promise<IntegrationStatus | null>;
-  /** True in a gateway launch (isGatewayLaunch on the running coordinator's launch record): sessions reset themselves. */
-  gatewayLaunch?: () => Promise<boolean>;
   /** The goals view (the CLI passes runtimeGoals); omitted: no goals line. */
   goals?: () => Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & Partial<Pick<GoalsView, 'retro'>> }): Promise<StatusReport> {
   const { db: d, config: cfg } = deps;
@@ -459,7 +447,6 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     paused: d.paused(), pauseChanges: d.pauseChanges(), draining: d.drain(), configRevision: cfg.configRevision, mode: cfg.mode,
     queue: {}, capacity: null,
     activeLeases: leases.map((l) => ({ id: l.id, task_id: l.task_id, role: l.role, attempt: l.attempt, branch: l.branch, worktree: l.worktree, head_sha: l.head_sha, started_at: l.started_at })),
-    guard: { lastReason: d.guard().last_reason, updatedAt: d.guard().updated_at },
     coordinatorLock: d.coordinatorLock() ?? null,
   };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
@@ -481,9 +468,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
-    const st = deps.state !== undefined ? { state: deps.state } : {};
-    const gateway = deps.gatewayLaunch ? await deps.gatewayLaunch().catch(() => false) : false;
-    const { steps: _s, ...c } = gateway && sessionScope() === null ? sessionsResetOverview({ db: d, config: cfg, ...st }) : contextResetCheck({ db: d, config: cfg, ...st });
+    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
   let tasks: Task[] | null = null;
@@ -518,7 +503,6 @@ export function humanStatus(s: StatusReport): string {
     ...(s.telegramPoller && s.telegramPoller.state !== 'not-applicable' ? [humanPoller(s.telegramPoller)] : []),
     s.capacity ? `capacity: ${s.capacity.activeTasks}/${s.capacity.maxActiveTasks} tasks, ${roleCapacityLine(s.capacity)}` : 'capacity: unknown',
     `queue: ${Object.entries(s.queue).map(([k, v]) => `${k}=${v}`).join(' ') || '(empty)'}`,
-    `stop guard: ${s.guard.lastReason ?? '-'}`,
     ...(s.notifications?.pending ? [formatCounts(s.notifications)] : []),
     ...(s.changeRequests?.open ? humanChangeRequests(s.changeRequests) : []),
     ...(s.spend ? humanSpend(s.spend).split('\n') : []),
@@ -663,48 +647,6 @@ export function register(program: Command): void {
     setIntakePausedContext(() => getDb().paused().intake);
     setGoalsDbContext(getDb);
   }
-
-  // session (docs/design/autonomy.md Decision 13): extra interactive coordinators in the terminal
-  const session = program.command('session').description('Extra interactive coordinator sessions in the terminal (each in its own tmux session of the runtime)');
-  const tmuxSessions = async (paths: RuntimePaths) => {
-    const r = await runChild('tmux', listSessionsArgs(paths), { allowFailure: true, timeoutMs: 10_000 });
-    return r.code === 0 ? parseTmuxSessions(r.stdout) : []; // no server yet: none
-  };
-  const attachSession = (paths: RuntimePaths, name: string) => new Promise<number>((resolve, reject) => {
-    const child = nodeSpawn('tmux', attachArgs(paths, name), { stdio: 'inherit', shell: false });
-    child.on('error', reject);
-    child.on('close', (code, signal) => resolve(code ?? (signal ? 128 : 1)));
-  });
-  const canAttach = (cmd: Command) => !globalOpts(cmd).json && !!process.stdin.isTTY && !!process.stdout.isTTY;
-  session.command('new [name]').description('Open another interactive coordinator (same prompt, plugin and settings; no Telegram) as session:<name> (default: the next free number) and attach to it')
-    .option('--no-attach', 'start it and print the attach command')
-    .action(action(async (name: string | undefined, o: { attach: boolean }, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd, { tty: o.attach && !!process.stdin.isTTY && !!process.stdout.isTTY });
-      const paths = runtimePaths();
-      await readPrompt(paths); // fail here, not inside the new pane
-      const existing = await tmuxSessions(paths);
-      const n = name === undefined ? nextSessionName(existing.map((s) => s.name)) : checkSessionName(name);
-      if (existing.some((s) => s.name === n)) throw new MinionsError('CONFLICT', `Session session:${n} is already open.`, `Attach to it: minions session attach ${n}`);
-      const c = newSessionCommand(paths, n);
-      await runChild(c.cmd, c.args, { cwd: c.cwd, timeoutMs: 15_000 });
-      const r = { key: `session:${n}`, name: n, tmux: `session-${n}`, attach: `minions session attach ${n}` };
-      if (!o.attach || !canAttach(cmd)) { emit(r, { json: globalOpts(cmd).json, human: () => `Opened ${r.key}. Attach: ${r.attach} (detach with Ctrl-b d).` }); return; }
-      process.stderr.write(`Opened ${r.key}; attaching (detach with Ctrl-b d).\n`);
-      process.exitCode = await attachSession(paths, n);
-    }));
-  session.command('attach <name>').description('Attach to an extra interactive coordinator session')
-    .action(action(async (name: string, _o: unknown, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd, { tty: !!process.stdin.isTTY });
-      const paths = runtimePaths();
-      if (!(await tmuxSessions(paths)).some((s) => s.name === checkSessionName(name))) throw new MinionsError('NOT_FOUND', `No open session session:${name}.`, 'See `minions session list`.');
-      process.exitCode = await attachSession(paths, name);
-    }));
-  session.command('list').description('The open extra interactive coordinator sessions')
-    .action(action(async (_o: unknown, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd);
-      const r = await tmuxSessions(runtimePaths());
-      emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => x.length ? x.map((s) => `${s.key}${s.attached ? ' (attached)' : ''}${s.created ? ` since ${s.created.slice(0, 16).replace('T', ' ')}` : ''}`).join('\n') : 'No extra interactive sessions (open one with `minions session new`).' });
-    }));
 
   // control (docs/design/autonomy.md Decision 3): the coordinator-owned config overlay, applied at once
   const control = program.command('control').description('Coordinator-owned configuration: change any setting, role (worker profile) or workflow at once, without the owner (journaled; undo with `control undo`)');
@@ -977,7 +919,7 @@ export function register(program: Command): void {
         scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) } }),
         launch: launchWorker(d, { paths, log }),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,
-        notify: (hold, cfg) => notifyHold(d, hold, cfg),
+        notify: (hold) => notifyHold(d, hold),
         // An unknown start time counts as alive (never release a lease a worker may still write to).
         workerAlive: async (rec) => rec.pid !== null && (rec.procStart ? isAlive({ pid: rec.pid, startTime: rec.procStart }) : pidAlive(rec.pid)),
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
@@ -1161,6 +1103,8 @@ export function register(program: Command): void {
     .action(async () => { await runHook('pre-ssh', async () => ({ sshHosts: (await getConfig()).coordinator?.sshHosts ?? [] })); exitHook(); });
   hook.command('pre-telegram').description('PreToolUse(Telegram tools) hook: only the coordinator itself may use them, never a subagent')
     .action(async () => { await runHook('pre-telegram', hookLoader); exitHook(); });
+  hook.command('prompt').description('UserPromptSubmit hook of the terminal session without Telegram: shows the due notifications at the prompt and acks them')
+    .action(async () => { await runHook('prompt', async () => ({ db: getDb(), config: await getConfig() })); exitHook(); });
   // DB plus the config when it loads (role contracts for the notice; no backlog): it runs on every worker tool call while a drain is requested.
   hook.command('drain').description('PreToolUse(every tool) hook during a drain: leased workers commit work in progress and return partial results')
     .action(async () => { await runHook('drain', async () => ({ db: getDb(), config: await getConfig().catch(() => undefined) })); exitHook(); });
@@ -1181,10 +1125,9 @@ export function register(program: Command): void {
         // Same permission-mode check as the launch: auto only when this Claude Code offers it; default under the name it lists.
         const permissionModes = permissionModesNeeded(cfg) ? await claudePermissionModes() : undefined;
         const paths = runtimePaths();
+        // The terminal session's claude (with Telegram the gateway runs next to it; without, the notices hook is on).
         const telegram = cfg.communication.channel !== 'terminal';
-        // Host runtime: the launch id is made per launch, so the printed argv shows a placeholder for it.
-        const channelServer = telegram && runtimeMode() === 'host-runtime' ? printChannelServer(paths) : undefined;
-        const r = { tmux: await buildCoordinatorCommand(cfg), claude: await buildClaudeCommand(cfg, paths, { telegram, permissionModes, ...(channelServer ? { channelServer } : {}) }) };
+        const r = { tmux: await buildCoordinatorCommand(cfg), claude: await buildTerminalCommand(cfg, paths, { permissionModes, notices: !telegram }) };
         emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [JSON.stringify([d.tmux.cmd, ...d.tmux.args]), JSON.stringify([d.claude.cmd, ...d.claude.args])].join('\n') });
         return;
       }
@@ -1193,13 +1136,11 @@ export function register(program: Command): void {
     }));
   coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (container only)')
     .option('--recover', 'start claude with the recovery prompt (recover skill, then resume the queue)')
-    .addOption(new Option('--wake', 'start claude with the routine wake prompt (/minions:orchestrate wake)').hideHelp())
-    .action(action(async (o: { recover?: boolean; wake?: boolean }) => {
+    .action(action(async (o: { recover?: boolean }) => {
       requireMode('runtime');
-      if (o.recover && o.wake) throw new MinionsError('PRECONDITION', 'Use --recover or --wake, not both.');
       // A signal before claude starts (startup intake included): exit now rather than wait for work still in flight.
       process.exitCode = await coordinatorWrapper(getConfig, {
-        ...(o.recover ? { startupPrompt: RECOVERY_PROMPT } : o.wake ? { startupPrompt: WAKE_PROMPT } : {}),
+        ...(o.recover ? { startupPrompt: RECOVERY_PROMPT } : {}),
         routineClock: wrapperRoutineClock,
         supervisorWatch: wrapperSupervisorWatch,
         integrationWatch: wrapperIntegrationWatch,
@@ -1220,18 +1161,13 @@ export function register(program: Command): void {
         exitAfterSignal: (c) => process.exit(c),
       });
     }));
-  coord.command('interactive <key>', { hidden: true }).description('Internal: started by `minions session new` in its tmux session; runs an extra interactive coordinator claude (session:<name>)')
-    .action(action(async (key: string) => {
-      requireMode('runtime');
-      process.exitCode = await runInteractive(await getConfig(), key);
-    }));
   coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (container only)')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--start-detached', 'start the coordinator session without attaching when it is not running')
     .action(action(async (o: { force?: boolean; startDetached?: boolean }, cmd: Command) => {
       requireMode('runtime');
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: sessionsSettings(await getConfig()).enabled });
+      const workers = await restartWorkers(d, { exceptSessions: true });
       const r = await syncCoordinator(await getConfig(), {
         activeLeases: workers,
         recordRestart: (info) => d.setMeta('coordinator_restart', JSON.stringify(info)),
@@ -1243,16 +1179,15 @@ export function register(program: Command): void {
     .option('--recover', 'start with the recovery prompt: reconcile leases, re-dispatch, resume the queue')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--detach', 'advanced: run the restart in a detached process and return at once (the coordinator restarting itself; output in <state>/logs/context-reset.log)')
-    .addOption(new Option('--wake', 'start with the routine wake prompt (the routine pass; never with --force)').hideHelp())
-    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean; wake?: boolean }, cmd: Command) => {
+    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean }, cmd: Command) => {
       requireMode('runtime');
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: sessionsSettings(await getConfig()).enabled });
+      const workers = await restartWorkers(d, { exceptSessions: true });
       if (o.detach) {
         const paths = runtimePaths();
         const s = scheduleDetachedRestart({ activeLeases: workers, drain: () => d.drain(), log: join(paths.logs, 'context-reset.log'), cwd: paths.state }, o);
-        // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held.
-        try { noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state }).triggers); } catch { /* best-effort */ }
+        // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held, under its key.
+        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state, session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
         emit(s, { json: globalOpts(cmd).json, human: (x: typeof s) => `coordinator: ${x.action} (${x.reason})` });
         return;
       }
@@ -1292,9 +1227,9 @@ export function register(program: Command): void {
       emit(r, { json, human: (d: typeof r) => `handoff stored (${d.bytes}/${d.maxBytes} bytes${d.redactions ? `, ${d.redactions} secret(s) redacted` : ''}${d.replaced ? ', replaced the previous one' : ''})` });
     }));
 
-  // Task-57 phase 5: the session supervisor (src/runtime/supervisor.ts). Hidden: the wrapper starts it detached when
-  // coordinator.sessions.enabled is on; the worker hooks refuse it to subagents like live-run.
-  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached with coordinator.sessions.enabled; starts and stops the headless coordinator sessions (container only)')
+  // Task-57 phase 5: the session supervisor (src/runtime/supervisor.ts). Hidden: the wrapper starts it detached; the
+  // worker hooks refuse it to subagents like live-run.
+  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached; starts and stops the headless coordinator sessions (container only)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
       const paths = runtimePaths();
@@ -1414,9 +1349,10 @@ export function register(program: Command): void {
     .action(action(async () => {
       requireMode('runtime');
       const paths = runtimePaths();
-      await runChannelServer({
-        env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log'), proc: systemProcessControl,
-        readLaunch: () => readLaunchRecord(paths), input: process.stdin, output: process.stdout,
+      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log') });
+      await runChannelServer(config, {
+        proc: systemProcessControl, input: process.stdin, output: process.stdout,
+        eligible: coordinatorEligible({ launchId: process.env[LAUNCH_ENV], readLaunch: () => readLaunchRecord(paths), proc: systemProcessControl }),
       });
     }));
   // The gateway (docs/design/autonomy.md Decision 7): with coordinator sessions on, the wrapper runs it in place of the router claude.
@@ -1432,6 +1368,7 @@ export function register(program: Command): void {
         db: getDb(), state: paths.state, config: getConfig,
         controlBase: async () => validateConfig(await readJson(paths.configJson), paths.configJson),
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
+        task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
         digest: async () => {
           const d = getDb();
           const cfg = await getConfig();
@@ -1441,8 +1378,8 @@ export function register(program: Command): void {
           try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
           let spend: SpendReport | null = null;
           try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-          const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg) });
-          return { text: r.text, keys: r.keys };
+          const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg), polls: true });
+          return { text: r.text, keys: r.keys, questions: r.questions.map((q) => ({ key: q.key, question: q.question, options: q.options })) };
         },
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {
@@ -1611,7 +1548,6 @@ export function register(program: Command): void {
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
-        gatewayLaunch: async () => { const rec = await readLaunchRecord(); return !!rec && isGatewayLaunch(cfg, rec.telegram); },
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: humanStatus });
     }));

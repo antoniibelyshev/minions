@@ -36,10 +36,9 @@ import { runtimePaths, type RuntimePaths } from './paths.js';
 
 // ---------------------------------------------------------------- settings
 
-/** coordinator.sessions with its defaults: off, and at most maxActiveTasks + 1 session processes (decision 6). */
-export function sessionsSettings(cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>): { enabled: boolean; max: number } {
-  const s = cfg.coordinator?.sessions;
-  return { enabled: s?.enabled === true, max: s?.max ?? cfg.execution.maxActiveTasks + 1 };
+/** coordinator.sessions with its defaults: at most maxActiveTasks + 1 session processes (decision 6). */
+export function sessionsSettings(cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>): { max: number } {
+  return { max: cfg.coordinator?.sessions?.max ?? cfg.execution.maxActiveTasks + 1 };
 }
 
 // ---------------------------------------------------------------- keys and dirs
@@ -63,7 +62,7 @@ export function parseSessionKey(key: string): SessionKey {
 /** coordinator.sessions.threads (default on): a new Telegram thread opens its own session (docs/design/autonomy.md Decision 6). */
 export function threadSettings(cfg: Pick<MinionsConfig, 'coordinator'>): { enabled: boolean; idleMinutes: number } {
   const s = cfg.coordinator?.sessions;
-  return { enabled: s?.enabled === true && s.threads !== false, idleMinutes: s?.threadIdleMinutes ?? 240 };
+  return { enabled: s?.threads !== false, idleMinutes: s?.threadIdleMinutes ?? 240 };
 }
 
 /** <state>/run/sessions/<key>: the session's persistent dir (its config dir, later its run record). */

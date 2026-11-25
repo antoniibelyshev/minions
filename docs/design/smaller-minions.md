@@ -237,6 +237,64 @@ Total: **-179** non-test lines under `src/`.
 still finds one alias (`down` = `stop`), the settings key count (command 6) is still 124, and `minions help --all`
 and `help --all --json` are byte-identical to the base build.
 
+## One coordinator context, package 1: sessions always on (task-152.1)
+
+Decision record of package 1 of option 1 in one-coordinator-context.md. "Lines" is the net change of non-test lines
+under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Key | Removed `coordinator.sessions.enabled` from the schema (and schema/config.schema.json), its setting class, its `minions control`/settings entry and the independent mode default; `stripLegacyKeys` drops an old value on load (project, local and control layers), so an old config still loads | config/schema.ts, config/resolve.ts, config/setting-classes.ts, config/modes.ts, host/settings.ts, host/upgrade.ts | -3 |
+| Branches | Kept the "on" path, deleted the "off" path: `sessionsOn` is gone and `isGatewayLaunch` takes only the Telegram decision; the supervisor has no `disabled` exit and its watch always starts; `send`, the task-session pass and `notifyHold` no longer check the key; leases of sessions never block a restart; the routine never collects wake reasons while the router runs (the wake code itself stays for package 3); the single coordinator's Stop hook always allows (its hold guard was the off path; `NO_PROGRESS_LIMIT` stays for package 4) | runtime/coordinator.ts, supervisor.ts, router.ts, routine.ts, commands.ts, task-sessions.ts, sessions.ts, hooks.ts | -35 |
+
+Total: **-38** non-test lines under `src/`. `minions status` never reported the key, and the settings editor no
+longer offers it. An old control overlay that still sets it loads; `control show` prints its effective value as
+unset.
+
+## One coordinator context, package 2: the terminal session (task-152.2)
+
+Decision record of package 2 of option 1 in one-coordinator-context.md (inventory C7). "Lines" is the net change of
+non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Terminal | The wrapper's child is always one interactive claude with `MINIONS_SESSION=session:terminal` (`buildTerminalCommand`, `terminalEnv`): no Telegram tools or channel env, the Stop guard is off for the scope, and `sessionResetCheck` never makes a `session:<name>` reset due (the owner uses `/clear`; `coordinator handoff` stays). The lock stays the wrapper's (`coordinator`); `minions start` runs the same `tmux new-session -A -s coordinator ... minions coordinator run`. `--recover`/`--wake` still pass their startup prompt (the restart of the host upgrade is unchanged; package 3 removes the wake) | runtime/coordinator.ts, context-reset.ts, session-scope.ts | +40 |
+| Gateway | With a bot token the gateway is still the wrapper's direct child (its channel server accepts only that parent), in its own process group, output to `logs/telegram-gateway.out` (truncated per launch, appended on respawns); window 1 of the `coordinator` tmux session follows that file (`Ctrl-b n`) and ends with the wrapper. The wrapper supervises it: an exit while claude runs is logged and the gateway respawned after 5 s, doubling up to 5 min (its exit no longer ends the wrapper, so the crash-start would not see it); never after claude exits or a forwarded signal. The wrapper forwards SIGHUP/SIGTERM to it and stops it when claude exits | runtime/coordinator.ts | +61 |
+| Notices | Without Telegram the launch settings add a UserPromptSubmit hook, `minions hook prompt`: the due outbox items (`notify pending` after the digest hold-back, at most 20) are shown to the owner (`systemMessage`) and to claude, then acked via `terminal` | runtime/hooks.ts, coordinator.ts, commands.ts | +28 |
+| C7 | Removed `minions session new|attach|list`, the hidden `coordinator interactive` and runtime/interactive.ts (`session` dropped from the advanced tier and MINIONS_COMMANDS); `coordinator --print-command` prints the terminal session's claude | runtime/interactive.ts, commands.ts, surface.ts, hooks.ts | -128 |
+
+Total: **+1** non-test line under `src/` (+160, -159). Not done here: the routine still composes no digest while
+the wrapper runs without Telegram (package 3), and the unscoped reset code stays (package 4).
+
+## One coordinator context, package 3: no routine restarts (task-152.3)
+
+Decision record of package 3 of option 1 in one-coordinator-context.md: no claude is ever restarted to wake it.
+"Lines" is the net change of non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Wake decision | `decideWake` keeps only the plan wake to the general session (budget, plan cap and gap, starts, leases, drain, owner and idle checks); the crash branch, `endedByCrash`, the wake gap and daily cap, the `dispatch-decision` and `digest` reasons, `collectWakeReasons`, `CRASH_START_EVENT`, `MAX_CRASH_STARTS_PER_DAY` and the `wake`/`crashStart`/`digestDue` deps are gone. A coordinator that is not running is never started by the routine; the digest stays the router's (`coordinator wait`) | runtime/routine.ts, commands.ts | -95 |
+| Restart | `scheduleCrashStart`, `WAKE_PROMPT` and the wake path through `scheduleDetachedRestart`, `restartCoordinator`, `syncCoordinator` and `buildCoordinatorCommand` removed, with the hidden `coordinator restart --wake` and `coordinator run --wake`; plain `restart` (host upgrade), `--recover`, `--force` and `--detach` stay. `CoordinatorView` lost `staleLock` and `lastRestartAt` (only the crash start read them) | runtime/coordinator.ts, commands.ts | -45 |
+| Keys | `routine.minWakeGapMinutes` and `routine.maxWakesPerDay` removed from the schema and the settings editor; `stripLegacyKeys` drops an old value on load | config/schema.ts, config/resolve.ts, host/settings.ts, config/setting-classes.ts | -10 (incl. the routine.enabled texts) |
+
+Total: **-140** non-test lines under `src/` (+60/-200), 2 keys, 1 option. Left for package 4: the wake detection in
+coordinator-usage (old transcripts and restart records still carry `/minions:orchestrate wake`), and the
+orchestrate skill's wake step in plugin/generate.ts. docs/cli.md never listed the hidden `--wake`, so it is unchanged.
+
+## One coordinator context, package 4: no unscoped reset (task-152.4)
+
+Decision record of package 4 of option 1 in one-coordinator-context.md. "Lines" is the net change of non-test lines
+under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Stop guard | No global guard: `stopHook` without MINIONS_SESSION records the transcript and usage and allows (`no coordinator session`); the guard row is no longer written or shown (`setGuard`, `guard()`, `NO_PROGRESS_LIMIT`, status `guard` and its `stop guard:` line removed; the table stays, no migration). A session's `sessionStopGuard` is unchanged | runtime/hooks.ts, session-stop.ts, db.ts, commands.ts | -16 |
+| Reset check | `contextResetCheck` without a session returns the sessions' overview (never due), so the lock-scoped branch, `sessionStartEventId` and status's `gatewayLaunch` switch are gone; `work record|release` carry `contextReset` only in a session. The scoped check, handoff (also `coordinator handoff` in the terminal session), `restart --recover` and `coordinator.contextReset.*` stay. `restart --detach` records its reset request under the session's key, so the baseline counts scoped resets by trigger | runtime/context-reset.ts, commands.ts, session-scope.ts | -68 |
+| Guidance | The generator no longer emits the coordinator's restart guidance (`contextResetGuidance`); coordinator.md and the orchestrate skill drop their pointers to it (a session's due notice carries its steps) | plugin/generate.ts, templates | -30 |
+| Usage | coordinator-usage no longer detects the single coordinator's recovery or wake prompt (`recovered`, `overhead`, `isRecoverTurn`, `isWakeTurn`) nor ends a session by `coordinator_restart` (`restart`, `wake`): a session ends by its own reset request or `exit`. The baseline drops `resetOverhead` and `wakes`; `woken` stays as a read-only field of older states for the digest's wake tokens (package 3) | runtime/coordinator-usage.ts, spend.ts | -60 |
+
+Total: **-174** non-test lines under `src/` (+56, -230).
+
 ## Removals (package 2)
 
 Decision record of package 2 (task-144.2): inventory B, approved by the owner on 2026-11-16 (poll on task-144,
@@ -258,8 +316,9 @@ Total: **-146** non-test lines under `src/`, 12 settings keys and the hidden `--
 **Decision: removed keys are dropped on load, refused on write.** The schema parse is strict, so a removed key left in
 an existing config (written by `modes.ts` before this change, or by an earlier minions) would make the project fail to
 load after the upgrade. `REMOVED_KEYS` in src/config/resolve.ts is a short list of the dotted paths this package
-removed (`backlog` stands for its two keys, the only ones of the section); `dropRemovedKeys` deletes them from every
-layer (project, local, control overlay, the runtime config.json) before the parse, with no renaming or remapping. A
+removed (`backlog` stands for its two keys, the only ones of the section), plus the three keys that main had added to
+the old shim in the meantime (`coordinator.sessions.enabled`, task-152.1; `routine.minWakeGapMinutes` and
+`routine.maxWakesPerDay`, task-152.3); `dropRemovedKeys` deletes them from every layer (project, local, control overlay, the runtime config.json) before the parse, with no renaming or remapping. A
 write is refused as an unknown key: `settings set` has no catalog entry for them (`Unknown setting`), and `control
 set`/`control apply` refuse them as `unknown field` (`control unset` may still clear one from an old overlay). Keys
 removed before this package (`LEGACY_KEYS`: the GitHub delivery keys, `dispatch.mode`, the QA stages, `profile`) are not
@@ -273,9 +332,8 @@ rewritten in the current shape in its own commit (`mode: independent`, the `LEGA
 **Kept:** nothing of B1-B7. Junie values elsewhere (`harnesses.default: "junie"`, `roles.<r>.harness: "junie"`) are not
 keys and are not dropped: they now fail validation like any unknown harness id (setup never offered Junie).
 
-**Re-measured** on the branch of task-144.2 (base `370d6547`, whose own counts are 42,045 lines in 157 files and 125
-keys in 28 sections; the 40,848 and 124 above are from `dfd4aff3`): command 1 gives **41,899** non-test lines in 157
-files (-146, -0.3%). Command 5 still finds one alias (`down` = `stop`). Command 6 gives **116** keys in 26 sections
-(the base gives 125 in 28): the 12 removed keys, minus 3 because `harnesses.codex` is now written inline instead of as
-a shared `$ref` (it was shared with `harnesses.junie`), so its 4 leaves count instead of 1; `backlog` and the top-level
-`permissionMode` were the 2 sections.
+**Re-measured** on the branch of task-144.2 merged with main `8b55c660` (main's own counts are 41,504 lines in 153 files
+and 122 keys in 28 sections): command 1 gives **41,355** non-test lines in 153 files (-149, -0.4%). Command 5 still
+finds one alias (`down` = `stop`). Command 6 gives **113** keys in 26 sections: the 12 removed keys, minus 3 because
+`harnesses.codex` is now written inline instead of as a shared `$ref` (it was shared with `harnesses.junie`), so its 4
+leaves count instead of 1; `backlog` and the top-level `permissionMode` were the 2 sections.
