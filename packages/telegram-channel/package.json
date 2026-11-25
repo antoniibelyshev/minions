@@ -1,9 +1,15 @@
 {
   "name": "@minions/telegram-channel",
   "version": "0.1.0",
-  "description": "Telegram channel for a Claude Code coordinator: Bot API client, access policy and the stdio MCP channel server",
+  "description": "Telegram channel for Claude Code: Bot API client, access policy, the stdio MCP channel server and its Claude Code plugin",
   "private": true,
   "type": "module",
   "main": "src/index.ts",
+  "bin": {
+    "telegram-channel": "plugin/server/cli.js"
+  },
+  "scripts": {
+    "build": "esbuild src/bin.ts --bundle --platform=node --target=node22 --format=esm --banner:js='#!/usr/bin/env node' --outfile=plugin/server/cli.js"
+  },
   "dependencies": {}
 }
