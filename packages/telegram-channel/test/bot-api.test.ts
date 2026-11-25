@@ -212,3 +212,63 @@ describe('BotApi.sendMessage limit', () => {
     expect(bodies).toEqual(['a'.repeat(4096), 'b'.repeat(4096)]);
   });
 });
+
+describe('BotApi file uploads (task-177)', () => {
+  let dir = '';
+  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+
+  /** A fake fetch keeping every request's URL, headers and multipart fields (the file as its name, type and text). */
+  function uploads(answers: (() => Response)[]) {
+    const reqs: { url: string; contentType: string | undefined; fields: Record<string, unknown> }[] = [];
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      const form = init!.body as FormData;
+      expect(form).toBeInstanceOf(FormData);
+      const fields: Record<string, unknown> = {};
+      for (const [k, v] of form.entries()) fields[k] = typeof v === 'string' ? v : { name: v.name, text: await v.text() };
+      reqs.push({ url: String(url), contentType: (init!.headers as Record<string, string> | undefined)?.['content-type'], fields });
+      const next = answers.shift();
+      if (!next) throw new Error(`fetch failed for ${String(url)}`);
+      return next();
+    }) as typeof fetch;
+    const slept: number[] = [];
+    return { reqs, slept, api: new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async (ms) => { slept.push(ms); } }) };
+  }
+
+  it('sendPhoto and sendDocument post multipart/form-data with chat_id, reply_parameters and the file read at send time', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-upload-'));
+    writeFileSync(join(dir, 'shot.png'), 'first');
+    const u = uploads([() => json(200, { ok: true, result: { message_id: 9 } }), () => json(200, { ok: true, result: { message_id: 10 } })]);
+    writeFileSync(join(dir, 'shot.png'), 'PNGDATA');
+    expect(await u.api.sendPhoto(42, join(dir, 'shot.png'), { replyTo: 7 })).toBe(9);
+    writeFileSync(join(dir, 'run.log'), 'log line');
+    expect(await u.api.sendDocument('42', join(dir, 'run.log'))).toBe(10);
+    expect(u.reqs[0]).toEqual({
+      url: `https://api.telegram.org/bot${TOKEN}/sendPhoto`, contentType: undefined,
+      fields: { chat_id: '42', reply_parameters: JSON.stringify({ message_id: 7, allow_sending_without_reply: true }), photo: { name: 'shot.png', text: 'PNGDATA' } },
+    });
+    expect(u.reqs[1]!.url.endsWith('/sendDocument')).toBe(true);
+    expect(u.reqs[1]!.fields).toEqual({ chat_id: '42', document: { name: 'run.log', text: 'log line' } });
+  });
+
+  it('maps errors like a JSON call, waits out one 429, never leaks the token, and names a missing file', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-upload-'));
+    const p = join(dir, 'a.txt');
+    writeFileSync(p, 'x');
+    expect((await fails(uploads([() => json(401, { ok: false })]).api.sendDocument(1, p))).code).toBe('AUTH_REQUIRED');
+    expect((await fails(uploads([() => json(409, { ok: false })]).api.sendDocument(1, p))).code).toBe('CONFLICT');
+    const bad = await fails(uploads([() => json(400, { ok: false, description: `Bad Request: bot${TOKEN} file is empty` })]).api.sendDocument(1, p));
+    expect(bad.code).toBe('NETWORK_RETRYABLE');
+    expect(bad.message).toContain('sendDocument returned 400');
+    expect(bad.message).not.toContain(TOKEN);
+    const net = await fails(uploads([]).api.sendPhoto(1, p));
+    expect(net.code).toBe('NETWORK_RETRYABLE');
+    expect(net.message).not.toContain(TOKEN);
+    const r = uploads([() => json(429, { ok: false, parameters: { retry_after: 2 } }), () => json(200, { ok: true, result: { message_id: 3 } })]);
+    expect(await r.api.sendDocument(1, p)).toBe(3);
+    expect(r.slept).toEqual([2000]);
+    expect(r.reqs).toHaveLength(2);
+    const missing = await fails(uploads([]).api.sendDocument(1, join(dir, 'gone.txt')));
+    expect(missing.code).toBe('PRECONDITION');
+    expect(missing.message).toBe('could not read gone.txt: ENOENT');
+  });
+});

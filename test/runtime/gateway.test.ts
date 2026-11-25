@@ -1,13 +1,15 @@
 // The Telegram gateway (docs/design/autonomy.md Decision 7): owner messages routed without a model, due items sent as
 // threaded replies and polls, the sessions index, topics and handovers.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { isGatewayLaunch } from '../../src/runtime/coordinator.js';
 import { BUDGET_USAGE, deliverDue, formatSessionsIndex, handoverSession, parseBudgetCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
 import { prepareDigest } from '../../src/runtime/digest.js';
+import { GENERAL_SESSION_NOTE, threadSessionNote } from '../../src/runtime/router-prompt.js';
+import { taskSessionPromptNote } from '../../src/runtime/sessions.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
@@ -341,5 +343,125 @@ describe('gateway: sessions index, topics and handover', () => {
     expect(isGatewayLaunch({ enabled: true, server: 'minions' })).toBe(true);
     expect(isGatewayLaunch({ enabled: true, server: 'official' })).toBe(false);
     expect(isGatewayLaunch({ enabled: false, server: 'minions' })).toBe(false);
+  });
+});
+
+describe('gateway: files after the text (task-177)', () => {
+  type Sent = { kind: 'text' | 'photo' | 'document'; text: string; replyTo: number | null | undefined };
+  /** A sender that records texts and files; uploads of `failUpload` names throw. */
+  function filesGateway(now: Date, o: { failUpload?: string[]; config?: () => MinionsConfig; noSendFile?: boolean } = {}) {
+    const sent: Sent[] = [];
+    const logs: string[] = [];
+    let next = 500;
+    const d: GatewayDeps = {
+      db, state, config: async () => (o.config ?? cfg)(), knownTasks: async () => [], log: (l) => logs.push(l), now: () => now,
+      fileRoots: { allowed: [realpathSync(state)], denied: [] },
+      sender: {
+        send: async ({ text, replyTo }) => { sent.push({ kind: 'text', text, replyTo }); return next++; },
+        sendPoll: async () => { throw new Error('no polls here'); },
+        ...(o.noSendFile ? {} : {
+          sendFile: async ({ path, photo, replyTo }: { path: string; photo: boolean; replyTo?: number | null }) => {
+            if (o.failUpload?.includes(basename(path))) throw new Error('Telegram Bot API sendDocument returned 400: Bad Request: file is empty');
+            sent.push({ kind: photo ? 'photo' : 'document', text: basename(path), replyTo }); return next++;
+          },
+        }),
+      },
+    };
+    return { d, sent, logs };
+  }
+  const file = (name: string, bytes = 'x') => { const p = join(realpathSync(state), name); writeFileSync(p, bytes); return p; };
+  const recorded = (key: string) => db.all<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE outbox_key = ? ORDER BY id', key).map((r) => r.message_id);
+  const row = (key: string) => db.get<{ delivered_at: string | null; attempts: number; last_error: string | null }>('SELECT delivered_at, attempts, last_error FROM outbox WHERE dedup_key = ?', key)!;
+
+  it('sends the text first, then each file as a reply to it (an image as a photo, else a document), all recorded with the key', async () => {
+    const shot = file('shot.png');
+    const log = file('run.log');
+    enqueue(db, { key: 'status:general:qa', kind: 'status', session: 'general', text: 'QA screenshot and the log', files: [shot, log] }, () => at(1));
+    const g = filesGateway(at(1));
+    expect(await deliverDue(g.d)).toEqual({ sent: ['status:general:qa'], failed: null });
+    expect(g.sent).toEqual([
+      { kind: 'text', text: 'QA screenshot and the log', replyTo: null },
+      { kind: 'photo', text: 'shot.png', replyTo: 500 },
+      { kind: 'document', text: 'run.log', replyTo: 500 },
+    ]);
+    expect(recorded('status:general:qa')).toEqual([500, 501, 502]);
+    expect(row('status:general:qa')).toMatchObject({ attempts: 0, last_error: null });
+    expect(row('status:general:qa').delivered_at).not.toBeNull();
+  });
+
+  it('an image over 10 MB goes out as a document', async () => {
+    const big = file('big.jpg');
+    truncateSync(big, 10 * 1024 * 1024 + 1);
+    enqueue(db, { key: 'status:general:big', kind: 'status', text: 'diagram', files: [big] }, () => at(1));
+    const g = filesGateway(at(1));
+    await deliverDue(g.d);
+    expect(g.sent.map((s) => s.kind)).toEqual(['text', 'document']);
+  });
+
+  it('a vanished file and a failed upload keep the text: one follow-up lists them, the item is acked with last_error, a retry sends nothing', async () => {
+    const gone = file('gone.png');
+    const bad = file('bad.log');
+    const ok = file('ok.txt');
+    enqueue(db, { key: 'status:general:f', kind: 'status', text: 'results', files: [gone, bad, ok] }, () => at(1));
+    rmSync(gone);
+    const g = filesGateway(at(1), { failUpload: ['bad.log'] });
+    expect(await deliverDue(g.d)).toEqual({ sent: ['status:general:f'], failed: null });
+    expect(g.sent).toEqual([
+      { kind: 'text', text: 'results', replyTo: null },
+      { kind: 'document', text: 'ok.txt', replyTo: 500 },
+      { kind: 'text', text: '(file not sent: gone.png: no such file)\n(file not sent: bad.log: Telegram Bot API sendDocument returned 400: Bad Request: file is empty)', replyTo: 500 },
+    ]);
+    const r = row('status:general:f');
+    expect(r.delivered_at).not.toBeNull();
+    expect(r.attempts).toBe(0);
+    expect(r.last_error).toContain('(file not sent: gone.png: no such file)');
+    expect(g.logs.some((l) => l.includes('status:general:f') && l.includes('file not sent: bad.log'))).toBe(true);
+    expect(recorded('status:general:f')).toEqual([500, 501, 502]);
+    const again = filesGateway(at(60));
+    expect(await deliverDue(again.d)).toEqual({ sent: [], failed: null });
+    expect(again.sent).toEqual([]);
+  });
+
+  it('a file swapped for a symlink out of the roots after the enqueue is refused at send time', async () => {
+    const outside = tmp('minions-outside-');
+    writeFileSync(join(outside, 'secret.txt'), 'nope');
+    const p = file('note.txt');
+    enqueue(db, { key: 'status:general:sym', kind: 'status', text: 'note', files: [p] }, () => at(1));
+    rmSync(p);
+    symlinkSync(join(outside, 'secret.txt'), p);
+    const g = filesGateway(at(1));
+    await deliverDue(g.d);
+    expect(g.sent.map((s) => s.kind)).toEqual(['text', 'text']);
+    expect(g.sent[1]!.text).toBe('(file not sent: note.txt: it is outside the allowed roots)');
+  });
+
+  it('a sender without file support reports the files as not sent', async () => {
+    enqueue(db, { key: 'status:general:nf', kind: 'status', text: 'x', files: [file('a.txt')] }, () => at(1));
+    const g = filesGateway(at(1), { noSendFile: true });
+    await deliverDue(g.d);
+    expect(g.sent.at(-1)!.text).toBe('(file not sent: a.txt: this channel cannot send files)');
+  });
+
+  it('every headless session prompt tells the coordinator when and how to send files', () => {
+    for (const note of [GENERAL_SESSION_NOTE, threadSessionNote('thread:1'), taskSessionPromptNote('task-7')]) {
+      expect(note).toContain('--file <absolute path>');
+      expect(note).toContain('QA screenshot');
+      expect(note).toContain('Never send secrets');
+    }
+  });
+
+  it('the digest never carries files: a held item with files goes out on its own at the digest time', async () => {
+    const routineCfg = (): MinionsConfig => ({ ...cfg(), routine: { enabled: true, digestAt: ['10:00'], timezone: 'UTC' } });
+    const held = '2026-10-31T10:00:00.000Z';
+    enqueue(db, { key: 'feature:with-file', kind: 'feature', text: 'Shipped the chart', files: [file('chart.png')], holdUntil: held }, () => at(-60));
+    enqueue(db, { key: 'feature:plain', kind: 'feature', text: 'Shipped the login form', holdUntil: held }, () => at(-50));
+    const g = filesGateway(T0, { config: routineCfg });
+    g.d.digest = async () => { const r = prepareDigest(db, routineCfg(), { tasks: null, runnable: [], spend: null, polls: true }, T0); return { text: r.text, keys: r.keys, questions: r.questions }; };
+    const r = await deliverDue(g.d);
+    expect(g.sent.slice(0, 2)).toEqual([{ kind: 'text', text: 'Shipped the chart', replyTo: null }, { kind: 'photo', text: 'chart.png', replyTo: 500 }]);
+    expect(g.sent[2]!.text).toContain('Shipped the login form');
+    expect(g.sent[2]!.text).not.toContain('Shipped the chart');
+    expect(r.sent).toContain('feature:with-file');
+    expect(r.sent).toContain('feature:plain');
   });
 });

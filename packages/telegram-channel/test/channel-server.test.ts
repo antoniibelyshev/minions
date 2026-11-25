@@ -44,9 +44,13 @@ function fakeBot(queue: (TelegramUpdate[] | number | { status: number; descripti
       return new Response(file.bytes ?? 'x');
     }
     const method = String(url).split('/').pop()!;
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, any> : {};
+    // A multipart upload (sendPhoto / sendDocument): its string fields, the file as its name and text.
+    const body = init?.body instanceof FormData
+      ? Object.fromEntries(await Promise.all([...init.body.entries()].map(async ([k, v]) => [k, typeof v === 'string' ? v : { name: v.name, text: await v.text() }])))
+      : init?.body ? JSON.parse(String(init.body)) as Record<string, any> : {};
     calls.push({ url: String(url), method, body });
     if (method === 'sendMessage') return json(200, { ok: true, result: { message_id: nextId++ } });
+    if (method === 'sendPhoto' || method === 'sendDocument') return json(200, { ok: true, result: { message_id: nextId++ } });
     if (method === 'sendPoll') return json(200, { ok: true, result: { message_id: nextId++, poll: { id: `poll-${nextId - 1}` } } });
     if (method === 'getFile') {
       const file = files[body.file_id as string];
@@ -422,6 +426,37 @@ describe('polls and threaded replies (autonomy.md Decision 5)', () => {
     await s.activate();
     await s.callTool('reply', { text: 'hello' });
     expect(bot.sends().at(-1)!.body.reply_parameters).toBeUndefined();
+  });
+});
+
+describe('sendFile (task-177)', () => {
+  it('uploads a photo or a document as a reply, without a caption, and records it in the message map', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot);
+    await s.activate();
+    writeFileSync(join(dir, 'shot.png'), 'PNG');
+    writeFileSync(join(dir, 'run.log'), 'LOG');
+    expect(await s.sendFile({ path: join(dir, 'shot.png'), photo: true, replyTo: 77 })).toBe(100);
+    expect(await s.sendFile({ path: join(dir, 'run.log'), replyTo: null })).toBe(101);
+    const [photo, doc] = bot.calls.filter((c) => c.method === 'sendPhoto' || c.method === 'sendDocument');
+    expect(photo).toMatchObject({ method: 'sendPhoto', body: { chat_id: String(OWNER), photo: { name: 'shot.png', text: 'PNG' } } });
+    expect(JSON.parse(photo!.body.reply_parameters)).toEqual({ message_id: 77, allow_sending_without_reply: true });
+    expect(photo!.body.caption).toBeUndefined();
+    expect(doc).toMatchObject({ method: 'sendDocument', body: { chat_id: String(OWNER), document: { name: 'run.log', text: 'LOG' } } });
+    expect(doc!.body.reply_parameters).toBeUndefined();
+    const map = JSON.parse(readFileSync(join(dir, 'channel-messages.json'), 'utf8'));
+    expect(map.messages.map((m: { messageId: number; textHead: string }) => [m.messageId, m.textHead])).toEqual([[100, '(photo) shot.png'], [101, '(file) run.log']]);
+  });
+
+  it('refuses when no owner chat is allowlisted', async () => {
+    writeAccess({ dmPolicy: 'allowlist', allowFrom: [], groups: {}, pending: {} });
+    const bot = fakeBot();
+    const { s } = server(bot);
+    await s.activate();
+    writeFileSync(join(dir, 'a.txt'), 'x');
+    await expect(s.sendFile({ path: join(dir, 'a.txt') })).rejects.toThrow();
+    expect(bot.calls.some((c) => c.method === 'sendDocument')).toBe(false);
   });
 });
 

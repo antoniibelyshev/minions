@@ -117,7 +117,8 @@ export function reholdExpired(db: RuntimeDb, cfg: Pick<MinionsConfig, 'routine'>
   if (!s.enabled) {
     return db.exec("UPDATE outbox SET next_attempt_at = NULL WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND kind != 'digest'").changes;
   }
-  return db.exec("UPDATE outbox SET next_attempt_at = ? WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND next_attempt_at <= ? AND kind != 'digest'",
+  // An item with files is never folded into the digest: it waits for its digest time, then goes out on its own.
+  return db.exec("UPDATE outbox SET next_attempt_at = ? WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND next_attempt_at <= ? AND kind != 'digest' AND files_json IS NULL",
     nextDigestAt(now, s), t).changes;
 }
 
@@ -454,7 +455,8 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
   const dayAgo = new Date(now.getTime() - 24 * 3600_000).toISOString();
   const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000).toISOString();
   const since = prev && prev > weekAgo ? prev : prev ? weekAgo : dayAgo;
-  const items = pending(db, { includeWaiting: true }, () => now).filter((x) => x.kind !== 'digest');
+  // The digest never carries files: an item with files is sent on its own (reholdExpired releases it at its time).
+  const items = pending(db, { includeWaiting: true }, () => now).filter((x) => x.kind !== 'digest' && !x.files?.length);
 
   const merged: DigestInput['merged'] = [];
   // Local integration (task-82.4): a landing on the local base is a merge; failures and flaky landings get a line.

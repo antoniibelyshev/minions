@@ -1,6 +1,7 @@
 // Notification outbox (task-2.3, spec §611): notifications are recorded with a dedup key before they are
 // sent, survive a channel outage (and a restart), and are delivered once after recovery. A fake transport
 // stands in for Telegram; temp SQLite DBs only.
+import { mkdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
@@ -9,6 +10,7 @@ import {
   type NotificationTransport, type OutboxItem,
 } from '../../src/runtime/outbox.js';
 import { collectStatus } from '../../src/runtime/commands.js';
+import { checkOutboxFile, checkOutboxFiles, fileRoots, MAX_FILE_BYTES, MAX_PHOTO_BYTES } from '../../src/runtime/outbox-files.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -188,5 +190,62 @@ describe('notification outbox', () => {
     enqueue(db, { key: 'blocker:task-1:1', kind: 'blocker', taskId: 'task-1', text: 'blocked' });
     const s = await collectStatus({ db, config: defaults('independent'), backlog: async () => { throw new Error('no backlog'); } });
     expect(s.notifications).toMatchObject({ pending: 1, delivered: 0 });
+  });
+});
+
+describe('outbox files (task-177)', () => {
+  const setup = () => {
+    const base = realpathSync(tmp('minions-files-'));
+    const allowed = join(base, 'workspace');
+    const secrets = join(allowed, 'secrets');
+    const outside = join(base, 'outside');
+    for (const d of [allowed, secrets, outside]) mkdirSync(d, { recursive: true });
+    return { allowed, secrets, outside, roots: { allowed: [allowed], denied: [secrets] } };
+  };
+
+  it('accepts a regular file under a root (real path), photo only for an image of at most 10 MB', async () => {
+    const { allowed, roots } = setup();
+    writeFileSync(join(allowed, 'a.PNG'), 'x');
+    expect(await checkOutboxFile(join(allowed, 'a.PNG'), roots)).toEqual({ path: join(allowed, 'a.PNG'), bytes: 1, photo: true });
+    writeFileSync(join(allowed, 'b.webp'), '');
+    truncateSync(join(allowed, 'b.webp'), MAX_PHOTO_BYTES + 1);
+    expect((await checkOutboxFile(join(allowed, 'b.webp'), roots)).photo).toBe(false);
+    writeFileSync(join(allowed, 'c.log'), 'x');
+    expect((await checkOutboxFile(join(allowed, 'c.log'), roots)).photo).toBe(false);
+  });
+
+  it('refuses outside the roots, a symlink escaping them, a denied dir, a directory and a file over 50 MB', async () => {
+    const { allowed, secrets, outside, roots } = setup();
+    writeFileSync(join(outside, 'x.txt'), 'x');
+    await expect(checkOutboxFile(join(outside, 'x.txt'), roots)).rejects.toThrow(/outside the allowed roots/);
+    symlinkSync(join(outside, 'x.txt'), join(allowed, 'link.txt'));
+    await expect(checkOutboxFile(join(allowed, 'link.txt'), roots)).rejects.toThrow(/outside the allowed roots/);
+    writeFileSync(join(secrets, 'token'), 'x');
+    await expect(checkOutboxFile(join(secrets, 'token'), roots)).rejects.toThrow(/credentials or Claude config dir/);
+    writeFileSync(join(allowed, '.credentials.json'), '{}');
+    await expect(checkOutboxFile(join(allowed, '.credentials.json'), roots)).rejects.toThrow(/credentials/);
+    await expect(checkOutboxFile(allowed, roots)).rejects.toThrow(/not a regular file/);
+    writeFileSync(join(allowed, 'huge.bin'), '');
+    truncateSync(join(allowed, 'huge.bin'), MAX_FILE_BYTES + 1);
+    await expect(checkOutboxFile(join(allowed, 'huge.bin'), roots)).rejects.toThrow(/max 52428800/);
+    await expect(checkOutboxFiles(Array.from({ length: 6 }, () => join(allowed, 'huge.bin')), roots)).rejects.toThrow(/At most 5 files/);
+  });
+
+  it('fileRoots: the workspace, state, scratch and OS temp dirs allowed; secrets, the channel state and Claude config denied', () => {
+    const r = fileRoots({ workspace: '/w', state: '/s', tmp: '/s/cache/tmp', secretsDir: '/opt/sec', telegramStateDir: '/s/tg', claudeUserSettings: '/home/n/.claude/settings.json' }, { CLAUDE_CONFIG_DIR: '/cfg' }, '/t');
+    expect(r.allowed).toEqual(['/w', '/s', '/s/cache/tmp', '/t']);
+    expect(r.denied).toEqual(expect.arrayContaining(['/opt/sec', '/s/tg', '/home/n/.claude', '/cfg']));
+  });
+
+  it('enqueue stores the files; refuses them on a poll, on a digest, and past 5', () => {
+    const db = new RuntimeDb(dbPath());
+    try {
+      expect(enqueue(db, { key: 's:f', kind: 'status', text: 'x', files: ['/w/a.png'] }).item.files).toEqual(['/w/a.png']);
+      expect(pending(db)[0]!.files).toEqual(['/w/a.png']);
+      expect(enqueue(db, { key: 's:n', kind: 'status', text: 'x' }).item.files).toBeUndefined();
+      expect(() => enqueue(db, { key: 'q:f', kind: 'question', text: 'x?', options: ['a', 'b'], files: ['/w/a.png'] })).toThrow(/cannot carry files/);
+      expect(() => enqueue(db, { key: 'digest:f', kind: 'digest', text: 'x', files: ['/w/a.png'] })).toThrow(/never carries files/);
+      expect(() => enqueue(db, { key: 's:6', kind: 'status', text: 'x', files: ['1', '2', '3', '4', '5', '6'].map((n) => `/w/${n}`) })).toThrow(/At most 5/);
+    } finally { db.close(); }
   });
 });

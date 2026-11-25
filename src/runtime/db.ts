@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -251,6 +251,8 @@ const MIGRATIONS: Record<number, Migration> = {
   `,
   // Multi-choice polls (task-175): 1 when a question's poll allows several answers; options_json stays a string array.
   18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
+  // Files sent after a notification's text (task-177, `notify enqueue --file`): a JSON array of checked absolute paths.
+  19: (sql) => { addColumn(sql, 'outbox', 'files_json', 'TEXT'); },
 };
 
 let warningFilterInstalled = false;

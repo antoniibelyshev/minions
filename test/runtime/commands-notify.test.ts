@@ -1,7 +1,7 @@
 // CLI wiring of the notification outbox and `work cancel` (task-2.3) in the project runtime: the
 // coordinator's flow `notify enqueue` -> `notify pending` -> `notify fail` / `notify ack`, with the text
 // from a file (never an argument), dedup, masked errors, and cancel argument validation.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -105,6 +105,45 @@ describe('notify enqueue --multiple (task-175)', () => {
       .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('2 to 10 options') } });
     expect(await run('notify', 'enqueue', '--key', 'q:dup', '--kind', 'question', '--option', 'a', '--option', 'a', '--multiple', '--text-file', q))
       .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('distinct') } });
+  });
+});
+
+describe('notify enqueue --file (task-177)', () => {
+  it('records checked real paths (repeatable) in files_json; the item lists them', async () => {
+    const dir = join(root, 'state', 'qa');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'shot.png'), 'png');
+    writeFileSync(join(dir, 'run.log'), 'log');
+    const t = join(root, 'files.txt');
+    writeFileSync(t, 'QA run: screenshot and log\n');
+    const r = await run('notify', 'enqueue', '--key', 'status:files', '--kind', 'status', '--hold', 'none', '--file', join(dir, 'shot.png'), '--file', join(dir, 'run.log'), '--text-file', t);
+    const real = realpathSync(dir);
+    expect(r).toMatchObject({ ok: true, data: { created: true, item: { files: [join(real, 'shot.png'), join(real, 'run.log')] } } });
+    const { RuntimeDb } = await import('../../src/runtime/db.js');
+    const db = new RuntimeDb(join(root, 'state', 'minions.db'));
+    try {
+      expect(JSON.parse(db.get<{ files_json: string }>('SELECT files_json FROM outbox WHERE dedup_key = ?', 'status:files')!.files_json)).toEqual([join(real, 'shot.png'), join(real, 'run.log')]);
+    } finally { db.close(); }
+  });
+
+  it('refuses a relative path, a missing file, a path outside the roots, a .claude dir, more than 5 files and files on a poll, with a hint naming the roots', async () => {
+    const t = join(root, 'files-bad.txt');
+    writeFileSync(t, 'x\n');
+    const ok = join(root, 'state', 'ok.txt');
+    writeFileSync(ok, 'ok');
+    const enq = (key: string, ...extra: string[]) => run('notify', 'enqueue', '--key', key, '--kind', 'status', '--text-file', t, ...extra);
+    const relative = await enq('f:rel', '--file', 'ok.txt');
+    expect(relative).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('not absolute') } });
+    expect(JSON.stringify(relative)).toContain(realpathSync(join(root, 'state')));
+    expect(await enq('f:missing', '--file', join(root, 'state', 'nope.txt'))).toMatchObject({ ok: false, error: { message: expect.stringContaining('no such file') } });
+    expect(await enq('f:out', '--file', '/etc/hosts')).toMatchObject({ ok: false, error: { message: expect.stringContaining('outside the allowed roots') } });
+    mkdirSync(join(root, 'state', '.claude'), { recursive: true });
+    writeFileSync(join(root, 'state', '.claude', 'settings.json'), '{}');
+    expect(await enq('f:claude', '--file', join(root, 'state', '.claude', 'settings.json'))).toMatchObject({ ok: false, error: { message: expect.stringContaining('credentials or Claude config dir') } });
+    expect(await enq('f:six', ...Array.from({ length: 6 }, () => ['--file', ok]).flat())).toMatchObject({ ok: false, error: { message: expect.stringContaining('At most 5 files') } });
+    expect(await run('notify', 'enqueue', '--key', 'f:poll', '--kind', 'question', '--option', 'a', '--option', 'b', '--file', ok, '--text-file', t))
+      .toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot carry files') } });
+    expect((await run('notify', 'pending', '--all')).data.items.map((i: { key: string }) => i.key).filter((k: string) => k.startsWith('f:'))).toEqual([]);
   });
 });
 

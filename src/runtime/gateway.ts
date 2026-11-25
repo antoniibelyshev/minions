@@ -21,12 +21,12 @@
 // - `/observe <text>` (docs/design/multi-project.md part 5): builds the evidence bundle (src/runtime/observation.ts) and
 //   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator.
 import { mkdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { BotApi, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
+import { BotApi, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
 import { minionsChannelConfig } from '../telegram/channel-config.js';
@@ -39,7 +39,9 @@ import { choiceOfVote } from './goal-blocks.js';
 import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
 import type { ComputeChoice } from './goals.js';
 import { observationSections, parseObserveCommand, recordObservationRequest, renderObservation, repliedOutbox, resolveObservationTask } from './observation.js';
-import { ack, enqueue, fail, pending } from './outbox.js';
+import { ack, enqueue, fail, noteError, pending } from './outbox.js';
+import { checkOutboxFile, fileRoots, type FileRoots } from './outbox-files.js';
+import { runtimePaths } from './paths.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
@@ -54,6 +56,8 @@ export interface GatewaySender {
   sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
   /** Stops a poll the bot sent (no more votes); without it closed goal polls stay open in the chat. */
   stopPoll?(messageId: number): Promise<void>;
+  /** Uploads a checked local file as a photo or a document; its message id. Without it an item's files are reported as not sent. */
+  sendFile?(o: { path: string; photo: boolean; replyTo?: number | null }): Promise<number>;
 }
 
 export interface GatewayDeps {
@@ -63,6 +67,8 @@ export interface GatewayDeps {
   /** The backlog's task ids (a mention of an unknown id is no session); null when unreadable. */
   knownTasks: () => Promise<string[] | null>;
   sender: GatewaySender;
+  /** Where an item's files may live (default: from the runtime paths); every file is checked again at send time. */
+  fileRoots?: FileRoots;
   /**
    * Composes the due digest (`notify digest`, with polls): its text, the keys to ack, and its questions (each with 2+
    * options goes out as a poll after the text, acked on its own).
@@ -183,6 +189,39 @@ async function sendText(sender: GatewaySender, o: { text: string; replyTo: numbe
   return sender.sendChunks ? sender.sendChunks(o) : [await sender.send(o)];
 }
 
+/** A failure reason of one line, short (the path and the token never in it: the caller names the file). */
+const shortReason = (e: unknown) => oneLine(redact(String((e as Error)?.message ?? e)).replace(/^Cannot send "[^"]*": /, '').replace(/\.$/, ''), 120);
+
+/**
+ * Sends an item's files after its text (already acked), each as a reply to `replyTo`: checked again first (it may have
+ * changed since the enqueue), a photo or a document. Never throws: a file that is not sent is a line
+ * `(file not sent: <name>: <reason>)` in one follow-up message, kept in the item's last_error and logged, so a retry
+ * can never send the text twice.
+ */
+async function sendFiles(d: GatewayDeps, key: string, files: string[], replyTo: number, now: Date): Promise<void> {
+  const roots = d.fileRoots ?? fileRoots(runtimePaths());
+  const lost: string[] = [];
+  for (const file of files) {
+    try {
+      if (!d.sender.sendFile) throw new Error('this channel cannot send files');
+      const f = await checkOutboxFile(file, roots);
+      const id = await d.sender.sendFile({ path: f.path, photo: f.photo, replyTo });
+      recordSent(d.db, { messageId: id, keys: [key], now });
+    } catch (e) {
+      lost.push(`(file not sent: ${basename(file)}: ${shortReason(e)})`);
+    }
+  }
+  if (!lost.length) return;
+  const text = lost.join('\n');
+  try { noteError(d.db, key, text); } catch { /* the item is delivered; the log keeps the error */ }
+  d.log(`minions gateway: ${key}: ${lost.join(' ')}`);
+  try {
+    for (const id of await sendText(d.sender, { text, replyTo })) recordSent(d.db, { messageId: id, keys: [key], now });
+  } catch (e) {
+    d.log(`minions gateway: reporting the files of ${key} not sent failed: ${shortReason(e)}`);
+  }
+}
+
 /** Sends every due outbox item (and a due digest); a failed send stops the round. */
 export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; failed: string | null }> {
   const now = d.now?.() ?? new Date();
@@ -206,6 +245,7 @@ export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; fail
       ack(d.db, item.key, 'telegram', clock);
       for (const id of ids) recordSent(d.db, { messageId: id, keys: [item.key], now });
       sent.push(item.key);
+      if (item.files?.length) await sendFiles(d, item.key, item.files, ids.at(-1)!, now);
     } catch (e) {
       const msg = (e as Error).message;
       fail(d.db, item.key, msg, clock);
