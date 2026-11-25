@@ -528,7 +528,7 @@ const POLLER_DOWN = ['missing', 'dead', 'foreign'];
  *   with the current launch fingerprint);
  * - the project container runs `expectImage` (null: any image);
  * - when the coordinator has Telegram (`channel.effective`), the status's `telegramPoller` is not missing, dead or
- *   foreign, and `minions --json doctor` (the same report as `status --check`) has no `fail` for telegram.plugin or
+ *   foreign, and `minions --json doctor` has no `fail` for telegram.plugin or
  *   telegram.poller. Doctor runs only when everything else passed: it is the slow probe.
  * `lock` is the coordinator lock holder (pid and acquiredAt), to count restarts.
  */

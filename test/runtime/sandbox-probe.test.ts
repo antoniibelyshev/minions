@@ -41,7 +41,7 @@ describe('loopback listeners (/proc/net/tcp{,6})', () => {
     expect(parseProcNetTcp('garbage\nnot a row', 4)).toEqual([]);
   });
 
-  it('keeps only listeners on allowed connect ports (each is a status --check warning)', async () => {
+  it('keeps only listeners on allowed connect ports (each is a doctor warning)', async () => {
     const proc = await mkdtemp(join(tmpdir(), 'probe-proc-'));
     await mkdir(join(proc, 'net'));
     await writeFile(join(proc, 'net', 'tcp'), TCP4);

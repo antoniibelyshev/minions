@@ -166,14 +166,14 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('keeps `doctor` and `status --check`, `init`; `down` has no alias', () => {
+  it('keeps `doctor` and `init`; `down` has no alias and `status` no `--check`', () => {
     const program = buildProgram();
     const find = (n: string) => program.commands.find((c) => c.name() === n || c.aliases().includes(n));
     expect(find('stop')).toBeUndefined();
     expect(find('down')?.aliases()).toEqual([]);
     expect(find('doctor')).toBeDefined();
     expect(find('init')).toBeDefined();
-    expect(find('status')?.options.map((o) => o.long)).toContain('--check');
+    expect(find('status')?.options.map((o) => o.long)).not.toContain('--check');
   });
 
   it('`minions help --json` without --all returns only the primary tier', async () => {
@@ -202,9 +202,9 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(JSON.parse(help.out).error.code).toBe('NOT_FOUND');
   });
 
-  it('`status --check` and `doctor` fail closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {
+  it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {
     // requireMode('host') runs before any runtime state is opened, so this never touches /state.
-    for (const args of [['status', '--check'], ['doctor']]) {
+    for (const args of [['doctor']]) {
       const { out, code } = await runIn('container', [...args, '--json']);
       expect(code, args.join(' ')).toBe(6);
       const parsed = JSON.parse(out) as { ok: boolean; error: { code: string; hint?: string } };
@@ -228,6 +228,12 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       expect(error.hint).not.toContain('\n');
     }
     expect(buildProgram().commands.find((c) => c.name() === 'export')?.options.map((o) => o.long)).toContain('--state');
+  });
+
+  it('the removed `status --check` fails with the unknown-option error', async () => {
+    const { out, code } = await run(['status', '--check']);
+    expect(code).not.toBe(0);
+    expect(out).toMatch(/unknown option '--check'/);
   });
 
   it('`minions help <unknown>` fails with NOT_FOUND', async () => {
