@@ -157,7 +157,7 @@ export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> 
   const exported = opts.dryRun ? null : (await opts.exportRepo()).changes;
   const r = await fastForwardHost(git, {
     repo: opts.repo, branch, target, label: '--from-container', reflog: 'minions upgrade --from-container: fast-forward', rerun: 'minions upgrade --from-container', dryRun: !!opts.dryRun,
-    missingHint: opts.dryRun ? 'Run `minions export` first to preview against the container state.' : `The container has no ${opts.baseBranch} branch to take.`,
+    missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the container state.' : `The container has no ${opts.baseBranch} branch to take.`,
   });
   return { source: 'container', ...r, exported };
 }

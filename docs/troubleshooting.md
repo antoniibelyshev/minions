@@ -28,7 +28,7 @@ schema version, every file's size and sha256) and a consistent snapshot of the r
 and the Claude login are not in the state volume, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
-worktrees; use `minions export` for branches) are not included.
+worktrees; use `minions pull` for branches) are not included.
 
 Restore into a running runtime (for example a fresh project volume after `minions start --no-attach`):
 

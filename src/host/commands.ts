@@ -296,7 +296,7 @@ async function exportStateCommand(out: string | undefined, o: { json: boolean; d
   const { projectId } = await projectForPath(process.cwd());
   if (o.dryRun) {
     emit({ dryRun: true, archive: out ? resolvePath(out) : `${projectPaths(projectId).exportsDir}/state-<time>.tar.gz`, includes: [...STATE_BACKUP_DIRS, ...STATE_BACKUP_FILES, 'minions.db (snapshot)'],
-      excludes: ['secrets and tokens', 'the Claude login', 'import/', 'exports/', 'logs/', 'cache/', 'the workspace (use `minions export` for branches)'] }, { json: o.json });
+      excludes: ['secrets and tokens', 'the Claude login', 'import/', 'exports/', 'logs/', 'cache/', 'the workspace (use `minions pull` for branches)'] }, { json: o.json });
     return;
   }
   const { project, target } = await runningTarget(projectId);
@@ -701,7 +701,7 @@ export function register(program: Command): void {
         ...d.warnings.map((w) => `warning: ${w}`)].join('\n') });
     }));
 
-  // `minions pull` (docs/design/autonomy.md Decision 13); a bare `minions export` is `pull --no-ff-main`.
+  // `minions pull` (docs/design/autonomy.md Decision 13).
   const pull = async (json: boolean, dryRun: boolean, ffMain: boolean) => {
     const ref = await projectForPath(process.cwd());
     if (dryRun) { emit({ dryRun: true, target: 'refs/remotes/minions/*', ffMain }, { json }); return; }
@@ -744,14 +744,14 @@ export function register(program: Command): void {
     }));
 
   program.command('export')
-    .description('Same as `minions pull --no-ff-main` (fetch agent branches, non-destructive); with --state, write a state backup instead')
+    .description('With --state, write a state backup (fetch the agents\' branches with `minions pull`)')
     .option('--state [file]', 'write a backup of the runtime state (backlog, notes, briefs, results, runtime DB snapshot; no secrets, no Claude login) to <file> (default: <project>/exports/state-<time>.tar.gz)')
     .option('--dry-run', 'show what would be exported')
     .action(action(async (o: { state?: string | boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      if (o.state !== undefined) return exportStateCommand(typeof o.state === 'string' ? o.state : undefined, { json, dryRun });
-      await pull(json, dryRun, false);
+      if (o.state === undefined) throw new MinionsError('PRECONDITION', '`minions export` only writes a state backup (--state).', 'Fetch the agents\' branches with `minions pull` (`--no-ff-main` leaves your base branch alone).');
+      return exportStateCommand(typeof o.state === 'string' ? o.state : undefined, { json, dryRun });
     }));
 
   auth.command('telegram')
