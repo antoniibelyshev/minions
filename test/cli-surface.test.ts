@@ -238,6 +238,19 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
+  it('the removed `mode show` and `channel show` are unknown commands; `runtime show` stays', async () => {
+    for (const parent of ['mode', 'channel']) {
+      const { out, code } = await run([parent, 'show']);
+      expect(code, parent).not.toBe(0);
+      expect(out).toMatch(/unknown command 'show'/);
+    }
+    const program = buildProgram();
+    const subs = (n: string) => program.commands.find((c) => c.name() === n)!.commands.map((c) => c.name());
+    expect(subs('mode')).toEqual(['set']);
+    expect(subs('channel')).toEqual(['set']);
+    expect(subs('runtime')).toEqual(['show', 'set']);
+  });
+
   it('`minions help <unknown>` fails with NOT_FOUND', async () => {
     const { code } = await run(['help', 'no-such-command']);
     expect(code).not.toBe(0);

@@ -79,9 +79,9 @@ step "init (shared)"
 out="$("$M" init "$B" --mode independent --yes --shared --json)"; PROJECT_IDS+=("$(json 'd.data.plan.projectId' <<<"$out")")
 [ -f "$B/.minions/config.json" ] && ok "shared init wrote .minions/config.json" || fail ".minions/config.json missing"
 
-step "channel show / set (shared config, never committed)"
+step "channel set (shared config, never committed)"
 cd "$B"
-expect_eq "$("$M" channel show --json | json 'd.data.configured+" "+d.data.effective')" "auto terminal" "channel auto resolves to terminal without a bot token"
+expect_eq "$("$M" settings --explain --json | json 'd.data.config.communication.channel')" "auto" "channel defaults to auto"
 rev="$(json 'd.configRevision' < "$B/.minions/config.json")"
 head_before="$(git -C "$B" rev-parse HEAD)"
 set +e; "$M" channel set terminal --json </dev/null >/dev/null 2>&1; rc=$?; set -e

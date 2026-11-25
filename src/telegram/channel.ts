@@ -1,7 +1,7 @@
 // communication.channel resolution: the one place that turns the configured value
 // (terminal | telegram | auto) plus the facts of this project (bot token, runtime, network, plugin
 // probe) into the effective channel and a precise reason. Used by the coordinator launch
-// (decideTelegram), `minions status`, `minions channel show`, doctor, start and the wizard.
+// (decideTelegram), `minions status`, doctor, start and the wizard.
 //
 // - terminal: always terminal.
 // - telegram: explicit choice; when unusable it falls back to terminal with a reason, and callers warn.

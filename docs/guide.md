@@ -576,7 +576,7 @@ Everything goes to the host-only `config.local.json` and is validated before it 
 | `terminal` | Terminal only; a stored token is ignored |
 
 ```sh
-minions channel show                      # configured vs effective channel, and why
+minions status                            # configured vs effective channel, and why
 minions channel set auto|terminal|telegram [--dry-run] [--yes]
 ```
 

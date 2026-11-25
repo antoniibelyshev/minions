@@ -166,7 +166,7 @@ back to `ready` (`minions backlog update` or Backlog.md) to have it picked up ag
 ## Telegram: pairing, no replies, or "another process is polling this bot"
 
 ```sh
-minions channel show          # configured vs effective channel, and why Telegram is off
+minions status                # configured vs effective channel, and why Telegram is off
 minions telegram status       # pairing policy, whether the running coordinator has Telegram, the poller check
 minions doctor                # telegram, telegram.credential, telegram.bot, telegram.plugin, telegram.poller checks (manager.* for the host manager bot)
 ```

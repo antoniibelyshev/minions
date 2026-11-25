@@ -1,4 +1,4 @@
-// `minions mode show|set` (host only; docs/design/autonomy.md Decision 11): switching mode rewrites the keys the mode
+// `minions mode set` (host only; docs/design/autonomy.md Decision 11): switching mode rewrites the keys the mode
 // decides (MODE_KEYS) in the project config layer. config.local.json is a separate layer and stays as it is.
 import { Argument, type Command } from 'commander';
 import { MODE_KEYS, modeDefaults } from '../config/modes.js';
@@ -71,12 +71,6 @@ export function formatModeSet(r: ModeSetResult): string {
 
 export function registerMode(program: Command): Command {
   const m = program.command('mode').description('Operating mode: independent (the agents run the project) or supervised (you review and merge all code)');
-  m.command('show').description('Show the mode of this project')
-    .action(action(async (_o: unknown, cmd: Command) => {
-      requireMode('host');
-      const project = await loadProjectJson((await projectForPath(process.cwd())).projectId);
-      emit({ projectId: project.projectId, mode: project.mode }, { json: globalOpts(cmd).json, human: (d: { mode: Mode }) => `Mode: ${d.mode}` });
-    }));
   m.command('set').description('Switch the mode: rewrites the keys the mode decides in the project config (config.local.json overrides stay)')
     .addArgument(new Argument('<mode>', MODES.join(' | ')).choices([...MODES]))
     .action(action(async (to: string, _o: unknown, cmd: Command) => {

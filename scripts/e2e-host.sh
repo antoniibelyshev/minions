@@ -157,7 +157,6 @@ step "host CLI runs status / pause / resume directly (no docker exec)"
 expect_eq "$("$M" pause --json | json 'd.data.paused.starts')" true "pause"
 expect_eq "$("$M" status --json | json 'd.data.paused.starts')" true "status"
 expect_eq "$("$M" status --json | json 'd.data.channel.configured+" "+d.data.channel.effective')" "auto terminal" "status: channel auto is terminal in the host runtime"
-expect_eq "$("$M" channel show --json | json 'd.data.cause')" "no-token" "channel show in the host runtime"
 expect_eq "$("$M" resume --json | json 'd.data.paused.starts')" false "resume"
 
 step "coordinator launch (fake tmux + fake claude) and down"
