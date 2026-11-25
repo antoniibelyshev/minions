@@ -126,11 +126,11 @@ describe('minions channel set', () => {
   it('hand-edited (valid) file: written, but the manifest keeps it marked as edited', async () => {
     const { project, file } = await install('private');
     const cfg = readCfg(file) as Record<string, unknown> & { configRevision: number };
-    writeFileSync(file, JSON.stringify({ ...cfg, permissionMode: 'default' }, null, 4) + '\n');
+    writeFileSync(file, JSON.stringify({ ...cfg, env: { EDITED: '1' } }, null, 4) + '\n');
     const edited = sha256(readFileSync(file));
     const r = await CH.setChannel(project, 'terminal', { yes: true }, { isRunning: notRunning });
     expect(r.applied).toBe(true);
-    expect(readCfg(file)).toMatchObject({ configRevision: cfg.configRevision + 1, communication: { channel: 'terminal' }, permissionMode: 'default' });
+    expect(readCfg(file)).toMatchObject({ configRevision: cfg.configRevision + 1, communication: { channel: 'terminal' }, env: { EDITED: '1' } });
     const entry = (await loadManifest(project.projectId))!.files.find((f) => f.path === file)!;
     expect(entry.sha256).not.toBe(sha256(readFileSync(file)));
     expect(entry.sha256).not.toBe(edited);

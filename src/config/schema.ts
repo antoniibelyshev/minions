@@ -191,7 +191,7 @@ export const RolesSchema = z.object({
 
 /** Models of a process harness: harness-native ids or aliases, chosen by the owner (agent-runtimes D8). */
 const HarnessModelsSchema = z.object({ default: modelId, allowed: z.array(modelId).min(1) }).strict();
-/** One process harness (`harnesses.codex`, `harnesses.junie`). */
+/** One process harness (`harnesses.codex`). */
 export const ProcessHarnessSchema = z.object({
   models: HarnessModelsSchema,
   /** Reasoning effort of roles on this harness without their own (minions scale, mapped onto the harness's at launch). */
@@ -236,22 +236,15 @@ export const MinionsConfigSchema = z.object({
   packageVersion: nonEmpty,
   mode: z.enum(MODES),
   visibility: z.enum(['shared', 'private']),
-  backlog: z.object({
-    backend: z.enum(['backlogmd']),
-    ownership: z.enum(['direct', 'personal', 'assigned']),
-  }).strict(),
   intake: z.object({
-    sources: z.array(z.enum(['user', 'milestone', 'external'])).min(1),
     startReady: z.boolean(),
     scope: z.object({
       milestone: z.string().nullable(),
-      externalAssignee: z.string().nullable(),
       requiredLabels: z.array(nonEmpty),
       allowedPaths: z.array(nonEmpty).min(1),
     }).strict(),
   }).strict(),
   container: z.object({
-    required: z.literal(true),
     workspace: z.literal('named-volume'),
     cpus: z.number().positive(),
     memoryMiB: z.number().int().min(512),
@@ -260,8 +253,6 @@ export const MinionsConfigSchema = z.object({
     tmpSizeMiB: z.number().int().min(64).optional(),
     publishPorts: z.array(z.object({ host: port, container: port }).strict()),
     network: z.enum(['outbound-internet', 'none']),
-    mountHostRepository: z.boolean(),
-    mountDockerSocket: z.boolean(),
     /** Docker runtime: Debian packages added to the image (a derived image, rebuilt by `minions start` / `upgrade`). */
     aptPackages: AptPackagesSchema.optional(),
     /**
@@ -276,7 +267,6 @@ export const MinionsConfigSchema = z.object({
     maxEngineers: z.number().int().min(1).optional(),
     /** Concurrent leases per worker role (`-deep` variants count as their base role); a role without a limit is bounded by maxActiveTasks only. */
     maxByRole: z.record(z.string(), z.number().int().min(1)).optional(),
-    oneActiveStagePerTask: z.literal(true),
     maxRepairCyclesBeforeReplan: z.number().int().min(1),
     attemptMaxTurns: z.number().int().min(1),
   }).strict(),
@@ -299,10 +289,6 @@ export const MinionsConfigSchema = z.object({
     }).strict().optional(),
     /** Model of the coordinator session (`--model`); unset = Claude Code default. Must be in `allowed`. */
     coordinator: modelId.optional(),
-    /**
-     * Model of the router session (docs/design/coordinator-sessions.md decision 3). Unset = `haiku` (DEFAULT_ROUTER_MODEL). When set, it must be in `allowed`.
-     */
-    router: modelId.optional(),
   }).strict(),
   delivery: z.object({
     /** "auto-when-eligible": the local integrator lands approved heads on the base (docs/design/local-auto-integration.md). */
@@ -486,8 +472,6 @@ export const MinionsConfigSchema = z.object({
     overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
     /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
     blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
-    /** Legacy: the removed auto-promotion caps (task-130). Accepted so old configs still load, and ignored. */
-    autoPromote: z.record(z.string(), z.unknown()).optional(),
   }).strict().optional(),
   /**
    * The autopilot dispatcher (docs/design/autonomy.md Decisions 1 and 10; src/runtime/dispatcher.ts), the only way
@@ -514,11 +498,6 @@ export const MinionsConfigSchema = z.object({
       else if (RESERVED_ENV.test(n)) ctx.addIssue({ code: 'custom', path: [n], message: 'is reserved (minions sets it, or it changes what programs run)' });
     }
   }).optional(),
-  /**
-   * Legacy coordinator permission mode. Only "default" is still honoured (as a stricter choice) when
-   * coordinator.permissionMode is unset; "acceptEdits" and "auto" mean the default (auto).
-   */
-  permissionMode: z.enum(['default', 'acceptEdits', 'auto']).optional(),
 }).strict();
 
 export type MinionsConfig = z.infer<typeof MinionsConfigSchema>;

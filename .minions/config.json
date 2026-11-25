@@ -3,12 +3,11 @@
   "configRevision": 3,
   "projectId": "82b0030a-1ec5-45a5-9ecb-88b0184ba76e",
   "packageVersion": "0.1.0",
-  "profile": "project-owner",
+  "mode": "independent",
   "visibility": "shared",
   "backlog": {
     "backend": "backlogmd",
-    "ownership": "direct",
-    "repository": null
+    "ownership": "direct"
   },
   "intake": {
     "sources": [
@@ -55,14 +54,7 @@
     "effort": "medium"
   },
   "delivery": {
-    "provider": "none",
-    "mode": "local",
-    "merge": "disabled",
-    "method": "squash",
-    "deleteMergedBranches": true,
-    "identityMode": "git-identity",
-    "requireIndependentApproval": true,
-    "requiredChecksConfigured": false
+    "merge": "disabled"
   },
   "verification": {
     "commands": [
@@ -75,7 +67,6 @@
       ]
     },
     "reviewerRequired": true,
-    "ciAuthority": "none",
     "setupCommands": [
       "npm ci"
     ]
@@ -93,10 +84,6 @@
     "task.create": "allow",
     "task.update": "allow",
     "task.start": "allow",
-    "external.read": "allow",
-    "external.comment": "ask",
-    "external.changeStatus": "ask",
-    "external.create": "ask",
     "code.edit": {
       "effect": "allow",
       "rules": [
@@ -112,10 +99,6 @@
     "architecture.change": "allow",
     "migrations.edit": "allow",
     "git.commit": "allow",
-    "git.push": "allow",
-    "pr.create": "allow",
-    "pr.review": "allow",
-    "pr.merge": "ask",
     "ci.edit": "ask",
     "infrastructure.edit": "ask",
     "network.use": "allow",
@@ -138,6 +121,5 @@
   "architecture": "decide",
   "git": {
     "baseBranch": "main"
-  },
-  "permissionMode": "acceptEdits"
+  }
 }

@@ -5,7 +5,7 @@
  * config: no adapter code (plan, probe, usage parsing) lives here yet.
  *
  * Architecture decisions recorded here (task-14.2):
- * - The registry is a static list (claude, codex, junie). The test-only `fake` adapter (D6) lives with the runner
+ * - The registry is a static list (claude, codex). The test-only `fake` adapter (D6) lives with the runner
  *   (src/runtime/runner/adapter.ts) and is injected by tests only; config validation refuses it (not in the schema enum).
  * - Phase rules are code (D9), selected by CURRENT_PHASE. The owner picked phase 1 option (b): a process harness
  *   only for project gate roles. Option (a) keeps that allowance, so a `codex-reviewer` pilot config stays valid
@@ -14,15 +14,15 @@
  *   role stays on Claude Code (D8 "In phase 1 it applies only to the roles the chosen phase 1 option allows").
  *   An explicit `roles.<r>.harness` that the phase does not allow is a config error instead.
  * - Effort keeps the minions scale (EFFORTS) in config and is mapped onto the harness scale at launch, clamped to
- *   the harness's strongest level (Codex `model_reasoning_effort`, Junie `--effort low|medium|high`).
+ *   the harness's strongest level (Codex `model_reasoning_effort`).
  */
 import type { Effort, MinionsConfig, ProcessHarnessConfig, RoleContract } from './schema.js';
 
 /** Harness ids a config may name (`harnesses.default`, `roles.<r>.harness`). */
-export const HARNESS_IDS = ['claude', 'codex', 'junie'] as const;
+export const HARNESS_IDS = ['claude', 'codex'] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 /** Harnesses that run as a separate process and need a `harnesses.<id>` block. */
-export const PROCESS_HARNESS_IDS = ['codex', 'junie'] as const;
+export const PROCESS_HARNESS_IDS = ['codex'] as const;
 export type ProcessHarnessId = (typeof PROCESS_HARNESS_IDS)[number];
 export const DEFAULT_HARNESS: HarnessId = 'claude';
 /** Wall clock per process-harness attempt when `harnesses.<id>.timeoutMinutes` is unset (D3.6). */
@@ -63,12 +63,6 @@ export const HARNESSES: Readonly<Record<HarnessId, HarnessInfo>> = {
     capabilities: { launch: 'process', nativeSandbox: 'bwrap', structuredFinalOutput: true, usageEvents: 'jsonl', maxSteps: false, effort: true },
     // `-c model_reasoning_effort=<v>`; Codex's strongest level is xhigh, so `max` clamps to it (child task 4 re-checks the pinned version).
     effortMap: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' },
-  },
-  junie: {
-    id: 'junie', label: 'JetBrains Junie CLI',
-    capabilities: { launch: 'process', nativeSandbox: 'srt', structuredFinalOutput: false, usageEvents: 'session-file', maxSteps: true, effort: true },
-    // `--effort low|medium|high`, clamped to high (D8).
-    effortMap: { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high' },
   },
 };
 

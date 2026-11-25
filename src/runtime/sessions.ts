@@ -36,16 +36,10 @@ import { runtimePaths, type RuntimePaths } from './paths.js';
 
 // ---------------------------------------------------------------- settings
 
-/** Model of the router session when models.router is unset (decision 3). */
-export const DEFAULT_ROUTER_MODEL = 'haiku';
-
 /** coordinator.sessions with its defaults: at most maxActiveTasks + 1 session processes (decision 6). */
 export function sessionsSettings(cfg: Pick<MinionsConfig, 'coordinator' | 'execution'>): { max: number } {
   return { max: cfg.coordinator?.sessions?.max ?? cfg.execution.maxActiveTasks + 1 };
 }
-
-/** The router's model: models.router, else DEFAULT_ROUTER_MODEL. */
-export const routerModel = (cfg: Pick<MinionsConfig, 'models'>): string => cfg.models.router ?? DEFAULT_ROUTER_MODEL;
 
 // ---------------------------------------------------------------- keys and dirs
 
@@ -104,7 +98,7 @@ export const SESSION_ENV_ALLOW = [
   // Runtime location and identity (never a worker marker such as MINIONS_ROLE or MINIONS_WORKER_LEASE).
   'MINIONS_RUNTIME', 'MINIONS_CONFIG', 'MINIONS_STATE_DIR', 'MINIONS_WORKSPACE', 'MINIONS_SECRETS_DIR', 'MINIONS_PLUGIN_DIR', 'MINIONS_SCRATCH_DIR',
   'MINIONS_LOG_DIR', 'MINIONS_TMUX_SOCKET', 'MINIONS_AUTH_METHOD', 'MINIONS_HOME', 'MINIONS_PROJECT_ID', 'MINIONS_PROJECT_DIR',
-  'MINIONS_CONTAINER_ROOT', 'MINIONS_CODEX_VERSION', 'MINIONS_JUNIE_VERSION', 'MINIONS_BIN', 'MINIONS_BACKLOG_BIN',
+  'MINIONS_CONTAINER_ROOT', 'MINIONS_CODEX_VERSION', 'MINIONS_BIN', 'MINIONS_BACKLOG_BIN',
 ] as const;
 /** Prefixes a session may inherit: locale, and claudeAuth.env settings such as ANTHROPIC_BASE_URL (credentials stay dropped). */
 export const SESSION_ENV_ALLOW_PREFIXES = ['LC_', 'ANTHROPIC_', 'CLAUDE_CODE_'] as const;
@@ -229,7 +223,6 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
   const method = deps.method ?? runtimeAuthMethod(env);
   const onHost = deps.hostRuntime ?? runtimeMode(env) === 'host-runtime';
   if (deps.resume !== undefined && !SESSION_ID.test(deps.resume)) throw new MinionsError('INVALID_CONFIG', 'Not a Claude session id for --resume.');
-  // Throws when the legacy strict mode is unavailable.
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
 
   const plan = await prepareHeadlessCredential(method, paths, deps.readText);

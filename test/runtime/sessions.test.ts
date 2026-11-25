@@ -12,7 +12,7 @@ import { MinionsError } from '../../src/core/errors.js';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { runtimePaths, type RuntimePaths } from '../../src/runtime/paths.js';
 import {
-  buildSessionCommand, checkHookCommands, DEFAULT_ROUTER_MODEL, hookCommands, parseSessionKey, routerModel, sessionConfigDir, sessionsSettings, taskSessionPromptNote,
+  buildSessionCommand, checkHookCommands, hookCommands, parseSessionKey, sessionConfigDir, sessionsSettings, taskSessionPromptNote,
   type SessionCommandDeps,
 } from '../../src/runtime/sessions.js';
 import { GENERAL_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
@@ -97,26 +97,21 @@ describe('schema 10: sessions and session_inbox', () => {
 });
 
 describe('session settings', () => {
-  it('max defaults to maxActiveTasks + 1; the router model defaults to haiku', () => {
+  it('max defaults to maxActiveTasks + 1', () => {
     const cfg = defaults();
     expect(cfg.coordinator?.sessions).toBeUndefined();
     expect(sessionsSettings(cfg)).toEqual({ max: cfg.execution.maxActiveTasks + 1 });
-    expect(routerModel(cfg)).toBe(DEFAULT_ROUTER_MODEL);
-    expect(DEFAULT_ROUTER_MODEL).toBe('haiku');
-    const on = validateConfig({ ...cfg, coordinator: { sessions: { max: 2 } }, models: { ...cfg.models, router: cfg.models.allowed[0] } });
+    const on = validateConfig({ ...cfg, coordinator: { sessions: { max: 2 } } });
     expect(sessionsSettings(on)).toEqual({ max: 2 });
-    expect(routerModel(on)).toBe(cfg.models.allowed[0]);
   });
 
-  it('rejects a router model outside models.allowed and a zero session cap', () => {
+  it('rejects a zero session cap', () => {
     const cfg = defaults();
-    expect(() => validateConfig({ ...cfg, models: { ...cfg.models, router: 'not-allowed-model' } })).toThrow(/models\.router/);
     expect(() => validateConfig({ ...cfg, coordinator: { sessions: { max: 0 } } })).toThrow();
   });
 
   it('the new keys are registered with setting classes', () => {
     expect(classifyKey('coordinator.sessions.max')).toMatchObject({ class: 'live', hostOwned: false });
-    expect(classifyKey('models.router')).toMatchObject({ class: 'restart', hostOwned: false });
   });
 });
 

@@ -38,7 +38,7 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['coordinator.contextReset'], 'live', false, 'read by context-reset.ts on each check'),
   ...entries(['verification.commands', 'verification.setupCommands', 'verification.periodic', 'delivery.integrationTimeoutMinutes'], 'live', false,
     'the dispatcher and the local integrator read them per verification'),
-  ...entries(['intake.scope', 'intake.sources'], 'live', false, 'backlog readiness filter per call'),
+  ...entries(['intake.scope'], 'live', false, 'backlog readiness filter per call'),
   ...entries(['routine'], 'live', false, 'read by each routine pass (`minions sync --routine`) and the wrapper clock'),
   ...entries(['routine.enabled'], 'live', true, 'lets the runtime start coordinator sessions on its own (planning: model spend)'),
   ...entries(['routine.overnight'], 'live', true, 'when compute jobs the owner scheduled overnight may start (machine time while they sleep)'),
@@ -56,14 +56,13 @@ export const KEY_CLASSES: readonly KeyClass[] = [
     'models.effortByRole.tester', 'models.effortByRole.reviewer'], 'restart', false, 'agent definitions and prompt'),
   ...entries(['models.coordinator', 'models.effort', 'models.effortByRole.coordinator'], 'restart', false, 'coordinator --model / --effort'),
   ...entries(['coordinator.toolSearch'], 'restart', false, 'coordinator --settings env'),
-  ...entries(['models.router'], 'restart', false, 'router --model (sessions on)'),
   // ---- restart, host-owned
   ...entries(['communication.channel'], 'restart', true, 'coordinator --channels: decides who can steer the coordinator'),
   ...entries(['capabilities', 'sensitivePaths', 'architecture', 'intake.startReady'], 'restart', true,
     'policy and approvals (prompt plus runtime gates)'),
   ...entries(['delivery', 'verification.reviewerRequired'], 'restart', true,
     'what reaches the base branch through the local integrator, and with which checks'),
-  ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills', 'permissionMode'], 'restart', true,
+  ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills'], 'restart', true,
     'coordinator permissions'),
   ...entries(['roles', 'workflows', 'harnesses'], 'restart', true, 'tools, edit scopes and process harnesses'),
   // ---- recreate
@@ -71,11 +70,11 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB', 'container.gpus'], 'recreate', false, 'compose resource limits'),
   ...entries(['container.aptPackages'], 'recreate', false,
     'a derived image built by `minions upgrade` or the `minions start` of a stopped container (the container is the boundary: packages add no power)'),
-  ...entries(['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'], 'recreate', true,
+  ...entries(['container.network', 'container.publishPorts'], 'recreate', true,
     'isolation of the container'),
   // ---- fixed
-  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'backlog', 'git.baseBranch',
-    'container.required', 'container.workspace', 'execution.oneActiveStagePerTask'], 'fixed', false, 'identity, literals or derived: a re-setup'),
+  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch',
+    'container.workspace'], 'fixed', false, 'identity, literals or derived: a re-setup'),
 ];
 
 const covers = (entry: string, path: string) => path === entry || path.startsWith(entry + '.');

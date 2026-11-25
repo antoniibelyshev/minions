@@ -1,8 +1,5 @@
-// Claude Code `--permission-mode` choices, read from `claude --help`, and the strict ("ask for
-// everything outside the allow list") mode's argv name. Claude Code 2.1.292 lists `manual` where older
-// versions listed `default` (the same mode under its new name), so callers that want the strict mode
-// pass `default` when the CLI lists it, `manual` when it lists only that, and fail closed when it lists
-// neither. Never a looser mode. Used by the coordinator (src/runtime/coordinator.ts).
+// Claude Code `--permission-mode` choices, read from `claude --help`: the coordinator
+// (src/runtime/coordinator.ts) checks that auto is offered before it launches in it.
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 
 type HelpRunner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
@@ -29,23 +26,3 @@ export async function claudePermissionModes(runner: HelpRunner = run): Promise<s
   return parsePermissionModes(help.stdout + help.stderr);
 }
 
-/** Names of the strict permission mode, in order of preference: `default` (older CLIs) or `manual` (2.1.292+). */
-export const STRICT_PERMISSION_MODE_NAMES = ['default', 'manual'] as const;
-export type StrictPermissionModeArg = typeof STRICT_PERMISSION_MODE_NAMES[number];
-
-export type StrictPermissionModeResult =
-  | { ok: true; mode: StrictPermissionModeArg }
-  | { ok: false; reason: string };
-
-/**
- * argv value for the strict permission mode given the installed Claude Code's choices: `default` when
- * listed, else `manual` when listed. `modes` null/undefined (choices not readable or not checked):
- * `default`, the historical name, which is never looser (a CLI that rejects it fails the launch). Choices
- * listing neither: not ok, with a reason; callers fail closed and never pick another mode.
- */
-export function strictPermissionModeArg(modes: readonly string[] | null | undefined): StrictPermissionModeResult {
-  if (!modes) return { ok: true, mode: 'default' };
-  const mode = STRICT_PERMISSION_MODE_NAMES.find((m) => modes.includes(m));
-  if (mode) return { ok: true, mode };
-  return { ok: false, reason: `the installed Claude Code offers neither --permission-mode default nor manual (choices: ${modes.join(', ')})` };
-}

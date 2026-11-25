@@ -27,6 +27,8 @@ export interface ChannelHints {
   auth: string;
   /** Another process polls the bot (409). */
   conflict: string;
+  /** How a stranger's pairing code is approved, sent with the code; `{code}` stands for the code. */
+  pair: string;
 }
 
 export interface ChannelConfig {
@@ -61,6 +63,7 @@ export const DEFAULT_HINTS: ChannelHints = {
   token: 'Store the bot token with `telegram-channel token set` (it reads the token from stdin).',
   auth: 'Store the token again with `telegram-channel token set`.',
   conflict: 'Stop the other poller or remove the webhook.',
+  pair: 'approve it in a terminal on the computer running Claude Code: `telegram-channel access pair {code}` (never over Telegram).',
 };
 
 /** Prefix of a server's MCP tools as Claude Code names them: `mcp__<server>__`. */
@@ -115,6 +118,12 @@ function hint(option: string, v: unknown, fallback: string): string {
   return v;
 }
 
+function pairHint(v: unknown): string {
+  const h = hint('hints.pair', v, DEFAULT_HINTS.pair);
+  if (!h.includes('{code}')) throw invalid('hints.pair', 'must contain {code}');
+  return h;
+}
+
 /**
  * The full config: explicit fields of `partial` win over the env layer (`TELEGRAM_CHANNEL_STATE_DIR`, `CLAUDE_CONFIG_DIR`,
  * `HOME`), which wins over the built-in defaults. Throws INVALID_CONFIG naming the first bad option.
@@ -131,7 +140,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
   const pollSeconds = p.pollSeconds ?? DEFAULT_POLL_SECONDS;
   if (typeof pollSeconds !== 'number' || !Number.isInteger(pollSeconds) || pollSeconds < 0 || pollSeconds > 50) throw invalid('pollSeconds', 'must be a whole number from 0 to 50');
   if (p.access !== undefined && !isObj(p.access)) throw invalid('access', 'must be { policy }');
-  if (p.hints !== undefined && !isObj(p.hints)) throw invalid('hints', 'must be { token, auth, conflict }');
+  if (p.hints !== undefined && !isObj(p.hints)) throw invalid('hints', 'must be { token, auth, conflict, pair }');
   if (p.inbox !== undefined && !isObj(p.inbox)) throw invalid('inbox', 'must be { dir, maxBytes }');
   const inbox = (p.inbox ?? {}) as Record<string, unknown>;
   const maxBytes = inbox.maxBytes ?? BOT_API_FILE_MAX_BYTES;
@@ -152,7 +161,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     pollerPolicy: oneOf('pollerPolicy', p.pollerPolicy ?? 'lock', POLLER_POLICIES),
     pollSeconds,
     inbox: { dir: absPath('inbox.dir', inbox.dir ?? join(stateDir, 'inbox')), maxBytes },
-    hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict) },
+    hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict), pair: pairHint(hints.pair) },
     ...(p.groups !== undefined ? { groups: p.groups } : {}),
   };
 }

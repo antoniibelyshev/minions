@@ -1,0 +1,6 @@
+{
+  "name": "telegram-channel",
+  "version": "0.1.0",
+  "description": "Telegram as a Claude Code channel: owner messages arrive in the session, replies, polls and pairing go through the bot.",
+  "license": "MIT"
+}

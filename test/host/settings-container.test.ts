@@ -78,7 +78,7 @@ describe('container limits are recreate settings', () => {
     for (const k of ['container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB']) {
       expect(S.requireSetting(k), k).toMatchObject({ group: 'Container', apply: 'recreate', class: 'recreate', hostOwned: false });
     }
-    for (const k of ['container.network', 'container.publishPorts', 'container.mountDockerSocket']) expect(S.settingDef(k), k).toBeUndefined();
+    for (const k of ['container.network', 'container.publishPorts']) expect(S.settingDef(k), k).toBeUndefined();
   });
 
   it('container.cpus takes fractions; the int limits keep their schema minimums', () => {
