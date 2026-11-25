@@ -166,10 +166,11 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('keeps back-compat aliases: `stop` = `down`, `doctor` and `status --check`, `init`', () => {
+  it('keeps `doctor` and `status --check`, `init`; `down` has no alias', () => {
     const program = buildProgram();
     const find = (n: string) => program.commands.find((c) => c.name() === n || c.aliases().includes(n));
-    expect(find('stop')?.name()).toBe('down');
+    expect(find('stop')).toBeUndefined();
+    expect(find('down')?.aliases()).toEqual([]);
     expect(find('doctor')).toBeDefined();
     expect(find('init')).toBeDefined();
     expect(find('status')?.options.map((o) => o.long)).toContain('--check');
@@ -192,10 +193,13 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(w.commands.map((c: { name: string }) => c.name)).toEqual(expect.arrayContaining(['brief', 'submit']));
   });
 
-  it('`minions help stop` resolves the alias to the `down` help', async () => {
-    const { out, code } = await run(['help', 'stop']);
-    expect(code).toBe(0);
-    expect(out).toContain('Usage: minions down|stop');
+  it('the removed `stop` alias is an unknown command, also for `minions help stop`', async () => {
+    const stop = await run(['stop']);
+    expect(stop.code).not.toBe(0);
+    expect(stop.out).toMatch(/unknown command 'stop'/);
+    const help = await run(['help', 'stop', '--json']);
+    expect(help.code).not.toBe(0);
+    expect(JSON.parse(help.out).error.code).toBe('NOT_FOUND');
   });
 
   it('`status --check` and `doctor` fail closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {
@@ -276,7 +280,8 @@ describe('back-compat: every `minions ...` call shipped to agents, hooks and ins
   it('the resolver rejects commands that do not exist', () => {
     expect(resolves(program, ['no-such'])).toBe(false);
     expect(resolves(program, ['work', 'no-such'])).toBe(false);
-    expect(resolves(program, ['stop'])).toBe(true);
+    expect(resolves(program, ['stop'])).toBe(false);
+    expect(resolves(program, ['down'])).toBe(true);
     expect(resolves(program, ['setup', 'github'])).toBe(true);
     expect(invocations('run `minions work record L1` then\n```sh\nminions backlog ready --json\n```')).toEqual([['work', 'record'], ['backlog', 'ready']]);
   });
