@@ -36,7 +36,7 @@ import { atomicWrite, ensureDir, sha256 } from '../util/fsutil.js';
 import { redact } from '../util/redact.js';
 import { checkTelegramTokenFormat } from '../token.js';
 import { claudeOwner, isOfficialServerCmdline } from '../isolation.js';
-import { BotApi, defaultSleep, FileTooLargeError, nextOffset, OffsetFile, retryAfterMs, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
+import { BotApi, defaultSleep, FileTooLargeError, nextOffset, OffsetFile, retryAfterMs, type Fetch, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
 import { DEFAULT_HINTS, type ChannelConfig, type ChannelHints, type TokenSource } from '../config.js';
 import {
   assertAllowedChat, botCommand, commandReply, ConflictTracker, downloadTarget, gate, LOCKED_ACCESS, MessageMap, normalizeRef, pairingText,
@@ -546,7 +546,7 @@ export class ChannelServer {
     if (g.action === 'pair') {
       if (edited) return;
       await this.saveAccess(g.access);
-      await this.opts.api.sendMessage(m.chat!.id, pairingText(g.code, g.isResend));
+      await this.opts.api.sendMessage(m.chat!.id, pairingText(g.code, g.isResend, this.config.hints.pair));
       return;
     }
     const download = await this.downloadAttachment(m, u.update_id);
@@ -756,6 +756,8 @@ export interface ChannelServerDeps {
   output: Writable;
   /** Read (and the token variable deleted from it) only for a `{ env }` token source. */
   env?: Record<string, string | undefined>;
+  /** The Bot API transport (tests: a fake Bot API); default the global fetch. */
+  fetch?: Fetch;
 }
 
 /**
@@ -766,7 +768,7 @@ export interface ChannelServerDeps {
 export async function runChannelServer(config: ChannelConfig, deps: ChannelServerDeps): Promise<void> {
   const { token, botId } = await readChannelToken(config.token, deps.env, config.hints);
   const log = fileLog(config.logFile);
-  const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints), ...(deps.fetch ? { fetch: deps.fetch } : {}) });
   const server = new ChannelServer({ config, api, botId, proc: deps.proc, ...(deps.eligible ? { eligible: deps.eligible } : {}), log });
   await server.activate();
   const stop = new AbortController();

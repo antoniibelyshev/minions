@@ -1,0 +1,2 @@
+# Build output of `npm run build` (packages/telegram-channel/src/bin.ts bundled by esbuild)
+server/
