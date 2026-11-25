@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotApi, FileTooLargeError, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, splitMessage } from '../src/bot-api.js';
+import { BotApi, FileTooLargeError, isParseEntitiesError, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, splitMessage } from '../src/bot-api.js';
 import { ChannelError } from '../src/util/errors.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
@@ -210,5 +210,22 @@ describe('BotApi.sendMessage limit', () => {
     await b.sendMessage(1, 'a'.repeat(4096));
     await b.sendMessage(1, 'b'.repeat(5000));
     expect(bodies).toEqual(['a'.repeat(4096), 'b'.repeat(4096)]);
+  });
+
+  it('sets parse_mode HTML only when asked; a "can\'t parse entities" 400 is recognised by its description', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const f = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
+      bodies.push(body);
+      return body.parse_mode ? json(400, { ok: false, description: "Bad Request: can't parse entities: Can't find end tag corresponding to start tag \"b\"" }) : json(200, { ok: true, result: { message_id: 1 } });
+    }) as typeof fetch;
+    const b = new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async () => undefined });
+    expect(await b.sendMessage(1, 'plain')).toBe(1);
+    const e = await fails(b.sendMessage(1, '<b>x', { html: true }));
+    expect(bodies.map((x) => x.parse_mode)).toEqual([undefined, 'HTML']);
+    expect(e.code).toBe('NETWORK_RETRYABLE');
+    expect(isParseEntitiesError(e)).toBe(true);
+    expect(isParseEntitiesError(new ChannelError('NETWORK_RETRYABLE', 'Telegram Bot API sendMessage returned 400: Bad Request: chat not found'))).toBe(false);
+    expect(isParseEntitiesError(new Error("can't parse entities"))).toBe(false);
   });
 });
