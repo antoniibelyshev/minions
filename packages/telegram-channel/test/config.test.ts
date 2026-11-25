@@ -13,7 +13,7 @@ describe('resolveConfig', () => {
     expect(c).toEqual({
       token: { file: join(state, 'bot-token') }, stateDir: state, logFile: join(state, 'channel.log'), access: { policy: 'pairing' },
       serverName: 'telegram', toolPrefix: 'mcp__telegram__', refFooter: true, messageSplit: true, botCommands: SERVER_COMMANDS, extraCommands: [],
-      pollerPolicy: 'lock', pollSeconds: 25, hints: DEFAULT_HINTS,
+      pollerPolicy: 'lock', pollSeconds: 25, hints: DEFAULT_HINTS, inbox: { dir: join(state, 'inbox'), maxBytes: 20 * 1024 * 1024 },
     });
     expect(c.groups).toBeUndefined();
   });
@@ -52,6 +52,8 @@ describe('resolveConfig', () => {
     [{ pollSeconds: 90 }, /pollSeconds/],
     [{ botCommands: [{ command: 'Help!', description: 'x' }] }, /botCommands\[0\]\.command/],
     [{ hints: { token: '' } }, /hints\.token/],
+    [{ inbox: { maxBytes: 21 * 1024 * 1024 } }, /inbox\.maxBytes/],
+    [{ inbox: { dir: 'inbox' } }, /inbox\.dir: must be an absolute path/],
   ])('rejects %j with INVALID_CONFIG naming the option', (bad, msg) => {
     let err: unknown;
     try { resolveConfig({ stateDir: '/s', ...(bad as object) }, {}); } catch (e) { err = e; }

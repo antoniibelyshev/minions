@@ -51,6 +51,13 @@ describe('gateway: inbound', () => {
     expect(await routeInbound(d, msg('how is task-7?', { message_id: '103' }))).toEqual({ key: 'task:task-7', rule: 'task' });
   });
 
+  it('a downloaded owner photo reaches the session as its saved path, then the caption (task-176)', async () => {
+    const { d } = gateway();
+    const content = '(photo saved: /home/node/.claude/channels/telegram/inbox/300-photo.jpg)\nwhat is this error?';
+    expect(await routeInbound(d, msg(content, { message_id: '300', attachment_kind: 'photo', attachment_file_id: 'F' }))).toEqual({ key: 'thread:300', rule: 'thread' });
+    expect(pendingInbox(db, 'thread:300').map((m) => m.text)).toEqual([content]);
+  });
+
   it('a question with options goes out as a poll in its thread; the vote routes back and answers it', async () => {
     const { d } = gateway();
     await routeInbound(d, msg('which host?', { message_id: '200' }));

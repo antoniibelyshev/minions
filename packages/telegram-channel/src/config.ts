@@ -8,7 +8,7 @@
 // - Invalid values fail with ChannelError('INVALID_CONFIG') naming the option, before anything is served.
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
-import type { BotMenuCommand } from './bot-api.js';
+import { BOT_API_FILE_MAX_BYTES, type BotMenuCommand } from './bot-api.js';
 import { SERVER_COMMANDS, type DmPolicy } from './channel/core.js';
 import { ChannelError } from './util/errors.js';
 
@@ -45,12 +45,14 @@ export interface ChannelConfig {
   pollerPolicy: PollerPolicy;
   pollSeconds: number;
   hints: ChannelHints;
+  /** Where owner photos and documents are downloaded (dir 0700, files 0600) and the size cap (at most the Bot API's 20 MB). */
+  inbox: { dir: string; maxBytes: number };
   /** Reserved for groups / forum topics (task-179): accepted and ignored. */
   groups?: unknown;
 }
 
 /** What a caller may pass: every field optional; `access` and `hints` may be partial. */
-export type ChannelConfigInput = Partial<Omit<ChannelConfig, 'access' | 'hints'>> & { access?: Partial<ChannelConfig['access']>; hints?: Partial<ChannelHints> };
+export type ChannelConfigInput = Partial<Omit<ChannelConfig, 'access' | 'hints' | 'inbox'>> & { access?: Partial<ChannelConfig['access']>; hints?: Partial<ChannelHints>; inbox?: Partial<ChannelConfig['inbox']> };
 
 export const DEFAULT_SERVER_NAME = 'telegram';
 export const STATE_DIR_ENV = 'TELEGRAM_CHANNEL_STATE_DIR';
@@ -130,6 +132,10 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
   if (typeof pollSeconds !== 'number' || !Number.isInteger(pollSeconds) || pollSeconds < 0 || pollSeconds > 50) throw invalid('pollSeconds', 'must be a whole number from 0 to 50');
   if (p.access !== undefined && !isObj(p.access)) throw invalid('access', 'must be { policy }');
   if (p.hints !== undefined && !isObj(p.hints)) throw invalid('hints', 'must be { token, auth, conflict }');
+  if (p.inbox !== undefined && !isObj(p.inbox)) throw invalid('inbox', 'must be { dir, maxBytes }');
+  const inbox = (p.inbox ?? {}) as Record<string, unknown>;
+  const maxBytes = inbox.maxBytes ?? BOT_API_FILE_MAX_BYTES;
+  if (typeof maxBytes !== 'number' || !Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > BOT_API_FILE_MAX_BYTES) throw invalid('inbox.maxBytes', `must be a whole number of bytes from 1 to ${BOT_API_FILE_MAX_BYTES}`);
   const access = (p.access ?? {}) as Record<string, unknown>;
   const hints = (p.hints ?? {}) as Record<string, unknown>;
   return {
@@ -145,6 +151,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     extraCommands: commands('extraCommands', p.extraCommands ?? []),
     pollerPolicy: oneOf('pollerPolicy', p.pollerPolicy ?? 'lock', POLLER_POLICIES),
     pollSeconds,
+    inbox: { dir: absPath('inbox.dir', inbox.dir ?? join(stateDir, 'inbox')), maxBytes },
     hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict) },
     ...(p.groups !== undefined ? { groups: p.groups } : {}),
   };
