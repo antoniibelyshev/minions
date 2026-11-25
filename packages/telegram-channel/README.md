@@ -33,6 +33,7 @@ Minions builds its own object from its settings and paths (`src/telegram/channel
 | `extraCommands` | `[]` | Commands the host handles itself, listed before `botCommands` (minions: the gateway's). |
 | `pollerPolicy` | `lock` | `lock`: one poller per state dir via `channel.lock`, taken when the `eligible` hook allows (default: first live session wins); `none`: no lock file and no eligibility check. |
 | `pollSeconds` | `25` | Long-poll seconds per `getUpdates` (0-50). |
+| `inbox` | `{ dir: "<stateDir>/inbox", maxBytes: 20 MB }` | Where owner photos (largest size) and documents are downloaded (dir 0700, files 0600 named `<message_id>-<sanitised name>`; the newest 200 files of the last 7 days are kept) and the size cap (at most 20 MB, the Bot API getFile limit). The notification says `(photo saved: <absolute path>)`. |
 | `hints` | `telegram-channel token set` / `access pair` wording | `{ token, auth, conflict, pair }`: what the error messages tell the owner to run; `pair` is sent with a pairing code (`{code}` stands for it). |
 | `groups` | absent | Reserved for groups and forum topics (task-179): accepted and ignored with a log line. |
 

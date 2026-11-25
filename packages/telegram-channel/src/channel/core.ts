@@ -258,16 +258,65 @@ function attachment(m: TelegramMessage): { kind: string; fileId: string; name?: 
   return null;
 }
 
+// ---------------------------------------------------------------- attachment downloads
+
+/** A photo (its largest size) or a document the server downloads into the inbox; other media keep their placeholder. */
+export interface DownloadTarget { kind: 'photo' | 'document'; fileId: string; fileSize?: number; name: string; fileName: string }
+
+/** What became of a download: saved at an absolute path, too large (bytes), or failed. */
+export type DownloadOutcome = { saved: string } | { tooLarge: number } | { failed: true };
+
+/**
+ * A file name safe in the inbox: letters, digits, `.`, `_` and `-` only (no `/`, no `..`, no leading dot), at most
+ * 100 characters, prefixed with the message id so two messages never share a file.
+ */
+export function inboxFileName(messageId: number | string, name: string | undefined, fallback: string): string {
+  const cleaned = (name ?? '').normalize('NFKC').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/\.{2,}/g, '.').replace(/^[._-]+/, '').slice(-100);
+  const id = String(messageId).replace(/[^0-9]/g, '') || '0';
+  return `${id}-${cleaned && /[A-Za-z0-9]/.test(cleaned) ? cleaned : fallback}`;
+}
+
+/** The download of an owner message: its photo (the last, largest photo[] entry) or document; null for anything else. */
+export function downloadTarget(m: TelegramMessage, fallbackId: number | string): DownloadTarget | null {
+  const id = typeof m.message_id === 'number' ? m.message_id : fallbackId;
+  if (m.photo?.length) {
+    const p = m.photo[m.photo.length - 1]!;
+    return { kind: 'photo', fileId: p.file_id, ...(typeof p.file_size === 'number' ? { fileSize: p.file_size } : {}), name: 'photo', fileName: inboxFileName(id, undefined, 'photo.jpg') };
+  }
+  if (m.document) {
+    const d = m.document;
+    return {
+      kind: 'document', fileId: d.file_id, ...(typeof d.file_size === 'number' ? { fileSize: d.file_size } : {}),
+      name: safeName(d.file_name) ?? 'file', fileName: inboxFileName(id, d.file_name, 'file'),
+    };
+  }
+  return null;
+}
+
+const mb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+/** The session text of a download: `(photo saved: <path>)`, `(document "<name>" too large: <n> MB, not downloaded)`, ... */
+export function downloadText(t: Pick<DownloadTarget, 'kind' | 'name'>, o: DownloadOutcome): string {
+  const what = t.kind === 'photo' ? 'photo' : `document "${t.name}"`;
+  if ('saved' in o) return `(${what} saved: ${o.saved})`;
+  if ('tooLarge' in o) return `(${what} too large: ${mb(o.tooLarge)}, not downloaded)`;
+  return `(${what}: download failed)`;
+}
+
 /**
  * One gated owner message (or edit) as a `notifications/claude/channel` payload, with the reply metadata:
  * reply_to_message_id, reply_to_from (bot | owner), reply_to_text (Telegram's quote when the owner selected part of the
  * message, else the start of the replied message), quote (partial | full) and reply_to_ref (the ref this bot sent with
  * that message; never when `refs` is false: the ref footer is off). Null when the message carries nothing to forward.
+ * With `download` (a photo or document the server fetched), the content is the download text, then the caption on the
+ * next line; meta gets `attachment_path` (and `image_path` for a photo) when the file was saved.
  */
-export function toNotification(m: TelegramMessage, o: { botId: string; messages: MessageMap; edited?: boolean; refs?: boolean }): ChannelNotification | null {
+export function toNotification(m: TelegramMessage, o: { botId: string; messages: MessageMap; edited?: boolean; refs?: boolean; download?: DownloadOutcome }): ChannelNotification | null {
   if (!m.from || !m.chat) return null;
   const att = attachment(m);
-  const body = typeof m.text === 'string' ? m.text : typeof m.caption === 'string' ? m.caption : att?.placeholder;
+  const caption = typeof m.text === 'string' ? m.text : typeof m.caption === 'string' ? m.caption : undefined;
+  const target = o.download ? downloadTarget(m, 0) : null;
+  const body = target && o.download ? [downloadText(target, o.download), caption].filter(Boolean).join('\n') : caption ?? att?.placeholder;
   if (body === undefined || body === '') return null;
   const chatId = String(m.chat.id);
   const meta: Record<string, string> = {
@@ -281,6 +330,10 @@ export function toNotification(m: TelegramMessage, o: { botId: string; messages:
     meta.attachment_kind = att.kind;
     meta.attachment_file_id = att.fileId;
     if (att.name) meta.attachment_name = att.name;
+    if (target && o.download && 'saved' in o.download) {
+      meta.attachment_path = o.download.saved;
+      if (target.kind === 'photo') meta.image_path = o.download.saved;
+    }
   }
   const r = m.reply_to_message;
   if (r && typeof r.message_id === 'number') {

@@ -40,6 +40,8 @@ function fakeBot() {
     }
     if (method === 'sendMessage') return json({ ok: true, result: { message_id: nextId++ } });
     if (method === 'sendPoll') return json({ ok: true, result: { message_id: nextId, poll: { id: `poll-${nextId++}` } } });
+    if (method === 'getFile') return json({ ok: true, result: { file_id: body.file_id, file_size: 3, file_path: `photos/${body.file_id}.jpg` } });
+    if (String(url).includes('/file/bot')) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-length': '3' } });
     return json({ ok: true, result: true });
   }) as typeof globalThis.fetch;
   return { calls, queue, fetch, of: (m: string) => calls.filter((c) => c.method === m) };
@@ -138,10 +140,19 @@ describe('telegram-channel serve end to end (fake Bot API)', () => {
     expect((await c.request('tools/call', { name: 'close_poll', arguments: { poll_id } })).result.isError).toBeFalsy();
     expect(bot.of('stopPoll')[0]!.body).toEqual({ chat_id: String(STRANGER), message_id });
 
+    // An owner photo is downloaded into the inbox and the notification names the saved path.
+    bot.queue.push([{ update_id: 4, message: { message_id: 1004, date: 1_800_000_000, caption: 'the error', from: { id: STRANGER, username: 'u' }, chat: { id: STRANGER, type: 'private' },
+      photo: [{ file_id: 'small', file_size: 1 }, { file_id: 'big', file_size: 3 }] } }]);
+    const photo = await until(() => c.notifications()[2], 'the photo notification');
+    const saved = join(dir, 'inbox', '1004-photo.jpg');
+    expect(photo.content).toBe(`(photo saved: ${saved})\nthe error`);
+    expect(bot.of('getFile')[0]!.body).toEqual({ file_id: 'big' });
+    expect([...readFileSync(saved)]).toEqual([1, 2, 3]);
+
     expect(await c.close()).toBe(0);
     // The plain-claude lock: taken by this session, released on close. No network: every call went to the fake.
     expect(JSON.parse(readFileSync(join(dir, 'channel.lock'), 'utf8'))).toMatchObject({ released: true });
-    expect(bot.calls.every((x) => x.url.startsWith('https://api.telegram.org/bot'))).toBe(true);
+    expect(bot.calls.every((x) => /^https:\/\/api\.telegram\.org\/(file\/)?bot/.test(x.url))).toBe(true);
     expect(readFileSync(join(dir, 'channel.log'), 'utf8')).not.toContain(TOKEN);
   });
 });
