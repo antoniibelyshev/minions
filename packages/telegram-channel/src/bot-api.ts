@@ -7,9 +7,12 @@
 //   anything else that is not `ok` is NETWORK_RETRYABLE, with `details.retryAfterMs` when Telegram sent retry_after
 //   (429). A fetch failure is NETWORK_RETRYABLE too. The wording of the AUTH and CONFLICT errors is per caller.
 // - callRetry waits out one 429 (at most 30 s) and tries once more.
+// - getFile + downloadFile fetch an owner's photo or document (https://api.telegram.org/file/bot<token>/<file_path>):
+//   same timeout and error mapping as a call, streamed to a 0600 temp file and renamed, aborted past maxBytes.
 // - OffsetFile persists the getUpdates offset per bot (0600 file, 0700 dir), so a restart does not replay updates.
-import { chmod } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { chmod, open, rename, rm } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import { displayText, truncateCodePoints } from './util/control-chars.js';
 import { ChannelError } from './util/errors.js';
 import { ensureDir, readJsonIfExists, writeJson, type FieldIssue } from './util/fsutil.js';
@@ -62,6 +65,20 @@ export interface TelegramUpdate {
 /** True for a forwarded message, in the current (forward_origin) or the older (forward_from, forward_date, ...) shape. */
 export function isForwarded(m: TelegramMessage): boolean {
   return m.forward_origin != null || m.forward_from != null || m.forward_from_chat != null || m.forward_date != null;
+}
+
+/** The Bot API File object (getFile); file_path is absent when Telegram cannot serve the file. */
+export interface TelegramFile { file_id: string; file_size?: number; file_path?: string }
+
+/** Bot API getFile serves files up to 20 MB. */
+export const BOT_API_FILE_MAX_BYTES = 20 * 1024 * 1024;
+
+/** A download refused or aborted because the file exceeds the cap; `bytes` is its size (or what arrived before the abort). */
+export class FileTooLargeError extends ChannelError {
+  constructor(public readonly bytes: number, maxBytes: number) {
+    super('PRECONDITION', `the file is larger than ${maxBytes} bytes`, undefined, { bytes });
+    this.name = 'FileTooLargeError';
+  }
 }
 
 export type InlineKeyboard = { text: string; callback_data: string }[][];
@@ -192,6 +209,69 @@ export class BotApi {
   /** answerCallbackQuery with a short toast (cut to 190 characters). */
   async answerCallbackQuery(callbackId: string, text: string): Promise<void> {
     await this.call('answerCallbackQuery', { callback_query_id: callbackId, text: truncateCodePoints(text, 190) });
+  }
+
+  /** getFile: the file's path on Telegram's file server (valid for at least an hour). */
+  async getFile(fileId: string): Promise<TelegramFile> {
+    const r = await this.call('getFile', { file_id: fileId }) as Partial<TelegramFile> | null;
+    if (typeof r?.file_id !== 'string') throw new ChannelError('NETWORK_RETRYABLE', 'Telegram Bot API getFile returned no file');
+    return {
+      file_id: r.file_id,
+      ...(typeof r.file_size === 'number' ? { file_size: r.file_size } : {}),
+      ...(typeof r.file_path === 'string' ? { file_path: r.file_path } : {}),
+    };
+  }
+
+  /**
+   * Downloads `filePath` (from getFile) to `dest` (0600): streamed to a temp file next to it, renamed when complete,
+   * aborted with FileTooLargeError past `maxBytes` (Content-Length first, then the bytes that arrive). Errors are
+   * ChannelErrors without the token (the URL carries it); a partial file never stays behind. Returns the byte count.
+   */
+  async downloadFile(filePath: string, dest: string, maxBytes: number, timeoutMs = 60_000, signal?: AbortSignal): Promise<number> {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const fail = (why: string) => new ChannelError('NETWORK_RETRYABLE', `could not download the Telegram file: ${truncateCodePoints(this.redact(why), 200)}`);
+    let res: Response;
+    try {
+      res = await this.f(`https://api.telegram.org/file/bot${this.opts.token}/${filePath.split('/').map(encodeURIComponent).join('/')}`, { method: 'GET', signal: sig });
+    } catch (e) {
+      throw fail(String((e as Error)?.message ?? e));
+    }
+    if (res.status === 401) throw new ChannelError('AUTH_REQUIRED', this.opts.errors.auth.message, this.opts.errors.auth.hint);
+    if (!res.ok || !res.body) {
+      await res.body?.cancel().catch(() => undefined);
+      throw new ChannelError('NETWORK_RETRYABLE', `Telegram file download returned ${res.status}`);
+    }
+    const declared = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await res.body.cancel().catch(() => undefined);
+      throw new FileTooLargeError(declared, maxBytes);
+    }
+    const tmp = join(dirname(dest), `.${basename(dest)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+    const reader = res.body.getReader();
+    let bytes = 0;
+    const fh = await open(tmp, 'wx', 0o600);
+    try {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          bytes += value.byteLength;
+          if (bytes > maxBytes) throw new FileTooLargeError(bytes, maxBytes);
+          await fh.write(value);
+        }
+      } finally {
+        await fh.close();
+      }
+      await chmod(tmp, 0o600); // umask may have narrowed it
+      await rename(tmp, dest);
+      return bytes;
+    } catch (e) {
+      await reader.cancel().catch(() => undefined);
+      await rm(tmp, { force: true }).catch(() => undefined);
+      if (e instanceof ChannelError) throw e;
+      throw fail(String((e as Error)?.message ?? e));
+    }
   }
 
   async sendChatAction(chatId: number | string, action = 'typing'): Promise<void> {

@@ -2,7 +2,7 @@
 // and the 409 backoff rule.
 import { describe, expect, it } from 'vitest';
 import {
-  assertAllowedChat, commandReply, conflictBackoffMs, ConflictTracker, CONFLICT_BACKOFF_CAP_MS, gate, MessageMap, normalizeRef, parseAccess, pollAnswerNotification, pollArgs, toNotification, withRefFooter,
+  assertAllowedChat, commandReply, conflictBackoffMs, ConflictTracker, CONFLICT_BACKOFF_CAP_MS, downloadTarget, gate, inboxFileName, MessageMap, normalizeRef, parseAccess, pollAnswerNotification, pollArgs, toNotification, withRefFooter,
 } from '../src/channel/core.js';
 import type { TelegramMessage } from '../src/bot-api.js';
 
@@ -82,6 +82,53 @@ describe('toNotification', () => {
     const photo = toNotification({ ...dm(''), text: undefined, photo: [{ file_id: 'small' }, { file_id: 'big' }] }, { botId: BOT, messages: new MessageMap() });
     expect(photo).toMatchObject({ content: '(photo)', meta: { attachment_kind: 'photo', attachment_file_id: 'big' } });
     expect(toNotification(dm('fixed'), { botId: BOT, messages: new MessageMap(), edited: true })).toMatchObject({ content: '(edited) fixed', meta: { edited: 'true' } });
+  });
+});
+
+describe('attachment downloads', () => {
+  const opts = { botId: BOT, messages: new MessageMap() };
+  const photo = (caption?: string) => ({ ...dm(''), text: undefined, ...(caption ? { caption } : {}), photo: [{ file_id: 'small', file_size: 10 }, { file_id: 'big', file_size: 900 }] });
+  const doc = (file_name?: string) => ({ ...dm(''), text: undefined, document: { file_id: 'D', ...(file_name ? { file_name } : {}), file_size: 50 } });
+
+  it('targets the largest photo and a document; voice, audio, video and stickers are not downloaded', () => {
+    expect(downloadTarget(photo(), 0)).toEqual({ kind: 'photo', fileId: 'big', fileSize: 900, name: 'photo', fileName: '10-photo.jpg' });
+    expect(downloadTarget(doc('report.pdf'), 0)).toEqual({ kind: 'document', fileId: 'D', fileSize: 50, name: 'report.pdf', fileName: '10-report.pdf' });
+    for (const m of [{ voice: { file_id: 'v' } }, { audio: { file_id: 'a' } }, { video: { file_id: 'v' } }, { sticker: { file_id: 's', emoji: '👍' } }]) {
+      expect(downloadTarget({ ...dm(''), text: undefined, ...m }, 0)).toBeNull();
+    }
+    expect(toNotification({ ...dm(''), text: undefined, voice: { file_id: 'v' } }, opts)?.content).toBe('(voice message)');
+    expect(toNotification({ ...dm(''), text: undefined, sticker: { file_id: 's', emoji: '👍' } }, opts)?.content).toBe('(sticker 👍)');
+  });
+
+  it('sanitises file names: no path separators, no traversal, no leading dot, bounded', () => {
+    expect(inboxFileName(5, '../../etc/passwd', 'file')).toBe('5-etc_passwd');
+    expect(inboxFileName(5, '..\\..\\win.ini', 'file')).toBe('5-win.ini');
+    expect(inboxFileName(5, '.bashrc', 'file')).toBe('5-bashrc');
+    expect(inboxFileName(5, 'my report (final).pdf', 'file')).toBe('5-my_report_final_.pdf');
+    expect(inboxFileName(5, '..', 'file')).toBe('5-file');
+    expect(inboxFileName(5, undefined, 'photo.jpg')).toBe('5-photo.jpg');
+    expect(inboxFileName('u../7', 'a', 'file')).toBe('7-a');
+    const long = inboxFileName(5, `${'x'.repeat(300)}.pdf`, 'file');
+    expect(long.length).toBeLessThanOrEqual(102);
+    expect(long.endsWith('.pdf')).toBe(true);
+    for (const n of ['../../etc/passwd', '/abs/path', 'a/b', '..']) expect(inboxFileName(1, n, 'file')).not.toMatch(/\/|\.\./);
+  });
+
+  it('states the download in the content, then the caption; meta keeps attachment_* and adds the path', () => {
+    const saved = toNotification(photo('look at this'), { ...opts, download: { saved: '/s/inbox/10-photo.jpg' } });
+    expect(saved?.content).toBe('(photo saved: /s/inbox/10-photo.jpg)\nlook at this');
+    expect(saved?.meta).toMatchObject({ attachment_kind: 'photo', attachment_file_id: 'big', attachment_path: '/s/inbox/10-photo.jpg', image_path: '/s/inbox/10-photo.jpg' });
+    expect(toNotification(photo(), { ...opts, download: { saved: '/s/inbox/10-photo.jpg' } })?.content).toBe('(photo saved: /s/inbox/10-photo.jpg)');
+    const d = toNotification(doc('notes "v2".txt'), { ...opts, download: { saved: '/s/inbox/10-notes_v2_.txt' } });
+    expect(d?.content).toBe('(document "notes _v2_.txt" saved: /s/inbox/10-notes_v2_.txt)');
+    expect(d?.meta).toMatchObject({ attachment_kind: 'document', attachment_name: 'notes _v2_.txt', attachment_path: '/s/inbox/10-notes_v2_.txt' });
+    expect(d?.meta).not.toHaveProperty('image_path');
+    expect(toNotification(doc('big.zip'), { ...opts, download: { tooLarge: 25 * 1024 * 1024 } })?.content).toBe('(document "big.zip" too large: 25.0 MB, not downloaded)');
+    const failed = toNotification(photo('caption'), { ...opts, download: { failed: true } });
+    expect(failed?.content).toBe('(photo: download failed)\ncaption');
+    expect(failed?.meta).not.toHaveProperty('attachment_path');
+    expect(toNotification(doc(), { ...opts, download: { failed: true } })?.content).toBe('(document "file": download failed)');
+    expect(toNotification(photo('c'), { ...opts, edited: true, download: { saved: '/p' } })?.content).toBe('(edited) (photo saved: /p)\nc');
   });
 });
 

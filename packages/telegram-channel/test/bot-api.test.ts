@@ -1,10 +1,10 @@
 // The shared Bot API client (task-67.2): error mapping, token redaction, 429 retry and the persisted offset. A fake
 // fetch only; no network and no real token.
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { BotApi, nextOffset, OffsetFile } from '../src/bot-api.js';
+import { BotApi, FileTooLargeError, nextOffset, OffsetFile } from '../src/bot-api.js';
 import { ChannelError } from '../src/util/errors.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
@@ -75,6 +75,50 @@ describe('BotApi error mapping', () => {
     await a.sendMessage(42, 'hello', { replyTo: 5 });
     expect(JSON.stringify(body)).not.toContain(TOKEN);
     expect(body).toMatchObject({ chat_id: 42, text: 'hello', reply_parameters: { message_id: 5 } });
+  });
+});
+
+describe('BotApi file downloads', () => {
+  let dir = '';
+  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+  /** A body that streams `chunks` without a Content-Length header. */
+  const stream = (chunks: Uint8Array[]) => new Response(new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(x); c.close(); } }), { status: 200 });
+
+  it('getFile calls the Bot API; downloadFile fetches the file URL and writes the bytes 0600', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
+    const r = api([() => json(200, { ok: true, result: { file_id: 'F', file_size: 5, file_path: 'photos/file_1.jpg' } }), () => stream([new TextEncoder().encode('he'), new TextEncoder().encode('llo')])]);
+    expect(await r.api.getFile('F')).toEqual({ file_id: 'F', file_size: 5, file_path: 'photos/file_1.jpg' });
+    const dest = join(dir, '7-photo.jpg');
+    expect(await r.api.downloadFile('photos/file_1.jpg', dest, 100)).toBe(5);
+    expect(r.urls).toEqual([`https://api.telegram.org/bot${TOKEN}/getFile`, `https://api.telegram.org/file/bot${TOKEN}/photos/file_1.jpg`]);
+    expect(readFileSync(dest, 'utf8')).toBe('hello');
+    expect(statSync(dest).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir)).toEqual(['7-photo.jpg']);
+  });
+
+  it('refuses a file over the cap by Content-Length and aborts one that streams past it, leaving no file', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
+    const dest = join(dir, 'x');
+    const big = await fails(api([() => new Response('0123456789', { status: 200, headers: { 'content-length': '10' } })]).api.downloadFile('documents/a', dest, 5));
+    expect(big).toBeInstanceOf(FileTooLargeError);
+    expect((big as FileTooLargeError).bytes).toBe(10);
+    const streamed = await fails(api([() => stream([new Uint8Array(4), new Uint8Array(4)])]).api.downloadFile('documents/a', dest, 5));
+    expect(streamed).toBeInstanceOf(FileTooLargeError);
+    expect((streamed as FileTooLargeError).bytes).toBe(8);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('never puts the token in a download error (fetch failure, HTTP status); 401 is AUTH_REQUIRED', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
+    const net = await fails(api([() => { throw new Error(`request to https://api.telegram.org/file/bot${TOKEN}/photos/f.jpg failed`); }]).api.downloadFile('photos/f.jpg', join(dir, 'f'), 100));
+    expect(net.code).toBe('NETWORK_RETRYABLE');
+    expect(net.message).toContain('could not download the Telegram file');
+    expect(net.message).not.toContain('AAHfaketoken');
+    const missing = await fails(api([() => json(404, { ok: false, description: 'Not Found' })]).api.downloadFile('photos/f.jpg', join(dir, 'f'), 100));
+    expect(missing).toMatchObject({ code: 'NETWORK_RETRYABLE', message: 'Telegram file download returned 404' });
+    expect((await fails(api([() => json(401, { ok: false })]).api.downloadFile('photos/f.jpg', join(dir, 'f'), 100))).code).toBe('AUTH_REQUIRED');
+    expect((await fails(api([() => json(400, { ok: false, description: `bad file bot${TOKEN}` })]).api.getFile('F'))).message).not.toContain('AAHfaketoken');
+    expect(readdirSync(dir)).toEqual([]);
   });
 });
 
