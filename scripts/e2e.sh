@@ -69,8 +69,8 @@ ID_A="$(json 'd.data.plan.projectId' <<<"$out")"; PROJECT_IDS+=("$ID_A")
 expect_eq "$(git -C "$A" status --porcelain)" "$before" "private init leaves git status unchanged"
 expect_eq "$("$M" init "$A" --mode independent --yes --private --json | json 'd.data.applied.written.length')" 0 "rerun writes nothing"
 cd "$A"
-"$M" config show --explain | grep -q '^capabilities.code.edit = {' || fail "config show --explain resolves dotted capability keys"
-ok "config show --explain"
+"$M" settings --explain | grep -q '^capabilities.code.edit = {' || fail "settings --explain resolves dotted capability keys"
+ok "settings --explain"
 doc="$("$M" doctor --json || true)"  # doctor exits 1 on blocking FAIL; the checks are asserted below
 expect_eq "$(json 'd.ok' <<<"$doc")" true "doctor --json returns ok"
 case "$(json 'd.data.checks.find(c=>c.name==="claude.auth").status' <<<"$doc")" in warn|fail) ok "doctor reports Claude auth as not ready";; *) fail "claude.auth should be warn/fail without login";; esac

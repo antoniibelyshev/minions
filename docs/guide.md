@@ -471,7 +471,7 @@ Each effective value records where it came from:
 
 ```sh
 minions settings --list           # every setting with its value and source (mode default / project or shared config / local override)
-minions config show --explain     # advanced: the raw effective config, every value with its source
+minions settings --explain        # the raw effective config, every value with its source
 ```
 
 ### Changing settings
@@ -491,8 +491,6 @@ minions settings restart                              # graceful coordinator res
 - **No silent loosening.** A change that widens what the team may do (more concurrency or turns, skipping the reviewer or tester, automatic local integration, starting tasks without asking, a looser capability or permission mode) shows what it allows and needs a yes; `set` needs `--yes` without a terminal.
 - **Taking effect.** Each save regenerates the runtime config and the mounted plugin. Concurrency (max active tasks and engineers), repair cycles, context resets and pause/resume take effect on the runtime's next command. Settings the coordinator and worker definitions read at session start (delivery, verification, reporting, models including the default model, the per-attempt turn limit, permissions) and launch settings (channel, coordinator model, effort, permission mode, the coordinator tool trim, tool search and bundled skills) need a coordinator restart: `settings set` offers it (`set --restart` / `--no-restart` decide up front). The restart is graceful: it is refused while workers are active, and `minions settings restart` retries it later. Container resource limits (CPUs, memory, process limit, /tmp size) take effect with `minions upgrade`, which recreates the container with them (volumes kept).
 - **Tokens.** The Telegram and OpenAI (Codex) key items show only provisioned/missing; store or remove them with `minions auth telegram` / `minions auth codex`.
-
-`minions config` stays as an advanced alias: `config show [--explain]` (raw effective config), `config list` (= `settings --list`), `config set` (= `settings set`).
 
 Each change is classified by when it takes effect (`minions settings --list --json` reports it per setting as `apply` and `class`, plus `hostOwned`; `settings set` prints the matching line, and its `--json` envelope has `class`, `hostOwned`, `takesEffect` (`now` / `restart` / `upgrade`, null when nothing changed), `needsRestart` and `needsUpgrade`). Every key of the config schema has a class (`live`, `restart`, `recreate` or `fixed`) and a host-owned flag (`src/config/setting-classes.ts`, docs/design/host-manager.md):
 

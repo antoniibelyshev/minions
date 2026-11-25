@@ -105,7 +105,7 @@ function fakeMinions(args: string[], input?: string): RunResult {
   const hooked = w.minionsHook?.(a, input);
   if (hooked) return hooked;
   switch (a) {
-    case '--json config show': return res(envl(w.config));
+    case '--json settings --explain': return res(envl(w.config));
     case '--json settings requests': return res(envl(w.requests), (w.requests as { ok: boolean }).ok ? 0 : 1);
     case '--json upgrade --sync-only':
       if (w.syncRefuse) return res(envl({ ok: false, error: { code: 'PRECONDITION', message: 'main has diverged from minions/main; nothing is forced' } }), 1);
@@ -197,7 +197,7 @@ function setup(): World {
     base, repo, home, globalRoot, shim: join(home, 'projects', PROJECT_ID, 'host', 'bin', 'minions'),
     calls: [], commits: [], branch: 'main', dirty: [], worktrees: new Map(),
     sync: () => commit('change the CI workflow', ['.github/workflows/ci.yml']), syncRefuse: false, worktreeAddFail: false,
-    config: { ok: true, data: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } },
+    config: { ok: true, data: { config: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } } },
     requests: { ok: true, data: { projectId: PROJECT_ID, requests: [] } },
     status: { ok: true, data: { activeLeases: [], draining: null } },
     running: true, img: { [TAG]: 'sha256:0ldimage' }, container: 'sha256:0ldimage',
@@ -310,7 +310,7 @@ describe('self-update start refusals', () => {
     ['the installed CLI has no packed build stamp', () => { rmSync(join(w.globalRoot, 'minions', 'dist', 'build.json')); }, /not a packed install \(unknown/],
     ['the installed CLI came from a git URL', () => { json(join(w.globalRoot, 'minions', 'package.json'), { name: 'minions', _resolved: 'git+https://example.com/minions.git' }); }, /not a packed install \(git/],
     ['no project is registered for the checkout', () => { json(join(w.home, 'registry.json'), { version: 1, projects: {} }); }, /no minions project is registered for/],
-    ['delivery is not local', () => { w.config = { ok: true, data: { delivery: { mode: 'pull-request' } } }; }, /delivery mode is "pull-request", not local/],
+    ['delivery is not local', () => { w.config = { ok: true, data: { config: { delivery: { mode: 'pull-request' } } } }; }, /delivery mode is "pull-request", not local/],
     ['the runtime is neither Docker nor host', () => { editProject({ runtime: 'k8s' }); }, /runtime is "k8s", not docker or host/],
     ['the checkout is dirty', () => { w.dirty = [' M README.md']; }, /uncommitted changes to tracked files/],
     ['the checkout is not on the base branch', () => { w.branch = 'feature'; }, /on branch feature, not the base branch main/],
@@ -471,7 +471,7 @@ describe('self-update polling', () => {
   });
 
   it('dry run of a refused start lists the refusals', async () => {
-    w.config = { ok: true, data: { delivery: { mode: 'branch' } } };
+    w.config = { ok: true, data: { config: { delivery: { mode: 'branch' } } } };
     const r = await runScript('--dry-run');
     expect(r.code).toBe(2);
     expect(r.out).toContain('self-update plan (dry run');

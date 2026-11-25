@@ -41,7 +41,7 @@ import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpg
 import { checkRestartRequired } from './restart-required.js';
 import { HANDOFF_ENV, formatSyncOnly, isMinionsCheckout, runSourcePhase, runSyncOnly, upgradeSourceMode } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
-import { addListCommand, addSetCommand, registerSettings } from './settings-cli.js';
+import { registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
 
 const say = (json: boolean, msg: string) => { if (!json) process.stderr.write(msg + '\n'); };
@@ -880,24 +880,6 @@ export function register(program: Command): void {
 
   registerSettings(program, { confirm: confirmMarked });
 
-  // Advanced alias of `minions settings` (kept for scripts): `config show` (raw effective config), `config list`, `config set`.
-  const config = program.command('config').description('Alias of `minions settings`: show the raw effective config, list or set settings');
-  addListCommand(config);
-  addSetCommand(config, { confirm: confirmMarked });
-  config.command('show')
-    .description('Show the effective configuration')
-    .option('--explain', 'include the source of every value (default/project/local/session)')
-    .action(action(async (o: { explain?: boolean }, cmd: Command) => {
-      requireMode('host');
-      const { json } = globalOpts(cmd);
-      const { projectId } = await projectForPath(process.cwd());
-      const eff = await loadEffectiveConfig(await loadProjectJson(projectId));
-      const data = o.explain ? { config: eff.config, provenance: eff.provenance, sources: eff.sources } : eff.config;
-      emit(data, { json, human: () => o.explain
-        ? Object.entries(eff.provenance).sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => `${k} = ${JSON.stringify(get(eff.config, k))}  (${s})`).join('\n')
-        : JSON.stringify(eff.config, null, 2) });
-    }));
-
   program.command('uninstall')
     .description('Remove generated files unchanged since generation; keep data volumes unless --delete-data')
     .option('--delete-data', 'also delete the Docker volumes (repository clone, backlog, runtime DB, Claude login)')
@@ -909,17 +891,4 @@ export function register(program: Command): void {
       const r = await runUninstall({ cwd: process.cwd(), deleteData: o.deleteData, yes: o.yes, dryRun, confirm });
       emit(r, { json, human: formatUninstall });
     }));
-}
-
-/** Resolve a dotted provenance path; keys may themselves contain dots (e.g. `capabilities.code.edit`). */
-function get(obj: unknown, dotted: string): unknown {
-  if (dotted === '') return obj;
-  if (!obj || typeof obj !== 'object') return undefined;
-  const rec = obj as Record<string, unknown>;
-  const parts = dotted.split('.');
-  for (let i = parts.length; i > 0; i--) {
-    const key = parts.slice(0, i).join('.');
-    if (key in rec) return get(rec[key], parts.slice(i).join('.'));
-  }
-  return undefined;
 }

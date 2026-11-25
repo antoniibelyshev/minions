@@ -139,7 +139,6 @@ describe('upgrade in the runtime records a request', () => {
   it('settings set and settings restart are host-only in the runtime; nothing is recorded', async () => {
     const set = await cli(['settings', 'set', 'execution.maxActiveTasks', '5']);
     expect(set.env.error).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', hint: expect.stringContaining('minions control set') });
-    expect((await cli(['config', 'set', 'execution.maxActiveTasks', '5'])).env.error!.code).toBe('INCOMPATIBLE_RUNTIME');
     const restart = await cli(['settings', 'restart']);
     expect(restart.env.error).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', hint: expect.stringContaining('minions coordinator restart --recover --detach') });
     expect(rows()).toHaveLength(0);

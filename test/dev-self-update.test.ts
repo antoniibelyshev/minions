@@ -58,7 +58,7 @@ function setup(): Fx {
   json(join(home, 'projects', PROJECT_ID, 'project.json'), { version: 1, projectId: PROJECT_ID, repoPath: repo, baseBranch: 'main', imageTag: 'minions-runtime:0.1.0' });
   json(join(fake, 'global', 'minions', 'package.json'), { name: 'minions', version: '0.1.0' });
   json(join(fake, 'global', 'minions', 'dist', 'build.json'), { kind: 'packed', source: 'abc' });
-  json(join(fake, 'config.json'), { ok: true, data: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } });
+  json(join(fake, 'config.json'), { ok: true, data: { config: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } } });
   // npm: `root -g`; the gate steps log their argv, cwd, commit and env, and fail when $FAKE/gate-fail names them.
   sh(join(bin, 'npm'), [
     '[ "$1 $2" = "root -g" ] && { echo "root -g" >> "$FAKE/npm.log"; echo "$FAKE/global"; exit 0; }',
@@ -74,7 +74,7 @@ function setup(): Fx {
   sh(join(bin, 'minions'), [
     'echo "$*" >> "$FAKE/minions.log"',
     'case "$*" in',
-    '  *"config show"*) cat "$FAKE/config.json" ;;',
+    '  *"settings --explain"*) cat "$FAKE/config.json" ;;',
     '  *"settings requests"*) cat "$FAKE/requests.json" ;;',
     '  *"upgrade --sync-only"*)',
     '    if [ -f "$FAKE/sync-refuse" ]; then echo \'{"ok":false,"error":{"code":"PRECONDITION","message":"main has diverged from minions/main; nothing is forced"}}\'; exit 1; fi',

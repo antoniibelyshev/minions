@@ -183,14 +183,14 @@ async function gatherFacts(repoArg) {
   if (!project) refusals.push(`no minions project is registered for ${repo} under ${home}`);
   else if (project.runtime !== 'docker' && project.runtime !== 'host') refusals.push(`the project runtime is "${clean(project.runtime, 40)}", not docker or host`);
   let delivery = null;
-  const cfg = await run('minions', ['--json', 'config', 'show'], { cwd: repo, timeoutMs: 60_000 });
+  const cfg = await run('minions', ['--json', 'settings', '--explain'], { cwd: repo, timeoutMs: 60_000 });
   const env = envelope(cfg.stdout);
   let sensitivePaths = [];
   if (env?.ok) {
-    delivery = env.data?.delivery?.mode ?? null;
-    sensitivePaths = Array.isArray(env.data?.sensitivePaths) ? env.data.sensitivePaths.filter((g) => typeof g === 'string') : [];
+    delivery = env.data?.config?.delivery?.mode ?? null;
+    sensitivePaths = Array.isArray(env.data?.config?.sensitivePaths) ? env.data.config.sensitivePaths.filter((g) => typeof g === 'string') : [];
   }
-  if (delivery !== 'local') refusals.push(delivery ? `delivery mode is "${clean(delivery, 40)}", not local` : `could not read the delivery mode (\`minions --json config show\`: ${clean(env?.error?.message ?? cfg.stderr, 160) || `exit ${cfg.code}`})`);
+  if (delivery !== 'local') refusals.push(delivery ? `delivery mode is "${clean(delivery, 40)}", not local` : `could not read the delivery mode (\`minions --json settings --explain\`: ${clean(env?.error?.message ?? cfg.stderr, 160) || `exit ${cfg.code}`})`);
   if (project) {
     const branch = await git(repo, ['symbolic-ref', '--short', '-q', 'HEAD']);
     if (branch !== project.baseBranch) refusals.push(`the checkout is on ${branch ? `branch ${branch}` : 'a detached HEAD'}, not the base branch ${project.baseBranch}`);
