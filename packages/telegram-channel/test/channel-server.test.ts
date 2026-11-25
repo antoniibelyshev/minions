@@ -1,6 +1,6 @@
 // The minions-owned channel server (task-67.2, phase 1) with a fake Bot API (an injected fetch behind the real BotApi)
 // and a fake MCP client (paired streams through serveStdio). No network, no real token, no claude session.
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -25,16 +25,34 @@ afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-/** The fake Bot API: getUpdates answers queued batches or HTTP statuses (then nothing); sendMessage returns ids. */
-function fakeBot(queue: (TelegramUpdate[] | number | { status: number; description: string })[] = []) {
+/** A file the fake Bot API serves: getFile answers with its size and path (or `getFile` as an error status), the file URL with its bytes (or throws). */
+interface FakeFile { size?: number; path?: string; bytes?: string; getFile?: number; fetchThrows?: boolean }
+
+/**
+ * The fake Bot API: getUpdates answers queued batches or HTTP statuses (then nothing); sendMessage returns ids; getFile
+ * and the file URL serve `files` by file_id.
+ */
+function fakeBot(queue: (TelegramUpdate[] | number | { status: number; description: string })[] = [], files: Record<string, FakeFile> = {}) {
   const calls: { url: string; method: string; body: Record<string, any> }[] = [];
   let nextId = 100;
   const f = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).includes('/file/bot')) {
+      const file = Object.values(files).find((x) => x.path && String(url).endsWith(`/${x.path}`));
+      calls.push({ url: String(url), method: 'file', body: {} });
+      if (!file) return json(404, { ok: false, description: 'Not Found' });
+      if (file.fetchThrows) throw new Error(`fetch failed: ${String(url)}`);
+      return new Response(file.bytes ?? 'x');
+    }
     const method = String(url).split('/').pop()!;
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, any> : {};
     calls.push({ url: String(url), method, body });
     if (method === 'sendMessage') return json(200, { ok: true, result: { message_id: nextId++ } });
     if (method === 'sendPoll') return json(200, { ok: true, result: { message_id: nextId++, poll: { id: `poll-${nextId - 1}` } } });
+    if (method === 'getFile') {
+      const file = files[body.file_id as string];
+      if (!file || file.getFile) return json(file?.getFile ?? 400, { ok: false, description: `Bad Request: file not found (bot${TOKEN})` });
+      return json(200, { ok: true, result: { file_id: body.file_id, ...(file.size !== undefined ? { file_size: file.size } : {}), ...(file.path ? { file_path: file.path } : {}) } });
+    }
     if (method === 'getUpdates') {
       const next = queue.shift();
       if (next === undefined) return json(200, { ok: true, result: [] });
@@ -495,5 +513,119 @@ describe('ChannelConfig options in the server', () => {
     await s.pollOnce();
     expect(bot.sends()[0]!.body.text).toContain('/help - what I do');
     expect(bot.sends()[0]!.body.text).not.toContain('/status');
+  });
+});
+
+describe('owner photos and documents (task-176)', () => {
+  const media = (update_id: number, m: Partial<NonNullable<TelegramUpdate['message']>>): TelegramUpdate => {
+    const u = dm(update_id, '');
+    delete u.message!.text;
+    return { update_id, message: { ...u.message!, ...m } };
+  };
+  const MB = 1024 * 1024;
+  /** Polls once and returns the notifications the server emitted. */
+  async function poll(s: ChannelServer) {
+    const got: { content: string; meta: Record<string, string> }[] = [];
+    s.onNotification((n) => got.push(n));
+    await s.activate();
+    await s.pollOnce();
+    return got;
+  }
+
+  it('downloads the largest photo and a document into <stateDir>/inbox (0700, files 0600) and names the absolute path', async () => {
+    ownerAccess();
+    const bot = fakeBot([[
+      media(1, { caption: 'the error', photo: [{ file_id: 'small', file_size: 10 }, { file_id: 'large', file_size: 900 }] }),
+      media(2, { document: { file_id: 'doc', file_name: 'build log.txt', file_size: 20 } }),
+    ]], { large: { size: 900, path: 'photos/file_9.jpg', bytes: 'JPEGDATA' }, doc: { size: 20, path: 'documents/file_3.txt', bytes: 'log line' } });
+    const { s } = server(bot);
+    const got = await poll(s);
+    const inbox = join(dir, 'inbox');
+    expect(got.map((n) => n.content)).toEqual([
+      `(photo saved: ${join(inbox, '1001-photo.jpg')})\nthe error`,
+      `(document "build log.txt" saved: ${join(inbox, '1002-build_log.txt')})`,
+    ]);
+    expect(got[0]!.meta).toMatchObject({ attachment_kind: 'photo', attachment_file_id: 'large', image_path: join(inbox, '1001-photo.jpg') });
+    expect(bot.calls.filter((c) => c.method === 'getFile').map((c) => c.body.file_id)).toEqual(['large', 'doc']);
+    expect(readFileSync(join(inbox, '1001-photo.jpg'), 'utf8')).toBe('JPEGDATA');
+    expect(readFileSync(join(inbox, '1002-build_log.txt'), 'utf8')).toBe('log line');
+    expect(statSync(inbox).mode & 0o777).toBe(0o700);
+    expect(statSync(join(inbox, '1001-photo.jpg')).mode & 0o777).toBe(0o600);
+  });
+
+  it('a hostile document name stays inside the inbox', async () => {
+    ownerAccess();
+    const bot = fakeBot([[media(1, { document: { file_id: 'doc', file_name: '../../access.json' } })]], { doc: { path: 'documents/a', bytes: 'evil' } });
+    const { s } = server(bot);
+    const got = await poll(s);
+    expect(got[0]!.content).toBe(`(document "../../access.json" saved: ${join(dir, 'inbox', '1001-access.json')})`);
+    expect(readdirSync(join(dir, 'inbox'))).toEqual(['1001-access.json']);
+    expect(readFileSync(join(dir, 'access.json'), 'utf8')).not.toContain('evil');
+  });
+
+  it('does not download a file over 20 MB (message file_size, else getFile file_size); the message still arrives', async () => {
+    ownerAccess();
+    const bot = fakeBot([[
+      media(1, { caption: 'video dump', document: { file_id: 'huge', file_name: 'dump.bin', file_size: 25 * MB } }),
+      media(2, { document: { file_id: 'unsized', file_name: 'b.bin' } }),
+    ]], { huge: { size: 25 * MB, path: 'documents/huge' }, unsized: { size: 21 * MB, path: 'documents/unsized' } });
+    const { s, logs } = server(bot);
+    const got = await poll(s);
+    expect(got.map((n) => n.content)).toEqual(['(document "dump.bin" too large: 25.0 MB, not downloaded)\nvideo dump', '(document "b.bin" too large: 21.0 MB, not downloaded)']);
+    expect(bot.calls.filter((c) => c.method === 'getFile').map((c) => c.body.file_id)).toEqual(['unsized']);
+    expect(bot.calls.filter((c) => c.method === 'file')).toEqual([]);
+    expect(logs.join('\n')).toContain('too large');
+  });
+
+  it('a failed getFile or download delivers "(photo: download failed)" and logs it, never the token', async () => {
+    ownerAccess();
+    const bot = fakeBot([[
+      media(1, { caption: 'see', photo: [{ file_id: 'gone' }] }),
+      media(2, { photo: [{ file_id: 'broken' }] }),
+    ]], { gone: { getFile: 400 }, broken: { path: 'photos/broken.jpg', fetchThrows: true } });
+    const { s, logs } = server(bot);
+    const got = await poll(s);
+    expect(got.map((n) => n.content)).toEqual(['(photo: download failed)\nsee', '(photo: download failed)']);
+    const log = logs.join('\n');
+    expect(log).toMatch(/downloading the photo of message 1001 failed: Telegram Bot API getFile returned 400/);
+    expect(log).toMatch(/downloading the photo of message 1002 failed: could not download the Telegram file/);
+    expect(log).not.toContain('AAHfaketoken');
+    expect(JSON.stringify(got)).not.toContain('AAHfaketoken');
+    expect(existsSync(join(dir, 'inbox')) ? readdirSync(join(dir, 'inbox')) : []).toEqual([]);
+  });
+
+  it('voice, audio, video and stickers keep their placeholders and are not downloaded', async () => {
+    ownerAccess();
+    const bot = fakeBot([[
+      media(1, { voice: { file_id: 'v' } }), media(2, { audio: { file_id: 'a', file_name: 'a.mp3' } }),
+      media(3, { video: { file_id: 'vid' } }), media(4, { sticker: { file_id: 's' } }),
+    ]]);
+    const { s } = server(bot);
+    expect((await poll(s)).map((n) => n.content)).toEqual(['(voice message)', '(audio)', '(video)', '(sticker)']);
+    expect(bot.calls.filter((c) => c.method === 'getFile' || c.method === 'file')).toEqual([]);
+  });
+
+  it('prunes the inbox to the newest 200 files and drops files older than 7 days on each download', async () => {
+    ownerAccess();
+    const inbox = join(dir, 'inbox');
+    mkdirSync(inbox, { recursive: true });
+    const now = Date.parse('2026-10-29T12:00:00Z');
+    for (let i = 0; i < 205; i++) {
+      const p = join(inbox, `old-${i}`);
+      writeFileSync(p, 'x');
+      const t = (now - (i + 1) * 60_000) / 1000;
+      utimesSync(p, t, t);
+    }
+    writeFileSync(join(inbox, 'stale'), 'x');
+    utimesSync(join(inbox, 'stale'), (now - 8 * 86_400_000) / 1000, (now - 8 * 86_400_000) / 1000);
+    const bot = fakeBot([[media(1, { photo: [{ file_id: 'p' }] })]], { p: { path: 'photos/p.jpg' } });
+    const { s } = server(bot);
+    await poll(s);
+    const left = readdirSync(inbox);
+    expect(left).toHaveLength(200);
+    expect(left).toContain('1001-photo.jpg');
+    expect(left).toContain('old-0');
+    expect(left).not.toContain('stale');
+    expect(left).not.toContain('old-204');
   });
 });
