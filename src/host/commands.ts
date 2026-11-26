@@ -424,7 +424,7 @@ export function register(program: Command): void {
         continueArgs: ['--json', 'upgrade', ...flags],
         rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
-      projectId: project.projectId, imageTag: project.imageTag, timeoutSec, now: o.now, dryRun,
+      projectId: project.projectId, timeoutSec, now: o.now, dryRun,
       host: hostTarget,
       refresh: () => refreshForUpgrade(project),
       checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
