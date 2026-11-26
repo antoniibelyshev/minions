@@ -5,7 +5,7 @@
 // - The bundle is built from the runtime DB (leases, dispatch-decision events, task_outcomes, tg_messages/outbox,
 //   usage), the backlog task and <state>/logs/dispatcher.log only. Env, secrets, credentials and access.json are never
 //   read. No model call.
-// - Every text is redacted (redactHandoff, home to `~`) whole, before it is split into lines or cut, so a multi-line
+// - Every text is redacted (redactSecrets, home to `~`) whole, before it is split into lines or cut, so a multi-line
 //   key or a token at a cut boundary cannot slip through; the rendered bundle passes the same scrub as a backstop.
 // - At most OBSERVATION_MAX_BYTES: the log, then the notes, then the leases lose their oldest lines (tail kept) until
 //   it fits; the cut is stated. A bundle still over (a huge owner text) is cut at the end, also stated.
@@ -15,9 +15,9 @@ import { join } from 'node:path';
 import type { Task } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { runtimeMode } from '../core/cli-helpers.js';
+import { redactSecrets } from '../core/redact.js';
 import { VERSION } from '../core/version.js';
 import { newChangeRequestId, requestView, REASON_MAX, runtimeProjectFacts, TASK_ID_PATTERN, type ChangeRequestView } from './change-requests.js';
-import { redactHandoff } from './context-reset.js';
 import type { RuntimeDb } from './db.js';
 import { outcomeFacts } from './outcomes.js';
 import { shortTokens, spendCaps } from './spend.js';
@@ -76,13 +76,13 @@ const TITLES: Partial<Record<keyof ObservationSections, string>> = { notes: 'Not
 /** Sections cut first to fit, oldest lines first. */
 const CUT_ORDER = ['log', 'notes', 'leases'] as const;
 
-/** Masks credential-shaped text (redactHandoff) and replaces the home directory with `~`. */
+/** Masks credential-shaped text (redactSecrets) and replaces the home directory with `~`. */
 export function scrub(text: string, home: string = homedir()): string {
-  const r = redactHandoff(text).text;
+  const r = redactSecrets(text).text;
   return home.length > 1 ? r.split(home).join('~') : r;
 }
 
-/** Redacts each section's whole text (redactHandoff, home to ~), cuts the bundle to `max` bytes, then scrubs it again. */
+/** Redacts each section's whole text (redactSecrets, home to ~), cuts the bundle to `max` bytes, then scrubs it again. */
 export function renderObservation(input: ObservationSections, o: { home?: string; max?: number } = {}): string {
   const home = o.home ?? homedir();
   const max = o.max ?? OBSERVATION_MAX_BYTES;

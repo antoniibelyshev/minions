@@ -8,6 +8,7 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
+import { redactSecrets } from '../core/redact.js';
 import { containerPaths } from '../core/paths.js';
 import { TASK_STATUSES } from './backlogmd.js';
 import { JOB_LABEL, parseJobSpec } from './job-spec.js';
@@ -109,6 +110,25 @@ async function readStdin(): Promise<string> {
 }
 
 const readTextFile = (f: string) => (f === '-' ? readStdin() : readFile(f, 'utf8'));
+
+/**
+ * Masks credential-shaped text before it is written to the backlog (task-195): task files are exported, copied
+ * into transfer bundles and read by workers, so a token must never reach them. Same rules as the /observe scrub
+ * (src/core/redact.ts); `redacted` turns true once anything was masked, for the command's JSON response.
+ */
+function secretScrub() {
+  const s = { redacted: false, text: (t: string): string => { const r = redactSecrets(t); if (r.redactions) s.redacted = true; return r.text; } };
+  return s;
+}
+const redactedFlag = (s: { redacted: boolean }) => (s.redacted ? { redacted: true as const } : {});
+
+/** `backlog show`: the task's free text masked with the shared rules (also task files written before task-195). */
+const scrubTask = (t: Task): Task => {
+  const s = secretScrub();
+  return { ...t, title: s.text(t.title), description: s.text(t.description),
+    acceptanceCriteria: t.acceptanceCriteria.map((a) => ({ ...a, text: s.text(a.text) })),
+    ...(t.notes ? { notes: s.text(t.notes) } : {}) };
+};
 
 const line = (t: Task) => `${t.id.padEnd(10)} ${t.status.padEnd(17)} ${(t.priority ?? '-').padEnd(6)} ${t.title}`;
 const lines = (ts: Task[]) => (ts.length ? ts.map(line).join('\n') : '(no tasks)');
@@ -239,7 +259,7 @@ export function register(program: Command): void {
     .action(action(async (id: string, _opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const { backlog } = await open();
-      emit(await backlog.getTask(id), { json: globalOpts(cmd).json, human: detail });
+      emit(scrubTask(await backlog.getTask(id)), { json: globalOpts(cmd).json, human: detail });
     }));
 
   bl.command('create').description('Create a task (idempotent by --key)')
@@ -264,8 +284,10 @@ export function register(program: Command): void {
       if (job && o.workflow !== undefined) throw new MinionsError('PRECONDITION', 'A job task has no workflow: use --job or --workflow, not both.');
       if (o.description !== undefined && o.descriptionFile !== undefined) throw new MinionsError('PRECONDITION', 'Use --description or --description-file, not both');
       const description = o.descriptionFile !== undefined ? await readTextFile(o.descriptionFile) : o.description;
+      const scrub = secretScrub();
       const input = {
-        title: o.title, description, acceptanceCriteria: o.ac, dependencies: o.dep, parent: o.parent,
+        title: scrub.text(o.title), description: description === undefined ? undefined : scrub.text(description),
+        acceptanceCriteria: o.ac?.map(scrub.text), dependencies: o.dep, parent: o.parent,
         labels: job ? [...new Set([...(o.label ?? []), JOB_LABEL])] : o.label,
         priority: oneOf('priority', o.priority, PRIORITIES), status: oneOf<TaskStatus>('status', o.status, TASK_STATUSES),
         provenance: oneOf('provenance', o.provenance, PROVENANCES), idempotencyKey: o.key,
@@ -274,7 +296,7 @@ export function register(program: Command): void {
       const { cfg, backlog } = await open();
       const workflow = o.workflow !== undefined ? { workflow: checkWorkflowName(cfg, o.workflow) } : {};
       const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}) });
-      emit(r, { json: globalOpts(cmd).json, human: (d) => `${d.created ? 'Created' : 'Exists'} ${d.task.id}: ${d.task.title}` });
+      emit({ ...r, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `${d.created ? 'Created' : 'Exists'} ${d.task.id}: ${d.task.title}` });
     }));
 
   bl.command('update <id>').description('Update a task (optimistic concurrency via --expected-version)')
@@ -291,14 +313,15 @@ export function register(program: Command): void {
       label?: string[]; descriptionFile?: string; branch?: string; workflow?: string }, cmd: Command) => {
       requireMode('runtime');
       const patch: Parameters<BacklogAdapter['updateTask']>[2] = {};
+      const scrub = secretScrub();
       const status = oneOf<TaskStatus>('status', o.status, TASK_STATUSES);
       const priority = oneOf('priority', o.priority, PRIORITIES);
       if (status) patch.status = status;
       if (priority) patch.priority = priority;
-      if (o.title !== undefined) patch.title = o.title;
+      if (o.title !== undefined) patch.title = scrub.text(o.title);
       if (o.label) patch.labels = o.label;
       if (o.branch !== undefined) patch.branch = o.branch;
-      if (o.descriptionFile !== undefined) patch.description = await readTextFile(o.descriptionFile);
+      if (o.descriptionFile !== undefined) patch.description = scrub.text(await readTextFile(o.descriptionFile));
       const { cfg, backlog } = await open();
       if (o.workflow !== undefined) {
         patch.workflow = checkWorkflowName(cfg, o.workflow);
@@ -309,17 +332,18 @@ export function register(program: Command): void {
         }
       }
       const t = await backlog.updateTask(id, o.expectedVersion, patch);
-      emit(t, { json: globalOpts(cmd).json, human: (d) => `Updated ${d.id} (version ${d.version.slice(0, 12)})` });
+      emit({ ...t, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `Updated ${d.id} (version ${d.version.slice(0, 12)})` });
     }));
 
   bl.command('note <id>').description('Append an implementation note (text from --text or stdin)')
     .option('--text <text>', 'note text')
     .action(action(async (id: string, o: { text?: string }, cmd: Command) => {
       requireMode('runtime');
-      const text = o.text ?? (await readStdin());
+      const scrub = secretScrub();
+      const text = scrub.text(o.text ?? (await readStdin()));
       const { backlog } = await open();
       await backlog.addNote(id, text);
-      emit({ id, noted: true }, { json: globalOpts(cmd).json, human: () => `Noted ${id}` });
+      emit({ id, noted: true, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: () => `Noted ${id}${scrub.redacted ? ' (credential-shaped text redacted)' : ''}` });
     }));
 
   // Standing goals (docs/design/autonomy.md Decision 16): the owner writes them, the coordinator marks them.
