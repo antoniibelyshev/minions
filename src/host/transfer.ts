@@ -1,4 +1,4 @@
-// Explicit repository transfer between host and container via Git bundles (spec §3A "Repository access").
+// Explicit repository transfer between the owner's checkout and the runtime workspace via Git bundles (spec §3A "Repository access").
 // Import copies committed history of the base branch only; export (`minions pull`) fetches agent branches into
 // refs/remotes/minions/* on the host, naming delivered/landed tasks minions/task-<id> (never touches local branches or the
 // working tree; the base fast-forward of `minions pull` is src/host/pull.ts).
@@ -9,9 +9,9 @@ import { matchesAny } from '../config/capabilities.js';
 import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { ensureDir } from '../core/fsutil.js';
-import { CONTAINER, SERVICE_NAME, projectPaths } from '../core/paths.js';
+import { projectPaths } from '../core/paths.js';
 import { HOST_GIT } from './discovery.js';
-import { Compose, type Runner } from './docker.js';
+import type { Runner } from './docker.js';
 import { parseStateBackup, stateBackupName, type StateExportResult, type StateImportResult, type StateManifest } from '../runtime/state-backup.js';
 import type { ProjectJson } from './project.js';
 
@@ -28,8 +28,8 @@ export function secretLikePaths(tracked: string[]): string[] {
 }
 
 /**
- * Where bundles go and how runtime commands run: the container (docker compose cp/exec) or the host
- * runtime (<project>/host/state/{import,exports}, the `minions` shim). Remote paths are runtime paths.
+ * Where bundles go and how runtime commands run: the host runtime (<project>/host/state/{import,exports}, the
+ * `minions` shim; HostRuntime.transferTarget). Remote paths are runtime paths.
  */
 export interface TransferTarget {
   dirs: { import: string; exports: string };
@@ -44,16 +44,6 @@ export interface TransferTarget {
 
 /** Removes a transfer copy in the runtime; a failure leaves only a stale file, never fails the command. */
 const discard = async (target: TransferTarget, remote: string) => { await target.removeFile?.(remote).catch(() => undefined); };
-
-export function composeTarget(compose: Compose): TransferTarget {
-  return {
-    dirs: { import: CONTAINER.import, exports: CONTAINER.exports },
-    exec: (args, opts) => compose.exec(args, opts),
-    putFile: (local, remote) => compose.cp(local, `${SERVICE_NAME}:${remote}`),
-    getFile: (remote, local) => compose.cp(`${SERVICE_NAME}:${remote}`, local),
-    removeFile: async (remote) => { await compose.exec(['rm', '-f', '--', remote], { allowFailure: true, timeoutMs: 30_000 }); },
-  };
-}
 
 interface Envelope<T> { ok: boolean; data?: T; error?: { code: string; message: string; hint?: string; details?: unknown } }
 /** The exit code and a short stderr tail of a failed runtime command (empty for a clean exit without stderr). */
@@ -82,10 +72,10 @@ export function parseEnvelope<T>(out: string | RunResult, what: string): T {
 
 export interface ImportResult { bundle: string; commit: string; baseBranch: string; warnings: string[]; container: { head?: string; base?: string; imported?: boolean } }
 
-export async function importRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; compose?: Compose; target?: TransferTarget } = {}): Promise<ImportResult> {
+export async function importRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ImportResult> {
   const runner = opts.runner ?? run;
   const repo = opts.repoPath ?? project.repoPath;
-  const target = opts.target ?? composeTarget(opts.compose ?? new Compose(project.projectId, runner));
+  const { target } = opts;
   const git = (args: string[], allowFailure = false) => runner('git', [...HOST_GIT, ...args], { cwd: repo, allowFailure, timeoutMs: 300_000 });
   const base = project.baseBranch;
 
@@ -159,10 +149,10 @@ async function minionsRefs(runner: Runner, repo: string): Promise<Map<string, st
   return new Map(r.stdout.split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
 }
 
-export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; compose?: Compose; target?: TransferTarget } = {}): Promise<ExportResult> {
+export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ExportResult> {
   const runner = opts.runner ?? run;
   const repo = opts.repoPath ?? project.repoPath;
-  const target = opts.target ?? composeTarget(opts.compose ?? new Compose(project.projectId, runner));
+  const { target } = opts;
   const file = `export-${new Date().toISOString().replace(/[:.]/g, '-')}.bundle`;
   const r = await target.exec(['minions', 'workspace', 'export', `${target.dirs.exports}/${file}`, '--json'], { allowFailure: true, timeoutMs: 600_000 });
   const data = parseEnvelope<{ path: string; refs: string[]; tasks?: unknown }>(r.stdout, 'workspace export');
@@ -212,9 +202,9 @@ export interface StateExportHostResult {
  * (`minions workspace state-export`), the host copies it out (regular file only) to `out` (default
  * <project>/exports/state-<time>.tar.gz; never overwritten) and validates it before reporting success.
  */
-export async function exportState(project: ProjectJson, opts: { out?: string; runner?: Runner; compose?: Compose; target?: TransferTarget; now?: Date } = {}): Promise<StateExportHostResult> {
+export async function exportState(project: ProjectJson, opts: { out?: string; runner?: Runner; target: TransferTarget; now?: Date }): Promise<StateExportHostResult> {
   const runner = opts.runner ?? run;
-  const target = opts.target ?? composeTarget(opts.compose ?? new Compose(project.projectId, runner));
+  const { target } = opts;
   const file = stateBackupName(opts.now);
   const local = opts.out ? resolvePath(opts.out) : join(projectPaths(project.projectId).exportsDir, file);
   if (await lstat(local).catch(() => null)) throw new MinionsError('CONFLICT', `${local} already exists; refusing to overwrite it.`, 'Choose another file name or remove it.');
@@ -260,10 +250,10 @@ export interface StateImportHostResult { archive: string; createdAt: string; sch
  * first (nothing is copied when it is invalid), copied into the runtime import dir, and restored by
  * `minions workspace state-import`, which validates again and refuses while the runtime is in use.
  */
-export async function importState(project: ProjectJson, file: string, opts: { force?: boolean; runner?: Runner; compose?: Compose; target?: TransferTarget; now?: Date } = {}): Promise<StateImportHostResult> {
+export async function importState(project: ProjectJson, file: string, opts: { force?: boolean; runner?: Runner; target: TransferTarget; now?: Date }): Promise<StateImportHostResult> {
   const { archive, manifest } = await inspectStateBackup(file);
   const runner = opts.runner ?? run;
-  const target = opts.target ?? composeTarget(opts.compose ?? new Compose(project.projectId, runner));
+  const { target } = opts;
   const name = `import-${stateBackupName(opts.now)}`;
   const remote = `${target.dirs.import}/${name}`;
   let data: StateImportResult;
