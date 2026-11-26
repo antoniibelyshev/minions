@@ -4,8 +4,8 @@
 // (`minions coordinator restart --recover` in the runtime, the same call `minions upgrade` makes; it is
 // refused while worker leases are active, so running workers are never interrupted).
 // `settings requests [--all]` lists the upgrade and publish requests recorded in the runtime (src/runtime/change-requests.ts);
-// `settings requests publish` records a publish request in the runtime and, on the host, publishes one after a terminal
-// confirmation; the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
+// `settings requests add upgrade|publish` records one in the runtime; `settings requests publish <id>` on the host
+// publishes one after a terminal confirmation; the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
 // `settings requests observe <text>` on the host builds the observation bundle in this project's runtime and files it
 // into the intake project directly (docs/design/multi-project.md part 5).
 import { basename } from 'node:path';
@@ -22,7 +22,7 @@ import { validateConfig } from '../config/resolve.js';
 import { withControl } from '../runtime/control.js';
 import { observationSections, recordObservationRequest, renderObservation, resolveObservationTask } from '../runtime/observation.js';
 import {
-  FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordPublishRequest,
+  FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
   runtimeProjectFacts, TASK_ID_PATTERN, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
@@ -284,22 +284,25 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       const list = await hostRequests(project, runtime, !!o.all);
       emit({ projectId: project.projectId, requests: list }, { json, human: () => formatRequests(list) });
     }));
-  requests.command('publish [requestId]')
-    .description('Runtime: propose publishing the base branch (records a publish request the owner approves in Telegram). Host: publish an open request <requestId> after a confirmation here')
-    .option('--summary <text>', 'runtime: what the publish contains, in one or two sentences (shown to the owner, quoted)')
-    .option('--sha <sha>', 'runtime: the full base-branch commit to publish (default: the base branch head)')
-    .option('--task <id>', 'runtime: a task the publish lands (repeatable, or comma-separated)', (v: string, acc: string[]) => [...acc, v], [] as string[])
-    .option('--dry-run', 'runtime: validate and show the request; record nothing. Host: show the checks; push nothing')
-    .action(action(async (requestId: string | undefined, o: { summary?: string; sha?: string; task: string[] }, c: Command) => {
+  requests.command('add <kind>')
+    .description('Runtime: record an upgrade or publish request for the owner (kind: upgrade | publish); a newer one expires the older open one of its kind')
+    .option('--reason <text>', 'upgrade: why the upgrade is needed (shown to the owner, quoted)')
+    .option('--sync [branch]', 'upgrade: the host first exports the agents\' branches and fast-forwards <branch> (default: the base branch)')
+    .option('--summary <text>', 'publish (required): what the publish contains, in one or two sentences (shown to the owner, quoted)')
+    .option('--sha <sha>', 'publish: the full base-branch commit to publish (default: the base branch head)')
+    .option('--task <id>', 'publish: a task the publish lands (repeatable, or comma-separated)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--dry-run', 'validate and show the request; record nothing')
+    .action(action(async (kind: string, o: AddFlags, c: Command) => {
       const { json, dryRun } = globalOpts(c);
-      if (runtimeMode() !== 'host') {
-        if (requestId) throw new MinionsError('PRECONDITION', 'In the runtime `settings requests publish` records a new request; it takes no request id.', 'Run `minions settings requests publish --summary <text> [--task <id>]... --json`.');
-        const r = await recordPublishFromRuntime({ summary: o.summary, sha: o.sha, tasks: o.task, dryRun });
-        emit(r, { json, human: formatRecord });
-        return;
-      }
-      if (!requestId) throw new MinionsError('PRECONDITION', 'Name the publish request to publish: `minions settings requests publish <requestId>`.', 'List them with `minions settings requests`.');
-      if (o.summary !== undefined || o.sha !== undefined || o.task.length) throw new MinionsError('PRECONDITION', '--summary, --sha and --task are for recording a request in the runtime; on the host the request already says what to publish.');
+      requireMode('runtime');
+      emit(await recordFromRuntime(kind, o, dryRun), { json, human: formatRecord });
+    }));
+  requests.command('publish <requestId>')
+    .description('Host: publish an open publish request <requestId> after a confirmation here')
+    .option('--dry-run', 'show the checks; push nothing')
+    .action(action(async (requestId: string, _o: unknown, c: Command) => {
+      const { json, dryRun } = globalOpts(c);
+      requireMode('host');
       const r = await publishFromTerminal(await currentProject(), requestId, { confirm: json ? async () => null : confirmTerminal, dryRun });
       emit(r, { json, human: formatTerminalPublish });
     }));
@@ -330,11 +333,21 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
     }));
 }
 
+type AddFlags = { reason?: string; sync?: string | boolean; summary?: string; sha?: string; task: string[] };
+
 /**
- * `settings requests publish` in the runtime: the base and remote from the runtime's project.json, the commit from the
- * workspace (default: the base head; a given --sha must be on the base), then recordPublishRequest.
+ * `settings requests add <kind>` in the runtime. Each option belongs to one kind; a publish request takes the base and
+ * remote from the runtime's project.json and the commit from the workspace (default: the base head; a given --sha
+ * must be on the base). Then recordRequest.
  */
-export async function recordPublishFromRuntime(o: { summary?: string; sha?: string; tasks: string[]; dryRun?: boolean }): Promise<RecordResult> {
+export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = false): Promise<RecordResult> {
+  if (kind !== 'upgrade' && kind !== 'publish') throw new MinionsError('PRECONDITION', `"${displayText(kind).slice(0, 40)}" is not a request kind (upgrade | publish).`);
+  const foreign = kind === 'upgrade'
+    ? [o.summary !== undefined && '--summary', o.sha !== undefined && '--sha', o.task.length > 0 && '--task']
+    : [o.reason !== undefined && '--reason', o.sync !== undefined && '--sync'];
+  const bad = foreign.filter(Boolean);
+  if (bad.length) throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not an option of a${kind === 'upgrade' ? 'n' : ''} ${kind} request.`, 'Upgrade: `--reason <text> [--sync [branch]]`. Publish: `--summary <text> [--task <id>]... [--sha <sha>]`.');
+  if (kind === 'upgrade') return withRequestDb((db) => recordRequest(db, { kind, reason: o.reason, sync: o.sync, dryRun }));
   const facts = runtimeProjectFacts();
   if (!facts.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
@@ -350,7 +363,7 @@ export async function recordPublishFromRuntime(o: { summary?: string; sha?: stri
       throw new MinionsError('PRECONDITION', `${sha.slice(0, 12)} is not on ${base}: only commits of the base branch are published.`, `Omit --sha to publish the ${base} head.`);
     }
   }
-  return withRequestDb((db) => recordPublishRequest(db, { base, sha: sha!, tasks: o.tasks, summary: o.summary, remoteUrl: facts.remoteUrl, dryRun: o.dryRun }));
+  return withRequestDb((db) => recordRequest(db, { kind, base, sha: sha!, tasks: o.task, summary: o.summary, remoteUrl: facts.remoteUrl, dryRun }));
 }
 
 /**

@@ -1,12 +1,16 @@
 /**
- * Upgrade and publish requests, recorded in the runtime DB (change_requests). In the agent runtime `minions upgrade
- * [--from-container] --reason <text>` records an upgrade request instead of failing with "host only"; it changes
- * nothing. The host reads open requests with `settings requests --json` (scripts/dev/self-update.mjs, or the owner),
- * applies one with `minions upgrade` on the host and reports the outcome with the hidden
- * `settings requests mark <id> --status <s>`.
+ * Upgrade and publish requests, recorded in the runtime DB (change_requests) by one verb in the agent runtime:
+ * `settings requests add upgrade|publish` (recordRequest). Recording changes nothing. The host reads open requests
+ * with `settings requests --json` (the publisher, scripts/dev/self-update.mjs, or the owner) and reports the outcome
+ * with the hidden `settings requests mark <id> --status <s>`.
  *
- * Publish requests (docs/design/autonomy.md Decision 17): `settings requests publish --summary <text>` in the runtime
- * proposes pushing the base branch at one exact SHA. The row is a claim, never an authorization: the host publisher
+ * Upgrade requests (`add upgrade --reason <text> [--sync [branch]]`): payload `{ sync }`, the branch the host's
+ * upgrade first exports from the runtime workspace and fast-forwards (true: the base branch; null: no sync). Rows
+ * recorded before task-144.6 carry the same value as `fromContainer` (upgradePayloadOf reads both). `minions upgrade`
+ * on the host applies them.
+ *
+ * Publish requests (docs/design/autonomy.md Decision 17): `add publish --summary <text>` proposes pushing the base
+ * branch at one exact SHA. The row is a claim, never an authorization: the host publisher
  * (src/host/publisher.ts) recomputes what it shows from git, asks the owner through its own bot, and pushes only the
  * SHA it showed. A newer publish request supersedes (expires) an older open one.
  *
@@ -30,8 +34,8 @@ export const newChangeRequestId = () => `cr_${randomBytes(4).toString('hex')}`;
 export const REASON_MAX = 1000;
 export const REASON_DISPLAY_MAX = 300;
 
-/** Payload of an `upgrade` request: --from-container (true: the base branch; a string: that branch). */
-export interface UpgradePayload { fromContainer: string | true | null }
+/** Payload of an `upgrade` request: --sync (true: the base branch; a string: that branch; null: no sync). */
+export interface UpgradePayload { sync: string | true | null }
 /** Payload of a `publish` request: the base branch at one exact commit, and the tasks it lands (the summary is the reason). */
 export interface PublishPayload { base: string; sha: string; tasks: string[] }
 
@@ -73,6 +77,12 @@ export function publishPayloadOf(payload: Record<string, unknown>): PublishPaylo
   return { base, sha, tasks: list };
 }
 
+/** The payload of an upgrade request; rows recorded before task-144.6 name the sync `fromContainer`. */
+export function upgradePayloadOf(payload: Record<string, unknown>): UpgradePayload {
+  const v = payload.sync !== undefined ? payload.sync : payload.fromContainer;
+  return { sync: v === true || (typeof v === 'string' && BRANCH_RE.test(v)) ? v : null };
+}
+
 /** One line describing a request (control characters stripped: the row is runtime-written). */
 export function requestSummary(payload: Record<string, unknown>, kind: ChangeRequestKind = 'upgrade'): string {
   if (kind === 'publish') {
@@ -86,8 +96,8 @@ export function requestSummary(payload: Record<string, unknown>, kind: ChangeReq
     const size = typeof payload.bundle === 'string' ? ` (${Math.ceil(Buffer.byteLength(payload.bundle) / 1024)} KB bundle)` : ' (no bundle)';
     return displayText(`observation${t}${size}`);
   }
-  const fc = payload.fromContainer;
-  return displayText(`upgrade${fc === true ? ' --from-container' : typeof fc === 'string' ? ` --from-container ${fc}` : ''}`);
+  const { sync } = upgradePayloadOf(payload);
+  return displayText(`upgrade${sync === true ? ' --sync' : typeof sync === 'string' ? ` --sync ${sync}` : ''}`);
 }
 
 export const requestView = (r: ChangeRequestRow): ChangeRequestView => {
@@ -120,29 +130,6 @@ function cleanReason(reason: string | undefined): string | null {
   const r = (reason ?? '').trim();
   if (!r) return null;
   return r.length > REASON_MAX ? r.slice(0, REASON_MAX) : r;
-}
-
-const RECORDED_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The owner (or the host self-update script) applies it on the host.';
-
-/** `upgrade [--from-container [branch]]` in the runtime: records an upgrade request. */
-export function recordUpgradeRequest(db: RuntimeDb, o: { fromContainer?: string | boolean; reason?: string; dryRun?: boolean }): RecordResult {
-  let fromContainer: UpgradePayload['fromContainer'] = null;
-  if (o.fromContainer !== undefined && o.fromContainer !== false) {
-    if (typeof o.fromContainer === 'string') {
-      if (!BRANCH_RE.test(o.fromContainer)) throw new MinionsError('PRECONDITION', `--from-container: "${displayText(o.fromContainer)}" is not a branch name.`);
-      fromContainer = o.fromContainer;
-    } else fromContainer = true;
-  }
-  const payload: UpgradePayload = { fromContainer };
-  if (o.dryRun) {
-    return { recorded: false, applied: false, dryRun: true, request: null, expired: [], message: `dry run: would record an upgrade request (${requestSummary({ ...payload })}); nothing recorded.` };
-  }
-  const id = newChangeRequestId();
-  const { row, expired } = db.addChangeRequest({ id, kind: 'upgrade', payload: { ...payload }, reason: cleanReason(o.reason) });
-  return {
-    recorded: true, applied: false, dryRun: false, request: requestView(row), expired,
-    message: `Upgrade request ${id} recorded (proposed, not applied): ${requestSummary({ ...payload })}. ${RECORDED_NOTE}`,
-  };
 }
 
 /** Upgrade, publish and observation requests: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
@@ -190,22 +177,45 @@ export function parsePublishTasks(values: readonly string[]): string[] {
   return out;
 }
 
+/** What `settings requests add` records: an upgrade request, or a publish request (base and sha resolved and checked against the workspace by the caller). */
+export type RequestInput =
+  | { kind: 'upgrade'; reason?: string; sync?: string | boolean; dryRun?: boolean }
+  | { kind: 'publish'; summary?: string; base: string; sha: string; tasks: readonly string[]; remoteUrl: string | null; dryRun?: boolean };
+
+const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The owner approves it in Telegram (the publisher bot) or applies it on the host.';
+
 /**
- * `settings requests publish` in the runtime: records a publish request for `base` at `sha` (resolved and checked
- * against the workspace by the caller). Refused without a git remote; the summary is required (the owner reads it).
+ * `settings requests add <kind>` in the runtime: checks the kind's payload and records it. A new request supersedes
+ * (expires) the older open ones of its kind (db.addChangeRequest). A publish request is refused without a git remote,
+ * and its summary is required (the owner reads it).
  */
-export function recordPublishRequest(db: RuntimeDb, o: { base: string; sha: string; tasks: readonly string[]; summary?: string; remoteUrl: string | null; dryRun?: boolean }): RecordResult {
-  if (!o.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);
-  if (!BRANCH_RE.test(o.base)) throw new MinionsError('PRECONDITION', `"${displayText(o.base)}" is not a branch name.`);
-  if (!FULL_SHA.test(o.sha)) throw new MinionsError('PRECONDITION', `--sha must be a full 40-character lowercase commit SHA (got "${displayText(o.sha).slice(0, 60)}").`);
-  const summary = cleanReason(o.summary);
-  if (!summary) throw new MinionsError('PRECONDITION', '--summary is required: one or two sentences the owner reads before approving.');
-  const payload: PublishPayload = { base: o.base, sha: o.sha, tasks: parsePublishTasks(o.tasks) };
-  const line = requestSummary({ ...payload }, 'publish');
-  if (o.dryRun) return { recorded: false, applied: false, dryRun: true, request: null, expired: [], message: `dry run: would record a publish request (${line}); nothing recorded.` };
+export function recordRequest(db: RuntimeDb, o: RequestInput): RecordResult {
+  let payload: UpgradePayload | PublishPayload;
+  let reason: string | null;
+  if (o.kind === 'upgrade') {
+    let sync: UpgradePayload['sync'] = null;
+    if (typeof o.sync === 'string') {
+      if (!BRANCH_RE.test(o.sync)) throw new MinionsError('PRECONDITION', `--sync: "${displayText(o.sync)}" is not a branch name.`);
+      sync = o.sync;
+    } else if (o.sync === true) sync = true;
+    payload = { sync };
+    reason = cleanReason(o.reason);
+  } else {
+    if (!o.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);
+    if (!BRANCH_RE.test(o.base)) throw new MinionsError('PRECONDITION', `"${displayText(o.base)}" is not a branch name.`);
+    if (!FULL_SHA.test(o.sha)) throw new MinionsError('PRECONDITION', `--sha must be a full 40-character lowercase commit SHA (got "${displayText(o.sha).slice(0, 60)}").`);
+    reason = cleanReason(o.summary);
+    if (!reason) throw new MinionsError('PRECONDITION', '--summary is required: one or two sentences the owner reads before approving.');
+    payload = { base: o.base, sha: o.sha, tasks: parsePublishTasks(o.tasks) };
+  }
+  const line = requestSummary({ ...payload }, o.kind);
+  if (o.dryRun) return { recorded: false, applied: false, dryRun: true, request: null, expired: [], message: `dry run: would record a${o.kind === 'upgrade' ? 'n' : ''} ${o.kind} request (${line}); nothing recorded.` };
   const id = newChangeRequestId();
-  const { row, expired } = db.addChangeRequest({ id, kind: 'publish', payload: { ...payload }, reason: summary });
-  return { recorded: true, applied: false, dryRun: false, request: requestView(row), expired, message: `Publish request ${id} recorded (proposed, not pushed): ${line}. ${PUBLISH_NOTE}` };
+  const { row, expired } = db.addChangeRequest({ id, kind: o.kind, payload: { ...payload }, reason });
+  const message = o.kind === 'upgrade'
+    ? `Upgrade request ${id} recorded (proposed, not applied): ${line}. ${UPGRADE_NOTE}`
+    : `Publish request ${id} recorded (proposed, not pushed): ${line}. ${PUBLISH_NOTE}`;
+  return { recorded: true, applied: false, dryRun: false, request: requestView(row), expired, message };
 }
 
 // ---------------------------------------------------------------- output
