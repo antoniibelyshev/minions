@@ -1,7 +1,10 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { modeDefaults } from '../src/config/modes.js';
 import { applyControl, isRemovedKey, REMOVED_KEYS, resolve, validateConfig } from '../src/config/resolve.js';
 import { CAPABILITIES } from '../src/config/schema.js';
+import { schemaKeyPaths } from '../src/config/setting-classes.js';
 import { MinionsError } from '../src/core/errors.js';
 import { ctx, defaults } from './helpers.js';
 
@@ -66,8 +69,10 @@ describe('modes', () => {
 
 describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', () => {
   // Sets `key` to `v`; with v undefined, only creates its parent objects (the same skeleton without the key).
+  // A capability name is one key holding a dot (`capabilities["pr.merge"]`), as an earlier minions wrote it.
+  const keySegs = (key: string) => key.startsWith('capabilities.') ? ['capabilities', key.slice('capabilities.'.length)] : key.split('.');
   const setPath = (o: Record<string, unknown>, key: string, v?: unknown) => {
-    const segs = key.split('.');
+    const segs = keySegs(key);
     let cur = o;
     for (const s of segs.slice(0, -1)) cur = (cur[s] ??= {}) as Record<string, unknown>;
     if (v !== undefined) cur[segs.at(-1)!] = v;
@@ -75,7 +80,14 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
   const layers = (v?: unknown) => {
     const full = structuredClone(defaults()) as unknown as Record<string, unknown>;
     const project: Record<string, unknown> = {};
-    for (const key of REMOVED_KEYS) { setPath(full, key, v); setPath(project, key, v); }
+    // The full config takes a key only where its parent object is in the defaults (an empty skeleton object, such as
+    // coordinator.contextReset without its required fields, would not validate); the layers take every key.
+    const parentIn = (o: Record<string, unknown>, key: string) => {
+      let cur: unknown = o;
+      for (const s of keySegs(key).slice(0, -1)) cur = (cur as Record<string, unknown> | undefined)?.[s];
+      return typeof cur === 'object' && cur !== null;
+    };
+    for (const key of REMOVED_KEYS) { if (parentIn(full, key)) setPath(full, key, v); setPath(project, key, v); }
     return { full, project };
   };
 
@@ -91,7 +103,41 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
   it('the old-config shims are gone: profile is an unknown field, not a mode', () => {
     const { mode: _m, ...raw } = defaults();
     expect(fail(() => validateConfig({ ...raw, profile: 'project-owner' })).message).toContain('profile: unknown field');
-    expect(fail(() => resolve({ defaults: defaults(), project: { delivery: { provider: 'github' } } })).message).toContain('delivery.provider: unknown field');
+  });
+
+  it('a config.local.json from before smaller-minions B7 (GitHub delivery keys) loads (task-190)', () => {
+    const local = {
+      delivery: { mode: 'local', provider: 'github' },
+      verification: { ciAuthority: 'advisory', testerRequired: true },
+      capabilities: { 'pr.merge': 'deny', 'base.merge': 'deny' },
+    };
+    const { config } = resolve({ defaults: defaults(), local });
+    expect(config).toEqual(resolve({ defaults: defaults(), local: { capabilities: { 'base.merge': 'deny' } } }).config);
+    expect(config.capabilities['base.merge']).toBe('deny');
+  });
+
+  // Every key path the schema has ever held (test/fixtures/config-key-history.json, the leaves of schemaKeyPaths;
+  // seeded from the git history of schema/config.schema.json). A key leaves the schema only through REMOVED_KEYS,
+  // so a config written by an earlier minions still loads.
+  const history: string[] = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'config-key-history.json'), 'utf8'));
+  // Removed keys a config is refused for on purpose: an old config holding one has no `mode` (the shim mapped it).
+  const REFUSED = ['profile'];
+  const covers = (current: readonly string[], key: string) =>
+    current.some((c) => c === key || c.startsWith(key + '.') || key.startsWith(c + '.'));
+  const unlistedRemovals = (current: readonly string[]) =>
+    history.filter((k) => !covers(current, k) && !isRemovedKey(k) && !REFUSED.includes(k));
+
+  it('every key in the schema is recorded in the key history (add a new key to test/fixtures/config-key-history.json)', () => {
+    expect(schemaKeyPaths().filter((k) => !history.includes(k))).toEqual([]);
+  });
+
+  it('a key removed from the schema is listed in REMOVED_KEYS', () => {
+    expect(unlistedRemovals(schemaKeyPaths())).toEqual([]);
+    // The guard catches a removal that is not listed: drop keys from the current schema without touching REMOVED_KEYS.
+    const without = (gone: string[]) => schemaKeyPaths().filter((k) => !gone.includes(k));
+    expect(unlistedRemovals(without(['execution.maxActiveTasks', 'capabilities.base.merge']))).toEqual(['capabilities.base.merge', 'execution.maxActiveTasks']);
+    expect(unlistedRemovals(without(schemaKeyPaths().filter((k) => k.startsWith('dispatch.'))))).toEqual(
+      history.filter((k) => k.startsWith('dispatch.') && !isRemovedKey(k)));
   });
 });
 

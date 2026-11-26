@@ -964,3 +964,22 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
     expect(r.plugin?.detail).toContain('could not be compared with the installed package: templates missing');
   });
 });
+
+// task-190: keys an earlier minions wrote into config.local.json and the schema later dropped (REMOVED_KEYS).
+describe('upgrade with a config.local.json written by an earlier minions', () => {
+  it('loads the config and runs the upgrade (files step included): the removed keys are dropped, not refused', async () => {
+    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const project = await loadProjectJson(init.plan.projectId);
+    const before = (await loadEffectiveConfig(project)).config;
+    writeFileSync(projectPaths(project.projectId).configLocalJson, JSON.stringify({
+      delivery: { mode: 'local', provider: 'github' },
+      verification: { ciAuthority: 'advisory', testerRequired: true },
+      capabilities: { 'pr.merge': 'deny' },
+    }));
+    const config = (await loadEffectiveConfig(project)).config;
+    expect(config).toEqual(before);
+    const r = await runUpgrade(harness(world()).opts({ projectId: project.projectId, refresh: async () => refreshDerived(project, (await loadEffectiveConfig(project)).config) }));
+    expect(r.ok).toBe(true);
+    expect(r.steps.find((s) => s.id === 'files')?.status).toBe('done');
+  });
+});
