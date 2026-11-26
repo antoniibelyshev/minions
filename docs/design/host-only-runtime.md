@@ -360,3 +360,26 @@ Baseline (smaller-minions.md), measured at the head of the branch against a buil
 - Command 5: 0 aliases (unchanged).
 - Command 6: settings keys unchanged against the base (the `container` keys go in F-3).
 - Command 8: unit tier 152 files passed; 2,444 tests passed, 3 skipped (`npm run test:unit`).
+
+### F-2 (task-144.8), first part
+
+Measured on the branch against base `03b00664`. **Partial**: the rows marked "open" are left for the next attempt.
+
+| Item | Status | Lines |
+|---|---|---|
+| B2 upgrade.ts: `image`, `recreate` and `import` steps, the compose status/exec paths, the container-down marker check (`deferred`), `aptPackages`, the fingerprint/previous image, `UpgradeResult.image` (`upgrade --json`), the `imageTag`/`compose`/`runner`/`root`/`importRepo` options; `host` is required | done | -99 net |
+| upgrade.test.ts: drain, `--now`, timeout, status retries, interrupts (SIGINT/SIGTERM), pause marker and ownership, drain request and plugin regeneration cases ported to a `HostUpgradeTarget` fake; the compose fakes and the Docker-only cases (image rebuild, failed build, container not running/unknown, ownership after a recreate, no `compose down -v`) deleted. upgrade-all, upgrade-host and upgrade-source follow (`shim` in place of `recreate`) | done | -134 net (test) |
+| B6 transfer.ts: `composeTarget` and the `compose` option; `target` is required. state-transfer's compose/Runner case deleted; units.test.ts's export refusal ported to a host target | done | |
+| H6: `upgrade --from-container` help: "first export the agents' branches from the runtime workspace and fast-forward …" | done | |
+| Descriptions: `doctor`, `start`, `upgrade`, `down` no longer name the container; `work`, `hook`, `coordinator run/sync/restart/handoff/supervise`, `work integrate` say "(runtime only)" | done | |
+| B15 `status.restartRequired` | already gone with F-1 (A2); `status.channel.restartRequired` (configured channel differs from the running coordinator's) is not a Docker fact and stays | |
+| B3 doctor (Docker-only hints and `runtime: 'docker'` parameters), B9 uninstall (`compose down`, volumes), B13 publisher/publisher-cli/control-overlay/status-all/runtime.ts (`HOST_RUNTIME_WARNING`, H8), the dead `auth telegram`/`codex` container branches in commands.ts | open | |
+| `scripts/dev/self-update.mjs` Docker branch and its dev-self-update(-unit) cases | open | |
+| A1 docker.ts | open: install.ts (`composeYaml`, `resolveGpus`) and settings-cli.ts (`Compose`) are F-3 files; uninstall.ts and autostart.ts still use `Compose` | 386 kept |
+
+Baseline (smaller-minions.md), measured at the head of the branch against base `03b00664`:
+- Command 1: 40,318 -> 40,219 non-test lines under `src/` (150 files, unchanged).
+- Command 3: not run against a base build in this attempt; the changes to `help --all` are the descriptions listed above
+  and the `--from-container` option text (no command or option added or removed).
+- Command 5: 0 aliases (unchanged). Command 6: unchanged.
+- Command 8: unit tier 153 files passed; 2,445 tests passed, 3 skipped (`npm run test:unit`).
