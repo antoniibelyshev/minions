@@ -91,36 +91,6 @@ describe('container limits are recreate settings', () => {
 });
 
 describe('settings set container.<key> followed by minions upgrade applies the new limit', () => {
-  it('set reports the upgrade; the upgrade copies the limits into project.json and recreates with them', async () => {
-    const project = await install();
-    const before = limits(composeText(project));
-    expect(before).toMatchObject({ cpus: String(project.container.cpus), pids: String(project.container.pidsLimit) });
-
-    const r = await set(project, 'container.cpus', '3.5');
-    expect(r).toMatchObject({ written: true, class: 'recreate', takesEffect: 'upgrade', needsUpgrade: true, needsRestart: false, restart: null });
-    expect(r.nextSteps).toContain(SC.UPGRADE_LATER);
-    await set(project, 'container.memoryMiB', '6144');
-    await set(project, 'container.pidsLimit', '2048');
-    await set(project, 'container.tmpSizeMiB', '512');
-    // Not yet applied: project.json and compose keep the old limits until the upgrade.
-    expect((await loadProjectJson(project.projectId)).container).toEqual(project.container);
-    expect(limits(composeText(project))).toEqual(before);
-
-    const docker = fakeDocker();
-    const up = await runUpgrade({
-      projectId: project.projectId, imageTag: project.imageTag, compose: new Compose(project.projectId, docker.runner), runner: docker.runner,
-      root: tempDir('minions-pkg-'), timeoutSec: 0,
-      refresh: () => refreshForUpgrade(project),
-      importRepo: async () => ({ bundle: 'b', commit: 'c', baseBranch: 'main', warnings: [], container: { origin: null } }) as never,
-      materialize: async () => undefined,
-      interrupt: { subscribe: () => () => undefined, exit: () => undefined, notice: () => undefined },
-    });
-    expect(up.steps.find((s) => s.id === 'recreate')?.status).toBe('done');
-    expect(docker.recreated).toHaveLength(1);
-    expect(limits(docker.recreated[0]!)).toEqual({ cpus: '3.5', mem: '"6144m"', pids: '2048', tmp: '512' });
-    const after = await loadProjectJson(project.projectId);
-    expect(after.container).toEqual({ ...project.container, cpus: 3.5, memoryMiB: 6144, pidsLimit: 2048, tmpSizeMiB: 512 });
-  });
 
   it('only the limits are copied: network and published ports stay as setup wrote them; an unset tmpSizeMiB drops the override', async () => {
     const project = await install();
@@ -144,17 +114,6 @@ describe('settings set container.<key> followed by minions upgrade applies the n
 });
 
 describe('edges (QA)', () => {
-  it('refreshDerived (the path of start and every other command) does not sync limits: project.json and compose keep the old values', async () => {
-    const { refreshDerived } = await import('../../src/host/install.js');
-    const project = await install();
-    const file = projectPaths(project.projectId).projectJson;
-    const bytes = readFileSync(file, 'utf8');
-    const before = limits(composeText(project));
-    await set(project, 'container.cpus', '3.5');
-    await refreshDerived(project, (await loadEffectiveConfig(project)).config);
-    expect(readFileSync(file, 'utf8')).toBe(bytes);
-    expect(limits(composeText(project))).toEqual(before);
-  });
 
   it('a fractional cpus value is synced into project.json', async () => {
     const project = await install();

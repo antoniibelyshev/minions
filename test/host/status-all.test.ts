@@ -1,6 +1,7 @@
 // `minions status --all` (host): one row per registered project from its runtime's `status --json`. Fakes only: the
 // registry and project.json are real files under a temp MINIONS_HOME, the runtimes' answers are canned.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { writeFile } from 'node:fs/promises';
 import type { Command } from 'commander';
 import type { RunResult } from '../../src/core/exec.js';
 import { writeJson } from '../../src/core/fsutil.js';
@@ -18,7 +19,7 @@ const projectJson = (id: string, repoPath: string, runtime?: 'host' | 'docker') 
   version: 1, projectId: id, repoPath, gitCommonDir: `${repoPath}/.git`, visibility: 'private', mode: 'independent',
   imageTag: 'minions:test', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
   container: { cpus: 2, memoryMiB: 2048, pidsLimit: 256, publishPorts: [], network: 'outbound-internet' },
-  ...(runtime ? { runtime } : {}),
+  runtime: runtime ?? 'host',
 });
 
 const aggregate = (landed: number, cancelled: number, blocked: number) => ({
@@ -53,7 +54,7 @@ function ops(answers: Record<string, RunResult | null>): StatusAllOps & { asked:
 
 describe('minions status --all', () => {
   it('reports one row per registered project with totals; an unreachable runtime is a row, not a failure', async () => {
-    await register([[A, '/repos/alpha', 'docker'], [B, '/repos/beta', 'host'], [C, '/repos/gamma']]);
+    await register([[A, '/repos/alpha', 'host'], [B, '/repos/beta', 'host'], [C, '/repos/gamma']]);
     const o = ops({
       [A]: statusOf({ landed: 3, cancelled: 1, blocked: 0, today: 50_000, total: 900_000 }),
       [B]: statusOf({ landed: 2, cancelled: 0, blocked: 1, today: 25_000, total: 100_000 }),
@@ -61,20 +62,35 @@ describe('minions status --all', () => {
     });
     const r = await collectStatusAll(o);
     expect(o.asked).toEqual([A, B, C]);
-    expect(r.projects.map((p) => [p.name, p.runtime, p.reachable])).toEqual([['alpha', 'docker', true], ['beta', 'host', true], ['gamma', 'docker', false]]);
+    expect(r.projects.map((p) => [p.name, p.runtime, p.reachable])).toEqual([['alpha', 'host', true], ['beta', 'host', true], ['gamma', 'host', false]]);
     const alpha = r.projects[0]!;
     expect(alpha).toMatchObject({ projectId: A, repoPath: '/repos/alpha', queue: 3, activeWorkers: 2 });
     expect(alpha.outcomes?.sinceRetro.byOutcome).toEqual({ landed: 3, cancelled: 1, blocked: 0 });
     expect(alpha.spend).toEqual({ billing: 'subscription', today: { tokens: 50_000 }, total: { tokens: 900_000 } });
     expect(alpha.error).toBeUndefined();
-    expect(r.projects[2]).toEqual({ projectId: C, name: 'gamma', repoPath: '/repos/gamma', runtime: 'docker', reachable: false, outcomes: null, spend: null, error: expect.stringContaining('not running') });
+    expect(r.projects[2]).toEqual({ projectId: C, name: 'gamma', repoPath: '/repos/gamma', runtime: 'host', reachable: false, outcomes: null, spend: null, error: expect.stringContaining('not running') });
     expect(r.totals).toEqual({ projects: 3, reachable: 2, landed: 5, cancelled: 1, blocked: 1, tokensToday: 75_000, tokensTotal: 1_000_000 });
 
     const text = humanStatusAll(r);
-    expect(text).toContain('alpha (docker): outcomes since the last retrospective: 3 landed, 1 cancelled');
+    expect(text).toContain('alpha (host): outcomes since the last retrospective: 3 landed, 1 cancelled');
     expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers');
-    expect(text).toMatch(/gamma \(docker\): not running/);
+    expect(text).toMatch(/gamma \(host\): not running/);
     expect(text).toContain('total: 3 projects (2 reachable), 5 landed, 1 cancelled, 1 blocked, tokens today 75k');
+  });
+
+  it('a project of the removed Docker runtime (runtime missing or "docker") is listed as docker (migrate), never asked', async () => {
+    await register([[A, '/repos/alpha', 'docker'], [B, '/repos/beta', 'host'], [C, '/repos/gamma']]);
+    const raw = projectJson(C, '/repos/gamma') as Record<string, unknown>;
+    delete raw.runtime;
+    await writeJson(projectPaths(C).projectJson, raw);
+    const o = ops({ [B]: null });
+    const r = await collectStatusAll(o);
+    expect(o.asked).toEqual([B]);
+    expect(r.projects.map((p) => [p.name, p.runtime, p.reachable])).toEqual([['alpha', 'docker', false], ['beta', 'host', false], ['gamma', 'docker', false]]);
+    expect(r.projects[0]!.error).toMatch(/Docker runtime, which this minions version no longer supports/);
+    const text = humanStatusAll(r);
+    expect(text).toMatch(/alpha \(docker \(migrate\)\): uses the Docker runtime/);
+    expect(text).toMatch(/gamma \(docker \(migrate\)\): uses the Docker runtime/);
   });
 
   it('bad JSON, an error envelope or a throwing runtime give reachable false with a short error', async () => {
@@ -110,6 +126,28 @@ describe('minions status --all', () => {
     const r = await collectStatusAll(o);
     expect(o.asked).toEqual([]);
     expect(r.projects[0]).toMatchObject({ name: 'alpha', reachable: false, error: expect.stringContaining('project.json') });
+  });
+
+  it('a missing or corrupt project.json is reported with runtime unknown (never a guessed docker), told apart, with a hint', async () => {
+    await register([[A, '/repos/alpha', 'host'], [B, '/repos/beta', 'host']]);
+    await saveRegistry({ version: 1, projects: {
+      [A]: { gitCommonDir: '/repos/alpha/.git', repoPath: '/repos/alpha', visibility: 'private' },
+      [B]: { gitCommonDir: '/repos/beta/.git', repoPath: '/repos/beta', visibility: 'private' },
+      [C]: { gitCommonDir: '/repos/gamma/.git', repoPath: '/repos/gamma', visibility: 'private' },
+    } });
+    await writeFile(projectPaths(B).projectJson, '{ broken\n');
+    const o = ops({ [A]: statusOf({ landed: 1, cancelled: 0, blocked: 0, today: 1, total: 2 }) });
+    const r = await collectStatusAll(o);
+    expect(o.asked).toEqual([A]);
+    expect(r.projects[0]).toMatchObject({ name: 'alpha', runtime: 'host', reachable: true });
+    const hint = 're-run `minions init` in the repository, or remove its entry from the registry';
+    expect(r.projects[1]).toEqual({ projectId: B, name: 'beta', repoPath: '/repos/beta', runtime: 'unknown', reachable: false, outcomes: null, spend: null,
+      error: `project.json unreadable (not valid JSON or invalid fields); ${hint}` });
+    expect(r.projects[2]).toMatchObject({ name: 'gamma', runtime: 'unknown', reachable: false, error: `project.json missing; ${hint}` });
+    const text = humanStatusAll(r);
+    expect(text).toContain(`beta (unknown): project.json unreadable (not valid JSON or invalid fields); ${hint}`);
+    expect(text).toContain(`gamma (unknown): project.json missing; ${hint}`);
+    expect(text).not.toContain('docker');
   });
 
   it('hung runtimes are asked in parallel and time out as unreachable rows: the total time is about one timeout', async () => {

@@ -9,7 +9,6 @@ import { writeKeyFile, ensureSecretsDir } from '../../src/host/auth.js';
 import { authPlan } from '../../src/host/auth-cli.js';
 import { materializeSecrets, provisionCodexKey } from '../../src/host/credentials.js';
 import { composeYaml } from '../../src/host/docker.js';
-import { linuxDockerChecks, linuxHostFacts, unknownLinuxFacts, type LinuxHostFacts } from '../../src/host/linux-host.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import {
   dockerLooksRootless, parseGroup, parsePasswd, prepareSecretsDir, probeSecretsAccess, secretsAccessFor, type SecretsAccess,
@@ -187,44 +186,6 @@ describe('secrets directory modes', () => {
   });
 });
 
-describe('doctor docker.uid', () => {
-  const SEC_ROOTFUL = ['name=apparmor', 'name=seccomp,profile=builtin', 'name=cgroupns'];
-  const facts = (f: Partial<LinuxHostFacts>): LinuxHostFacts => ({ ...unknownLinuxFacts(), securityOptions: SEC_ROOTFUL, ...f });
-  const uidCheck = (f: LinuxHostFacts) => linuxDockerChecks(f, '/r').find((c) => c.name === 'docker.uid');
-
-  it('uid 1000: ok as before', () => {
-    expect(uidCheck(facts({ uid: 1000, secretsAccess: { mode: 'owner' } }))?.status).toBe('ok');
-  });
-
-  it('uid 1001 with a private group: ok, naming the group and group_add', () => {
-    const c = uidCheck(facts({ uid: 1001, secretsAccess: GROUP_ACCESS }))!;
-    expect(c.status).toBe('ok');
-    expect(c.detail).toContain('ada (gid 1001)');
-    expect(c.detail).toContain('group_add');
-  });
-
-  it('shared group: refusal with the reason; never suggests chown or ACLs for uid 1000', () => {
-    const c = uidCheck(facts({ uid: 1002, secretsAccess: linux(1002) }))!;
-    expect(c.status).toBe('warn');
-    expect(c.detail).toContain('users (gid 100) is not a private user group');
-    expect(c.hint).toContain('never chowns');
-    expect(c.hint).toContain('never grants it ACLs');
-  });
-
-  it('rootless Docker stays unsupported: rootless warning, no uid check even with a private group', () => {
-    const c = linuxDockerChecks(facts({ securityOptions: ['name=rootless'], uid: 1001, secretsAccess: GROUP_ACCESS }), '/r');
-    expect(c.map((x) => [x.name, x.status])).toEqual([['docker.rootless', 'warn']]);
-  });
-
-  it('linuxHostFacts derives secretsAccess from the injected passwd/group files', async () => {
-    const runner = async () => ({ code: 127, stdout: '', stderr: 'ENOENT' });
-    const down = { daemon: false, serverVersion: null, compose: true, composeVersion: '2.29.1', error: 'x' };
-    const read = fakeRead({ '/etc/passwd': PASSWD, '/etc/group': GROUP });
-    expect((await linuxHostFacts(runner, down, { env: {}, uid: 1001, exists: async () => false, readFile: read })).secretsAccess).toEqual(GROUP_ACCESS);
-    expect((await linuxHostFacts(runner, down, { env: {}, uid: 1002, exists: async () => false, readFile: read })).secretsAccess?.mode).toBe('unsupported');
-  });
-});
-
 describe('task-25.2 repair: duplicate gids, chown ordering, rootless, plan label', () => {
   it('every /etc/group entry with the gid counts: an alias entry with another member makes the group shared', () => {
     const p = 'ada:x:1001:1001::/h:/bin/sh\n';
@@ -267,18 +228,6 @@ describe('task-25.2 repair: duplicate gids, chown ordering, rootless, plan label
     expect(dockerLooksRootless({ uid: 1001, env: { DOCKER_CONFIG: '/none' }, readFile: read })).toBe(false);
     expect(dockerLooksRootless({ uid: 1001, env: { DOCKER_CONFIG: '/none', DOCKER_CONTEXT: 'rootless' }, readFile: read })).toBe(true);
     expect(dockerLooksRootless({ uid: 1001, env: { DOCKER_HOST: 'unix:///run/user/1002/docker.sock' }, readFile: read })).toBe(false);
-  });
-
-  it('doctor: rootless from docker info gives owner mode, the rootless warning and no uid check', async () => {
-    const runner = async (cmd: string) => (cmd === 'docker'
-      ? { code: 0, stdout: '["name=seccomp,profile=builtin","name=rootless","name=cgroupns"]\n', stderr: '' }
-      : { code: 127, stdout: '', stderr: 'ENOENT' });
-    const up = { daemon: true, serverVersion: '27.0', compose: true, composeVersion: '2.29.1' };
-    const read = fakeRead({ '/etc/passwd': PASSWD, '/etc/group': GROUP });
-    const f = await linuxHostFacts(runner, up, { env: {}, uid: 1001, exists: async () => false, readFile: read });
-    expect(f.secretsAccess).toEqual({ mode: 'owner' });
-    const checks = linuxDockerChecks(f, '/r');
-    expect(checks.map((c) => [c.name, c.status])).toEqual([['docker.rootless', 'warn']]);
   });
 
   describe('chown before widening', () => {

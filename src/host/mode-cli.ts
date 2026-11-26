@@ -10,9 +10,8 @@ import { projectPaths } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { editProjectConfig } from './config-write.js';
 import { projectJsonBytes, writeGenerated } from './install.js';
-import { loadProjectJson } from './project.js';
+import { loadHostProject } from './project.js';
 import { projectForPath } from './registry.js';
-import { runtimeOf } from './runtime.js';
 
 type Raw = Record<string, unknown>;
 const isObj = (v: unknown): v is Raw => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -34,7 +33,7 @@ export async function runModeSet(to: string, o: { dryRun?: boolean }, deps: { cw
   if (!(MODES as readonly string[]).includes(to)) throw new MinionsError('INVALID_CONFIG', `Unknown mode "${to}".`, `Use one of: ${MODES.join(', ')}.`);
   const mode = to as Mode;
   const { projectId } = await projectForPath(deps.cwd);
-  const project = await loadProjectJson(projectId);
+  const project = await loadHostProject(projectId);
   const target = modeDefaults(mode, { baseBranch: project.baseBranch, identity: project.gitIdentity, projectId, packageVersion: VERSION }) as unknown as Raw;
   const changes: ModeChange[] = [];
   const mutate = (raw: Raw): Raw | null => {
@@ -53,9 +52,6 @@ export async function runModeSet(to: string, o: { dryRun?: boolean }, deps: { cw
   if (edit.written && project.mode !== mode) {
     await writeGenerated(projectId, projectPaths(projectId).projectJson, projectJsonBytes({ ...project, mode }));
   }
-  const runtime = runtimeOf(project);
-  const modeRuntime = mode === 'independent' ? 'docker' : 'host';
-  if (runtime !== modeRuntime) notes.push(`The agent runtime stays ${runtime} (${mode} starts new projects on ${modeRuntime}): \`minions runtime set ${modeRuntime}\` switches it.`);
   if (edit.written) notes.push('Restart with `minions down && minions start` to apply every change.');
   notes.push(...edit.warnings);
   return { projectId, path: edit.path, from: project.mode, to: mode, dryRun: !!o.dryRun, applied: edit.written, configRevision: edit.revision, changes, notes };

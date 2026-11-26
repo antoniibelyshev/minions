@@ -147,14 +147,15 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
-  it('`setup --help` and `init --help` give the mode-dependent --runtime default (host for supervised)', async () => {
+  it('`setup` and `init` have no --runtime option; `runtime` and `tools` are gone (host-only-runtime.md F-1)', async () => {
     for (const cmd of ['setup', 'init']) {
       const { out, code } = await run([cmd, '--help']);
       expect(code, cmd).toBe(0);
-      const flat = out.replace(/\s+/g, ' ');
-      expect(flat, cmd).toContain('default: host for supervised mode, docker otherwise');
-      expect(flat, cmd).not.toContain('docker (default)');
+      expect(out, cmd).not.toContain('--runtime');
     }
+    const names = buildProgram().commands.map((c) => c.name());
+    expect(names).not.toContain('runtime');
+    expect(names).not.toContain('tools');
   });
 
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
@@ -238,7 +239,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('the removed `mode show` and `channel show` are unknown commands; `runtime show` stays', async () => {
+  it('the removed `mode show` and `channel show` are unknown commands', async () => {
     for (const parent of ['mode', 'channel']) {
       const { out, code } = await run([parent, 'show']);
       expect(code, parent).not.toBe(0);
@@ -248,7 +249,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     const subs = (n: string) => program.commands.find((c) => c.name() === n)!.commands.map((c) => c.name());
     expect(subs('mode')).toEqual(['set']);
     expect(subs('channel')).toEqual(['set']);
-    expect(subs('runtime')).toEqual(['show', 'set']);
   });
 
   it('`minions help <unknown>` fails with NOT_FOUND', async () => {

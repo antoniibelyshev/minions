@@ -17,7 +17,6 @@ import { emit, redact, reportError } from '../core/output.js';
 import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime } from '../host/delegate.js';
-import { formatRestartRequired, hostStatus, parseErrorEnvelope } from '../host/restart-required.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -561,23 +560,6 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
 }
 
 /** Host CLI: run the same command in the project runtime (container or host runtime) and exit with its code. */
-/**
- * Relays the container's `minions status --json` output the host cannot use as a report. Human mode shows an
- * `ok:false` envelope as a formatted error (message and hint); everything else is passed through with control
- * characters stripped. The container's exit code is kept (1 when it reported none).
- */
-export function relayRawStatus(result: { code: number; stdout: string; stderr: string }, opts: { json: boolean }): void {
-  const env = opts.json ? null : parseErrorEnvelope(result.stdout);
-  if (env) {
-    const known = Object.hasOwn(EXIT_CODES, env.code) ? env.code as ErrorCode : 'INTERNAL';
-    reportError(new MinionsError(known, env.message, env.hint), { json: false });
-  } else {
-    if (result.stdout) process.stdout.write(stripControlChars(result.stdout));
-    if (result.stderr) process.stderr.write(stripControlChars(result.stderr));
-  }
-  process.exitCode = result.code || 1;
-}
-
 async function delegate(cmd: Command, o: { tty?: boolean } = {}): Promise<void> {
   const code = await delegateToRuntime(process.argv.slice(2), { json: globalOpts(cmd).json, ...o });
   process.exit(code);
@@ -1525,21 +1507,7 @@ export function register(program: Command): void {
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
-      if (runtimeMode() === 'host') {
-        // Docker runtime: the container's status plus the host-side restart-required check (`minions upgrade`).
-        const h = await hostStatus({ cwd: process.cwd(), args: cmd.args });
-        if (h.kind === 'delegate') return delegate(cmd); // the host runtime answers itself
-        if (h.kind === 'raw') {
-          relayRawStatus(h.result, { json: globalOpts(cmd).json });
-          return;
-        }
-        emit({ ...h.status, restartRequired: h.restartRequired }, { json: globalOpts(cmd).json, human: () => {
-          let base: string;
-          try { base = humanStatus(h.status as unknown as StatusReport); } catch { base = JSON.stringify(h.status, null, 2); }
-          return [base, ...formatRestartRequired(h.restartRequired)].join('\n');
-        } });
-        return;
-      }
+      if (runtimeMode() === 'host') return delegate(cmd); // the host runtime answers itself (a Docker project is refused there)
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),

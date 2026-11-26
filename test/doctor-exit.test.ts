@@ -46,7 +46,7 @@ describe('doctor exit code', () => {
   });
 
   it('doctor --all: --json is { host, projects } and the exit code is the worst project', async () => {
-    const project = { projectId: 'p1', name: 'alpha', checks: [{ name: 'container', status: 'fail', detail: 'down' }], restartRequired: { state: 'unknown' } };
+    const project = { projectId: 'p1', name: 'alpha', checks: [{ name: 'container', status: 'fail', detail: 'down' }] };
     fleet.value = { healthy: false, host: [{ name: 'node', status: 'ok', detail: 'v22' }], projects: [project, { ...project, projectId: 'p2', name: 'beta', checks: [] }] };
     const r = await run(['doctor', '--all', '--json']);
     expect(r.code).toBe(1);

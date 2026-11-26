@@ -63,6 +63,17 @@ export function reportError(err: unknown, opts: { json: boolean }): number {
   return EXIT_CODES[e.code as ErrorCode] ?? 1;
 }
 
+/** The error of an `ok:false` envelope in `stdout` (last line), or null when it is anything else. */
+export function parseErrorEnvelope(stdout: string): { code: string; message: string; hint?: string } | null {
+  const line = stdout.trim().split('\n').filter(Boolean).at(-1) ?? '';
+  try {
+    const env = JSON.parse(line) as { ok?: boolean; error?: { code?: unknown; message?: unknown; hint?: unknown } };
+    if (env.ok !== false || !env.error || typeof env.error.message !== 'string') return null;
+    return { code: typeof env.error.code === 'string' ? env.error.code : 'INTERNAL', message: env.error.message,
+      ...(typeof env.error.hint === 'string' ? { hint: env.error.hint } : {}) };
+  } catch { return null; }
+}
+
 /** Top-level handler: reports and exits with EXIT_CODES[code]. */
 export function handleError(err: unknown, opts: { json: boolean }): never {
   process.exit(reportError(err, opts));

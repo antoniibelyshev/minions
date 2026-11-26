@@ -1,4 +1,4 @@
-// `minions doctor`: host, Docker, container, and configuration readiness. Never prints secrets.
+// `minions doctor`: host, host runtime, and configuration readiness. Never prints secrets.
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DEFERRED_FEATURES, listUnavailable } from '../config/resolve.js';
@@ -7,19 +7,15 @@ import { autoMergeConfigReasons } from '../config/delivery.js';
 import { isMinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { redact } from '../core/output.js';
-import { CONTAINER } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { DEFAULT_REFRESH_MINUTES, authOf, containerEnv, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
-import { clearStaleSecrets, secretCopiesExist, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
-import { dockerProbe, type DockerProbe, type DockerStatus } from './discovery.js';
-import { composeHint, daemonHint, linuxDockerChecks, linuxHostFacts, unknownLinuxFacts, type LinuxHostFacts } from './linux-host.js';
-import { Compose, buildFingerprint, imageBuildLabel, runtimeImageTag, tmpSizeMiB, type Runner } from './docker.js';
-import { RESTART_COMMAND, checkRestartRequired, notApplicable, restartUnknown, type RestartRequired } from './restart-required.js';
+import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
+import type { Runner } from './docker.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
-import { loadEffectiveConfig, loadProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
@@ -39,8 +35,7 @@ import { constants } from 'node:fs';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'unavailable';
 export interface Check { name: string; status: CheckStatus; detail: string; hint?: string }
-/** `restartRequired`: the shared restart-required check (also the `restart` check; never a FAIL). */
-export interface DoctorReport { healthy: boolean; projectId: string | null; checks: Check[]; restartRequired: RestartRequired }
+export interface DoctorReport { healthy: boolean; projectId: string | null; checks: Check[] }
 
 const short = (s: string) => redact(s.trim().split('\n').slice(-1)[0] ?? '').slice(0, 300);
 
@@ -49,74 +44,7 @@ export function nodeVersionOk(v: string): boolean {
   return maj > 22 || (maj === 22 && min >= 13);
 }
 
-/**
- * In-container reachability of $ANTHROPIC_BASE_URL (read from the container env, never passed in argv):
- * any HTTP status means reachable. A HEAD request costs no tokens. Prints only "HTTP <status>" or "ERR <code>".
- */
-export const REACH_SCRIPT = 'fetch(process.env.ANTHROPIC_BASE_URL,{method:"HEAD",redirect:"manual",signal:AbortSignal.timeout(8000)})'
-  + '.then(r=>console.log("HTTP "+r.status),e=>{console.log("ERR "+((e.cause&&(e.cause.code||e.cause.message))||e.name));process.exitCode=1})';
-
 type Add = (name: string, status: CheckStatus, detail: string, hint?: string) => void;
-
-/** /tmp (RAM-backed tmpfs, counted against the container memory limit) usage at or above this percentage warns. */
-export const TMP_WARN_PERCENT = 80;
-/** Disk scratch (TMPDIR on the cache volume) usage at or above this percentage warns. */
-export const SCRATCH_WARN_PERCENT = 90;
-
-interface DfRow { sizeKiB: number; usedKiB: number; percent: number; mount: string }
-
-/** Parses `df -Pk <paths>` output (one row per argument, in order, after the header); unparseable rows are skipped. */
-export function parseDf(out: string): DfRow[] {
-  const rows: DfRow[] = [];
-  for (const line of out.split('\n').slice(1)) {
-    const f = line.trim().split(/\s+/);
-    if (f.length < 6) continue;
-    const [sizeKiB, usedKiB] = [Number(f[1]), Number(f[2])];
-    const percent = Number(f[4]!.replace('%', ''));
-    if (![sizeKiB, usedKiB, percent].every(Number.isFinite)) continue;
-    rows.push({ sizeKiB, usedKiB, percent, mount: f.slice(5).join(' ') });
-  }
-  return rows;
-}
-
-const mib = (kib: number) => `${Math.round(kib / 1024)} MiB`;
-
-/**
- * container.tmp / container.scratch from `df -Pk /tmp <scratch>` run in the container. /tmp is RAM: high
- * usage (leftover test data, deleted-but-open files) is memory pressure and ENOSPC for tests, so it warns
- * from TMP_WARN_PERCENT. A /tmp size other than the configured cap, or a missing scratch dir, means the
- * container was created from an older compose.yaml. Never 'fail'.
- */
-export function tmpUsageChecks(r: { code: number; stdout: string; stderr: string }, o: { capMiB: number; scratch: string }): Check[] {
-  const rows = parseDf(r.stdout);
-  const recreate = 'Run `minions upgrade` to regenerate compose.yaml and recreate the container from it (volumes kept).';
-  const tmp = rows.find((x) => x.mount === '/tmp');
-  const out: Check[] = [];
-  if (!tmp) {
-    out.push({ name: 'container.tmp', status: 'warn', detail: `could not read /tmp usage: ${short(r.stderr || r.stdout) || `exit ${r.code}`}` });
-  } else {
-    const detail = `/tmp ${tmp.percent}% used (${mib(tmp.usedKiB)} of ${mib(tmp.sizeKiB)}, RAM-backed tmpfs)`;
-    const capKiB = o.capMiB * 1024;
-    if (tmp.percent >= TMP_WARN_PERCENT) {
-      out.push({ name: 'container.tmp', status: 'warn', detail: `${detail}: at or above ${TMP_WARN_PERCENT}%; it counts against the container memory limit`,
-        hint: `Large temp data belongs in TMPDIR (${o.scratch}, on disk). Look for leftover test temp data or deleted-but-open files (lsof); \`minions down\` then \`minions start\` empties /tmp; raise container.tmpSizeMiB if more is really needed.` });
-    } else if (tmp.sizeKiB !== capKiB) {
-      out.push({ name: 'container.tmp', status: 'warn', detail: `${detail}; expected a ${o.capMiB} MiB cap (container created from an older compose.yaml)`, hint: recreate });
-    } else {
-      out.push({ name: 'container.tmp', status: 'ok', detail });
-    }
-  }
-  const scratch = rows.find((x) => x !== tmp);
-  if (!scratch) {
-    out.push({ name: 'container.scratch', status: 'warn', detail: `TMPDIR scratch dir ${o.scratch} not found in the container`, hint: recreate });
-  } else if (scratch.percent >= SCRATCH_WARN_PERCENT) {
-    out.push({ name: 'container.scratch', status: 'warn', detail: `${o.scratch} (TMPDIR, cache volume) disk ${scratch.percent}% used (${mib(scratch.usedKiB)} of ${mib(scratch.sizeKiB)})`,
-      hint: `Free disk space in Docker (docker system df) or remove leftover data under ${o.scratch}.` });
-  } else {
-    out.push({ name: 'container.scratch', status: 'ok', detail: `${o.scratch} (TMPDIR, disk-backed) on a volume ${scratch.percent}% used` });
-  }
-  return out;
-}
 
 /** Host-side auth checks that need no container: method, secret file, helper/source resolvable. */
 export async function hostAuthChecks(projectId: string, a: ClaudeAuth, add: Add, runtime: 'docker' | 'host' = 'docker'): Promise<void> {
@@ -254,14 +182,6 @@ export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | unde
   }
 }
 
-/** Launch permission mode reported by `minions coordinator --probe --json` (undefined: older output). */
-function probePermission(stdout: string): { mode: string; fallback: boolean; reason: string } | undefined {
-  try {
-    const p = (JSON.parse(stdout) as { data?: { permission?: { mode?: unknown; fallback?: unknown; reason?: unknown } } }).data?.permission;
-    return p && typeof p.mode === 'string' ? { mode: p.mode, fallback: p.fallback === true, reason: String(p.reason ?? '') } : undefined;
-  } catch { return undefined; }
-}
-
 /**
  * workspace.worktrees (task-3): the coordinator sandbox cannot create <repo>/.git/worktrees, so `minions work claim`
  * fails without it. A missing directory is created here, outside the sandbox, and reported.
@@ -370,58 +290,27 @@ export function pluginDoctorCheck(c: PluginCheck | Error, hostRuntime = false): 
     hint: `Run ${refresh} to regenerate it from the installed package; files you edited are kept (delete them to regenerate).` };
 }
 
-/** The `restart` check from the shared restart-required result. Never 'fail': it only advises `minions upgrade`. */
-export function restartCheck(r: RestartRequired): Check {
-  const name = 'restart';
-  switch (r.state) {
-    case 'required': return { name, status: 'warn', detail: `restart required: ${r.reasons.map((x) => `${x.kind}: ${x.detail}`).join('; ')}`, hint: `Run \`${RESTART_COMMAND}\`.` };
-    case 'current': return { name, status: 'ok', detail: r.detail };
-    case 'not-running': return { name, status: 'ok', detail: r.detail };
-    case 'not-applicable': return { name, status: 'unavailable', detail: r.detail };
-    default: return { name, status: 'warn', detail: `unknown: ${r.detail}` };
-  }
-}
-
 export async function runDoctor(opts: {
-  cwd: string; runner?: Runner; probe?: DockerProbe; fingerprint?: string | null; version?: string;
-  /** Host platform (tests); defaults to process.platform. */
-  platform?: NodeJS.Platform;
-  /** Linux fact probe (tests); defaults to linuxHostFacts through the runner. */
-  linuxFacts?: (runner: Runner, docker: DockerStatus) => Promise<LinuxHostFacts>;
+  cwd: string; runner?: Runner;
   /** Host runtime: running supervise/dispatch processes (tests); defaults to ps/lsof (or /proc). */
   helperProcesses?: () => Promise<HelperProcess[]>;
 }): Promise<DoctorReport> {
   const runner = opts.runner ?? run;
   const checks: Check[] = [];
-  let restart: RestartRequired = restartUnknown('project not found');
   const add = (name: string, status: CheckStatus, detail: string, hint?: string) => checks.push({ name, status, detail, ...(hint ? { hint } : {}) });
 
   add('node', nodeVersionOk(process.version) ? 'ok' : 'fail', `host Node ${process.version} (requires >= 22.13)`,
     nodeVersionOk(process.version) ? undefined : 'Install Node 22.13 or newer.');
 
-  // The runtime decides which checks apply (host runtime: no Docker; host tools instead).
+  // A project of the removed Docker runtime is refused (host-only-runtime.md H3); its read-only checks still run.
   const pre = await projectForPath(opts.cwd).then((r) => loadProjectJson(r.projectId)).catch(() => null);
   const hostMode = !!pre && runtimeOf(pre) === 'host';
-  const docker = hostMode
-    ? { daemon: false, compose: false, serverVersion: null, composeVersion: null }
-    : await (opts.probe ?? dockerProbe(runner))();
+  if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));
   if (hostMode) {
-    add('runtime', 'warn', HOST_RUNTIME_SHORT, 'Switch back with `minions runtime set docker` (recommended for untrusted repositories).');
+    add('runtime', 'warn', HOST_RUNTIME_SHORT);
     for (const t of await hostTools(runner)) {
       add(`host.${t.name}`, t.ok ? 'ok' : t.required ? 'fail' : 'warn', t.detail, t.ok ? undefined : `Install: ${t.hint}`);
     }
-  } else {
-    if (pre) add('runtime', 'ok', 'docker (hardened container)');
-    // Linux (Docker Engine, no Desktop): probed facts pick the exact fix; other platforms keep the Desktop hints.
-    const platform = opts.platform ?? process.platform;
-    const facts = platform === 'linux'
-      ? await (opts.linuxFacts ?? ((r, d) => linuxHostFacts(r, d)))(runner, docker).catch(() => unknownLinuxFacts())
-      : unknownLinuxFacts();
-    add('docker.daemon', docker.daemon ? 'ok' : 'fail', docker.daemon ? `Docker ${docker.serverVersion}` : `not reachable${docker.error ? `: ${short(docker.error)}` : ''}`,
-      docker.daemon ? undefined : daemonHint(platform, docker, facts));
-    add('docker.compose', docker.compose ? 'ok' : 'fail', docker.composeVersion ? `Compose ${docker.composeVersion}` : 'docker compose not found',
-      docker.compose ? undefined : composeHint(platform, docker, facts));
-    if (platform === 'linux' && docker.daemon) for (const c of linuxDockerChecks(facts)) checks.push(c);
   }
 
   let projectId: string | null = null;
@@ -454,7 +343,7 @@ export async function runDoctor(opts: {
       add('config', 'ok', `valid (revision ${eff.config.configRevision}, package ${eff.config.packageVersion})`);
       for (const u of listUnavailable(eff.config)) add(`config.${u.path}`, 'unavailable', u.reason);
       checks.push(pluginDoctorCheck(await checkPlugin(project, eff.config).catch((e: unknown) => e instanceof Error ? e : new Error(String(e))), hostMode));
-      // Host runtime: the overlay is a local file. Docker: read below once the container is known to run.
+      // The overlay is a local file of the host runtime.
       if (hostMode) await projectOverlayText(project).then((t) => useOverlay(t), (e: unknown) => useOverlay(null, e));
     } catch (e) {
       add('config', 'fail', isMinionsError(e) ? e.message : String(e), 'Fix the configuration file, then rerun doctor.');
@@ -475,75 +364,8 @@ export async function runDoctor(opts: {
     // Process harnesses (D7): only when the config assigns one; Claude-only projects get no harness.* checks.
     const harnesses = harnessView(config);
     if (hostMode) {
-      restart = notApplicable('host runtime: no container to restart');
       tgPlugin = await hostRuntimeChecks(project, auth, baseUrl, wantsTelegram, runner, add, checks, !!config, opts.helperProcesses);
       checks.push(...harnessSkipChecks(harnesses, 'host-runtime'));
-    } else if (docker.daemon && docker.compose) {
-      const tag = runtimeImageTag(project);
-      const label = await imageBuildLabel(tag, runner);
-      const fp = opts.fingerprint !== undefined ? opts.fingerprint : buildFingerprint();
-      if (label === null) add('image', 'warn', `${tag} not built yet`, '`minions start` builds it.');
-      else if (fp !== null && label !== fp) add('image', 'warn', `${tag} was built from a different minions package`, '`minions start` rebuilds it and recreates the container.');
-      else add('image', 'ok', tag);
-      const compose = new Compose(project.projectId, runner);
-      const running = await compose.isRunning();
-      add('container', running ? 'ok' : 'warn', running ? `${compose.name} running` : `${compose.name} not running`, running ? undefined : 'Run `minions start`.');
-      if (!running) {
-        // Crash/reboot/Docker quit can leave plaintext token copies; the originals stay in the credential store.
-        // Delete only when the container is confirmed gone (a restarting/paused/unknown one may still need them).
-        const st = await compose.containerState();
-        if (st.state === 'absent') {
-          const removed = await clearStaleSecrets(project.projectId, false).catch(() => false);
-          if (removed) add('secrets.copy', 'warn', 'removed stale token copies from the secrets directory (container not running)', '`minions start` writes them again.');
-        } else if (await secretCopiesExist(project.projectId).catch(() => false)) {
-          add('secrets.copy', 'warn', `token copies left in the secrets directory; not removed because the container state is uncertain (${st.reason})`, 'Run `minions down`, or `minions start` once Docker is healthy.');
-        }
-      }
-      if (running) {
-        const ex = (args: string[]) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 });
-        if (isKeyAuth(auth)) {
-          const r = await ex(['test', '-r', CONTAINER.apiKeyFile]);
-          add('claude.auth', r.code === 0 ? 'ok' : 'fail', r.code === 0 ? `key readable at ${CONTAINER.apiKeyFile} (read-only mount); Claude uses apiKeyHelper` : `key not readable at ${CONTAINER.apiKeyFile} inside the container`,
-            r.code === 0 ? undefined : 'Run `minions auth refresh`, then `minions start` (recreates the container with the secrets mount).');
-        } else {
-          const r = await ex(['claude', 'auth', 'status']);
-          add('claude.auth', r.code === 0 ? 'ok' : 'warn', r.code === 0 ? 'logged in inside the container' : 'not logged in inside the container',
-            r.code === 0 ? undefined : 'Run `minions start` and use /login in the coordinator session.');
-        }
-        if (baseUrl) {
-          const r = await ex(['node', '-e', REACH_SCRIPT]);
-          const out = short(r.stdout);
-          add('claude.baseUrl', r.code === 0 && out.startsWith('HTTP ') ? 'ok' : 'fail',
-            r.code === 0 && out.startsWith('HTTP ') ? `${maskValue(baseUrl)} reachable from the container (${out})` : `${maskValue(baseUrl)} not reachable from the container: ${out || short(r.stderr) || `exit ${r.code}`}`,
-            r.code === 0 ? undefined : auth.preset === 'jbcentral' ? 'Make sure the Central proxy is running on the host (`minions auth refresh` starts it), then `minions start`.' : 'Check the URL and that the service listens on the host.');
-        }
-        if (baseEff) await projectOverlayText(project, { running: async () => true, exec: ex }).then((t) => useOverlay(t), (e: unknown) => useOverlay(null, e));
-        checks.push(...tmpUsageChecks(await ex(['df', '-Pk', '/tmp', CONTAINER.scratch]), { capMiB: tmpSizeMiB(project.container), scratch: CONTAINER.scratch }));
-        checks.push(backlogCliCheck(await ex(['backlog', '--version'])));
-        if (config) checks.push(...integrationDoctorChecks(await ex(['minions', 'status', '--json'])));
-        const probe = await ex(['minions', 'coordinator', '--probe', '--json']);
-        const perm = probe.code === 0 ? probePermission(probe.stdout) : undefined;
-        add('claude.capabilities', probe.code !== 0 ? 'fail' : perm?.fallback ? 'warn' : 'ok', probe.code === 0
-          ? `Claude Code supports the coordinator launch flags; launch command resolves${perm ? `; permission mode ${perm.mode}${perm.fallback ? ` (${perm.reason})` : ''}` : ''}`
-          : `coordinator probe failed (exit ${probe.code}): ${short(probe.stderr || probe.stdout)}`);
-        // Credential-free; never 'fail' because terminal mode must stay usable without Telegram.
-        tgPlugin = await telegramRuntimeChecks(ex, wantsTelegram, checks);
-        // The self-test takes a few seconds on the first run per container start (cached after that).
-        if (harnesses.processHarnesses.length) {
-          const probe = await compose.exec(['minions', 'work', 'probe', '--json'], { allowFailure: true, timeoutMs: 180_000 });
-          checks.push(...harnessChecks(harnesses, parseWorkProbe(probe)));
-        }
-      } else {
-        for (const n of ['claude.auth', ...(baseUrl ? ['claude.baseUrl'] : []), 'container.tmp', 'container.scratch', 'backlog.cli', 'claude.capabilities', 'telegram.plugin']) add(n, 'warn', 'skipped: container not running');
-        checks.push(...harnessSkipChecks(harnesses, 'not-running'));
-      }
-      restart = await checkRestartRequired({ projectId: project.projectId, imageTag: runtimeImageTag(project), compose, runner,
-        ...(effective ? { apt: { project, config: effective } } : {}),
-        ...(opts.fingerprint !== undefined ? { fingerprint: opts.fingerprint } : {}), ...(opts.version !== undefined ? { version: opts.version } : {}) });
-    } else {
-      add('container', 'fail', 'skipped: Docker unavailable');
-      checks.push(...harnessSkipChecks(harnesses, 'no-docker'));
-      restart = restartUnknown('Docker unavailable');
     }
     // Overall Telegram readiness: ok / missing / unavailable (never fail; terminal is the baseline).
     if (channel) {
@@ -562,9 +384,8 @@ export async function runDoctor(opts: {
 
   add('merge.readiness', ...mergeReadiness(effective));
   add('features', 'unavailable', DEFERRED_FEATURES.join(', '));
-  if (projectId) checks.push(restartCheck(restart));
   add('package', 'ok', `minions ${VERSION}`);
-  return { healthy: !checks.some((c) => c.status === 'fail'), projectId, checks, restartRequired: restart };
+  return { healthy: !checks.some((c) => c.status === 'fail'), projectId, checks };
 }
 
 export function formatDoctor(r: DoctorReport): string {
@@ -581,7 +402,7 @@ export function applyDoctorExit(r: Pick<DoctorReport, 'healthy'>): void {
 
 // `minions doctor --all` (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
 // one after another (each may exec into its runtime). Host-wide checks are printed once; a throw is that project's FAIL.
-export interface FleetDoctorProject { projectId: string; name: string; checks: Check[]; restartRequired: RestartRequired }
+export interface FleetDoctorProject { projectId: string; name: string; checks: Check[] }
 export interface FleetDoctorReport { healthy: boolean; host: Check[]; projects: FleetDoctorProject[] }
 export interface FleetDoctorOps {
   projects(): Promise<StatusAllProject[]>;
@@ -590,7 +411,7 @@ export interface FleetDoctorOps {
   doctor(p: StatusAllProject): Promise<DoctorReport>;
 }
 
-const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features' || n.startsWith('docker.');
+const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features';
 
 export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
   return {
@@ -608,12 +429,12 @@ export async function runFleetDoctor(ops: FleetDoctorOps): Promise<FleetDoctorRe
   const projects: FleetDoctorProject[] = [];
   for (const p of list) {
     const base = { projectId: p.projectId, name: p.name };
-    const failed = (name: string, detail: string) => projects.push({ ...base, checks: [{ name, status: 'fail', detail }], restartRequired: restartUnknown(detail) });
+    const failed = (name: string, detail: string) => projects.push({ ...base, checks: [{ name, status: 'fail', detail }] });
     if (p.error || !(await ops.exists(p.repoPath))) { failed('missing', `${p.repoPath}: ${p.error ?? 'repository not found'}`); continue; }
     try {
       const r = await ops.doctor(p);
       for (const c of r.checks) if (isHostCheck(c.name) && !host.some((h) => h.name === c.name)) host.push(c);
-      projects.push({ ...base, checks: r.checks.filter((c) => !isHostCheck(c.name)), restartRequired: r.restartRequired });
+      projects.push({ ...base, checks: r.checks.filter((c) => !isHostCheck(c.name)) });
     } catch (e) { failed('doctor', `doctor failed: ${short(e instanceof Error ? e.message : String(e))}`); }
   }
   const all = [...host, ...projects.flatMap((p) => p.checks)];

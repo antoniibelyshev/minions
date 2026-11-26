@@ -32,8 +32,7 @@ import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, typ
 import { loadDefaults } from './auth.js';
 import { readPublisherToken } from './credentials.js';
 import { HOST_GIT } from './discovery.js';
-import { Compose } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
 import { loadRegistry } from './registry.js';
@@ -358,7 +357,7 @@ const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 
 /** `input` goes to the command's stdin (texts and bundles never travel as arguments). */
 export interface RuntimeHandle { exec(args: string[], input?: string): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
 
-/** The project's runtime when it can be reached (host runtime prepared, or the container running); null otherwise. */
+/** The project's host runtime when it has been prepared; null otherwise. */
 export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: number } = {}): Promise<RuntimeHandle | null> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
   if (runtimeOf(project) === 'host') {
@@ -366,9 +365,7 @@ export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: nu
     if (!(await host.prepared().catch(() => false))) return null;
     return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
   }
-  const compose = new Compose(project.projectId);
-  if (!(await compose.isRunning().catch(() => false))) return null;
-  return { exec: (args, input) => compose.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, compose } };
+  return null; // a project of the removed Docker runtime is never reached (host-only-runtime.md H3)
 }
 
 /** Project config for publishing: mode and deploy key from the host's project and local config (never the overlay). */
@@ -380,7 +377,7 @@ export async function publishSettings(project: ProjectJson): Promise<{ mode: Pub
 /** Exports the agents' refs into the owner's checkout and plans publishing `sha` (null: the agents' base head). */
 export async function preparePublish(project: ProjectJson, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }> {
   const h = await runtimeHandle(project);
-  if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : 'the project container is not running' };
+  if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
   if (runtimeOf(project) === 'host') await prepareHostRuntime(project);
   const exported = await exportRepo(project, h.exportTarget);
   const target = sha ?? await headOfRef(project.repoPath, `refs/remotes/minions/${project.baseBranch}`);

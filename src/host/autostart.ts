@@ -18,13 +18,13 @@ import { run } from '../core/exec.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
+import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
 import { dockerProbe } from './discovery.js';
-import { Compose, runtimeImageTag } from './docker.js';
+import { Compose } from './docker.js';
 import { loadProjectJson } from './project.js';
 import type { ProjectPass, PublisherProject } from './publisher.js';
-import { checkRestartRequired, parseErrorEnvelope } from './restart-required.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 
 export const DOCKER_WAIT_MS = 5 * 60_000;
@@ -84,11 +84,7 @@ export function realAutostartDeps(): AutostartDeps {
       const err = parseErrorEnvelope(r.stdout);
       return { ok: false, detail: err?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) || `exit ${r.code}`) };
     },
-    async upgradePending(p) {
-      const project = await loadProjectJson(p.projectId);
-      if (runtimeOf(project) === 'host') return false; // no restart check for the host runtime
-      return (await checkRestartRequired({ projectId: p.projectId, imageTag: runtimeImageTag(project), compose: new Compose(p.projectId) })).required;
-    },
+    upgradePending: async () => false, // no restart check: the host runtime is always upgraded (host-only-runtime.md H5)
     notify: (p, key, text) => runtimeExec(p, ['minions', 'notify', 'enqueue', '--key', key, '--kind', 'status'], text).catch(() => false),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

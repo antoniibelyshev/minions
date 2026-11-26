@@ -4,7 +4,6 @@
 // fail; a new file that spawns fails `npm run test:unit` until it is listed here. test/tiers.test.ts keeps this
 // list free of stale or duplicate entries. Entries are repo-relative paths, or a directory as `dir/**`.
 export const INTEGRATION_TESTS: readonly string[] = [
-  'test/docker/**',
   'test/backlog/backlogmd.test.ts',
   'test/backlog/taskfile.test.ts',
   'test/claude-guard.test.ts',

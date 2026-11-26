@@ -28,7 +28,7 @@ import { packageRoot, type Runner } from './docker.js';
 import type { ProjectJson } from './project.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 
-export { RUNTIMES, RuntimeKindSchema, runtimeOf, type RuntimeKind } from './runtime-kind.js';
+export { runtimeOf, type RuntimeKind } from './project.js';
 
 /** Shown by the wizard, `minions runtime set host`, every `minions start` in host mode, and doctor. */
 export const HOST_RUNTIME_WARNING = [

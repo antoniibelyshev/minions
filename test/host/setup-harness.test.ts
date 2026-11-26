@@ -174,7 +174,8 @@ describe('setup: which agent does the work', () => {
     const yes = await runSetup({ mode: 'independent', path: makeRepo(env.root, 'other'), yes: true, visibility: 'private', runtime: fakeRuntime(), dockerProbe: dockerUp });
     expect(step(yes, 'harness')).toMatchObject({ status: 'skipped', detail: 'every worker runs on Claude Code' });
     const dry = await runSetup({ mode: 'independent', path: makeRepo(env.root, 'dry'), yes: false, dryRun: true, io: scripted().io, runtime: fakeRuntime(), dockerProbe: dockerUp });
-    expect(step(dry, 'harness')).toMatchObject({ status: 'planned', detail: expect.stringContaining('Which agent should do the work?') });
+    // init writes the host runtime, so the dry-run plans no agent question either.
+    expect(step(dry, 'harness')).toMatchObject({ status: 'planned', detail: expect.stringContaining('host runtime has no process harnesses') });
   });
 
   it('records nothing when the planned config does not validate, or the key is refused', async () => {
