@@ -4,8 +4,8 @@
 // (`minions coordinator restart --recover` in the runtime, the same call `minions upgrade` makes; it is
 // refused while worker leases are active, so running workers are never interrupted).
 // `settings requests [--all]` lists the upgrade and publish requests recorded in the runtime (src/runtime/change-requests.ts);
-// `settings requests add upgrade|publish` records one in the runtime; `settings requests publish <id>` on the host
-// publishes one after a terminal confirmation; the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
+// `settings requests add upgrade|publish` records one in the runtime; `settings requests apply <id>` on the host
+// approves one from the terminal (a publish request is pushed after a confirmation); the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
 // `settings requests observe <text>` on the host builds the observation bundle in this project's runtime and files it
 // into the intake project directly (docs/design/multi-project.md part 5).
 import { basename } from 'node:path';
@@ -27,7 +27,7 @@ import {
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, headOf } from '../runtime/worktree.js';
-import { fileObservation, markIn, NO_INTAKE, publishFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalPublish } from './publisher.js';
+import { fileObservation, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
 import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
@@ -297,14 +297,14 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       requireMode('runtime');
       emit(await recordFromRuntime(kind, o, dryRun), { json, human: formatRecord });
     }));
-  requests.command('publish <requestId>')
-    .description('Host: publish an open publish request <requestId> after a confirmation here')
-    .option('--dry-run', 'show the checks; push nothing')
+  requests.command('apply <requestId>')
+    .description('Host: approve an open request <requestId> here instead of in Telegram (publish: pushed after a confirmation; upgrade: marked confirmed for `minions upgrade`)')
+    .option('--dry-run', 'show the checks; change nothing')
     .action(action(async (requestId: string, _o: unknown, c: Command) => {
       const { json, dryRun } = globalOpts(c);
       requireMode('host');
-      const r = await publishFromTerminal(await currentProject(), requestId, { confirm: json ? async () => null : confirmTerminal, dryRun });
-      emit(r, { json, human: formatTerminalPublish });
+      const r = await applyFromTerminal(await currentProject(), requestId, { confirm: json ? async () => null : confirmTerminal, dryRun });
+      emit(r, { json, human: formatTerminalApply });
     }));
   requests.command('observe [text]')
     .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); prints the new task id')
@@ -406,7 +406,12 @@ async function recordTerminalObservation(text: string, task: string | undefined)
 
 const stdinText = async (): Promise<string> => { const parts: Buffer[] = []; for await (const c of process.stdin) parts.push(c as Buffer); return Buffer.concat(parts).toString('utf8'); };
 
-function formatTerminalPublish(r: TerminalPublish): string {
+function formatTerminalApply(r: TerminalApply): string {
+  if (r.kind === 'upgrade') {
+    return r.approved
+      ? `Upgrade request ${r.request.id} approved (confirmed). Run \`minions upgrade\` to apply it (the dev self-update script takes it by itself).`
+      : `dry run: upgrade request ${r.request.id} (${r.request.summary}) would be approved; nothing changed.`;
+  }
   if (!r.result) return `dry run: ${r.plan.commits} commit(s) to ${r.plan.base} at ${r.plan.sha.slice(0, 12)} pass the checks (${r.mode}); nothing was pushed.`;
   return [
     r.result.mode === 'direct' ? `Published ${r.plan.sha} to origin/${r.plan.base}.` : `Pushed ${r.result.ref.replace(/^refs\/heads\//, '')}; pull request: ${r.result.prUrl ?? '(no URL reported)'}`,

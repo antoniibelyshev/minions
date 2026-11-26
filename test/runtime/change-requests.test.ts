@@ -15,6 +15,7 @@ vi.mock('../../src/core/exec.js', async (orig) => ({
 import { buildProgram } from '../../src/program.js';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { isChangeRequestId, quotedReason, REASON_MAX, upgradePayloadOf } from '../../src/runtime/change-requests.js';
+import { openUpgradeRequests } from '../../src/host/upgrade.js';
 import { defaults } from '../helpers.js';
 
 let state: string;
@@ -122,7 +123,20 @@ describe('change_requests migration', () => {
       expect(db.setChangeRequestStatus('cr_00000003', 'rejected').status).toBe('rejected');
       expect(() => db.setChangeRequestStatus('cr_00000002', 'proposed')).toThrow(/is applied; it cannot become proposed/);
       expect(() => db.setChangeRequestStatus('cr_99999999', 'applied')).toThrow(/No change request/);
+      // An owner-approved request (confirmed) taken by an executor records the taker's detail.
+      db.addChangeRequest({ id: 'cr_00000004', kind: 'upgrade', payload: { sync: true }, reason: null });
+      db.setChangeRequestStatus('cr_00000004', 'confirmed', 'approved by the owner in Telegram');
+      expect(db.setChangeRequestStatus('cr_00000004', 'confirmed', 'taken by the host self-update script')).toMatchObject({ status: 'confirmed', detail: 'taken by the host self-update script' });
+      expect(db.setChangeRequestStatus('cr_00000004', 'confirmed').detail).toBe('taken by the host self-update script');
     } finally { db.close(); }
+  });
+
+  it('`minions upgrade` on the host covers proposed, failed and owner-approved upgrade requests, not one an executor took', async () => {
+    const row = (id: string, status: string, detail: string | null = null, kind = 'upgrade') => ({ id, kind, status, detail });
+    const requests = [row('cr_00000001', 'proposed'), row('cr_00000002', 'failed'), row('cr_00000003', 'confirmed', 'approved by the owner in Telegram'),
+      row('cr_00000004', 'confirmed', 'taken by the host self-update script'), row('cr_00000005', 'proposed', null, 'publish')];
+    const exec = async () => ({ code: 0, stdout: JSON.stringify({ ok: true, data: { requests } }), stderr: '' });
+    expect(await openUpgradeRequests(exec)).toEqual(['cr_00000001', 'cr_00000002', 'cr_00000003']);
   });
 });
 

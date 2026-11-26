@@ -49,7 +49,8 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
 
 /**
  * A change request: an upgrade the coordinator proposes from the runtime (src/runtime/change-requests.ts).
- * proposed: waiting for the host; confirmed: the host is applying it; applied / failed: the host's outcome;
+ * proposed: waiting for the host; confirmed: the owner approved it (detail starts "approved by the owner") or the host
+ * is applying it; applied / failed: the host's outcome;
  * rejected: the owner said no; expired: superseded by a newer request. Only the host moves a request past proposed.
  * Rows of the removed kinds (config-set, restart) may remain in old databases; they are never listed.
  */
@@ -704,7 +705,11 @@ export class RuntimeDb {
     return this.transaction(() => {
       const row = this.changeRequest(id);
       if (!row) throw new MinionsError('NOT_FOUND', `No change request ${id}.`, 'List requests with `minions settings requests --all`.');
-      if (row.status === status) return row;
+      if (row.status === status) {
+        // An executor taking an owner-approved request (confirmed) records that it took it.
+        if (status === 'confirmed' && detail !== null && detail !== row.detail) this.exec('UPDATE change_requests SET detail = ?, updated_at = ? WHERE id = ?', detail, nowIso(), id);
+        return this.changeRequest(id)!;
+      }
       const open = row.status === 'proposed' || row.status === 'failed';
       const ok = (open && status !== 'proposed') || (row.status === 'confirmed' && (status === 'applied' || status === 'failed'));
       if (!ok) throw new MinionsError('CONFLICT', `Change request ${id} is ${row.status}; it cannot become ${status}.`, 'List requests with `minions settings requests --all`.');

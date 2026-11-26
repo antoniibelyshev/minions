@@ -281,6 +281,13 @@ describe('self-update helpers', () => {
       request('cr_cccccccc', { payload: { sync: null }, createdAt: '2026-10-29T09:00:00.000Z' }),
     ];
     expect(pickRequest(reqs, 'main')?.id).toBe('cr_bbbbbbbb');
+    // An owner-approved request (the publisher bot or `settings requests apply`) is taken too; one another executor took is not.
+    const approved = [
+      request('cr_dddddddd', { status: 'confirmed', detail: 'taken by the host self-update script', createdAt: '2026-10-29T07:00:00.000Z' }),
+      request('cr_eeeeeeee', { status: 'confirmed', detail: 'approved by the owner in Telegram', createdAt: '2026-10-29T08:00:00.000Z' }),
+      ...reqs,
+    ];
+    expect(pickRequest(approved, 'main')?.id).toBe('cr_eeeeeeee');
   });
 
   it('the previous-image tag, the sensitive-path globs and the CLI backups', () => {

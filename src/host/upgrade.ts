@@ -56,7 +56,7 @@ import { aptImageTag, buildFingerprint, ensureAptImage, ensureImage, imageBuildL
 import { parseEnvelope, type ImportResult } from './transfer.js';
 import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from './upgrade-source.js';
 import type { StatusAllProject } from './status-all.js';
-import { isChangeRequestId } from '../runtime/change-requests.js';
+import { isChangeRequestId, ownerApproved } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
 
 export const DEFAULT_UPGRADE_TIMEOUT_SEC = 1800;
@@ -675,9 +675,10 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
 
 
 /**
- * After a successful upgrade: the runtime's open upgrade requests (proposed or failed; recorded by the coordinator
- * with `minions upgrade --from-container`) are covered by it, so they are marked `applied`. A `confirmed` request is
- * being applied by the host self-update script, which reports its own outcome: left alone. Best effort.
+ * After a successful upgrade: the runtime's open upgrade requests (proposed, failed, or confirmed by the owner's
+ * approval; recorded by the coordinator with `settings requests add upgrade`) are covered by it, so they are marked
+ * `applied`. A request the host self-update script took (confirmed with its own detail) reports its own outcome: left
+ * alone. Best effort.
  */
 export async function closeOpenRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, at: string): Promise<string[]> {
   const ids = await openUpgradeRequests(exec);
@@ -689,13 +690,13 @@ export async function closeOpenRequests(exec: (args: string[], o: RunOptions) =>
   return done;
 }
 
-/** The runtime's open upgrade requests (proposed or failed), the ones a successful upgrade marks `applied`. */
+/** The runtime's open upgrade requests (proposed, failed or owner-approved), the ones a successful upgrade marks `applied`. */
 export async function openUpgradeRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>): Promise<string[]> {
   const r = await exec(['minions', 'settings', 'requests', '--json'], { allowFailure: true, timeoutMs: 60_000 });
   if (r.code !== 0) throw new MinionsError('INTERNAL', `settings requests failed: ${lastLine(r)}`);
-  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown }[] }>(r.stdout, 'settings requests');
+  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown; detail?: unknown }[] }>(r.stdout, 'settings requests');
   return (Array.isArray(d.requests) ? d.requests : [])
-    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed') && typeof q.id === 'string' && isChangeRequestId(q.id))
+    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed' || ownerApproved(q)) && typeof q.id === 'string' && isChangeRequestId(q.id))
     .map((q) => q.id as string);
 }
 

@@ -182,6 +182,14 @@ export type RequestInput =
   | { kind: 'upgrade'; reason?: string; sync?: string | boolean; dryRun?: boolean }
   | { kind: 'publish'; summary?: string; base: string; sha: string; tasks: readonly string[]; remoteUrl: string | null; dryRun?: boolean };
 
+/**
+ * How an owner approval starts a `confirmed` row's detail (the publisher in Telegram, `settings requests apply` in the
+ * host terminal). An owner-approved upgrade request is still waiting for a host executor: `minions upgrade` on the host
+ * marks it applied, the dev self-update script takes it; a `confirmed` row with any other detail is being applied.
+ */
+export const OWNER_APPROVED = 'approved by the owner';
+export const ownerApproved = (r: { status?: unknown; detail?: unknown }) => r.status === 'confirmed' && typeof r.detail === 'string' && r.detail.startsWith(OWNER_APPROVED);
+
 const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The owner approves it in Telegram (the publisher bot) or applies it on the host.';
 
 /**
@@ -240,6 +248,6 @@ export function formatRecord(r: RecordResult): string {
   return [
     r.message,
     ...(r.expired.length ? [`replaces earlier request(s), now expired: ${r.expired.join(', ')}`] : []),
-    ...(r.request ? [publish ? 'owner: approve it in Telegram (the publisher bot), or on the host: `minions settings requests publish <id>`' : 'owner, on the host: `minions upgrade`'] : []),
+    ...(r.request ? [`owner: approve it in Telegram (the publisher bot), or on the host: \`minions settings requests apply ${r.request.id}\`${publish ? '' : ' or `minions upgrade`'}`] : []),
   ].join('\n');
 }

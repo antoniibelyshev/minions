@@ -250,9 +250,12 @@ async function listRequests(repo) {
 /** The sync branch of an upgrade request: payload `sync`; rows recorded before task-144.6 name it `fromContainer`. */
 export const syncOf = (r) => (r?.payload?.sync !== undefined ? r.payload.sync : r?.payload?.fromContainer);
 
-/** The oldest proposed `upgrade --sync` request for the base branch (true or the branch name). */
+/** An upgrade request the owner approved (publisher bot or `settings requests apply`) that no executor has taken yet. */
+const ownerApproved = (r) => r.status === 'confirmed' && typeof r.detail === 'string' && r.detail.startsWith('approved by the owner');
+
+/** The oldest proposed or owner-approved `upgrade --sync` request for the base branch (true or the branch name). */
 export function pickRequest(requests, baseBranch) {
-  const ok = requests.filter((r) => r && r.kind === 'upgrade' && r.status === 'proposed' && typeof r.id === 'string' && /^cr_[0-9a-f]{8}$/.test(r.id)
+  const ok = requests.filter((r) => r && r.kind === 'upgrade' && (r.status === 'proposed' || ownerApproved(r)) && typeof r.id === 'string' && /^cr_[0-9a-f]{8}$/.test(r.id)
     && (syncOf(r) === true || syncOf(r) === baseBranch));
   return ok.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0] ?? null;
 }
