@@ -30,11 +30,13 @@ interface FakeFile { size?: number; path?: string; bytes?: string; getFile?: num
 
 /**
  * The fake Bot API: getUpdates answers queued batches or HTTP statuses (then nothing); sendMessage returns ids; getFile
- * and the file URL serve `files` by file_id.
+ * and the file URL serve `files` by file_id. `rejectHtml.left` HTML sends are answered 400 "can't parse entities" (or
+ * `rejectHtml.description`).
  */
 function fakeBot(queue: (TelegramUpdate[] | number | { status: number; description: string })[] = [], files: Record<string, FakeFile> = {}) {
   const calls: { url: string; method: string; body: Record<string, any> }[] = [];
   let nextId = 100;
+  const rejectHtml = { left: 0, description: "Bad Request: can't parse entities: Unsupported start tag \"x\" at byte offset 3" };
   const f = (async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url).includes('/file/bot')) {
       const file = Object.values(files).find((x) => x.path && String(url).endsWith(`/${x.path}`));
@@ -46,6 +48,7 @@ function fakeBot(queue: (TelegramUpdate[] | number | { status: number; descripti
     const method = String(url).split('/').pop()!;
     const body = init?.body ? JSON.parse(String(init.body)) as Record<string, any> : {};
     calls.push({ url: String(url), method, body });
+    if (method === 'sendMessage' && body.parse_mode === 'HTML' && rejectHtml.left > 0) { rejectHtml.left--; return json(400, { ok: false, description: rejectHtml.description }); }
     if (method === 'sendMessage') return json(200, { ok: true, result: { message_id: nextId++ } });
     if (method === 'sendPoll') return json(200, { ok: true, result: { message_id: nextId++, poll: { id: `poll-${nextId - 1}` } } });
     if (method === 'getFile') {
@@ -62,7 +65,7 @@ function fakeBot(queue: (TelegramUpdate[] | number | { status: number; descripti
     }
     return json(200, { ok: true, result: true });
   }) as typeof fetch;
-  return { calls, queue, api: new BotApi({ token: TOKEN, fetch: f, errors: channelBotErrors(DEFAULT_HINTS), sleep: async () => undefined }), sends: () => calls.filter((c) => c.method === 'sendMessage') };
+  return { calls, queue, rejectHtml, api: new BotApi({ token: TOKEN, fetch: f, errors: channelBotErrors(DEFAULT_HINTS), sleep: async () => undefined }), sends: () => calls.filter((c) => c.method === 'sendMessage') };
 }
 
 interface P { cmd: string; parent: number; start: string; alive?: boolean }
@@ -481,6 +484,55 @@ describe('long messages (task-175)', () => {
     await s.activate();
     await s.send({ text: 'z'.repeat(5000), replyTo: null });
     expect(bot.sends().map((x) => x.body.text)).toEqual(['z'.repeat(4096)]);
+  });
+});
+
+describe('formatting (task-178)', () => {
+  it('a reply goes out as Telegram HTML (parse_mode HTML) with the ref footer plain; the message map keeps the raw text', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot);
+    await s.activate();
+    await s.send({ text: '# Done\n- **task-1** merged: `a < b`', replyTo: null, ref: 'task-1' });
+    expect(bot.sends().map((x) => [x.body.parse_mode, x.body.text])).toEqual([['HTML', '<b>Done</b>\n• <b>task-1</b> merged: <code>a &lt; b</code>\n\nref: #task-1']]);
+    const map = JSON.parse(readFileSync(join(dir, 'channel-messages.json'), 'utf8')).messages as { textHead: string }[];
+    expect(map[0]!.textHead).toBe('# Done\n- **task-1** merged: `a < b`');
+  });
+
+  it('formatting plain: the text goes out as typed, no parse_mode', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot, { config: { formatting: 'plain' } });
+    await s.activate();
+    await s.send({ text: '**x** <y>', replyTo: null });
+    expect(bot.sends().map((x) => [x.body.parse_mode, x.body.text])).toEqual([[undefined, '**x** <y>']]);
+  });
+
+  it('Telegram rejecting the HTML resends that chunk once as plain text, logs it, and loses or repeats nothing', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s, logs } = server(bot);
+    await s.activate();
+    bot.rejectHtml.left = 1;
+    const ids = await s.sendChunks({ text: `**a**\n${'a'.repeat(3990)}\n\n**second** part`, replyTo: 7, ref: 'r1' });
+    // Chunk 1: HTML rejected (no id), then plain; chunk 2: HTML accepted, threaded under chunk 1's plain resend.
+    expect(bot.sends().map((x) => [x.body.parse_mode, x.body.text.slice(0, 12), x.body.reply_parameters?.message_id])).toEqual([
+      ['HTML', '<b>a</b>\naaa', 7], [undefined, '**a**\naaaaaa', 7], ['HTML', '<b>second</b', 100],
+    ]);
+    expect(ids).toEqual([100, 101]);
+    expect(bot.sends()[2]!.body.text.endsWith('\n\nref: #r1')).toBe(true);
+    expect(logs.join('\n')).toMatch(/rejected the HTML of a message \(.*can't parse entities.*\); resending it as plain text/);
+  });
+
+  it('a second rejection or another 400 is not retried as plain', async () => {
+    ownerAccess();
+    const bot = fakeBot();
+    const { s } = server(bot);
+    await s.activate();
+    bot.rejectHtml.left = 1;
+    bot.rejectHtml.description = 'Bad Request: chat not found';
+    await expect(s.send({ text: '**x**', replyTo: null })).rejects.toThrow(/chat not found/);
+    expect(bot.sends()).toHaveLength(1);
   });
 });
 

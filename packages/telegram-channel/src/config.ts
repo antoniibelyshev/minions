@@ -17,6 +17,9 @@ export type TokenSource = { file: string } | { env: string };
 /** `lock`: one poller per state dir (channel.lock); `none`: no lock file and no eligibility check. */
 export type PollerPolicy = 'lock' | 'none';
 export const POLLER_POLICIES: readonly PollerPolicy[] = ['lock', 'none'];
+/** `html`: outbound text rendered as Telegram HTML (a safe markdown subset, src/html.ts); `plain`: sent as typed. */
+export type Formatting = 'html' | 'plain';
+export const FORMATTINGS: readonly Formatting[] = ['html', 'plain'];
 export const DM_POLICIES: readonly DmPolicy[] = ['pairing', 'allowlist', 'disabled'];
 
 /** Host-specific hints of the server's errors (what the owner runs to fix them). */
@@ -42,6 +45,8 @@ export interface ChannelConfig {
   refFooter: boolean;
   /** Split an outbound text longer than 4,000 characters into several threaded messages (off: one message, cut hard at Telegram's limit). */
   messageSplit: boolean;
+  /** How outbound text is rendered (`html`: **bold**, `code`, fenced blocks, headings, bullets; plain fallback when Telegram rejects the markup). */
+  formatting: Formatting;
   botCommands: BotMenuCommand[];
   extraCommands: BotMenuCommand[];
   pollerPolicy: PollerPolicy;
@@ -156,6 +161,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     toolPrefix: prefix,
     refFooter: bool('refFooter', p.refFooter ?? true),
     messageSplit: bool('messageSplit', p.messageSplit ?? true),
+    formatting: oneOf('formatting', p.formatting ?? 'html', FORMATTINGS),
     botCommands: commands('botCommands', p.botCommands ?? SERVER_COMMANDS),
     extraCommands: commands('extraCommands', p.extraCommands ?? []),
     pollerPolicy: oneOf('pollerPolicy', p.pollerPolicy ?? 'lock', POLLER_POLICIES),
