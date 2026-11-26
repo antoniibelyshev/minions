@@ -68,21 +68,56 @@ export const REMOVED_KEYS: readonly string[] = [
   'coordinator.sessions.enabled',
   'routine.minWakeGapMinutes',
   'routine.maxWakesPerDay',
+  // The old-config shims (LEGACY_KEYS, before smaller-minions B7) dropped these silently; they still do (task-190).
+  // GitHub delivery and issue capabilities (docs/design/autonomy.md Decision 8): capability names hold a dot.
+  'intake.github',
+  'delivery.provider',
+  'delivery.mode',
+  'delivery.method',
+  'delivery.deleteMergedBranches',
+  'delivery.identityMode',
+  'delivery.requireIndependentApproval',
+  'delivery.requiredChecksConfigured',
+  'verification.ciAuthority',
+  'verification.ciPendingTimeoutMinutes',
+  'verification.testerRequired',
+  'verification.qaLabels',
+  'capabilities.git.push',
+  'capabilities.pr.create',
+  'capabilities.pr.review',
+  'capabilities.pr.merge',
+  'capabilities.external.read',
+  'capabilities.external.comment',
+  'capabilities.external.changeStatus',
+  'capabilities.external.create',
+  // The dispatch mode (Decision 10) and its barrier.
+  'dispatch.mode',
+  'coordinator.contextReset.barrierTokens',
+  // Short-lived keys of the autonomy work (#21).
+  'execution.maxRebaseCycles',
+  'routine.maxBaseUpdatesPerTask',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */
 export const isRemovedKey = (key: string) => REMOVED_KEYS.some((k) => key === k || key.startsWith(k + '.'));
 
+/**
+ * Deletes the dotted path `segs` from `obj`. A key may hold dots itself (capability names such as `pr.merge`), so every
+ * split of the path is tried: `capabilities.pr.merge` removes `capabilities["pr.merge"]` (and `capabilities.pr.merge`).
+ */
+function dropPath(obj: Obj, segs: string[]): void {
+  for (let i = 1; i <= segs.length; i++) {
+    const k = segs.slice(0, i).join('.');
+    if (i === segs.length) delete obj[k];
+    else if (isObj(obj[k])) dropPath(obj[k], segs.slice(i));
+  }
+}
+
 /** A copy of a config (or a layer of one) without REMOVED_KEYS. Anything that is not an object is returned as is. */
 export function dropRemovedKeys(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
   const out = structuredClone(raw);
-  for (const key of REMOVED_KEYS) {
-    const segs = key.split('.');
-    let cur: unknown = out;
-    for (const s of segs.slice(0, -1)) cur = isObj(cur) ? cur[s] : undefined;
-    if (isObj(cur)) delete cur[segs.at(-1)!];
-  }
+  for (const key of REMOVED_KEYS) dropPath(out, key.split('.'));
   return out;
 }
 
