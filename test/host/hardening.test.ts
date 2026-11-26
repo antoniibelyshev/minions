@@ -49,7 +49,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 async function hostProject() {
   const repo = makeRepo(env.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', runtime: 'host', dockerProbe: dockerDown });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
   return { repo, id: r.plan.projectId, project: await loadProjectJson(r.plan.projectId) };
 }
 

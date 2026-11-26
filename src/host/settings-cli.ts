@@ -32,7 +32,7 @@ import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
 import { Compose } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import {
@@ -228,7 +228,7 @@ export interface SettingsCliIO {
 
 async function currentProject(): Promise<ProjectJson> {
   const { projectId } = await projectForPath(process.cwd());
-  return loadProjectJson(projectId);
+  return loadHostProject(projectId);
 }
 
 export function registerSettings(program: Command, io: SettingsCliIO): Command {
@@ -423,7 +423,7 @@ async function hostRequests(project: ProjectJson, runtime: SettingsRuntime, all:
 async function listAction(project: ProjectJson, json: boolean, runtime: SettingsRuntime): Promise<void> {
   const ctx = await loadSettingsContext(project, {
     pausedState: (p) => runtimePaused(p, runtime),
-    controlOverlay: (p) => projectOverlayText(p, { running: () => runtime.running(p), exec: (args) => runtime.exec(p, args) }),
+    controlOverlay: (p) => projectOverlayText(p),
   });
   const views = listSettings(ctx);
   emit({ projectId: project.projectId, settings: views, ...(ctx.overlayWarning ? { overlayWarning: ctx.overlayWarning } : {}) },

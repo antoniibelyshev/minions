@@ -201,14 +201,14 @@ describe('minions setup: secrets on error paths', () => {
 });
 
 describe('plain `minions init`', () => {
-  it('asks the mode first (no default) and offers the Telegram token for independent mode', async () => {
+  it('asks the mode first (no default); the host runtime does not offer the Telegram token', async () => {
     const repo = repoNamed();
     const a = scripted({ 'Mode': 'independent', 'Store the Telegram bot token': 'n' });
     const r = await runInit({ path: repo, yes: false, io: a.io, visibility: 'private', dockerProbe: dockerUp });
     expect(a.asked[0]).toBe('Mode (independent/supervised)');
     expect(r.plan.mode).toBe('independent');
-    expect(a.asked.some((q) => q.startsWith('Store the Telegram bot token'))).toBe(true);
-    expect(r.telegram?.status).toBe('skipped');
+    expect(r.plan.runtime).toBe('host');
+    expect(a.asked.some((q) => q.startsWith('Store the Telegram bot token'))).toBe(false);
   });
 
   it('non-interactive init without --mode fails with a clear error and writes nothing', async () => {
@@ -229,7 +229,7 @@ describe('CLI wiring', () => {
   it('registers setup with stdin-only token flags (no option takes a token value)', () => {
     const cmd = setupCmd();
     const longs = cmd.options.map((o) => o.long).sort();
-    expect(longs).toEqual(['--attach', '--config', '--dry-run', '--mode', '--new-identity', '--no-attach-coordinator', '--private', '--runtime', '--shared', '--telegram-token-stdin', '--yes'].sort());
+    expect(longs).toEqual(['--attach', '--config', '--dry-run', '--mode', '--new-identity', '--no-attach-coordinator', '--private', '--shared', '--telegram-token-stdin', '--yes'].sort());
     for (const o of cmd.options.filter((x) => /token/.test(x.long ?? ''))) expect(o.required || o.optional).toBe(false);
   });
 

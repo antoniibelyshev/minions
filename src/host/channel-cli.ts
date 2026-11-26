@@ -12,8 +12,8 @@ import { BOTFATHER_URL } from '../../packages/telegram-channel/src/index.js';
 import { formatChannel, resolveChannel, type ChannelResolution, type ChannelFacts } from '../telegram/channel.js';
 import { editProjectConfig } from './config-write.js';
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';
-import { Compose, type Runner } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import type { Runner } from './docker.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 
@@ -42,9 +42,7 @@ export async function hostChannel(project: ProjectJson, config: Pick<MinionsConf
 }
 
 async function runtimeRunning(project: ProjectJson, runner?: Runner): Promise<boolean> {
-  return runtimeOf(project) === 'host'
-    ? new HostRuntime(project, runner).isRunning().catch(() => false)
-    : new Compose(project.projectId, runner).isRunning().catch(() => false);
+  return new HostRuntime(project, runner).isRunning().catch(() => false);
 }
 
 export interface ChannelDeps {
@@ -133,7 +131,7 @@ export async function setChannel(project: ProjectJson, to: ChannelSetting, o: { 
 
 export async function runChannelSet(to: string, o: { dryRun?: boolean; yes?: boolean }, deps: ChannelSetDeps): Promise<ChannelSetResult> {
   const { projectId } = await projectForPath(deps.cwd);
-  return setChannel(await loadProjectJson(projectId), to as ChannelSetting, o, deps);
+  return setChannel(await loadHostProject(projectId), to as ChannelSetting, o, deps);
 }
 
 export function formatChannelSet(r: ChannelSetResult): string {

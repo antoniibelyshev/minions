@@ -251,7 +251,7 @@ describe('init and doctor', () => {
       expect(readFileSync(f, 'utf8'), f).not.toContain(TOKEN);
     }
 
-    const ok = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'available' }).runner });
+    const ok = await runDoctor({ cwd: repo, runner: container({ probe: 'available' }).runner });
     const by = (n: string) => ok.checks.find((c) => c.name === n);
     expect(by('telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^ok: bot 123456789/) });
     expect(by('telegram.server')?.status).toBe('ok');
@@ -263,14 +263,14 @@ describe('init and doctor', () => {
 
     // No live channel server for a running Telegram coordinator: telegram.poller warns, readiness follows the probe.
     for (const poller of ['missing', 'dead']) {
-      const w = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'available', poller }).runner });
+      const w = await runDoctor({ cwd: repo, runner: container({ probe: 'available', poller }).runner });
       expect(w.checks.find((c) => c.name === 'telegram.poller')?.status, poller).toBe('warn');
       expect(w.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok' });
       expect(w.checks.some((c) => c.name.startsWith('telegram') && c.status === 'fail')).toBe(false);
     }
 
     // Channel server unavailable (a Claude Code without development channels): unavailable, never fail.
-    const un = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'old-claude', access: 'unpaired' }).runner });
+    const un = await runDoctor({ cwd: repo, runner: container({ probe: 'old-claude', access: 'unpaired' }).runner });
     expect(un.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/^unavailable: .*terminal-only/) });
     expect(un.checks.find((c) => c.name === 'telegram.access')?.status).toBe('warn');
     expect(un.checks.filter((c) => c.name.startsWith('telegram')).some((c) => c.status === 'fail')).toBe(false);
@@ -289,7 +289,7 @@ describe('init and doctor', () => {
     expect(r.telegram).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/terminal-only until a bot token is stored with `minions auth telegram`/) });
     expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
     expect(r.nextSteps.join('\n')).toContain('minions auth telegram');
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
     expect(doc.checks.find((c) => c.name === 'telegram.credential')?.detail).toMatch(/^missing:/);
     expect(doc.checks.find((c) => c.name === 'telegram')?.detail).toMatch(/terminal mode/);
   });
@@ -300,7 +300,7 @@ describe('init and doctor', () => {
     expect(r.plan.communication.channel).toBe('auto');
     expect(r.telegram).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/^non-interactive init; .*terminal-only/) });
     expect(r.nextSteps.join('\n')).toContain('Run `minions auth telegram`');
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
     expect(doc.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^auto: terminal mode \(auto: no Telegram bot token is stored/) });
     expect(doc.checks.find((c) => c.name === 'telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^missing: optional/) });
     expect(doc.checks.find((c) => c.name === 'communication.channel')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^configured auto, effective terminal/) });
@@ -308,10 +308,10 @@ describe('init and doctor', () => {
 
   it('supervised projects (terminal): Telegram reported as not selected, no prompt', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'supervised', runtime: 'docker', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'supervised', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
     expect(r.plan.communication.channel).toBe('terminal');
     expect(r.telegram).toBeUndefined();
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
     expect(doc.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok', detail: 'terminal mode (Telegram not selected)' });
     expect(doc.checks.find((c) => c.name === 'telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^missing: not needed/) });
   });

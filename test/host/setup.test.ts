@@ -129,7 +129,7 @@ describe('minions setup', () => {
     // Secrets never appear in the result, its rendering, prompts, notes, or generated files.
     const visible = JSON.stringify(r) + out + a.asked.join('\n') + a.info.join('\n');
     expect(visible).not.toContain(TG_TOKEN);
-    for (const p of [...allFiles(repo), ...allFiles(paths.pluginDir), paths.configJson, paths.runtimeConfigJson, paths.composeYaml]) {
+    for (const p of [...allFiles(repo), ...allFiles(paths.pluginDir), paths.configJson, paths.runtimeConfigJson, paths.composeYaml].filter((p) => existsSync(p))) {
       expect(readFileSync(p, 'utf8'), p).not.toContain(TG_TOKEN);
     }
   });
@@ -238,7 +238,8 @@ describe('minions setup', () => {
     const q3 = `'${d.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
     const planned = formatSetup(d); // the init plan above the setup plan is shared with `minions init`
     for (const m of planned.slice(planned.indexOf('Setup plan')).matchAll(/\`([^\`]*minions [^\`]*)\`/g)) {
-      expect(m[1]!.startsWith(`cd ${q3} && `) || m[1] === `minions setup ${q3}`, m[1]).toBe(true);
+      // init writes the host runtime: its coordinator step names the bare attach command (setup rewrite: F-2).
+      expect(m[1]!.startsWith(`cd ${q3} && `) || m[1] === `minions setup ${q3}` || m[1] === 'minions start', m[1]).toBe(true);
     }
   });
   it('rerun with "change" asks the mode again and rebuilds the configuration from it; the runtime and the token stay', async () => {
@@ -259,7 +260,7 @@ describe('minions setup', () => {
     const eff = (await loadEffectiveConfig(await loadProjectJson(r.projectId))).config;
     expect(eff).toMatchObject({ mode: 'supervised', delivery: { merge: 'disabled' } });
     expect(eff.communication.channel).toBe('terminal');
-    expect(r.init.plan.runtime).toBe('docker'); // an installed project keeps its runtime
+    expect(r.init.plan.runtime).toBe('host'); // an installed project keeps its runtime (init writes host)
   });
   it('--yes uses defaults: optional integrations off, core steps on, no prompts', async () => {
     const repo = makeRepo(env.root);
@@ -293,14 +294,16 @@ describe('minions setup', () => {
     expect(rt.calls).toEqual([]);
     expect(existsSync(env.home) ? allFiles(env.home) : []).toEqual([]);
     expect(existsSync(repoPaths(repo).dir)).toBe(false);
-    expect(r.steps.slice(1).every((s) => s.status === 'planned')).toBe(true);
+    // init writes the host runtime, which has no Telegram step; every other step is planned.
+    expect(step(r, 'telegram').status).toBe('skipped');
+    expect(r.steps.slice(1).filter((s) => s.id !== 'telegram').every((s) => s.status === 'planned')).toBe(true);
     expect(formatSetup(r)).toContain('Setup plan');
   });
 
   it('--dry-run --runtime host plans the host launch: no Telegram question, container or pairing', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, runtimeKind: 'host', dockerProbe: dockerDown });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, dockerProbe: dockerDown });
     expect(rt.calls).toEqual([]);
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/host runtime has no Telegram/) });
     expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);

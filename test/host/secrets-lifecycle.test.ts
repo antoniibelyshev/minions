@@ -52,18 +52,6 @@ describe('container copy lifecycle', () => {
     expect(await C.clearStaleSecrets(ID, false)).toBe(false);
   });
 
-  it('doctor removes stale copies when the container is not running, keeps the stored original', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    const id = r.plan.projectId;
-    await new C.FileStore(C.CODEX_CREDENTIAL).set(id, TOKEN);
-    await plant(id);
-    const runner = async (_c: string, args: string[]): Promise<RunResult> => ok(args.includes('ps') ? '' : '');
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
-    expect(doc.checks.find((c) => c.name === 'secrets.copy')).toMatchObject({ status: 'warn' });
-    expect(copies(id)).toEqual([false, false, false]);
-    expect(existsSync(new C.FileStore(C.CODEX_CREDENTIAL).path(id))).toBe(true);
-  });
 
   it('doctor leaves copies alone when the container is running', async () => {
     const repo = makeRepo(env.root);
@@ -71,7 +59,7 @@ describe('container copy lifecycle', () => {
     const id = r.plan.projectId;
     await plant(id);
     const runner = async (_c: string, args: string[]): Promise<RunResult> => args.includes('ps') ? ok('abc\n') : ok('{}');
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    const doc = await runDoctor({ cwd: repo, runner });
     expect(doc.checks.find((c) => c.name === 'secrets.copy')).toBeUndefined();
     expect(copies(id)).toEqual([true, true, true]);
   });
@@ -137,37 +125,6 @@ describe('Compose.containerState', () => {
   });
 });
 
-describe('doctor keeps copies unless the container is confirmed gone', () => {
-  for (const [label, res] of [
-    ['ps error', { code: 1, stdout: '', stderr: 'boom' }],
-    ['restarting', { code: 0, stdout: JSON.stringify({ State: 'restarting' }), stderr: '' }],
-    ['paused', { code: 0, stdout: JSON.stringify({ State: 'paused' }), stderr: '' }],
-    ['created', { code: 0, stdout: JSON.stringify({ State: 'created' }), stderr: '' }],
-  ] as const) {
-    it(`does not delete on ${label}, and warns`, async () => {
-      const repo = makeRepo(env.root);
-      const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-      const id = r.plan.projectId;
-      await plant(id);
-      const runner = async (_c: string, args: string[]): Promise<RunResult> => {
-        if (!args.includes('ps')) return ok('{}');
-        return args.includes('-a') ? res : ok(''); // `--status running` lookup finds nothing
-      };
-      const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
-      expect(copies(id)).toEqual([true, true, true]);
-      expect(doc.checks.find((c) => c.name === 'secrets.copy')).toMatchObject({ status: 'warn', detail: expect.stringContaining('not removed') });
-    });
-  }
-  it('deletes on exited', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    await plant(r.plan.projectId);
-    const runner = async (_c: string, args: string[]): Promise<RunResult> =>
-      args.includes('ps') && args.includes('-a') ? ok(JSON.stringify({ State: 'exited' })) : ok('');
-    await runDoctor({ cwd: repo, probe: dockerUp, runner });
-    expect(copies(r.plan.projectId)).toEqual([false, false, false]);
-  });
-});
 
 describe('Compose.secretsVisibility (auth telegram / auth codex)', () => {
   const mk = (running: boolean, mounts: unknown) => new Compose(ID, async (_c, args) =>
@@ -198,33 +155,3 @@ describe('containerState edge cases (tester)', () => {
   });
 });
 
-describe('doctor never deletes when Docker or ps is unreachable (tester)', () => {
-  it('keeps copies when the daemon is down', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    await plant(r.plan.projectId);
-    await runDoctor({ cwd: repo, probe: dockerDown, runner: async () => ok('') });
-    expect(copies(r.plan.projectId)).toEqual([true, true, true]);
-  });
-  it('keeps copies when ps -a throws (timeout) at doctor level', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    await plant(r.plan.projectId);
-    const runner = async (_c: string, args: string[]): Promise<RunResult> => {
-      if (args.includes('ps') && args.includes('-a')) throw new Error('timed out');
-      return ok('');
-    };
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
-    expect(copies(r.plan.projectId)).toEqual([true, true, true]);
-    expect(doc.checks.find((c) => c.name === 'secrets.copy')?.status).toBe('warn');
-  });
-  it('keeps copies when another service is running but ours is restarting (filtered ps -a returns ours only)', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    await plant(r.plan.projectId);
-    const runner = async (_c: string, args: string[]): Promise<RunResult> =>
-      args.includes('ps') && args.includes('-a') ? ok(JSON.stringify({ Service: 'app', State: 'restarting' })) : ok('');
-    await runDoctor({ cwd: repo, probe: dockerUp, runner });
-    expect(copies(r.plan.projectId)).toEqual([true, true, true]);
-  });
-});

@@ -18,7 +18,6 @@ import { atomicWrite, ensureDir, readJsonIfExists, writeJson } from '../core/fsu
 import { prepareSecretsDir, probeSecretsAccess, secretFileMode, secretGid, type SecretsAccess } from './secrets-access.js';
 import { redact } from '../core/output.js';
 import { CONTAINER, defaultsPath, projectPaths } from '../core/paths.js';
-import { RuntimeKindSchema } from './runtime-kind.js';
 
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
@@ -174,7 +173,8 @@ export async function resolveOnPath(cmd: string, pathEnv: string | undefined = p
 /** Host-wide defaults for new projects (`minions defaults`). `runtime` (docker|host) is host-only, like claudeAuth. */
 export const DefaultsSchema = z.object({
   claudeAuth: ClaudeAuthSchema.optional(),
-  runtime: RuntimeKindSchema.optional(),
+  /** Ignored on read (host-only-runtime.md H2: the host runtime is the only one); kept so older files still parse. */
+  runtime: z.enum(['docker', 'host']).optional(),
   /** Author of agent commits; wins over the repository's git config at init. */
   git: z.object({ name: z.string().min(1).optional(), email: z.string().min(1).optional() }).strict().optional(),
   /** Telegram user id that a new project's bot allowlists on its first start (no pairing). */

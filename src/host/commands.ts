@@ -16,21 +16,18 @@ import {
   backendLabel, clearSecrets, upClearingSecretsOnFailure, materializeSecrets, provisionTelegramToken,
   removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
 } from './credentials.js';
-import { assertBotFree, ownCoordinatorRunning, startBotCheck } from './bot-guard.js';
-import { dockerProbe } from './discovery.js';
-import { Compose, ensureAptImage, ensureImage, packageRoot, runtimeImageTag } from './docker.js';
-import { describeAptChange, formatToolsReset, planAptPackages, readControlOverlay, syncAptPackages, toolsReset } from './tools.js';
+import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
+import { packageRoot } from './docker.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
-import { checkPlugin, dockerUnavailable, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
+import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { projectForPath, setAutostart } from './registry.js';
-import { composeTarget, exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
+import { exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
-import { HOST_RUNTIME_WARNING, HostRuntime, RUNTIMES, prepareHostRuntime, requireHostTools, runtimeOf, type RuntimeKind } from './runtime.js';
-import { registerRuntime } from './runtime-cli.js';
+import { HOST_RUNTIME_WARNING, HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
 import { registerMode } from './mode-cli.js';
 import { registerDefaults } from './defaults-cli.js';
 import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, registerChannel } from './channel-cli.js';
@@ -38,7 +35,6 @@ import { formatChannel } from '../telegram/channel.js';
 import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
-import { checkRestartRequired } from './restart-required.js';
 import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase, upgradeSourceMode } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
 import { registerSettings } from './settings-cli.js';
@@ -46,18 +42,13 @@ import { registerSecrets } from './secrets-cli.js';
 
 const say = (json: boolean, msg: string) => { if (!json) process.stderr.write(msg + '\n'); };
 
-async function requireDocker(): Promise<void> {
-  const s = await dockerProbe()();
-  if (!s.daemon || !s.compose) throw dockerUnavailable(s);
-}
-
-/** Loads the project for cwd, refreshes derived files, and returns a compose handle. */
+/** Loads the project for cwd (a Docker project is refused) and refreshes derived files. */
 async function openProject(json: boolean, cwd: string = process.cwd()) {
   const { projectId } = await projectForPath(cwd);
-  const project = await loadProjectJson(projectId);
+  const project = await loadHostProject(projectId);
   const eff = await loadEffectiveConfig(project);
   for (const w of await refreshDerived(project, eff.config)) say(json, `warning: ${w}`);
-  return { project, config: eff.config, compose: new Compose(projectId) };
+  return { project, config: eff.config };
 }
 
 /**
@@ -79,15 +70,6 @@ async function materialize(json: boolean, projectId: string): Promise<void> {
   }
 }
 
-async function coordinatorSync(json: boolean, compose: Compose, opts: { startDetached: boolean }): Promise<unknown> {
-  const r = await compose.exec(['minions', 'coordinator', 'sync', '--json', ...(opts.startDetached ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
-  let data: { action?: string; reason?: string } | undefined;
-  try { data = (JSON.parse(r.stdout) as { ok: boolean; data?: typeof data }).data; } catch { /* below */ }
-  if (r.code !== 0 || !data) { say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`); return null; }
-  if (data.action === 'restarted' || data.action === 'restart-pending' || data.action === 'started') say(json, `coordinator: ${data.action} (${data.reason})`);
-  return data;
-}
-
 const lastLine = (...parts: string[]) => {
   const text = parts.filter(Boolean).join('\n');
   try { const e = JSON.parse(text.split('\n')[0] ?? '') as { error?: { message?: string } }; if (e.error?.message) return e.error.message; } catch { /* plain text */ }
@@ -106,87 +88,35 @@ async function readStdinLines(n: number): Promise<string[]> {
   return data.split(/\r?\n/).slice(0, n);
 }
 
-/**
- * `minions setup` runtime steps, using the same code as `minions start` and `minions import`, for
- * the project's runtime (Docker container, or the host runtime when the project uses it).
- */
+/** `minions setup` runtime steps, using the same code as `minions start` and `minions import`. */
 function setupRuntime(json: boolean, cwd: string): SetupRuntime {
-  let opened: Awaited<ReturnType<typeof ensureUp>> | undefined;
   let hostOpened: Awaited<ReturnType<typeof ensureHost>> | undefined;
-  const up = () => { if (!opened) throw new MinionsError('INTERNAL', 'container not started'); return opened; };
-  const isHost = async (projectId: string) => runtimeOf(await loadProjectJson(projectId)) === 'host';
+  const up = () => { if (!hostOpened) throw new MinionsError('INTERNAL', 'host runtime not started'); return hostOpened; };
   return {
-    kind: async (projectId) => ((await isHost(projectId)) ? 'host' : 'docker'),
-    containerRunning: async (projectId) => ((await isHost(projectId))
-      ? new HostRuntime(await loadProjectJson(projectId)).isRunning().catch(() => false)
-      : new Compose(projectId).isRunning().catch(() => false)),
-    async start(projectId) {
-      if (await isHost(projectId)) hostOpened = await ensureHost(json, { provision: true, cwd });
-      else opened = await ensureUp(json, { provision: true, cwd });
-    },
-    repoPresent: async () => (hostOpened ? hostRepoPresent(hostOpened.host) : repoPresent(up().compose)),
+    kind: async (projectId) => runtimeOfProject(projectId),
+    containerRunning: async (projectId) => new HostRuntime(await loadHostProject(projectId)).isRunning().catch(() => false),
+    async start() { hostOpened = await ensureHost(json, { provision: true, cwd }); },
+    repoPresent: async () => hostRepoPresent(up().host),
     importRepo: async () => {
       const repoPath = (await projectForPath(cwd)).repoPath;
-      return hostOpened ? importRepo(hostOpened.project, { repoPath, target: hostOpened.host.transferTarget() }) : importRepo(up().project, { repoPath });
+      return importRepo(up().project, { repoPath, target: up().host.transferTarget() });
     },
     async launchCoordinator() {
-      if (hostOpened) {
-        // The host runtime has no Telegram: the session starts when the user attaches (`minions start`).
-        const r = await hostOpened.host.exec(['minions', 'coordinator', 'sync', '--json'], { allowFailure: true, timeoutMs: 60_000 });
-        try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
-          say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
-          return null;
-        }
+      // The host runtime has no Telegram: the session starts when the user attaches (`minions start`).
+      const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json'], { allowFailure: true, timeoutMs: 60_000 });
+      try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
+        say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
+        return null;
       }
-      const p = up();
-      await assertBotFree(p.project, p.config);
-      const channel = await hostChannel(p.project, p.config);
-      // Started detached so it runs (and Telegram works) with nobody attached; attaching comes after.
-      return (await coordinatorSync(json, p.compose, { startDetached: true })) as { action?: string; reason?: string } | null;
     },
-    attachCommand: (projectId) => {
-      if (hostOpened) return hostOpened.host.attachCommand;
-      const c = new Compose(projectId);
-      return `docker compose -p ${c.name} -f ${shellQuote(c.file)} exec app minions coordinator`;
-    },
+    attachCommand: () => up().host.attachCommand,
   };
 }
 
-/**
- * Starts the container. For Claude key methods with `provision` the key is (re)obtained first and a
- * failure stops here with AUTH_REQUIRED. The project's tokens are then materialized into the same
- * secrets dir (which must exist: it is the bind source), and cleared again if `up` fails.
- * `compose up -d` recreates the container whenever compose.yaml changed (method, env, mounts).
- */
-async function ensureUp(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
-  await requireDocker();
-  const p = await openProject(json, opts.cwd);
-  const auth = authOf(p.project);
-  if (isKeyAuth(auth) && opts.provision) {
-    say(json, `Refreshing the Claude key on the host (${auth.method === 'helper' ? `running \`${auth.command[0]}\`` : 'reading the configured source'})…`);
-    await refreshKey(p.project.projectId, auth);
-  }
-  if (await ensureImage(p.project.imageTag, { onBuild: (m) => say(json, m) })) say(json, `Built ${p.project.imageTag}.`);
-  // container.aptPackages (Decision 14): the coordinator's control value or the config's; a change gives a new image tag.
-  const apt = await planAptPackages(p.project, p.config, () => readControlOverlay(p.project.projectId, p.project.imageTag, { compose: p.compose }));
-  if (apt.warning) say(json, `warning: ${apt.warning}`);
-  // A running container is never recreated for it here (that would cut off its workers): upgrade drains them first.
-  if (apt.changed && await p.compose.isRunning().catch(() => true)) {
-    say(json, `note: image rebuild pending: container.aptPackages changed (${describeAptChange(apt)}); \`minions upgrade\` applies it after draining the workers (or \`minions down\`, then \`minions start\`).`);
-  } else if (apt.changed) {
-    say(json, `Image rebuild: container.aptPackages changed (${describeAptChange(apt)}).`);
-    p.project = await syncAptPackages(p.project, apt.desired);
-    for (const w of await refreshDerived(p.project, p.config)) say(json, `warning: ${w}`);
-  }
-  if (await ensureAptImage(p.project.imageTag, p.project.container.aptPackages, { onBuild: (m) => say(json, m) })) say(json, `Built ${runtimeImageTag(p.project)}.`);
-  await materialize(json, p.project.projectId);
-  await upClearingSecretsOnFailure(p.compose, p.project.projectId);
-  await p.compose.exec(['minions', 'workspace', 'setup', '--json'], { timeoutMs: 120_000 });
-  return p;
-}
+const runtimeOfProject = async (projectId: string) => { requireHostProject(await loadProjectJson(projectId)); return 'host' as const; };
 
 /**
- * Host runtime counterpart of ensureUp: warning, host tools, Claude key (key methods), token copies,
+ * Prepares the host runtime: warning, host tools, Claude key (key methods), token copies,
  * shims, and the state layout. Nothing Docker-related runs.
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
@@ -241,15 +171,6 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
 const hostRepoPresent = async (host: HostRuntime) =>
   (await host.exec(['git', '-C', host.paths.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0;
 
-const repoPresent = async (compose: Compose) =>
-  (await compose.exec(['git', '-C', CONTAINER.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0;
-
-async function askLine(question: string): Promise<string | null> {
-  if (!process.stdin.isTTY) return null;
-  const rl = createInterface({ input: process.stdin, output: process.stderr });
-  try { return (await rl.question(`${question} `)).trim(); } finally { rl.close(); }
-}
-
 /** Yes/no with yes as the default; null without a terminal. */
 async function confirmDefaultYes(question: string): Promise<boolean> {
   return (await confirmOrNull(question)) ?? false;
@@ -278,22 +199,17 @@ async function confirm(question: string): Promise<boolean> {
 
 /** Registers host commands on the root program. */
 /** The running runtime's transfer target (no auto-start: a backup or restore needs the runtime already up). */
-async function runningTarget(projectId: string): Promise<{ project: ProjectJson; target: TransferTarget; runtime: 'host' | 'docker' }> {
-  const project = await loadProjectJson(projectId);
-  if (runtimeOf(project) === 'host') {
-    const host = new HostRuntime(project);
-    if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
-    await prepareHostRuntime(project);
-    return { project, target: host.transferTarget(), runtime: 'host' };
-  }
-  await requireDocker();
-  const compose = new Compose(projectId);
-  if (!(await compose.isRunning())) throw new MinionsError('PRECONDITION', 'The project container is not running.', 'Run `minions start --no-attach` first.');
-  return { project, target: composeTarget(compose), runtime: 'docker' };
+async function runningTarget(projectId: string): Promise<{ project: ProjectJson; target: TransferTarget }> {
+  const project = await loadHostProject(projectId);
+  const host = new HostRuntime(project);
+  if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
+  await prepareHostRuntime(project);
+  return { project, target: host.transferTarget() };
 }
 
 async function exportStateCommand(out: string | undefined, o: { json: boolean; dryRun: boolean }): Promise<void> {
   const { projectId } = await projectForPath(process.cwd());
+  await loadHostProject(projectId);
   if (o.dryRun) {
     emit({ dryRun: true, archive: out ? resolvePath(out) : `${projectPaths(projectId).exportsDir}/state-<time>.tar.gz`, includes: [...STATE_BACKUP_DIRS, ...STATE_BACKUP_FILES, 'minions.db (snapshot)'],
       excludes: ['secrets and tokens', 'the Claude login', 'import/', 'exports/', 'logs/', 'cache/', 'the workspace (use `minions pull` for branches)'] }, { json: o.json });
@@ -309,6 +225,7 @@ async function exportStateCommand(out: string | undefined, o: { json: boolean; d
 
 async function importStateCommand(file: string, o: { force: boolean; json: boolean; dryRun: boolean }): Promise<void> {
   const { projectId } = await projectForPath(process.cwd());
+  await loadHostProject(projectId);
   if (o.dryRun) {
     const { archive, manifest } = await inspectStateBackup(file);
     emit({ dryRun: true, archive, valid: true, createdAt: manifest.createdAt, minionsVersion: manifest.minionsVersion, schemaVersion: manifest.schemaVersion, files: manifest.files.length, force: o.force },
@@ -317,9 +234,9 @@ async function importStateCommand(file: string, o: { force: boolean; json: boole
   }
   // Validate before touching the runtime (importState validates again before copying).
   await inspectStateBackup(file);
-  const { project, target, runtime } = await runningTarget(projectId);
+  const { project, target } = await runningTarget(projectId);
   const r = await importState(project, file, { force: o.force, target });
-  emit(r, { json: o.json, human: (d: typeof r) => [`Restored ${d.files} files into the ${runtime === 'host' ? 'host runtime' : 'container'} state from ${d.archive} (backup of ${d.createdAt}).`,
+  emit(r, { json: o.json, human: (d: typeof r) => [`Restored ${d.files} files into the host runtime state from ${d.archive} (backup of ${d.createdAt}).`,
     ...(d.container.previous ? [`Previous state kept in ${d.container.previous} (inside the runtime).`] : []),
     ...(d.container.releasedLeases?.length ? [`Released restored lease(s): ${d.container.releasedLeases.join(', ')}`] : []),
     ...d.container.warnings.map((w) => `warning: ${w}`)].join('\n') });
@@ -333,11 +250,8 @@ export function register(program: Command): void {
         : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the headless token.', 'Run in a terminal, or pipe it: `minions auth set login --headless-token --stdin --yes < token-file`.'); })(),
     // A copy into a running container's secrets mount applies at once (live runs read the file at each start).
     applySecrets: async (projectId) => {
-      const project = await loadProjectJson(projectId);
-      if (runtimeOf(project) === 'host') return 'not-running'; // live runs are Docker-runtime only
-      const vis = await new Compose(projectId).secretsVisibility();
-      if (vis === 'mounted') await materialize(true, projectId);
-      return vis;
+      await loadHostProject(projectId);
+      return 'not-running'; // live runs are Docker-runtime only
     },
   });
   program.command('init [path]')
@@ -350,8 +264,7 @@ export function register(program: Command): void {
     .option('--dry-run', 'show the plan without writing anything')
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
-    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
-    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; config?: string; dryRun?: boolean; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind }, cmd: Command) => {
+    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; config?: string; dryRun?: boolean; attach?: boolean; newIdentity?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (o.private && o.shared) throw new MinionsError('INVALID_CONFIG', '--private and --shared are mutually exclusive.');
@@ -364,7 +277,7 @@ export function register(program: Command): void {
         const r = await runInit({
           path: resolvePath(path ?? '.'), mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, configFile: o.config ? resolvePath(o.config) : undefined, dryRun: o.dryRun,
-          attach: o.attach, newIdentity: o.newIdentity, io, runtime: o.runtime,
+          attach: o.attach, newIdentity: o.newIdentity, io,
         });
         emit(r, { json, human: formatInit });
       } finally { io?.close?.(); }
@@ -382,9 +295,8 @@ export function register(program: Command): void {
     .option('--config <file>', 'use a validated config file instead of the init wizard (skips the questions it covers)')
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
-    .addOption(new Option('--runtime <runtime>', 'agent runtime: docker or host (no Docker, less safe; prints a warning); default: host for supervised mode, docker otherwise').choices([...RUNTIMES]))
     .option('--no-attach-coordinator', 'do not offer to attach the coordinator at the end')
-    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; runtime?: RuntimeKind; attachCoordinator: boolean }, cmd: Command) => {
+    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; attachCoordinator: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (o.private && o.shared) throw new MinionsError('INVALID_CONFIG', '--private and --shared are mutually exclusive.');
@@ -403,7 +315,7 @@ export function register(program: Command): void {
         const r = await runSetup({
           path: target, mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, dryRun: o.dryRun, io, tokens, runtime: setupRuntime(json, target),
-          configFile: o.config ? resolvePath(o.config) : undefined, attach: o.attach, newIdentity: o.newIdentity, runtimeKind: o.runtime,
+          configFile: o.config ? resolvePath(o.config) : undefined, attach: o.attach, newIdentity: o.newIdentity,
         });
         emit(r, { json, human: formatSetup });
         if (r.steps.some((s) => s.status === 'failed')) process.exitCode = 1;
@@ -411,18 +323,9 @@ export function register(program: Command): void {
         // The coordinator is a TUI in tmux: attaching needs a terminal (compose exec allocates a TTY).
         if (r.ready && tty && o.attachCoordinator && /^y(es)?$/i.test(await io!.ask('Attach to the coordinator now? (y/n)', 'y'))) {
           io!.close?.();
-          const project = await loadProjectJson(r.projectId);
-          if (runtimeOf(project) === 'host') {
-            // Same path as `minions start` in the host runtime (dedicated tmux server, key refresh timer).
-            process.chdir(r.init.plan.repoPath);
-            await startHost(json, { attach: true });
-          } else {
-            say(json, authOf(project).method === 'login'
-              ? 'Attaching the coordinator (tmux session "coordinator"; detach with Ctrl-b d). On first start, log in to Claude with /login.'
-              : 'Attaching the coordinator (tmux session "coordinator"; detach with Ctrl-b d). Claude uses the host-provisioned key.');
-            const stopRefresh = startRefreshTimer(project.projectId, authOf(project), { onWarn: (line) => process.stderr.write(`\r\n${line}\r\n`) });
-            try { process.exitCode = await new Compose(r.projectId).execInherit(['minions', 'coordinator'], { tty: true }); } finally { stopRefresh(); }
-          }
+          // Same path as `minions start` (dedicated tmux server, key refresh timer).
+          process.chdir(r.init.plan.repoPath);
+          await startHost(json, { attach: true });
         }
       } finally { io?.close?.(); }
     }));
@@ -450,44 +353,9 @@ export function register(program: Command): void {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
-      const registered = await loadProjectJson(projectId);
+      await loadHostProject(projectId);
       await setAutostart(projectId, true); // the host service starts it again after a reboot (multi-project.md part 4)
-      if (runtimeOf(registered) === 'host') return startHost(json, o);
-      // One bot, one coordinator: refuse before anything starts (terminal mode is never refused). When
-      // this project's own coordinator already runs, attaching adds no poller: warn and attach only.
-      const bot = await startBotCheck(registered, (await loadEffectiveConfig(registered)).config);
-      if (bot.action === 'attach-existing') say(json, bot.warning);
-      const attachOnly = bot.action === 'attach-existing';
-      const { project, compose, config } = await ensureUp(json, { provision: true });
-      await exportGoals(json, project, config, (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
-      let imported: unknown = null;
-      if (!(await repoPresent(compose))) {
-        say(json, `Importing committed history of ${project.baseBranch} into the container…`);
-        const r = await importRepo(project, { repoPath: (await projectForPath(process.cwd())).repoPath });
-        for (const w of r.warnings) say(json, `warning: ${w}`);
-        imported = r;
-      }
-      // The coordinator is a TUI in tmux: attaching needs a terminal (compose exec allocates a TTY).
-      const attach = o.attach && !json && !!process.stdin.isTTY && !!process.stdout.isTTY;
-      // Telegram must work with nobody attached: start the session detached in that case.
-      const channel = await hostChannel(project, config);
-      if (channel.degraded) say(json, `warning: Telegram is off: ${channel.reason}; the coordinator starts terminal-only.`);
-      // attachOnly: never sync/relaunch the running coordinator onto a bot another project polls.
-      const coordinator = attachOnly ? { action: 'unchanged', reason: 'bot conflict: the running coordinator was left unchanged' }
-        : await coordinatorSync(json, compose, { startDetached: !attach && channel.wantsTelegram });
-      if (!attach) {
-        emit({ projectId: project.projectId, runtime: 'docker', running: true, imported, coordinator, attach: `docker compose -p ${compose.name} -f ${compose.file} exec ${'app'} minions coordinator` },
-          { json, human: () => `Container ${compose.name} is running. Run \`minions start\` in a terminal to attach the coordinator.` });
-        return;
-      }
-      const auth = authOf(project);
-      say(json, auth.method === 'login'
-        ? 'Attaching the coordinator (tmux session "coordinator"). On first start, log in to Claude with /login.'
-        : 'Attaching the coordinator (tmux session "coordinator"). Claude uses the host-provisioned key.');
-      const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => process.stderr.write(`\r\n${line}\r\n`) });
-      // attachOnly: plain tmux attach (never `new-session -A`), so a session that ended meanwhile is not relaunched.
-      const attachArgv = attachOnly ? ['tmux', 'attach-session', '-t', 'coordinator'] : ['minions', 'coordinator'];
-      try { process.exitCode = await compose.execInherit(attachArgv, { tty: true }); } finally { stopRefresh(); }
+      return startHost(json, o);
     }));
 
   program.command('upgrade')
@@ -526,19 +394,16 @@ export function register(program: Command): void {
   async function upgradeProject(project: ProjectJson, repoPath: string, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number; source: boolean }) {
     const { json, dryRun, timeoutSec } = g;
     const ref = { repoPath };
-    // Host runtime (task-7): no image or container; the same phases run through the shim (src/host/upgrade-host.ts).
-    const hostRt = runtimeOf(project) === 'host' ? new HostRuntime(project) : null;
-    const hostTarget = hostRt ? hostUpgradeTarget(project, hostRt) : null;
-    if (!dryRun && !hostRt) await requireDocker();
+    // Host runtime (task-7): no image or container; the phases run through the shim (src/host/upgrade-host.ts).
+    requireHostProject(project);
+    const hostRt = new HostRuntime(project);
+    const hostTarget = hostUpgradeTarget(project, hostRt);
     // A team running at upgrade time comes back after a reboot (multi-project.md part 4, open question 2).
     if (!dryRun && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
-    const compose = hostRt ? null : new Compose(project.projectId);
     // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
     const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
     const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
     const flags = [...(o.timeout !== undefined ? ['--timeout', String(timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
-    // container.aptPackages after the files step (Decision 14): the image step builds the derived image for them.
-    let aptPackages = project.container.aptPackages;
     return runUpgrade({
       source: !g.source ? undefined : () => runSourcePhase({
         dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: !!o.rebuildCli, runningRoot: packageRoot(), log: (m) => say(json, m),
@@ -547,34 +412,21 @@ export function register(program: Command): void {
           repo: ref.repoPath, baseBranch: project.baseBranch,
           branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch,
           exportRepo: async () => {
-            if (hostRt) {
-              if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-              // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
-              // source phase. The shim is left as it is here; the transfer target creates its own dirs.
-              const problem = await hostTarget!.cliProblem();
-              if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
-              return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
-            }
-            if (!(await compose!.isRunning())) throw new MinionsError('PRECONDITION', '--from-container needs the project container running (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-            return exportRepo(project, { repoPath: ref.repoPath, compose: compose! });
+            if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
+            // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
+            // source phase. The shim is left as it is here; the transfer target creates its own dirs.
+            const problem = await hostTarget.cliProblem();
+            if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
+            return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
           },
         },
-        ...(hostRt ? { agentWritable: agentWritableDirs(project.projectId) } : {}),
+        agentWritable: agentWritableDirs(project.projectId),
         continueArgs: ['--json', 'upgrade', ...flags],
         rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
       projectId: project.projectId, imageTag: project.imageTag, timeoutSec, now: o.now, dryRun,
-      ...(hostTarget ? { host: hostTarget } : { compose: compose!, importRepo: () => importRepo(project, { repoPath: ref.repoPath }) }),
-      refresh: async () => {
-        if (hostRt) return refreshForUpgrade(project);
-        const apt = await planAptPackages(project, (await loadEffectiveConfig(project)).config,
-          () => readControlOverlay(project.projectId, project.imageTag, { compose: compose! }));
-        if (apt.changed) say(json, `Image rebuild: container.aptPackages changed (${describeAptChange(apt)}).`);
-        const next = apt.changed ? await syncAptPackages(project, apt.desired) : project;
-        aptPackages = next.container.aptPackages;
-        return [...(apt.warning ? [apt.warning] : []), ...await refreshForUpgrade(next)];
-      },
-      aptPackages: () => aptPackages,
+      host: hostTarget,
+      refresh: () => refreshForUpgrade(project),
       checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
       materialize: () => materializeSecrets(project.projectId),
       log: (m) => say(json, m),
@@ -591,17 +443,11 @@ export function register(program: Command): void {
       source: async () => !cwdRef ? null : runSourcePhase({
         dryRun: g.dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: false, runningRoot: packageRoot(), log: (m) => say(g.json, m),
         checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null, sync: null,
-        ...(cwdProject && runtimeOf(cwdProject) === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
+        ...(cwdProject?.runtime === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
         continueArgs: ['--json', 'upgrade', ...flags], rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
-      running: async (p) => (runtimeOf(p.project!) === 'host' ? new HostRuntime(p.project!).isRunning() : new Compose(p.projectId).isRunning()),
-      current: async (p) => {
-        if (runtimeOf(p.project!) === 'host') return false; // no restart check for the host runtime: always upgraded
-        const compose = new Compose(p.projectId);
-        const config = await loadEffectiveConfig(p.project!).then((e) => e.config).catch(() => null);
-        const rr = await checkRestartRequired({ projectId: p.projectId, imageTag: runtimeImageTag(p.project!), compose, ...(config ? { apt: { project: p.project!, config } } : {}) });
-        return rr.state === 'current' && !(await openUpgradeRequests((args, ro) => compose.exec(args, ro))).length;
-      },
+      running: async (p) => new HostRuntime(requireHostProject(p.project!)).isRunning(),
+      current: async () => false, // no restart check for the host runtime: always upgraded
       upgrade: (p) => upgradeProject(p.project!, p.repoPath, o, { ...g, source: false }),
       log: (m) => say(g.json, m),
     }, { dryRun: g.dryRun });
@@ -616,37 +462,14 @@ export function register(program: Command): void {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       const { projectId } = await projectForPath(process.cwd());
-      const project = await loadProjectJson(projectId);
+      const project = await loadHostProject(projectId);
       if (!dryRun) await setAutostart(projectId, false); // stopped on purpose: not started again after a reboot
-      if (runtimeOf(project) === 'host') {
-        const host = new HostRuntime(project);
-        const was = dryRun ? false : await host.down();
-        if (!dryRun) await clearSecrets(projectId);
-        emit({ projectId, runtime: 'host', stopped: !dryRun, wasRunning: was, dryRun }, { json, human: () => dryRun
-          ? `Would stop the host runtime (tmux server ${host.paths.tmuxSocket}) and remove the materialized token copies.`
-          : `Stopped the host runtime (tmux server ${host.paths.tmuxSocket}${was ? '' : ', was not running'}); workspace and state kept in ${host.paths.root}.` });
-        return;
-      }
-      const compose = new Compose(projectId);
-      if (!dryRun) { await requireDocker(); await compose.down(); await clearSecrets(projectId); }
-      emit({ projectId, runtime: 'docker', stopped: !dryRun, dryRun }, { json, human: () => dryRun ? `Would stop ${compose.name}.` : `Stopped ${compose.name}; volumes kept.` });
-    }));
-
-  const tools = program.command('tools').description('Docker runtime: the persistent tools volume (/opt/tools) where agents install toolchains');
-  tools.command('reset')
-    .description('Delete the tools volume so agent-installed toolchains start over (the container must be stopped; --yes stops it)')
-    .option('-y, --yes', 'stop a running container without asking')
-    .option('--dry-run', 'show what would be deleted')
-    .action(action(async (o: { yes?: boolean }, cmd: Command) => {
-      requireMode('host');
-      const { json, dryRun } = globalOpts(cmd);
-      const project = await loadProjectJson((await projectForPath(process.cwd())).projectId);
-      if (runtimeOf(project) === 'host') {
-        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions tools reset` is for the Docker runtime: the host runtime uses the tools installed on this machine.', 'Remove a host toolchain with its own uninstaller.');
-      }
-      await requireDocker();
-      const r = await toolsReset(project, { yes: !!o.yes, dryRun, confirm: confirmMarked, afterStop: () => clearSecrets(project.projectId) });
-      emit(r, { json, human: formatToolsReset });
+      const host = new HostRuntime(project);
+      const was = dryRun ? false : await host.down();
+      if (!dryRun) await clearSecrets(projectId);
+      emit({ projectId, runtime: 'host', stopped: !dryRun, wasRunning: was, dryRun }, { json, human: () => dryRun
+        ? `Would stop the host runtime (tmux server ${host.paths.tmuxSocket}) and remove the materialized token copies.`
+        : `Stopped the host runtime (tmux server ${host.paths.tmuxSocket}${was ? '' : ', was not running'}); workspace and state kept in ${host.paths.root}.` });
     }));
 
   program.command('import')
@@ -661,39 +484,28 @@ export function register(program: Command): void {
       if (o.state) return importStateCommand(o.state, { force: !!o.force, json, dryRun });
       if (dryRun) {
         const { projectId } = await projectForPath(process.cwd());
-        const p = await loadProjectJson(projectId);
+        const p = await loadHostProject(projectId);
         emit({ dryRun: true, baseBranch: p.baseBranch, note: 'committed history only; dirty, untracked and ignored files are not imported' }, { json });
         return;
       }
       const { projectId } = await projectForPath(process.cwd());
-      const isHost = runtimeOf(await loadProjectJson(projectId)) === 'host';
-      const r = isHost
-        ? await (async () => { const h = await ensureHost(json); return importRepo(h.project, { repoPath: (await projectForPath(process.cwd())).repoPath, target: h.host.transferTarget() }); })()
-        : await (async () => { const { project } = await ensureUp(json); return importRepo(project, { repoPath: (await projectForPath(process.cwd())).repoPath }); })();
-      emit(r, { json, human: (d: typeof r) => [`Imported ${d.baseBranch} @ ${d.commit.slice(0, 12)} into the ${isHost ? 'host runtime workspace' : 'container'}.`,
+      await loadHostProject(projectId);
+      const h = await ensureHost(json);
+      const r = await importRepo(h.project, { repoPath: (await projectForPath(process.cwd())).repoPath, target: h.host.transferTarget() });
+      emit(r, { json, human: (d: typeof r) => [`Imported ${d.baseBranch} @ ${d.commit.slice(0, 12)} into the host runtime workspace.`,
         ...d.warnings.map((w) => `warning: ${w}`)].join('\n') });
     }));
 
   // `minions pull` (docs/design/autonomy.md Decision 13).
   const pull = async (json: boolean, dryRun: boolean, ffMain: boolean) => {
     const ref = await projectForPath(process.cwd());
+    const project = await loadHostProject(ref.projectId);
     if (dryRun) { emit({ dryRun: true, target: 'refs/remotes/minions/*', ffMain }, { json }); return; }
-    const project = await loadProjectJson(ref.projectId);
-    let r;
-    let exec: RuntimeExec;
-    if (runtimeOf(project) === 'host') {
-      const host = new HostRuntime(project);
-      if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
-      await prepareHostRuntime(project);
-      r = await exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
-      exec = (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
-    } else {
-      await requireDocker();
-      const compose = new Compose(ref.projectId);
-      if (!(await compose.isRunning())) throw new MinionsError('PRECONDITION', 'The project container is not running.', 'Run `minions start --no-attach` first.');
-      r = await exportRepo(project, { repoPath: ref.repoPath, compose });
-      exec = (args) => compose.exec(args, { allowFailure: true, timeoutMs: 60_000 });
-    }
+    const host = new HostRuntime(project);
+    if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
+    await prepareHostRuntime(project);
+    const r = await exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
+    const exec: RuntimeExec = (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
     const ff = ffMain ? await fastForwardBase(ref.repoPath, project.baseBranch) : null;
     const goals = await exportGoals(json, project, null, exec, { print: false });
     const out = { ...r, ff, goals };
@@ -737,25 +549,10 @@ export function register(program: Command): void {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const project = await loadProjectJson(ref.projectId);
-      const compose = new Compose(project.projectId);
-      // A token change is restart-required: apply it to a running container with a controlled restart.
-      let needsRestart = false;
-      const apply = async () => {
-        const vis = await compose.secretsVisibility();
-        if (vis === 'not-running') return false;
-        if (vis === 'restart-required') { needsRestart = true; return false; } // a copy would not reach it
-        await materialize(json, project.projectId);
-        const eff = await loadEffectiveConfig(project).catch(() => undefined);
-        // One bot, one coordinator: do not (re)launch onto a bot another project's coordinator polls.
-        const busy = eff ? await assertBotFree(project, eff.config).then(() => null, (e: unknown) => e) : null;
-        if (busy) {
-          say(json, `warning: ${busy instanceof MinionsError ? busy.message : 'bot check failed'} The running coordinator was left unchanged.`);
-          return true;
-        }
-        await coordinatorSync(json, compose, { startDetached: eff ? (await hostChannel(project, eff.config)).wantsTelegram : false });
-        return true;
-      };
+      const project = await loadHostProject(ref.projectId);
+      // The host runtime reads the token at the next start: nothing is applied to a running runtime here.
+      const needsRestart = false;
+      const apply = async () => false;
       if (o.remove) {
         const r = dryRun ? { removed: false, backend: null } : await removeTelegramToken(project.projectId);
         const applied = !dryRun && r.removed ? await apply() : false;
@@ -784,9 +581,7 @@ export function register(program: Command): void {
         ...r.warnings.map((w) => `warning: ${w}`),
         applied ? 'Applied to the running container (controlled coordinator restart when needed).'
           : needsRestart ? 'The running container has no secrets mount (created before this feature); run `minions start` to recreate it so the token becomes visible.'
-            : runtimeOf(project) === 'host'
-              ? 'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).'
-              : `It is mounted read-only at ${CONTAINER.telegramTokenFile} on the next \`minions start\`.`,
+            : 'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',
         ...(channel.result ? [formatChannelSet(channel.result)] : []),
         resolved ? `communication.channel: ${formatChannel(resolved)}` : '',
         ...(channel.hint ? [`hint: ${channel.hint}`] : []),
@@ -806,18 +601,9 @@ export function register(program: Command): void {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const project = await loadProjectJson(ref.projectId);
-      const compose = new Compose(project.projectId);
-      // The runner reads the file at each `work run`: a copy into a running container's secrets mount applies at once.
-      let needsRestart = false;
-      const apply = async () => {
-        if (runtimeOf(project) === 'host') return false; // process harnesses run only in the Docker runtime
-        const vis = await compose.secretsVisibility();
-        if (vis === 'restart-required') needsRestart = true;
-        if (vis !== 'mounted') return false;
-        await materialize(json, project.projectId);
-        return true;
-      };
+      const project = await loadHostProject(ref.projectId);
+      const needsRestart = false;
+      const apply = async () => false; // process harnesses run only in the removed Docker runtime
       if (o.remove) {
         const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(project.projectId);
         const applied = !dryRun && r.removed ? await apply() : false;
@@ -845,7 +631,6 @@ export function register(program: Command): void {
 
   registerAuthPublisher(auth, { readSecret, readStdin: readStdinSecret, say });
 
-  registerRuntime(program, { confirm, ask: askLine });
   registerMode(program);
   registerDefaults(program);
   registerChannel(program, { confirm: confirmOrNull });
