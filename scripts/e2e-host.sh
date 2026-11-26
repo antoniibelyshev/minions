@@ -91,9 +91,9 @@ printf '# demo\n' > README.md
 git add -A && git commit -qm init
 before="$(git status --porcelain)"
 
-step "init --runtime host (no Docker)"
+step "init (host is the only runtime; no Docker)"
 init_err="$WORK/init.err"
-out="$("$M" init "$A" --mode independent --yes --private --runtime host --json 2>"$init_err")"
+out="$("$M" init "$A" --mode independent --yes --private --json 2>"$init_err")"
 ID="$(json 'd.data.plan.projectId' <<<"$out")"
 expect_eq "$(json 'd.data.plan.runtime' <<<"$out")" host "plan records the host runtime"
 json 'd.data.plan.warnings.join(" ")' <<<"$out" | grep -q 'agents run as your macOS user' || fail "init warning missing"
@@ -236,14 +236,8 @@ expect_eq "$helper" "cat '$P/secrets/anthropic-api-key'" "apiKeyHelper quotes th
 expect_eq "$(sh -c "$helper")" fake-e2e-host-key-0001 "apiKeyHelper prints the key"
 "$M" auth set login --yes --json >/dev/null
 
-step "runtime show/set and uninstall"
-expect_eq "$("$M" runtime show --json | json 'd.data.runtime')" host "runtime show"
-expect_eq "$("$M" runtime set docker --json | json 'd.data.to')" docker "runtime set docker"
-set +e; "$M" runtime set host --json </dev/null >/dev/null 2>&1; rc=$?; set -e
-expect_eq "$rc" 11 "runtime set host without confirmation fails (PRECONDITION)"
-"$M" runtime set host --yes --json >/dev/null 2>"$WORK/set.err"
-grep -q 'WARNING: host runtime' "$WORK/set.err" || fail "runtime set host must print the warning"
-ok "runtime set host --yes prints the warning"
+step "uninstall"
+# runtime show/set checks dropped: the command family was removed by task-144.7 (host-only runtime).
 expect_eq "$("$M" uninstall --yes --delete-data --json | json 'd.data.hostData.deleted')" true "uninstall --delete-data removes the host workspace"
 [ ! -e "$P/host" ] && ok "host dir gone" || fail "host dir remains"
 expect_eq "$(git status --porcelain)" "$before" "repo unchanged"
