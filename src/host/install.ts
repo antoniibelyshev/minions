@@ -20,8 +20,7 @@ import {
   type CredentialsJson, type Fetch, type TelegramProvisionResult,
 } from './credentials.js';
 import { composeYaml, resolveGpus, type Runner } from './docker.js';
-import { composeHint, daemonHint } from './linux-host.js';
-import { ProjectJsonSchema, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
+import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
 import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, saveRegistry, sharedProjectId, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { askMode, modeRequired, runWizard, type WizardIO } from './wizard.js';
@@ -148,8 +147,6 @@ export interface InitOptions {
   centralOnPath?: boolean;
   /** Telegram Bot API client for token verification (tests). */
   fetch?: Fetch;
-  /** --runtime docker|host (host-only setting; repository config can never select it). Default: the mode's. */
-  runtime?: RuntimeKind;
 }
 
 interface Prepared { plan: InstallPlan; desired: Desired[]; manifest: Manifest | undefined; registry: Registry; cleanup: () => Promise<void> }
@@ -197,7 +194,7 @@ const isInside = (child: string, parent: string) => {
   return !!r && r !== '..' && !r.startsWith('..' + sep) && !r.startsWith(sep);
 };
 
-async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepared> {
+async function prepare(opts: InitOptions): Promise<Prepared> {
   if (!(await exists(opts.path))) throw new MinionsError('NOT_FOUND', `Path not found: ${opts.path}`);
   const bootstrapped = await bootstrapRepo(opts.path, { dryRun: opts.dryRun, ...(opts.runner ? { runner: opts.runner } : {}) });
   const repoPath = await repoRoot(opts.path);
@@ -256,12 +253,11 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
     if (existingRaw && !opts.configFile) throw new MinionsError('INVALID_CONFIG', `${existingFile} has no valid mode.`, 'Set "mode" to independent or supervised, then rerun init.');
     throw modeRequired();
   }
-  // A new project: independent runs in Docker unless --runtime says otherwise, supervised on the host unless
-  // defaults.json says otherwise. An installed project keeps its runtime (`minions runtime set` changes it).
-  const runtime: RuntimeKind = opts.runtime ?? (prevProject ? runtimeOf(prevProject)
-    : mode === 'independent' ? 'docker' : defaults.runtime ?? 'host');
-  if (runtime === 'docker' && docker && !opts.dryRun && (!docker.daemon || !docker.compose)) throw dockerUnavailable(docker);
-  if (runtime === 'host') warnings.push(`${HOST_RUNTIME_SHORT}`);
+  // The host runtime is the only one (host-only-runtime.md H2): a new project writes "runtime": "host"; a project
+  // installed for the removed Docker runtime is refused, never converted (H3). The Docker branches below go in F-3.
+  if (prevProject) requireHostProject(prevProject);
+  const runtime = 'host' as RuntimeKind;
+  warnings.push(`${HOST_RUNTIME_SHORT}`);
   let claudeAuth: ClaudeAuth | undefined = prevProject?.claudeAuth ?? defaults.claudeAuth;
   const gitIdentity = { name: defaults.git?.name ?? discovery.git.userName ?? '', email: defaults.git?.email ?? discovery.git.userEmail ?? '' };
   let config!: MinionsConfig;
@@ -305,7 +301,7 @@ async function prepare(opts: InitOptions, docker?: DockerStatus): Promise<Prepar
       ...(resolveGpus(config.container.gpus) ? { gpus: 'nvidia' as const } : {}),
     },
     ...(claudeAuth ? { claudeAuth } : {}),
-    ...(runtime === 'host' || prevProject?.runtime || opts.runtime ? { runtime } : {}),
+    runtime,
     ...(prevProject?.telegramOwner ?? defaults.telegram?.owner ? { telegramOwner: prevProject?.telegramOwner ?? defaults.telegram?.owner } : {}),
   };
 
@@ -705,27 +701,17 @@ async function offerTelegramToken(opts: InitOptions, plan: InitResult['plan']): 
   }
 }
 
-export function dockerUnavailable(s: DockerStatus, platform: NodeJS.Platform = process.platform): MinionsError {
-  const what = !s.daemon ? `Docker daemon is not reachable${s.error ? ` (${s.error})` : ''}` : `Docker Compose v2+ is required (found: ${s.composeVersion ?? 'none'})`;
-  const fix = platform === 'linux'
-    ? `${!s.daemon ? daemonHint(platform, s) : composeHint(platform, s)} Then rerun; \`minions doctor\` names the exact fix.`
-    : 'Start Docker Desktop (or install Compose v2), then rerun.';
-  return new MinionsError('DOCKER_UNAVAILABLE', `${what}. The docker runtime needs Docker; minions never falls back to the host on its own.`,
-    `${fix} Running without Docker is an explicit, less safe choice: \`minions runtime set host\` (see docs/guide.md "Running without Docker").`, s);
-}
-
 export async function runInit(opts: InitOptions): Promise<InitResult> {
   const probe = opts.dockerProbe ?? dockerProbe(opts.runner);
   // The Docker runtime needs Docker: prepare() fails before writing anything (no silent host fallback;
   // the host runtime is only ever an explicit, host-side choice).
   const docker = await probe();
-  const prep = await prepare(opts, docker);
+  const prep = await prepare(opts);
   const hostRuntime = prep.plan.runtime === 'host';
   try {
     const { discovery, ...rest } = prep.plan;
     const plan = { ...rest, discovery: { git: discovery.git, instructions: discovery.instructions, dockerfile: discovery.dockerfile, host: discovery.host } };
     if (opts.dryRun) {
-      if (!hostRuntime && (!docker.daemon || !docker.compose)) plan.warnings.push(dockerUnavailable(docker).message);
       return { dryRun: true, plan, docker, nextSteps: ['Rerun without --dry-run to apply this plan.'] };
     }
     if (!opts.yes && !opts.configFile && opts.io && plan.writes.some((w) => ['create', 'update', 'remove'].includes(w.action))) {
@@ -734,9 +720,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       if (!/^y(es)?$/i.test(ok)) throw new MinionsError('PRECONDITION', 'Installation cancelled; nothing was written.');
     }
     const applied = await apply(prep);
-    // Verify: Docker still reachable after applying (never claim readiness otherwise).
-    const after = hostRuntime ? docker : await probe();
-    if (!hostRuntime && (!after.daemon || !after.compose)) throw dockerUnavailable(after);
+    const after = docker;
     // The secrets directory must exist: compose bind-mounts it with create_host_path: false.
     await ensureSecretsDir(plan.projectId);
     // `minions setup` runs the Telegram step itself after the plan is applied.
@@ -747,7 +731,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       nextSteps: [
         'Run `minions start` in this repository.',
         ...(hostRuntime ? [
-          'Host runtime: agents run as your macOS user without Docker (see the warning above); switch back any time with `minions runtime set docker`.',
+          'Host runtime: agents run as your macOS user without Docker (see the warning above).',
           prep.plan.claudeAuth.method === 'login'
             ? 'The first start clones committed history into the host runtime workspace and opens the coordinator with your existing Claude Code login.'
             : 'The first start provisions the Claude key, clones committed history into the host runtime workspace, and opens the coordinator.',

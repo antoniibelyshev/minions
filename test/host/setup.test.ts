@@ -300,7 +300,7 @@ describe('minions setup', () => {
   it('--dry-run --runtime host plans the host launch: no Telegram question, container or pairing', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, runtimeKind: 'host', dockerProbe: dockerDown });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, dockerProbe: dockerDown });
     expect(rt.calls).toEqual([]);
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/host runtime has no Telegram/) });
     expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);

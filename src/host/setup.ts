@@ -72,8 +72,6 @@ export interface SetupOptions {
   /** Tokens read from stdin by the CLI (never from argv). */
   tokens?: { telegram?: string };
   runtime: SetupRuntime;
-  /** --runtime: forwarded to runInit (same semantics as `minions init --runtime`). */
-  runtimeKind?: RuntimeKind;
   dockerProbe?: DockerProbe;
   runner?: Runner;
   fetch?: Fetch;
@@ -206,7 +204,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   if (interactive) say('\n== Project ==');
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
-    configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity, runtime: opts.runtimeKind,
+    configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity,
     io: interactive ? io : undefined, skipIntegrations: true, reconfigure,
     dockerProbe: opts.dockerProbe, runner: opts.runner, fetch: opts.fetch,
   });

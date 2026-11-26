@@ -16,7 +16,7 @@ import {
   type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind, type CredentialStatus,
 } from './credentials.js';
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
-import { loadEffectiveConfig, loadProjectJson } from './project.js';
+import { loadEffectiveConfig, loadHostProject } from './project.js';
 import { projectForPath } from './registry.js';
 import { probeSecretsAccess, secretFileMode, type SecretsAccess } from './secrets-access.js';
 
@@ -213,7 +213,7 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
     await saveDefaults({ ...(await loadDefaults()), claudeAuth: a });
     return { dryRun: false, applied: true, plan, warnings };
   }
-  const project = { ...(await loadProjectJson(ref.projectId)), claudeAuth: a };
+  const project = { ...(await loadHostProject(ref.projectId)), claudeAuth: a };
   await writeGenerated(project.projectId, projectPaths(project.projectId).projectJson, projectJsonBytes(project));
   if (isKeyAuth(a)) await ensureSecretsDir(project.projectId);
   const eff = await loadEffectiveConfig(project);
@@ -264,7 +264,7 @@ export async function runAuthShow(o: { global?: boolean }, deps: AuthDeps): Prom
     return { scope: 'global', projectId: null, explicit: !!defaults.claudeAuth, auth: summarize(defaults.claudeAuth ?? { method: 'login' }), secret: null, state: null, globalDefault: null, codex: null, headless: null };
   }
   const { projectId } = await projectForPath(deps.cwd);
-  const project = await loadProjectJson(projectId);
+  const project = await loadHostProject(projectId);
   const a = authOf(project);
   return {
     scope: 'project', projectId, explicit: !!project.claudeAuth,
@@ -299,7 +299,7 @@ export function formatAuthShow(r: AuthShowResult): string {
 
 export async function runAuthRefresh(deps: AuthDeps): Promise<{ projectId: string; method: string; refreshed: boolean; refreshedAt?: string; secretFile?: string; note?: string }> {
   const { projectId } = await projectForPath(deps.cwd);
-  const a = authOf(await loadProjectJson(projectId));
+  const a = authOf(await loadHostProject(projectId));
   if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login inside the container)' };
   const r = await refreshKey(projectId, a, { runner: deps.runner, env: deps.env });
   return { projectId, method: a.method, refreshed: true, ...r };

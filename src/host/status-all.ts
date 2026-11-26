@@ -138,8 +138,9 @@ export function realStatusAllOps(): StatusAllOps {
       const out: StatusAllProject[] = [];
       for (const [id, e] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (!pj) { out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'docker', error: 'project.json missing or unreadable' }); continue; }
-        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: runtimeOf(pj) === 'host' ? 'host' : 'docker', project: pj });
+        if (!pj) { out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'host', error: 'project.json missing or unreadable' }); continue; }
+        const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
+        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;
     },
@@ -152,10 +153,16 @@ export function realStatusAllOps(): StatusAllOps {
 
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
+/** The row error of a project set up for the removed Docker runtime. */
+export const DOCKER_MIGRATE = 'uses the Docker runtime, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+
+/** The runtime column: a Docker project shows `docker (migrate)`. */
+const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);
+
 export function humanStatusAll(r: StatusAllReport): string {
   if (!r.projects.length) return 'No projects registered on this machine (`minions init` in a repository registers one).';
   const lines = r.projects.map((p) => {
-    const head = `${displayText(p.name)} (${p.runtime})`;
+    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})`;
     if (!p.reachable) return `${head}: ${p.error ?? 'not running'}`;
     const parts = [
       `outcomes since the last retrospective: ${(p.outcomes && outcomeLine(p.outcomes.sinceRetro)) ?? 'none'}`,

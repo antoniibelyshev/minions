@@ -49,7 +49,7 @@ describe('doctor claude.capabilities: coordinator permission mode', () => {
     const repo = makeRepo(env.root);
     await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
     const cap = async (probe: RunResult) =>
-      (await runDoctor({ cwd: repo, probe: dockerUp, runner: container(probe) })).checks.find((c) => c.name === 'claude.capabilities');
+      (await runDoctor({ cwd: repo, runner: container(probe) })).checks.find((c) => c.name === 'claude.capabilities');
 
     expect(await cap(probeOut({ configured: 'auto', mode: 'auto', fallback: false, reason: 'coordinator permission mode auto' })))
       .toMatchObject({ status: 'ok', detail: expect.stringMatching(/permission mode auto$/) });

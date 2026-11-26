@@ -59,7 +59,7 @@ describe('container copy lifecycle', () => {
     await new C.FileStore(C.CODEX_CREDENTIAL).set(id, TOKEN);
     await plant(id);
     const runner = async (_c: string, args: string[]): Promise<RunResult> => ok(args.includes('ps') ? '' : '');
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    const doc = await runDoctor({ cwd: repo, runner });
     expect(doc.checks.find((c) => c.name === 'secrets.copy')).toMatchObject({ status: 'warn' });
     expect(copies(id)).toEqual([false, false, false]);
     expect(existsSync(new C.FileStore(C.CODEX_CREDENTIAL).path(id))).toBe(true);
@@ -71,7 +71,7 @@ describe('container copy lifecycle', () => {
     const id = r.plan.projectId;
     await plant(id);
     const runner = async (_c: string, args: string[]): Promise<RunResult> => args.includes('ps') ? ok('abc\n') : ok('{}');
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    const doc = await runDoctor({ cwd: repo, runner });
     expect(doc.checks.find((c) => c.name === 'secrets.copy')).toBeUndefined();
     expect(copies(id)).toEqual([true, true, true]);
   });
@@ -153,7 +153,7 @@ describe('doctor keeps copies unless the container is confirmed gone', () => {
         if (!args.includes('ps')) return ok('{}');
         return args.includes('-a') ? res : ok(''); // `--status running` lookup finds nothing
       };
-      const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
+      const doc = await runDoctor({ cwd: repo, runner });
       expect(copies(id)).toEqual([true, true, true]);
       expect(doc.checks.find((c) => c.name === 'secrets.copy')).toMatchObject({ status: 'warn', detail: expect.stringContaining('not removed') });
     });
@@ -164,7 +164,7 @@ describe('doctor keeps copies unless the container is confirmed gone', () => {
     await plant(r.plan.projectId);
     const runner = async (_c: string, args: string[]): Promise<RunResult> =>
       args.includes('ps') && args.includes('-a') ? ok(JSON.stringify({ State: 'exited' })) : ok('');
-    await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    await runDoctor({ cwd: repo, runner });
     expect(copies(r.plan.projectId)).toEqual([false, false, false]);
   });
 });
@@ -203,7 +203,7 @@ describe('doctor never deletes when Docker or ps is unreachable (tester)', () =>
     const repo = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
     await plant(r.plan.projectId);
-    await runDoctor({ cwd: repo, probe: dockerDown, runner: async () => ok('') });
+    await runDoctor({ cwd: repo, runner: async () => ok('') });
     expect(copies(r.plan.projectId)).toEqual([true, true, true]);
   });
   it('keeps copies when ps -a throws (timeout) at doctor level', async () => {
@@ -214,7 +214,7 @@ describe('doctor never deletes when Docker or ps is unreachable (tester)', () =>
       if (args.includes('ps') && args.includes('-a')) throw new Error('timed out');
       return ok('');
     };
-    const doc = await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    const doc = await runDoctor({ cwd: repo, runner });
     expect(copies(r.plan.projectId)).toEqual([true, true, true]);
     expect(doc.checks.find((c) => c.name === 'secrets.copy')?.status).toBe('warn');
   });
@@ -224,7 +224,7 @@ describe('doctor never deletes when Docker or ps is unreachable (tester)', () =>
     await plant(r.plan.projectId);
     const runner = async (_c: string, args: string[]): Promise<RunResult> =>
       args.includes('ps') && args.includes('-a') ? ok(JSON.stringify({ Service: 'app', State: 'restarting' })) : ok('');
-    await runDoctor({ cwd: repo, probe: dockerUp, runner });
+    await runDoctor({ cwd: repo, runner });
     expect(copies(r.plan.projectId)).toEqual([true, true, true]);
   });
 });
