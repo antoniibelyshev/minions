@@ -128,35 +128,5 @@ describe('runDoctor (doctor): harness.* checks', () => {
     expect(calls).toEqual([]);
   });
 
-  it('process harness configured: runs `minions work probe --json` in the container; passing, failing and absent helper', async () => {
-    const repo = makeRepo(env.root);
-    await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    injected.harnesses = { default: 'claude', codex: {} };
-    injected.roles = { engineer: { harness: 'codex' } };
-    const calls: string[] = [];
-    const harness = async (probe: RunResult) => (await runDoctor({ cwd: repo, runner: container(probe, calls) })).checks.filter((c) => c.name.startsWith('harness.'));
 
-    expect(await harness(ok(report()))).toEqual([expect.objectContaining({ name: 'harness.codex', status: 'ok' })]);
-    expect(calls[0]).toBe('minions work probe --json');
-
-    const failing = await runDoctor({ cwd: repo, runner: container(ok(report({ sandbox: sandbox({ state: 'fail', detail: 'unix.path escaped: operation succeeded' }) })), calls) });
-    expect(failing.checks.find((c) => c.name === 'harness.codex')).toMatchObject({ status: 'fail', detail: expect.stringContaining('unix.path escaped') });
-    expect(failing.healthy).toBe(false);
-
-    const absent = await harness(ok(report({ sandbox: sandbox({ state: 'unavailable', abi: null, detail: '/usr/local/bin/minions-sandbox is not installed (the image predates process-harness isolation)' }) })));
-    expect(absent[0]).toMatchObject({ status: 'fail', detail: expect.stringContaining('not installed') });
-
-    const oldImage = await harness({ code: 1, stdout: '', stderr: "error: unknown command 'probe'\n" });
-    expect(oldImage[0]).toMatchObject({ status: 'fail', detail: expect.stringContaining('probe failed') });
-  });
-
-  it('container not running: harness.<id> is listed as skipped', async () => {
-    const repo = makeRepo(env.root);
-    await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    injected.harnesses = { default: 'codex', codex: {} };
-    const calls: string[] = [];
-    const r = await runDoctor({ cwd: repo, runner: container(null, calls, false) });
-    expect(r.checks.find((c) => c.name === 'harness.codex')).toMatchObject({ status: 'warn', detail: 'skipped: container not running' });
-    expect(calls).toEqual([]);
-  });
 });

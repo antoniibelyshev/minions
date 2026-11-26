@@ -45,29 +45,4 @@ const probeOut = (permission?: object): RunResult => ({
 });
 
 describe('doctor claude.capabilities: coordinator permission mode', () => {
-  it('ok with auto, warn with the reason on fallback, ok for older probe output, fail when the probe fails', async () => {
-    const repo = makeRepo(env.root);
-    await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    const cap = async (probe: RunResult) =>
-      (await runDoctor({ cwd: repo, runner: container(probe) })).checks.find((c) => c.name === 'claude.capabilities');
-
-    expect(await cap(probeOut({ configured: 'auto', mode: 'auto', fallback: false, reason: 'coordinator permission mode auto' })))
-      .toMatchObject({ status: 'ok', detail: expect.stringMatching(/permission mode auto$/) });
-
-    const reason = 'the installed Claude Code does not offer --permission-mode auto (choices: acceptEdits, plan); falling back to permission mode acceptEdits';
-    expect(await cap(probeOut({ configured: 'auto', mode: 'acceptEdits', fallback: true, reason })))
-      .toMatchObject({ status: 'warn', detail: expect.stringContaining(`permission mode acceptEdits (${reason})`) });
-
-    expect(await cap(probeOut({ configured: 'acceptEdits', mode: 'acceptEdits', fallback: false, reason: 'coordinator permission mode acceptEdits' })))
-      .toMatchObject({ status: 'ok', detail: expect.stringMatching(/permission mode acceptEdits$/) });
-
-    // An older image whose probe has no permission field, or non-JSON output: still ok, no mode claimed.
-    for (const p of [probeOut(), { code: 0, stdout: 'Claude Code 2.1.292: launch flags supported\n', stderr: '' }]) {
-      const c = await cap(p);
-      expect(c?.status).toBe('ok');
-      expect(c?.detail).not.toMatch(/permission mode/);
-    }
-
-    expect((await cap({ code: 1, stdout: '', stderr: 'INCOMPATIBLE_RUNTIME' }))?.status).toBe('fail');
-  });
 });

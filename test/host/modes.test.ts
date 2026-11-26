@@ -47,7 +47,6 @@ describe('minions mode set', () => {
     expect(readJson(local)).toEqual({ execution: { maxActiveTasks: 3 } });
     const eff = (await loadEffectiveConfig(await loadProjectJson(projectId))).config;
     expect(eff.execution.maxActiveTasks).toBe(3); // the local override wins over the mode's 2
-    expect(r.notes.join(' ')).toMatch(/runtime stays docker .*minions runtime set host/);
 
     expect((await runModeSet('supervised', {}, { cwd: repo })).changes).toEqual([]);
   });

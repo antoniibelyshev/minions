@@ -100,7 +100,7 @@ describe('runtime selection is host-controlled', () => {
     const shared = repoPaths(repo).configJson;
     writeFileSync(shared, JSON.stringify({ ...JSON.parse(readFileSync(shared, 'utf8')), runtime: 'host' }));
     const project = await loadProjectJson(r.plan.projectId);
-    expect(project.runtime).toBeUndefined();
+    expect(project.runtime).toBe('host'); // written by init (H2), never read from repository config
     await expect(loadEffectiveConfig(project)).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     await expect(runInit({ mode: 'independent', path: repo, yes: true, dockerProbe: dockerUp })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });

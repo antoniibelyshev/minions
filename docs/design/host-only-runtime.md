@@ -332,3 +332,22 @@ it changes `stripLegacyKeys`.
 Each package touches fewer than 25 source files and deletes more than it writes. The largest, F-1, is mostly deletion
 of whole files plus one guard, which fits one engineer attempt. If F-2's test port turns out larger than expected,
 split it into "F-2a upgrade.ts and its tests" and "F-2b doctor, transfer and the rest".
+
+## Removals
+
+### F-1 (task-144.7, in progress)
+
+Measured on the branch against base `47f01b52`.
+
+| Item | Status | Lines |
+|---|---|---|
+| H2/H3: `runtimeOf` 'host' only for an explicit `"host"`; `requireHostProject`/`loadHostProject` in host/project.ts with the migration hint; `init` writes `"runtime": "host"` and refuses to rerun on a Docker project | done | +~40 |
+| Guard at start, upgrade, down, import, export, pull, status (delegation), settings, auth, channel, mode, the publisher's runtime handle; doctor `runtime` fail; `status --all` row `docker (migrate)` | done | |
+| A2 restart-required.ts, A3 linux-host.ts, A4 tools.ts, A5 runtime-cli.ts, A6 runtime-kind.ts | deleted | -722 |
+| `minions runtime`, `minions tools`, `init --runtime` (also `setup --runtime`, which forwarded it) | deleted | |
+| doctor `docker.*`, `image`, `container`, `restart` checks, the container exec checks and `container.tmp` | deleted | |
+| A1 docker.ts | **not deleted (deviation)**: upgrade.ts (F-2), transfer.ts, install.ts `composeYaml`, uninstall.ts, settings-cli.ts and autostart.ts still use `Compose` and the image functions. Deleting it needs F-2's upgrade rewrite and test port. `parseErrorEnvelope` moved to core/output.ts. | 386 kept |
+
+Baseline (smaller-minions.md): command 1: 41,432 -> 40,262 non-test lines under `src/` (149 files). Command 5: 0 aliases.
+Command 8: see the task result (unit tier not yet green on this branch). Command 3 (`help --all` diff): not run yet (needs
+`npm run build`); expected diff: `runtime` and `tools` gone, `init` and `setup` without `--runtime`.

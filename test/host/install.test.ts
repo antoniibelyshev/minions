@@ -137,17 +137,6 @@ describe('init', () => {
     expect((await loadRegistry()).projects[ra.plan.projectId]!.repoPath).toBe(b);
   });
 
-  it('fails with DOCKER_UNAVAILABLE and writes nothing when Docker is down', async () => {
-    const repo = makeRepo(env.root);
-    const e = await failure(runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown }));
-    expect(e.code).toBe('DOCKER_UNAVAILABLE');
-    expect(e.message).toMatch(/never falls back to the host/);
-    expect(existsSync(env.home)).toBe(false);
-    // dry-run still works and reports it
-    const dry = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown, dryRun: true });
-    expect(dry.plan.warnings.join(' ')).toMatch(/Docker daemon is not reachable/);
-    expect(existsSync(env.home)).toBe(false);
-  });
 
   it('plan lists permissions, verification commands, unavailable capabilities and external setup', async () => {
     const repo = makeRepo(env.root);

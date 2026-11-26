@@ -535,7 +535,6 @@ export function register(program: Command): void {
     .action(action(async (o: { state?: string | boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      await loadHostProject((await projectForPath(process.cwd())).projectId);
       if (o.state === undefined) throw new MinionsError('PRECONDITION', '`minions export` only writes a state backup (--state).', 'Fetch the agents\' branches with `minions pull` (`--no-ff-main` leaves your base branch alone).');
       return exportStateCommand(typeof o.state === 'string' ? o.state : undefined, { json, dryRun });
     }));
