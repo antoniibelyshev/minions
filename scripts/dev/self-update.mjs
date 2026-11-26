@@ -4,7 +4,7 @@
 // the image copies only dist/ and templates/), and nothing installs or starts it. The owner starts it on the host;
 // stopping it is the kill switch.
 //
-// Phase 1: start refusals, the lock, the log and state files, polling for `upgrade --from-container` change
+// Phase 1: start refusals, the lock, the log and state files, polling for `upgrade --sync` change
 // requests, taking one (`settings requests mark <id> --status confirmed`, through this script's own `docker exec`
 // into the runtime container), idle detection and --dry-run.
 // Phase 2: the apply. Sync (`minions pull`: export and strict fast-forward of the base), the host gate (`npm ci`, `npm run typecheck`, `npm test`)
@@ -247,10 +247,13 @@ async function listRequests(repo) {
   return { state: 'ok', requests: Array.isArray(env.data?.requests) ? env.data.requests : [] };
 }
 
-/** The oldest proposed `upgrade --from-container` request for the base branch (true or the branch name). */
+/** The sync branch of an upgrade request: payload `sync`; rows recorded before task-144.6 name it `fromContainer`. */
+export const syncOf = (r) => (r?.payload?.sync !== undefined ? r.payload.sync : r?.payload?.fromContainer);
+
+/** The oldest proposed `upgrade --sync` request for the base branch (true or the branch name). */
 export function pickRequest(requests, baseBranch) {
   const ok = requests.filter((r) => r && r.kind === 'upgrade' && r.status === 'proposed' && typeof r.id === 'string' && /^cr_[0-9a-f]{8}$/.test(r.id)
-    && (r.payload?.fromContainer === true || r.payload?.fromContainer === baseBranch));
+    && (syncOf(r) === true || syncOf(r) === baseBranch));
   return ok.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0] ?? null;
 }
 
@@ -913,8 +916,8 @@ async function pollOnce(ctx) {
   if (list.state === 'not-running') { say(`runtime not running: retry later (${list.message})`); return 'not-running'; }
   if (list.state === 'error') { say(`could not list change requests: ${list.message}; retry later`); return 'error'; }
   const req = pickRequest(list.requests, p.baseBranch);
-  if (!req) { say('no open upgrade --from-container request'); return 'none'; }
-  const what = `${req.id} (upgrade --from-container ${req.payload.fromContainer === true ? p.baseBranch : clean(req.payload.fromContainer, 60)}, created ${clean(req.createdAt, 40)}, reason from the container: "${clean(req.reason, 120)}")`;
+  if (!req) { say('no open upgrade --sync request'); return 'none'; }
+  const what = `${req.id} (upgrade --sync ${syncOf(req) === true ? p.baseBranch : clean(syncOf(req), 60)}, created ${clean(req.createdAt, 40)}, reason from the container: "${clean(req.reason, 120)}")`;
   const idle = await idleState(p);
   if (idle.state === 'not-running') { say(`request ${what}: runtime not running: retry later`); return 'not-running'; }
   if (idle.state === 'error') { say(`request ${what}: cannot tell whether the runtime is idle (${idle.message}); not taken, retry later`); return 'error'; }
@@ -931,7 +934,7 @@ async function pollOnce(ctx) {
   if (m.state === 'error') { say(`request ${req.id}: marking it confirmed failed: ${m.message}; retry later`); return 'error'; }
   const st = readState(files.state);
   writeState(files.state, { ...st, current: { id: req.id, takenAt: new Date().toISOString(), runId: ctx.runId } });
-  logEvent(files.log, { event: 'taken', request: req.id, fromContainer: req.payload.fromContainer === true ? true : clean(req.payload.fromContainer, 60) });
+  logEvent(files.log, { event: 'taken', request: req.id, sync: syncOf(req) === true ? true : clean(syncOf(req), 60) });
   say(`took request ${what}`);
   try {
     await applyRequest(ctx, req);

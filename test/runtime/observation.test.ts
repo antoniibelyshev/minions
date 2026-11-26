@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Task } from '../../src/backlog/types.js';
-import { formatRequests, listChangeRequests, recordUpgradeRequest } from '../../src/runtime/change-requests.js';
+import { formatRequests, listChangeRequests, recordRequest } from '../../src/runtime/change-requests.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { GATEWAY_COMMANDS, routeInbound, type GatewayDeps } from '../../src/runtime/gateway.js';
 import { observationSections, OBSERVATION_MAX_BYTES, parseObserveCommand, recordObservationRequest, renderObservation, repliedOutbox, resolveObservationTask, type ObservationSections } from '../../src/runtime/observation.js';
@@ -182,7 +182,7 @@ describe('observation: request kind and the gateway', () => {
   });
 
   it('observation requests are listed with the other kinds and never supersede each other', () => {
-    recordUpgradeRequest(db, { reason: 'new version' });
+    recordRequest(db, { kind: 'upgrade', reason: 'new version' });
     const a = recordObservationRequest(db, { text: 'first', taskId: 'task-7', bundle: 'x'.repeat(3000), home: HOME });
     const b = recordObservationRequest(db, { text: 'second', taskId: null, bundle: 'y', home: HOME });
     const list = listChangeRequests(db);
