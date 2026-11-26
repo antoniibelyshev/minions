@@ -8,6 +8,11 @@ that design's UX choice (tap buttons, numbered text as fallback). Facts about th
 Facts marked **unknown** are listed in [Unknowns](#unknowns). For this design only `claude --version` and
 `claude --help` were run (2.1.292). No Claude session was started and no Bot API call was made.
 
+**Where the code lives now:** the channel is the package [`packages/telegram-channel`](../../packages/telegram-channel/README.md)
+(task-181, see [Package layout](#package-layout-task-181)); its README holds the option table, pairing, threading and
+limits, and [telegram-plugin.md](telegram-plugin.md) the plugin design. `src/telegram` keeps only the minions glue
+(`channel.ts`, `probe.ts`, `channel-config.ts`). Paths below name the package.
+
 ## Why
 
 The official plugin forwards messages only. The coordinator cannot see:
@@ -82,13 +87,13 @@ context-reset restarts.
   is not enabled at user scope, so a nested `claude` never loads it (the root cause of task-51, removed by design).
   Tool prefix: `mcp__minions-telegram__` (constant `TELEGRAM_TOOL_PREFIX` becomes a function of the selected server).
 - **Layers:**
-  1. `src/telegram/bot-api.ts`: the Bot API client, moved out of `manager-telegram.ts` (`call`, `callRetry`, error
+  1. `packages/telegram-channel/src/bot-api.ts`: the Bot API client, moved out of `manager-telegram.ts` (`call`, `callRetry`, error
      mapping, redaction, offset file, `isForwarded`, the owner check). The manager transport keeps its behavior and
      its tests and imports the client. New methods: `sendDocument`/`sendPhoto` (multipart), `sendChatAction`,
      `setMessageReaction`, `getFile` plus download, `editMessageReplyMarkup`.
-  2. `src/telegram/channel/core.ts`: pure update to notification mapping, gate, decisions, message map. No I/O, so it
+  2. `packages/telegram-channel/src/channel/core.ts`: pure update to notification mapping, gate, decisions, message map. No I/O, so it
      is unit-tested.
-  3. `src/telegram/channel/server.ts`: stdio JSON-RPC, poll loop, lock, wiring.
+  3. `packages/telegram-channel/src/channel/server.ts`: stdio JSON-RPC, poll loop, lock, wiring.
 - **State:** the existing state dir (`TELEGRAM_STATE_DIR`, default `$CLAUDE_CONFIG_DIR/channels/telegram`) for
   `access.json`, `inbox/` (downloads) and the offset file. The runtime DB (`/state`) gets a `tg_messages` table for the
   message map and a `tg_decisions` table for decisions (inline migration in `src/runtime/db.ts`, as the outbox did).
@@ -167,7 +172,7 @@ The trusted parts are the meta keys. The content stays untrusted owner text. `an
 
 ## Outbound tools
 
-All tools check the chat against `access.json` first (a new function, `assertAllowedChat`, in `src/telegram/channel/core.ts`; the name is borrowed from the official
+All tools check the chat against `access.json` first (a new function, `assertAllowedChat`, in `packages/telegram-channel/src/channel/core.ts`; the name is borrowed from the official
 plugin, and nothing with that name exists in `src` today. It applies the same rule: the chat must be in
 `access.json` `allowFrom`). `chat_id` is optional and
 defaults to the single allowlisted owner DM. Text is rendered as Telegram HTML (task-178, config `formatting`, `html` by default; `plain` sends it as typed): `**x**` and `__x__` bold, `~~x~~` strikethrough, `` `x` `` inline code, fenced ` ``` ` blocks as `<pre>` (language ignored), a `# heading` line bold, a leading `- ` or `* ` as `• `; everything else is HTML-escaped and left as typed (single `*`/`_` italics, `[links](url)`, so identifiers, file names and globs stay intact). The converter (`packages/telegram-channel/src/html.ts`) runs per chunk after the split, on the raw text: a fenced block crossing a chunk boundary is closed and reopened, a chunk whose HTML exceeds 4096 characters is split again, the `ref` footer is appended plain outside any tag, and the message map keeps the raw text. When Telegram answers 400 "can't parse entities", that chunk is resent once as plain text and the server logs it. Polls (`sendPoll`) stay plain. A text longer than 4000 characters (the `ref` footer included) is split (task-175, config `messageSplit`, on by default) into several messages, at the last paragraph break in the second half of the window, else the last line break, else a hard cut at 4000; the chunks go out in order, the first replying to `reply_to`, each later one to the previous chunk, the `ref` footer on the last only. Every chunk is recorded in the message map with the same ref (a reply to any chunk resolves the thread), and `reply` returns the last chunk's id; the gateway records every chunk in `tg_messages` too, so it keeps threading under the newest one.
@@ -237,8 +242,8 @@ before. Plain-language controls are unchanged.
 ## Package layout (task-181)
 
 First step toward the channel as a portable plugin; a mechanical move with no behaviour change. File paths named
-elsewhere in this document as `src/telegram/<x>` now live under `packages/telegram-channel/src/<x>`, except the two
-glue modules below.
+elsewhere in this document's history as `src/telegram/<x>` now live under `packages/telegram-channel/src/<x>`, except
+the glue modules below.
 
 - `packages/telegram-channel/` (`@minions/telegram-channel`, `private`, `type: module`, no dependencies, no build of
   its own; minions bundles it from source into `dist/cli.js` through a relative import). `src/`: `bot-api.ts`,
@@ -252,7 +257,8 @@ glue modules below.
 - Errors: the package throws `ChannelError` (code, message, hint, details; the same codes as before). In minions,
   `MinionsError` has a `Symbol.hasInstance` that also accepts a `ChannelError`, so every `instanceof MinionsError`
   check and the CLI's error report treat it exactly as before.
-- Minions glue that stays in `src/telegram`: `channel.ts` (`resolveChannel` over the minions `ChannelSetting`) and
+- Minions glue that stays in `src/telegram`: `channel.ts` (`resolveChannel` over the minions `ChannelSetting`),
+  `channel-config.ts` (builds the package's `ChannelConfig` from minions settings, task-182) and
   `probe.ts` (the probe report and doctor mapping; it re-exports `ProbeItem`, now defined in `channel/launch.ts`).
   No re-export shims for the moved files: the importers were switched to the package entry.
 - `isolation.ts` moved whole: its coordinator check (`claudeOwner`) only walks a process table passed in, so it needs
@@ -311,14 +317,14 @@ latest message") is replaced by rules 1 and 3 above. See that doc.
    channel server loaded with `--mcp-config` and `--dangerously-load-development-channels` in a throwaway
    `CLAUDE_CONFIG_DIR`, started detached in tmux; record the exact spec syntax, whether a startup confirmation
    appears, and whether notifications arrive, in this doc. Live claude run, so the coordinator runs it. Depends: none.
-1. **Bot API client extraction and server core.** Criteria: `src/telegram/bot-api.ts` shared by the manager (its
+1. **Bot API client extraction and server core.** Criteria: `bot-api.ts` shared by the manager (its
    tests unchanged and passing); `minions telegram channel serve` with the JSON-RPC handshake, `reply` (with
    `reply_to`, `ref`), inbound text and media with the reply meta, gate and pairing code, `/start` `/help` `/status`,
    lock and the coordinator-wins rules, token from file only; 409 handling (three in a row is persistent, backoff,
    argv check, at most one kill per launch) with tests: no kill when argv does not match an official `server.ts`
    (PID reuse), a second 409 run after one kill does not kill again, a single 409 only retries, backoff is bounded; fake Bot API and fake MCP tests; typecheck and tests
    pass. Depends: 0.
-   *Built (task-67.2):* `src/telegram/bot-api.ts`, `src/telegram/channel/core.ts`, `src/telegram/channel/server.ts`,
+   *Built (task-67.2, now under `packages/telegram-channel/src/`):* `bot-api.ts`, `channel/core.ts`, `channel/server.ts`,
    `minions telegram channel serve` (not in any launch path yet). Interim choices: the message map is a bounded JSON
    file (`<state dir>/channel-messages.json`, 500 entries, 0600) until phase 2 moves it to `tg_messages`; the offset
    is `<state dir>/channel-offset.json`; the launch record gets an optional `launchId` that phase 3 writes (until then
