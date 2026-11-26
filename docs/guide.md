@@ -567,6 +567,8 @@ Everything goes to the host-only `config.local.json` and is validated before it 
 
 **Telegram** uses the official Claude Code channel plugin (a research preview) with your own bot. Only paired senders can control the coordinator; unpaired senders are dropped. Pair only yourself, because allowlisted senders can also approve tool-permission prompts. If Telegram is unavailable, the coordinator starts in terminal mode and says why. Each bot can be polled by only one coordinator at a time, so use a separate bot for each project you run at the same time. Managing several projects together (check and upgrade all, a shared budget, one view, restart after a reboot) is designed in [docs/design/multi-project.md](design/multi-project.md), not built yet.
 
+The Telegram channel code (the Bot API client, the access policy and the MCP channel server) lives in its own package, [packages/telegram-channel](../packages/telegram-channel/README.md), which minions bundles into its CLI; `src/telegram` keeps only the minions glue (channel selection, the config mapping and the probe). The package's README has the full option table, pairing, threading rules and limits, and shows how to use the same channel as a Claude Code plugin in a plain `claude` session without minions.
+
 `communication.channel` takes three values:
 
 | Value | Effective channel |
