@@ -1,8 +1,9 @@
 // The Telegram Bot API client of the minions-owned channel server (packages/telegram-channel/src/channel/server.ts);
 // docs/design/telegram-channel.md, "Server shape", layer 1.
 //
-// - fetch only, JSON bodies, plain text (no parse_mode). The token travels only in the request URL path; every error
-//   message is redacted (the token itself and anything token-shaped) and never includes it.
+// - fetch only, JSON bodies; sendMessage is plain text unless the caller passes `html` (parse_mode HTML, task-178).
+//   The token travels only in the request URL path; every error message is redacted (the token itself and anything
+//   token-shaped) and never includes it.
 // - Error mapping: 401/404 is a rejected token (AUTH_REQUIRED); 409 is "another process polls this bot" (CONFLICT);
 //   anything else that is not `ok` is NETWORK_RETRYABLE, with `details.retryAfterMs` when Telegram sent retry_after
 //   (429). A fetch failure is NETWORK_RETRYABLE too. The wording of the AUTH and CONFLICT errors is per caller.
@@ -58,6 +59,10 @@ export function splitMessage(text: string, max = MESSAGE_MAX_CHARS): string[] {
   if (rest.trim() || !chunks.length) chunks.push(rest);
   return chunks;
 }
+
+/** True for Telegram's 400 rejecting a message's markup ("can't parse entities"); matched by the description, not the code. */
+export const isParseEntitiesError = (e: unknown): boolean =>
+  e instanceof ChannelError && e.code === 'NETWORK_RETRYABLE' && /can't parse entities/i.test(e.message);
 
 /** The parts of a Bot API user / chat / message / update minions reads. */
 export interface TelegramUser { id: number; is_bot?: boolean; username?: string; first_name?: string }
@@ -229,10 +234,14 @@ export class BotApi {
     return (updates as TelegramUpdate[]).filter((u) => typeof u?.update_id === 'number' && Number.isSafeInteger(u.update_id));
   }
 
-  /** sendMessage (plain text, no link preview; cut hard at Telegram's limit, callers split first); the new message id, or null when Telegram sent none. */
-  async sendMessage(chatId: number | string, text: string, o: { keyboard?: InlineKeyboard; replyTo?: number } = {}): Promise<number | null> {
+  /**
+   * sendMessage (plain text, or Telegram HTML with `html`; no link preview; cut hard at Telegram's limit, callers split
+   * first); the new message id, or null when Telegram sent none.
+   */
+  async sendMessage(chatId: number | string, text: string, o: { keyboard?: InlineKeyboard; replyTo?: number; html?: boolean } = {}): Promise<number | null> {
     const r = await this.callRetry('sendMessage', {
       chat_id: chatId, text: truncateCodePoints(text, TELEGRAM_MAX_CHARS), disable_web_page_preview: true,
+      ...(o.html ? { parse_mode: 'HTML' } : {}),
       ...(o.replyTo !== undefined ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
       ...(o.keyboard ? { reply_markup: { inline_keyboard: o.keyboard } } : {}),
     }) as { message_id?: unknown } | null;
