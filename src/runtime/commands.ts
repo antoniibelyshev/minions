@@ -16,7 +16,7 @@ import { readJson } from '../core/fsutil.js';
 import { emit, redact, reportError } from '../core/output.js';
 import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js';
 import { approveOnHost } from '../host/approvals.js';
-import { delegateToRuntime } from '../host/delegate.js';
+import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -1507,7 +1507,11 @@ export function register(program: Command): void {
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
-      if (runtimeMode() === 'host') return delegate(cmd); // the host runtime answers itself (a Docker project is refused there)
+      if (runtimeMode() === 'host') { // the host runtime answers itself (a Docker project is refused there)
+        const warning = await invalidConfigWarning(); // on stderr, so --json stdout stays one envelope
+        if (warning) process.stderr.write(warning + '\n');
+        return delegate(cmd);
+      }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
