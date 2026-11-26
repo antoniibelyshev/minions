@@ -48,7 +48,7 @@ function invocations(file: string, text: string): Invocation[] {
   return found;
 }
 
-const longs = (c: Command) => (c.options as readonly Option[]).flatMap((o) => [o.long, o.negate ? o.long?.replace(/^--no-/, '--') : undefined]).filter(Boolean);
+const longs = (c: Command) => (c.options as readonly Option[]).map((o) => o.long).filter(Boolean);
 
 /** Problems resolving one invocation against the command tree: an unknown subcommand or option. */
 function problems(program: Command, words: string[]): string[] {
@@ -93,6 +93,7 @@ describe('e2e scripts use only existing minions commands (task-193)', () => {
     expect(problems(program, ['config', 'show'])).toEqual(['unknown command config']);
     expect(problems(program, ['pull', '--no-ff-main', '--bogus'])).toEqual(['unknown option --bogus for pull']);
     expect(problems(program, ['pull', '--no-ff-main', '--json'])).toEqual([]);
+    expect(problems(program, ['pull', '--ff-main'])).toEqual(['unknown option --ff-main for pull']);
   });
 
   it('splits words at pipes, redirects and command substitution ends', () => {

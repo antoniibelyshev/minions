@@ -219,8 +219,8 @@ ok "Claude Code in the container sends the helper key to ANTHROPIC_BASE_URL"
 "$M" start --no-attach --json >/dev/null
 expect_eq "$(cx printenv MINIONS_AUTH_METHOD)" login "back to login: container recreated"
 cx test ! -e /opt/minions/secrets/anthropic-api-key || fail "Claude key still present for login"
-# (Check the --settings JSON only: the appended system prompt mentions apiKeyHelper in prose.)
-expect_eq "$(cx minions coordinator --print-command --json | json '"apiKeyHelper" in JSON.parse(d.data.claude.args[d.data.claude.args.indexOf("--settings")+1])')" false "login settings must not set apiKeyHelper"
+# Every argv word of the coordinator (tmux) and terminal (claude) launch, except the appended system prompt (it mentions apiKeyHelper in prose).
+expect_eq "$(cx minions coordinator --print-command --json | json '[d.data.tmux.args,d.data.claude.args].flatMap(a=>a.filter((w,i)=>a[i-1]!=="--append-system-prompt"&&w.includes("apiKeyHelper"))).length')" 0 "login launch must not set apiKeyHelper"
 ok "login method: no Claude key in the secrets mount, no apiKeyHelper"
 [ ! -e "$SECRET" ] && ok "host key file removed for login" || fail "host key file still present"
 
