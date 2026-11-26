@@ -25,7 +25,7 @@ ignored `.env` absent, volumes survive recreation. All test resources are remove
 
 `npm run e2e` (scripts/e2e.sh) drives the full terminal workflow without a Claude login: pack and
 install into a temp prefix, private and shared `init`, `doctor`, `start --no-attach`, the
-engineer → tester → reviewer lease flow, hooks, `export`, restart persistence, helper-mode Claude
+engineer → reviewer lease flow, hooks, `pull`, restart persistence, helper-mode Claude
 key provisioning (fake key script), and `uninstall`.
 It uses a temp `MINIONS_HOME` and disposable repos and removes its containers and volumes on exit.
 
@@ -33,7 +33,7 @@ It uses a temp `MINIONS_HOME` and disposable repos and removes its containers an
 `--runtime host`, doctor host checks, `start --no-attach` (warning, separate clone, 0700 dirs), the lease
 flow through the shim, host-delegated status/pause/resume, a coordinator launch through a fake tmux and
 fake claude (dedicated `-L` server, sandbox settings, user `GH_TOKEN` dropped), a shim path with a space,
-`export`, helper-mode Claude key (`apiKeyHelper` quoting), `runtime
+`pull`, helper-mode Claude key (`apiKeyHelper` quoting), `runtime
 set`, and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
 
 ### Host runtime (no Docker)
