@@ -200,11 +200,6 @@ describe('minions status --all on the command line', () => {
     }
   });
 
-  it('--all with --check is refused', async () => {
-    const r = await cli(['status', '--all', '--check', '--json']);
-    expect(JSON.parse(r.out.trim().split('\n').at(-1)!).error.message).toMatch(/cannot be combined/);
-  });
-
   it('on the host with no registered projects it prints the empty report and exits 0', async () => {
     const r = await cli(['status', '--all', '--json']);
     expect(r.code).toBe(0);

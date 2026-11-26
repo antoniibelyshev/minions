@@ -20,14 +20,13 @@ import { parseSessionKey } from './sessions.js';
 export const SESSION_ENV = 'MINIONS_SESSION';
 export type SessionScopeKind = 'task' | 'general' | 'thread' | 'interactive';
 
-/** The owner's terminal session (`session:terminal`, the coordinator wrapper's claude): `session:<name>`, no DB row, no Stop guard, no automatic reset. */
-export const INTERACTIVE_PREFIX = 'session:';
-export const INTERACTIVE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+/** The owner's terminal session (the coordinator wrapper's claude; the only `interactive` scope): no DB row, no Stop guard, no automatic reset. */
+export const TERMINAL_SESSION = 'session:terminal';
 export interface SessionScope { key: string; kind: SessionScopeKind; taskId: string | null }
 
-/** Parses a session key: `session:<name>`, `general`, `task:<id>` or `thread:<root message id>` (parseSessionKey); throws MinionsError otherwise. */
+/** Parses a session key: `session:terminal`, `general`, `task:<id>` or `thread:<root message id>` (parseSessionKey); throws MinionsError otherwise. */
 export function parseScope(raw: string): SessionScope {
-  if (raw.startsWith(INTERACTIVE_PREFIX) && INTERACTIVE_NAME.test(raw.slice(INTERACTIVE_PREFIX.length))) return { key: raw, kind: 'interactive', taskId: null };
+  if (raw === TERMINAL_SESSION) return { key: raw, kind: 'interactive', taskId: null };
   const k = parseSessionKey(raw);
   return { key: k.key, kind: k.kind, taskId: k.taskId };
 }

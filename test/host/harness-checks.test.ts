@@ -1,4 +1,4 @@
-// task-14.3: `harness.*` checks in `minions status --check` / `doctor` (docs/design/agent-runtimes.md D7):
+// task-14.3: `harness.*` checks in `minions doctor` (docs/design/agent-runtimes.md D7):
 // helper absent, present but failing, and passing, plus the runDoctor wiring. All fakes: no Docker.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
@@ -118,7 +118,7 @@ const container = (probe: RunResult | null, calls: string[], running = true) => 
 };
 const ok = (data: WorkProbeReport): RunResult => ({ code: 0, stdout: JSON.stringify({ ok: true, data }), stderr: '' });
 
-describe('runDoctor (doctor and status --check): harness.* checks', () => {
+describe('runDoctor (doctor): harness.* checks', () => {
   it('Claude-only config: no harness.* checks and the probe is never run', async () => {
     const repo = makeRepo(env.root);
     await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });

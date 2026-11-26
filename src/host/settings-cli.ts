@@ -1,4 +1,4 @@
-// `minions settings [--list] | settings set <key> <value> | settings restart` (host): applies changes from
+// `minions settings [--list | --explain] | settings set <key> <value> | settings restart` (host): applies changes from
 // the settings model (src/host/settings.ts): validation, the loosening confirmation, the write to the
 // right layer, regeneration of the derived files, and the graceful coordinator restart
 // (`minions coordinator restart --recover` in the runtime, the same call `minions upgrade` makes; it is
@@ -32,7 +32,7 @@ import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
 import { Compose } from './docker.js';
-import { loadProjectJson, type ProjectJson } from './project.js';
+import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import {
@@ -236,9 +236,11 @@ export function registerSettings(program: Command, io: SettingsCliIO): Command {
   const cmd = program.command('settings')
     .description('List every setting with its value, source and how a change takes effect; change one with set <key> <value>')
     .option('--list', 'the same list (the default)')
+    .option('--explain', 'instead: the raw effective config, every value with its source (default/project/local/session)')
     .option('--shared', 'write to the shared .minions/config.json (shared installs; default: the host-only config.local.json)')
-    .action(action(async (_o: unknown, c: Command) => {
+    .action(action(async (o: { explain?: boolean }, c: Command) => {
       requireMode('host');
+      if (o.explain) { await explainAction(await currentProject(), globalOpts(c).json); return; }
       await listAction(await currentProject(), globalOpts(c).json, runtime);
     }));
   addSetCommand(cmd, io, runtime);
@@ -428,7 +430,27 @@ async function listAction(project: ProjectJson, json: boolean, runtime: Settings
     { json, human: () => [formatList(views), ...(ctx.overlayWarning ? [`warning: ${ctx.overlayWarning}`] : [])].join('\n') });
 }
 
-/** `settings set` (also registered as the `config set` alias). */
+/** `settings --explain`: the raw effective config with the source of every value. */
+async function explainAction(project: ProjectJson, json: boolean): Promise<void> {
+  const eff = await loadEffectiveConfig(project);
+  emit({ config: eff.config, provenance: eff.provenance, sources: eff.sources }, { json, human: () => Object.entries(eff.provenance)
+    .sort(([a], [b]) => a.localeCompare(b)).map(([k, s]) => `${k} = ${JSON.stringify(get(eff.config, k))}  (${s})`).join('\n') });
+}
+
+/** Resolve a dotted provenance path; keys may themselves contain dots (e.g. `capabilities.code.edit`). */
+function get(obj: unknown, dotted: string): unknown {
+  if (dotted === '') return obj;
+  if (!obj || typeof obj !== 'object') return undefined;
+  const rec = obj as Record<string, unknown>;
+  const parts = dotted.split('.');
+  for (let i = parts.length; i > 0; i--) {
+    const key = parts.slice(0, i).join('.');
+    if (key in rec) return get(rec[key], parts.slice(i).join('.'));
+  }
+  return undefined;
+}
+
+/** `settings set`. */
 export function addSetCommand(parent: Command, io: Pick<SettingsCliIO, 'confirm'>, runtime: SettingsRuntime = defaultSettingsRuntime): Command {
   return parent.command('set <key> <value>')
     .description('Change one setting (validated; loosening changes need a confirmation or --yes)')
@@ -453,16 +475,6 @@ export function addSetCommand(parent: Command, io: Pick<SettingsCliIO, 'confirm'
       const restart = c.getOptionValueSource('restart') === 'cli' ? o.restart : undefined;
       const r = await applySetting(ctx, key, value, { layer: shared ? 'shared' : 'local', yes: o.yes, restart, dryRun, expectRevision }, { runtime, confirm: json ? async () => null : io.confirm });
       emit(r, { json, human: formatSet });
-    }));
-}
-
-/** `config list` alias of `settings --list`. */
-export function addListCommand(parent: Command, runtime: SettingsRuntime = defaultSettingsRuntime): Command {
-  return parent.command('list')
-    .description('Alias of `minions settings --list`')
-    .action(action(async (_o: unknown, c: Command) => {
-      requireMode('host');
-      await listAction(await currentProject(), globalOpts(c).json, runtime);
     }));
 }
 

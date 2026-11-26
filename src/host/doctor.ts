@@ -574,7 +574,7 @@ export function formatDoctor(r: DoctorReport): string {
   return L.join('\n');
 }
 
-/** Blocking problems (a FAIL check) make `doctor` / `status --check` exit non-zero; warnings keep exit 0. */
+/** Blocking problems (a FAIL check) make `doctor` exit non-zero; warnings keep exit 0. */
 export function applyDoctorExit(r: Pick<DoctorReport, 'healthy'>): void {
   if (!r.healthy) process.exitCode = 1;
 }

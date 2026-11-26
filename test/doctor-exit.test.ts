@@ -34,12 +34,11 @@ describe('doctor exit code', () => {
   it('exits 0 when healthy (warnings do not block)', async () => {
     report.value = { healthy: true, projectId: null, checks: [{ name: 'x', status: 'warn', detail: 'd' }] };
     expect((await run(['doctor'])).code).toBe(0);
-    expect((await run(['status', '--check'])).code).toBe(0);
   });
 
-  it('exits non-zero on a blocking FAIL for doctor and status --check, still printing the report', async () => {
+  it('exits non-zero on a blocking FAIL, still printing the report', async () => {
     report.value = { healthy: false, projectId: null, checks: [{ name: 'x', status: 'fail', detail: 'd' }] };
-    for (const args of [['doctor'], ['status', '--check']]) {
+    for (const args of [['doctor']]) {
       const r = await run([...args, '--json']);
       expect(r.code, args.join(' ')).toBe(1);
       expect(JSON.parse(r.out).data.healthy).toBe(false);

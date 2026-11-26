@@ -1,6 +1,6 @@
 // Host runtime only (MINIONS_RUNTIME=host): hardening for git commands that minions runs in the agents'
 // workspace clone. Some of them run OUTSIDE the Claude Code sandbox (`minions start` import/refresh,
-// `minions export`, delegated `minions work publish|approve`, and the unsandboxed hooks), while the
+// `minions pull`, delegated `minions work publish|approve`, and the unsandboxed hooks), while the
 // workspace (.git/config, .git/info, .gitattributes, gitfiles) is agent-writable. Command-line `-c`
 // values are read after the repository config, so they neutralize the repository settings that make
 // git run programs or talk to other hosts:

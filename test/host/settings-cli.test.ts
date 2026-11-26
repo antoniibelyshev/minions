@@ -1,5 +1,5 @@
 // `minions settings --list --json` and `minions settings set <key> <value>` through the real program
-// (commander wiring, --json envelopes, --yes, the `config list|set` aliases). Docker is faked as not running.
+// (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). Docker is faked as not running.
 import { existsSync, readFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -83,7 +83,7 @@ describe('minions settings (CLI)', () => {
     expect(d.settings.find((s) => s.key === 'secrets.telegram')).toMatchObject({ value: 'provisioned' });
   });
 
-  it('set --json: a loosening change is refused without --yes, applied with it; the config set alias works too', async () => {
+  it('set --json: a loosening change is refused without --yes, applied with it; settings --explain shows the raw config', async () => {
     const { repo, local } = await install();
     const refused = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--json']);
     expect(refused.code).not.toBe(0);
@@ -91,14 +91,25 @@ describe('minions settings (CLI)', () => {
     const ok = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--yes', '--json']);
     expect(ok.code).toBe(0);
     expect(envelope(ok.out).data).toMatchObject({ key: 'execution.maxActiveTasks', from: 3, to: 4, layer: 'local', written: true });
-    const alias = await cli(repo, ['config', 'set', 'execution.maxEngineers', '4', '--yes']);
-    expect(alias.code).toBe(0);
-    expect(alias.out).toContain('execution.maxEngineers: 2 -> 4');
+    const human = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes']);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain('execution.maxEngineers: 2 -> 4');
     expect(JSON.parse(readFileSync(local, 'utf8'))).toEqual({ execution: { maxActiveTasks: 4, maxEngineers: 4 } });
-    const list = await cli(repo, ['config', 'list']);
-    expect(list.out).toContain('execution.maxEngineers = 4  (local override)');
-    const show = await cli(repo, ['config', 'show', '--json']);
-    expect(envelope(show.out).data.execution.maxEngineers).toBe(4);
+    const explain = await cli(repo, ['settings', '--explain', '--json']);
+    expect(explain.code).toBe(0);
+    const d = envelope(explain.out).data as { config: { execution: { maxEngineers: number } }; provenance: Record<string, string> };
+    expect(d.config.execution.maxEngineers).toBe(4);
+    expect(d.provenance['execution.maxEngineers']).toBe('local');
+    expect((await cli(repo, ['settings', '--explain'])).out).toMatch(/^execution\.maxEngineers = 4  \(local\)$/m);
+  });
+
+  it('the removed `minions config` alias is an unknown command', async () => {
+    const { repo } = await install();
+    for (const args of [['config', 'list'], ['config', 'set', 'execution.maxEngineers', '4'], ['config', 'show']]) {
+      const r = await cli(repo, args);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/unknown command 'config'/);
+    }
   });
 
   it('set: a restart-needing change with the runtime down reports not-running; --shared is refused on a private install', async () => {
@@ -123,7 +134,7 @@ describe('minions settings (CLI)', () => {
     const outs = [
       await cli(repo, ['settings', '--list']),
       await cli(repo, ['settings', '--list', '--json']),
-      await cli(repo, ['config', 'list']),
+      await cli(repo, ['settings', '--explain', '--json']),
       await cli(repo, ['settings', 'set', 'secrets.telegram', TOKEN]),
       await cli(repo, ['settings', 'set', 'secrets.telegram', TOKEN, '--json']),
     ];
