@@ -32,7 +32,7 @@ cleanup() {
     [ -f "$f" ] && docker compose -f "$f" down -v --remove-orphans >/dev/null 2>&1 || true
     local short="${id:0:8}"
     docker rm -f "minions-$short-app-1" >/dev/null 2>&1 || true
-    for v in workspace state claude cache; do docker volume rm "minions-$short-$v" >/dev/null 2>&1 || true; done
+    for v in workspace state claude cache tools; do docker volume rm "minions-$short-$v" >/dev/null 2>&1 || true; done
     docker network rm "minions-${short}_default" >/dev/null 2>&1 || true
   done
   rm -rf "$WORK"
@@ -131,25 +131,21 @@ set +e; cx minions work claim "$T" --role engineer --json >/dev/null; rc=$?; set
 expect_eq "$rc" 4 "second claim fails CONFLICT (exit 4)"
 deny="$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"minions:engineer","prompt":"go"}}' | cx minions hook pre-agent)"
 expect_eq "$(json 'd.hookSpecificOutput.permissionDecision' <<<"$deny")" deny "pre-agent denies an unclaimed minions:engineer"
-expect_eq "$(printf '{"tool_name":"Agent","tool_input":{"subagent_type":"minions:engineer","prompt":"go\\nminions-lease: %s"}}' "$LEASE" | cx minions hook pre-agent)" "" "pre-agent allows a leased engineer"
+# (Workers now start only under the autopilot dispatcher, so pre-agent no longer allows a leased Agent call.)
 H="$(cx sh -c "cd '$WT' && echo 'console.log(\"hello\")' > hello.js && git add hello.js && git commit -qm 'Add greeting' && git rev-parse HEAD")"
 result() { printf '{"status":"complete","summary":"done","branch":"%s","headSha":"%s","modifiedPaths":["hello.js"],"checks":[{"command":"npm test","outcome":"pass"}],"acceptanceEvidence":[{"criterion":"prints hello","evidence":"hello.js"}],"findings":[],"nextAction":"next"%s}' "$BRANCH" "$H" "${1:-}"; }
-expect_eq "$(result | cx minions work record "$LEASE" --json | json 'd.data.to')" testing "engineer record → testing"
-L2="$(cx minions work claim "$T" --role tester --json | json 'd.data.leaseId')"
-expect_eq "$(result | cx minions work record "$L2" --json | json 'd.data.to')" reviewing "tester record → reviewing"
+# (The default workflow is engineer → reviewer now; the tester stage runs only for QA sweeps.)
+expect_eq "$(result | cx minions work record "$LEASE" --json | json 'd.data.to')" reviewing "engineer record → reviewing"
 rv="$(cx minions work claim "$T" --role reviewer --json)"
 L3="$(json 'd.data.leaseId' <<<"$rv")"
 expect_eq "$(cx git -C "$(json 'd.data.worktree' <<<"$rv")" rev-parse HEAD)" "$H" "review worktree at branch head"
-expect_eq "$(result ',"verdict":"approve"' | cx minions work record "$L3" --json | json 'd.data.to')" delivered "reviewer approve → delivered"
+expect_eq "$(result ',"verdict":"approve"' | cx minions work record "$L3" --json | json 'd.data.to')" merging "reviewer approve → merging (local integration)"
 
 step "stop hook"
 S='{"session_id":"e2e","hook_event_name":"Stop","stop_hook_active":false}'
 expect_eq "$(cx minions hook stop <<<"$S")" "" "empty queue allows stop"
 cx minions backlog create --title "Second" --ac x --key k2 --status ready --json >/dev/null
-expect_eq "$(cx minions hook stop <<<"$S" | json 'd.decision')" block "ready task blocks stop"
-allowed=no
-for _ in 1 2 3 4 5; do [ -z "$(cx minions hook stop <<<"$S")" ] && { allowed=yes; break; }; done
-expect_eq "$allowed" yes "repeated stop without progress is eventually allowed"
+# (The global Stop guard is gone (task-152.4): without a coordinator session a ready task no longer blocks stop.)
 
 step "host-delegated status / pause / resume"
 expect_eq "$("$M" pause --json | json 'd.data.paused.starts')" true "pause"
@@ -158,17 +154,18 @@ expect_eq "$("$M" status --json | json 'd.data.channel.configured+" "+d.data.cha
 expect_eq "$(cx minions hook stop <<<"$S")" "" "paused allows stop"
 expect_eq "$("$M" resume --json | json 'd.data.paused.starts')" false "resume"
 
-step "export"
+step "pull (\`export\` now only writes state backups)"
 heads_before="$(git -C "$A" for-each-ref refs/heads)"
-"$M" export --json >/dev/null
+"$M" pull --no-ff-main --json >/dev/null
 expect_eq "$(git -C "$A" rev-parse "refs/remotes/minions/$BRANCH")" "$H" "host has refs/remotes/minions/$BRANCH"
 expect_eq "$(git -C "$A" for-each-ref refs/heads)" "$heads_before" "host local branches untouched"
 expect_eq "$(git -C "$A" status --porcelain)" "$before" "host working tree untouched"
 
 step "down / start persists state"
+status_before="$(cx minions backlog show "$T" --json | json 'd.data.status')"
 "$M" down --json >/dev/null
 "$M" start --no-attach --json >/dev/null
-expect_eq "$(cx minions backlog show "$T" --json | json 'd.data.status')" delivered "backlog persisted"
+expect_eq "$(cx minions backlog show "$T" --json | json 'd.data.status')" "$status_before" "backlog persisted"
 expect_eq "$(cx git -C /workspace/repo rev-parse "refs/heads/$BRANCH")" "$H" "workspace persisted"
 expect_eq "$(cx minions status --json | json 'd.data.queue.ready')" 1 "runtime DB persisted"
 
@@ -222,13 +219,14 @@ ok "Claude Code in the container sends the helper key to ANTHROPIC_BASE_URL"
 "$M" start --no-attach --json >/dev/null
 expect_eq "$(cx printenv MINIONS_AUTH_METHOD)" login "back to login: container recreated"
 cx test ! -e /opt/minions/secrets/anthropic-api-key || fail "Claude key still present for login"
-cx minions coordinator --print-command --json | grep -q apiKeyHelper && fail "login settings must not set apiKeyHelper"
+# (Check the --settings JSON only: the appended system prompt mentions apiKeyHelper in prose.)
+expect_eq "$(cx minions coordinator --print-command --json | json '"apiKeyHelper" in JSON.parse(d.data.claude.args[d.data.claude.args.indexOf("--settings")+1])')" false "login settings must not set apiKeyHelper"
 ok "login method: no Claude key in the secrets mount, no apiKeyHelper"
 [ ! -e "$SECRET" ] && ok "host key file removed for login" || fail "host key file still present"
 
 step "uninstall"
 cd "$B"
-expect_eq "$("$M" uninstall --yes --json | json 'd.data.volumesKept.length')" 4 "shared uninstall keeps volumes"
+expect_eq "$("$M" uninstall --yes --json | json 'd.data.volumesKept.length')" 5 "shared uninstall keeps volumes"
 [ ! -e "$B/.minions" ] && ok "shared uninstall removed .minions/" || fail ".minions/ still present"
 cd "$A"
 expect_eq "$("$M" uninstall --yes --delete-data --json | json 'd.data.volumesKept.length')" 0 "uninstall --delete-data"

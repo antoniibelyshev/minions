@@ -107,7 +107,8 @@ doc="$("$M" doctor --json || true)"  # doctor exits 1 on blocking FAIL; the chec
 expect_eq "$(json 'd.data.checks.find(c=>c.name==="runtime").status' <<<"$doc")" warn "doctor: runtime is a warn-level check"
 for t in tmux claude backlog git; do expect_eq "$(json "d.data.checks.find(c=>c.name===\"host.$t\").status" <<<"$doc")" ok "doctor: host.$t"; done
 expect_eq "$(json 'd.data.checks.some(c=>c.name.startsWith("docker."))' <<<"$doc")" false "doctor does not check Docker"
-expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").status' <<<"$doc")" ok "doctor: setup check (verification commands inferred)"
+# The demo is a Node project with local integration and no verification.setupCommands, so setup warns (task-136).
+expect_eq "$(json '!d.data.checks.find(c=>c.name==="setup").detail.includes("no verification commands")' <<<"$doc")" true "doctor: setup check (verification commands inferred)"
 
 step "start --no-attach: warning, separate workspace clone, state"
 start_err="$WORK/start.err"
@@ -136,8 +137,7 @@ expect_eq "$(json 'd.sandbox.filesystem.allowWrite.some(p=>p.startsWith("~"))' <
 expect_eq "$(json 'd.sandbox.filesystem.denyRead.includes(process.env.MINIONS_HOME)' <<<"$settings")" true "data root unreadable to sandboxed commands"
 expect_eq "$(json 'd.sandbox.network.allowUnixSockets.length' <<<"$settings")" 0 "no Unix sockets"
 expect_eq "$(json 'd.permissions.allow.includes("Bash(git *)")' <<<"$settings")" false "no blanket git allow"
-set +e; "$SHIM" telegram install --json >/dev/null 2>&1; rc=$?; set -e
-expect_eq "$rc" 11 "telegram install refused in the host runtime"
+# (`telegram install` was removed; its host-runtime refusal step is gone with it.)
 t1="$("$SHIM" backlog create --title "Add greeting" --ac "prints hello" --key k1 --status ready --json)"
 T="$(json 'd.data.task.id' <<<"$t1")"
 brief="$("$SHIM" work claim "$T" --role engineer --json)"
@@ -151,7 +151,7 @@ result() { printf '{"status":"complete","summary":"done","branch":"%s","headSha"
 # No QA label: the default workflow skips the tester stage.
 expect_eq "$(result | "$SHIM" work record "$LEASE" --json | json 'd.data.to')" reviewing "engineer -> reviewing"
 L3="$("$SHIM" work claim "$T" --role reviewer --json | json 'd.data.leaseId')"
-expect_eq "$(result ',"verdict":"approve"' | "$SHIM" work record "$L3" --json | json 'd.data.to')" delivered "reviewer approve -> delivered"
+expect_eq "$(result ',"verdict":"approve"' | "$SHIM" work record "$L3" --json | json 'd.data.to')" merging "reviewer approve -> merging (local integration)"
 
 step "host CLI runs status / pause / resume directly (no docker exec)"
 expect_eq "$("$M" pause --json | json 'd.data.paused.starts')" true "pause"
@@ -208,19 +208,19 @@ set +e; node "$WORK/linked-cli/node_modules/minions/dist/cli.js" upgrade --now -
 expect_eq "$rc" 11 "upgrade through a link into the workspace is refused"
 expect_eq "$(cat "$SHIM")" "$shim_now" "refused upgrade left the shim"
 rm -rf "$EVIL" "$WORK/linked-cli"
-# The runtime records an upgrade request; the owner applies it: export, fast-forward, upgrade, marked applied.
+# The runtime records an upgrade request; the owner applies it: pull, fast-forward, upgrade, marked applied.
 WH="$(cd "$W" && git -c user.name=a -c user.email=a@b -c commit.gpgsign=false commit -q --allow-empty -m "merged in the runtime" && git rev-parse HEAD)"
 RID="$("$SHIM" upgrade --from-container --reason "self-update" --json | json 'd.data.request.id')"
-"$M" export --json >/dev/null
+"$M" pull --no-ff-main --json >/dev/null
 "$M" upgrade --from-container --json >/dev/null 2>&1
 expect_eq "$(git -C "$A" rev-parse main)" "$WH" "upgrade --from-container fast-forwarded main from the host workspace"
 "$SHIM" settings requests mark "$RID" --status applied --json >/dev/null
 expect_eq "$("$SHIM" settings requests --all --json | json "d.data.requests.find(r=>r.id==='$RID').status")" applied "upgrade request marked applied"
 "$M" down --json >/dev/null
 
-step "export into refs/remotes/minions/*"
+step "pull into refs/remotes/minions/* (\`export\` now only writes state backups)"
 heads_before="$(git for-each-ref refs/heads)"
-"$M" export --json >/dev/null
+"$M" pull --no-ff-main --json >/dev/null
 expect_eq "$(git rev-parse "refs/remotes/minions/$BRANCH")" "$H" "host repo has refs/remotes/minions/$BRANCH"
 expect_eq "$(git for-each-ref refs/heads)" "$heads_before" "local branches untouched"
 
