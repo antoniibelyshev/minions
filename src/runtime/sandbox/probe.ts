@@ -1,5 +1,5 @@
 // Credential-free capability probe for process harnesses (docs/design/agent-runtimes.md D7), run inside
-// the container by `minions work probe` and reported by `minions status --check` / `doctor` as `harness.*`.
+// the container by `minions work probe` and reported by `minions doctor` as `harness.*`.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { run } from '../../core/exec.js';

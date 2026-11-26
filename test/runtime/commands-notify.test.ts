@@ -164,7 +164,7 @@ describe('task-57 phase 8: sessions and the router', () => {
     expect((await run('notify', 'enqueue', '--key', 'question:task-9:1', '--kind', 'question', '--text-file', text)).data.item.session).toBe('task:task-9');
     process.env.MINIONS_SESSION = 'general';
     expect((await run('notify', 'enqueue', '--key', 'question:general:1', '--kind', 'question', '--text-file', text)).data.item.session).toBe('general');
-    process.env.MINIONS_SESSION = 'session:alice';
+    process.env.MINIONS_SESSION = 'session:terminal';
     expect((await run('notify', 'enqueue', '--key', 'status:router:1', '--kind', 'status', '--text-file', text)).data.item.session).toBeNull();
     expect((await run('notify', 'enqueue', '--key', 'status:router:2', '--kind', 'status', '--session', 'task:task-3', '--text-file', text)).data.item.session).toBe('task:task-3');
     delete process.env.MINIONS_SESSION;

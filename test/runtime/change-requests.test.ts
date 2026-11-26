@@ -116,7 +116,7 @@ describe('upgrade in the runtime records a request', () => {
     const fcb = await cli(['upgrade', '--from-container', 'release/1.2', '--reason', 'sync']);
     expect(fcb.env.data.request).toMatchObject({ payload: { fromContainer: 'release/1.2' }, summary: 'upgrade --from-container release/1.2' });
     expect((await cli(['upgrade', '--from-container', '--evil', '--reason', 'x'])).env.ok).toBe(false);
-    for (const flag of [['--now'], ['--timeout', '10'], ['--rebuild-cli'], ['--sync-only']]) {
+    for (const flag of [['--now'], ['--timeout', '10'], ['--rebuild-cli']]) {
       const r = await cli(['upgrade', ...flag, '--reason', 'x']);
       expect(r.env.error!.code, flag.join(' ')).toBe('PRECONDITION');
       expect(r.env.error!.message).toMatch(/not available in an upgrade request/);
@@ -139,7 +139,6 @@ describe('upgrade in the runtime records a request', () => {
   it('settings set and settings restart are host-only in the runtime; nothing is recorded', async () => {
     const set = await cli(['settings', 'set', 'execution.maxActiveTasks', '5']);
     expect(set.env.error).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', hint: expect.stringContaining('minions control set') });
-    expect((await cli(['config', 'set', 'execution.maxActiveTasks', '5'])).env.error!.code).toBe('INCOMPATIBLE_RUNTIME');
     const restart = await cli(['settings', 'restart']);
     expect(restart.env.error).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', hint: expect.stringContaining('minions coordinator restart --recover --detach') });
     expect(rows()).toHaveLength(0);

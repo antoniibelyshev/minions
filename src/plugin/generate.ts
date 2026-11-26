@@ -153,7 +153,7 @@ function deliveryGuidance(cfg: MinionsConfig): string {
   if (localIntegrationEnabled(cfg)) return localIntegrationGuidance(cfg);
   const b = cfg.git.baseBranch;
   const base = code(b);
-  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the container clone. Nothing is pushed; the user fetches branches with `minions export` on the host';
+  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the container clone. Nothing is pushed; the user fetches branches with `minions pull` on the host';
   if (cfg.mode === 'supervised') return `${delivered}. Never merge into the local ${base}: the user integrates. Say "delivered", never "merged".`;
   return [
     `${delivered} (the integrated base arrives as \`minions/${b}\`).`,
@@ -191,7 +191,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
   const base = code(b);
   const askAll = can(cfg, 'base.merge') === 'ask';
   return [
-    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user fetches with \`minions export\` on the host (the integrated base arrives as \`minions/${b}\`).`,
+    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user fetches with \`minions pull\` on the host (the integrated base arrives as \`minions/${b}\`).`,
     '',
     `- Landed: the task becomes \`done\` with the note "merged into ${b} at <sha>". Say "delivered" until the task is \`done\`, "merged into ${base}" after. Dependents start only once their dependency is \`done\`.`,
     `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval.`,

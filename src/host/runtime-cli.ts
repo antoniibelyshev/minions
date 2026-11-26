@@ -102,7 +102,7 @@ export async function runRuntimeSet(to: string, o: { global?: boolean; yes?: boo
   if (from === target) notes.push(`The project already uses the ${target} runtime.`);
   else if (target === 'host') {
     notes.push(`Agents will work in a separate clone at ${hp.repo} (seeded from the committed ${project.baseBranch} branch on the next \`minions start\`), never in your checkout.`,
-      'Agent branches, backlog and runtime state in the container volumes are not copied: run `minions export` first to keep agent branches.');
+      'Agent branches, backlog and runtime state in the container volumes are not copied: run `minions pull` first to keep agent branches.');
   } else {
     notes.push(`The host runtime workspace and state at ${hp.root} are kept (delete them with \`minions uninstall --delete-data\`). The container keeps its own volumes.`);
   }

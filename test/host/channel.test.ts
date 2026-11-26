@@ -1,4 +1,4 @@
-// `minions channel show|set` and the `minions auth telegram` follow-up: writes to the effective project
+// `minions channel set` and the `minions auth telegram` follow-up: writes to the effective project
 // config file with a configRevision bump, never overwrites a file that fails to parse, next steps
 // (token / commit / restart / host runtime). Temp MINIONS_HOME, file credential store; no Docker.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -157,19 +157,6 @@ describe('minions channel set', () => {
 function readCfgOf(projectId: string) {
   return JSON.parse(readFileSync(projectPaths(projectId).configJson, 'utf8')) as Record<string, unknown>;
 }
-
-describe('minions channel show', () => {
-  it('configured vs effective, with the reason; a stored token turns auto into Telegram (docker)', async () => {
-    const { repo } = await install('private');
-    const s1 = await CH.runChannelShow({ cwd: repo, isRunning: notRunning });
-    expect(s1).toMatchObject({ configured: 'auto', effective: 'terminal', cause: 'no-token', source: 'project', tokenStored: false, runtime: 'docker', running: false });
-    expect(CH.formatChannelShow(s1)).toMatch(/configured auto \(project: .*config.json\)\neffective: terminal — auto: no Telegram bot token/);
-    await C.provisionTelegramToken({ projectId: s1.projectId, token: TOKEN, repoPath: repo, verify: false });
-    const s2 = await CH.runChannelShow({ cwd: repo, isRunning: notRunning });
-    expect(s2).toMatchObject({ configured: 'auto', effective: 'telegram', cause: 'unchecked', tokenStored: true });
-    expect(JSON.stringify(s2) + CH.formatChannelShow(s2)).not.toContain(TOKEN);
-  });
-});
 
 describe('auth telegram: offer to switch from terminal to auto', () => {
   it('interactive: default yes switches through the channel set path; declining or no terminal prints a hint', async () => {

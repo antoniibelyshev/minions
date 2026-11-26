@@ -741,8 +741,8 @@ export interface FleetUpgradeOps {
 }
 
 /** The source-phase flags belong to one checkout: refused with --all. */
-export function refuseFleetFlags(o: { fromContainer?: unknown; rebuildCli?: boolean; syncOnly?: boolean }): void {
-  const bad = [o.fromContainer !== undefined ? '--from-container' : null, o.rebuildCli ? '--rebuild-cli' : null, o.syncOnly ? '--sync-only' : null].filter(Boolean);
+export function refuseFleetFlags(o: { fromContainer?: unknown; rebuildCli?: boolean }): void {
+  const bad = [o.fromContainer !== undefined ? '--from-container' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
   if (bad.length) {
     throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not available with --all (they belong to one checkout).`,
       'Run `minions upgrade` with them in that repository first, then `minions upgrade --all`.');

@@ -5,7 +5,7 @@ project checkout, unless a step says otherwise. Two commands are always the firs
 
 ```sh
 minions status            # queue, workers (leases), pause/drain state, channel, restart-required
-minions status --check    # host health checks (same as `minions doctor`); --json for details
+minions doctor            # host health checks; --json for details
 ```
 
 Everything below works from the terminal without Claude. See [cli.md](cli.md) for every command.
@@ -28,7 +28,7 @@ schema version, every file's size and sha256) and a consistent snapshot of the r
 and the Claude login are not in the state volume, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
-worktrees; use `minions export` for branches) are not included.
+worktrees; use `minions pull` for branches) are not included.
 
 Restore into a running runtime (for example a fresh project volume after `minions start --no-attach`):
 
@@ -64,11 +64,11 @@ marked `rejected` as obsolete; from an older backup that does not record its run
 ## Docker is not running
 
 Symptoms: `minions start` fails with `DOCKER_UNAVAILABLE` or "Cannot connect to the Docker daemon";
-`minions status --check` fails its Docker check.
+`minions doctor` fails its Docker check.
 
 ```sh
 open -a Docker            # macOS Docker Desktop (or: colima start / sudo systemctl start docker)
-minions status --check    # the Docker check must pass
+minions doctor            # the Docker check must pass
 minions start             # recreates the container if needed (volumes are kept) and attaches
 ```
 
@@ -79,7 +79,7 @@ volumes that survive container and Docker restarts. Never run `docker compose do
 ## Claude authorization expired
 
 Symptoms: the coordinator or workers report authentication errors, `minions start` exits with
-`AUTH_REQUIRED`, `minions status --check` fails its Claude auth check.
+`AUTH_REQUIRED`, `minions doctor` fails its Claude auth check.
 
 - `login` method (default): attach and log in again inside the coordinator session.
 
@@ -166,9 +166,9 @@ back to `ready` (`minions backlog update` or Backlog.md) to have it picked up ag
 ## Telegram: pairing, no replies, or "another process is polling this bot"
 
 ```sh
-minions channel show          # configured vs effective channel, and why Telegram is off
+minions status                # configured vs effective channel, and why Telegram is off
 minions telegram status       # pairing policy, whether the running coordinator has Telegram, the poller check
-minions status --check        # telegram, telegram.credential, telegram.bot, telegram.plugin, telegram.poller checks (manager.* for the host manager bot)
+minions doctor                # telegram, telegram.credential, telegram.bot, telegram.plugin, telegram.poller checks (manager.* for the host manager bot)
 ```
 
 - **Pairing.** DM your bot; it answers with a code. In the coordinator terminal (`minions start`), type
@@ -203,7 +203,7 @@ on `minions upgrade`; they never enter the state volume or a state backup.
 The publisher ([guide](guide.md#publishing)) is one service per Mac. Start with:
 
 ```sh
-minions status --check          # the publish, publish.service, publish.auth and publish.last checks
+minions doctor                  # the publish, publish.service, publish.auth and publish.last checks
 minions settings requests --all # the coordinator's publish requests and the publisher's outcome per request
 ```
 
@@ -278,7 +278,7 @@ the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unle
 
 ## Still stuck
 
-- `minions status --check --json` and `minions status --json` give the full picture for a bug report
+- `minions doctor --json` and `minions status --json` give the full picture for a bug report
   (they never print tokens).
 - Inside the runtime, the hook log is `<state>/logs/hooks.log` (Docker: `/state/logs/hooks.log`; host
   runtime: `<project>/host/logs/hooks.log`).

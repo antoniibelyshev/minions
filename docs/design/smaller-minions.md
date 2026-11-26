@@ -337,3 +337,43 @@ and 122 keys in 28 sections): command 1 gives **41,355** non-test lines in 153 f
 finds one alias (`down` = `stop`). Command 6 gives **113** keys in 26 sections: the 12 removed keys, minus 3 because
 `harnesses.codex` is now written inline instead of as a shared `$ref` (it was shared with `harnesses.junie`), so its 4
 leaves count instead of 1; `backlog` and the top-level `permissionMode` were the 2 sections.
+
+## Removals (package 3)
+
+Decision record of package 3 (task-144.4): inventory C, approved by the owner on 2026-11-16 (poll on task-144,
+option 3). One commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of
+the commit). A removed command or alias fails with commander's `unknown command`, a removed option with `unknown
+option`; nothing is kept hidden.
+
+| Item | What was done | Removed command paths | Files | Lines |
+|---|---|---|---|---|
+| C1 | Deleted `minions config` (`list`, `set`, `show`) and `addListCommand`. `config show --explain` had no settings twin: it is now the `--explain` option of `minions settings` (the raw effective config with the source of every value; `--json` gives `config`, `provenance`, `sources`). scripts/dev/self-update.mjs reads the delivery mode and sensitive paths from `settings --explain --json` (`data.config`), scripts/e2e.sh checks `settings --explain` | `config`, `config list`, `config set`, `config show` | host/commands.ts, host/settings-cli.ts, surface.ts | -19 |
+| C2 | A bare `minions export` (it was `pull --no-ff-main`) is refused (PRECONDITION) with a one-line hint naming `minions pull`; `export --state` is unchanged. Messages and the generated coordinator prompt that told the owner to fetch with `minions export` say `minions pull` (the status skill too) | none (`export` stays for `--state`) | host/commands.ts, host/runtime-cli.ts, host/upgrade-source.ts, plugin/generate.ts, runtime/scheduler.ts, runtime/git-hardening.ts | 0 |
+| C3 | Deleted the `stop` alias of `down` | `stop` (alias) | host/commands.ts | 0 |
+| C4 | Deleted `minions status --check` (and its `--all`/`--check` refusal); hints that named it (the harness probe, the sandbox self-test) say `minions doctor` | option `status --check` | runtime/commands.ts, host/harness-checks.ts, runtime/sandbox/selftest.ts (+ comments) | -10 |
+| C5 | Deleted `minions upgrade --sync-only` (`upgradeSyncOnly`, `runSyncOnly`, `formatSyncOnly`, `SyncOnlyResult`, its entry in `refuseFleetFlags` and in the runtime's host-only flag list). scripts/dev/self-update.mjs syncs with `minions --json pull` and refuses the apply unless pull fast-forwarded the base or found it up to date (a skipped fast-forward refuses with pull's reason). `fastForwardHost` keeps its caller, `upgrade --from-container` (`syncFromContainer`); the helpers are not merged (A7 still holds) | option `upgrade --sync-only` | host/commands.ts, host/upgrade-source.ts, host/upgrade.ts | -51 |
+| C6 | Deleted `mode show` (the mode is in `minions status`) and `channel show` with `runChannelShow`/`formatChannelShow` (configured vs effective channel and the reason are in `minions status`, the configured value in `minions settings`). `set` stays | `mode show`, `channel show` | host/mode-cli.ts, host/channel-cli.ts | -46 |
+| C7 | `minions session new|attach|list`, `coordinator interactive` and runtime/interactive.ts were already removed by task-152.2 (above). What was left for extra sessions: the session scope accepted any `session:<name>`; it now accepts only `session:terminal` (`TERMINAL_SESSION` moved to session-scope.ts, re-exported by coordinator.ts) | none left | runtime/session-scope.ts, runtime/coordinator.ts | -1 |
+| Docs | docs/cli.md, guide.md and troubleshooting.md no longer name a removed path; the two stale links in docs/cli.md (bootstrap.md, unattended-delivery.md) point to [autonomy.md#removed-designs](autonomy.md#removed-designs) | - | docs/ | 0 in src/ |
+
+Total: **-127** non-test lines under `src/` (+62, -189), 1 top-level command, 6 command paths, 1 alias, 2 options.
+
+**`minions start` still attaches the main coordinator:** host/commands.ts runs `minions coordinator` in the runtime
+(`tmux new-session -A -s coordinator ... minions coordinator run`, buildCoordinatorCommand); the wrapper's claude is the
+terminal session `session:terminal`. test/runtime/interactive.test.ts (the terminal session launch, "`minions start`
+attaches with the same tmux command") and test/runtime/session-scope.test.ts cover it.
+
+**Kept:**
+
+- `runtime show` (C6): neither `minions settings` nor `minions status` reports a project's runtime (it is in
+  project.json, not a settings key), its host paths or the host-runtime warning; only `defaults show` has the global
+  default. Removing it would leave no command for the value. Package F (one runtime) decides the `runtime` command.
+- `export --state` (C2): the state backup, the counterpart of `import --state`.
+
+**Re-measured** on this branch against its base `cf9dc3a2` (main after task-144.2), both built with `npm run build`:
+command 1 gives **41,228** non-test lines in 153 files (base 41,355; -127, -0.3%), command 2 gives 7,501 comment lines
+(base 7,511). Command 3: **30** top-level commands plus `help` (base 31: `config` removed): 7 primary, 14 advanced, 9
+internal. Command 4: **141** command paths, 119 leaves (base 147 and 124); the removed paths are `config`, `config
+list`, `config set`, `config show`, `mode show` and `channel show`. Command 5 finds no alias (base: `down` = `stop`).
+`minions help --all` differs from the base only in those rows, the `status` description (no `--check`), `down` (no
+`|stop`) and the `export` description.
