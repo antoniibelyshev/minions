@@ -1,12 +1,12 @@
 // communication.channel resolution (src/telegram/channel.ts): the matrix of configured value × token ×
 // runtime, the channel server check fallback, and the coordinator launch decision built on it.
 import { describe, expect, it } from 'vitest';
-import type { ChannelSetting, MinionsConfig } from '../../../src/config/schema.js';
-import type { RunResult } from '../../../src/core/exec.js';
-import { decideTelegram, runtimeChannelFacts } from '../../../src/runtime/coordinator.js';
-import { resolveChannel, type ChannelFacts } from '../../../src/telegram/channel.js';
-import { hostChannelServerProbe } from '../src/channel/launch.js';
-import { defaults } from '../../../test/helpers.js';
+import type { ChannelSetting, MinionsConfig } from '../../src/config/schema.js';
+import type { RunResult } from '../../src/core/exec.js';
+import { decideTelegram, runtimeChannelFacts } from '../../src/runtime/coordinator.js';
+import { resolveChannel, type ChannelFacts } from '../../src/telegram/channel.js';
+import { hostChannelServerProbe } from '../../packages/telegram-channel/src/channel/launch.js';
+import { defaults } from '../helpers.js';
 
 const available = () => hostChannelServerProbe({ claudeVersion: '2.1.308 (Claude Code)', token: 'ok', command: true });
 const noBun = () => hostChannelServerProbe({ claudeVersion: '2.0.1 (Claude Code)', token: 'ok', command: true });

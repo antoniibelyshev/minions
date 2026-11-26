@@ -12,9 +12,9 @@ must also be renamed. History before task-181 (the `src/telegram` era) stays her
 
 ## 2. Make it stand alone (in the new repo, before the first publish)
 
-- **Tests that are minions glue move back here first.** The package's `test/channel.test.ts`,
-  `host-channel-launch.test.ts`, `launch.test.ts` and `wrapper-signals.test.ts` test minions code (`src/telegram`,
-  `src/runtime`) and go to this repo's `test/telegram/` before the split (with their `test/tiers.ts` entries). `access.test.ts` and `channel-lock-processes.test.ts` import
+- **Tests that are minions glue live here.** `channel.test.ts`, `host-channel-launch.test.ts`, `launch.test.ts` and
+  `wrapper-signals.test.ts` test minions code (`src/telegram`, `src/runtime`) and moved to this repo's `test/telegram/`
+  (task-199), so no package test imports the minions `src/` tree. `access.test.ts` and `channel-lock-processes.test.ts` import
   `tmp` from `test/runtime/fixtures.ts`: copy that helper into the package's `test/`.
 - **Copies of the test guards.** Here the package tests run under the repo's vitest config, so the guards in
   `test/setup/` apply. The new repo needs its own copies, wired the same way in its `vitest.config.ts`:

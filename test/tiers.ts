@@ -63,7 +63,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/supervisor.test.ts',
   'test/runtime/task-sessions.test.ts',
   'test/runtime/workspace.test.ts',
+  'test/telegram/launch.test.ts',
+  'test/telegram/wrapper-signals.test.ts',
   'packages/telegram-channel/test/channel-lock-processes.test.ts',
-  'packages/telegram-channel/test/launch.test.ts',
-  'packages/telegram-channel/test/wrapper-signals.test.ts',
 ];
