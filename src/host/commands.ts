@@ -13,7 +13,7 @@ import { registerAuth } from './auth-cli.js';
 import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import {
-  backendLabel, clearSecrets, upClearingSecretsOnFailure, materializeSecrets, provisionTelegramToken,
+  backendLabel, clearSecrets, materializeSecrets, provisionTelegramToken,
   removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
 } from './credentials.js';
 import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
@@ -66,7 +66,7 @@ async function exportGoals(json: boolean, project: ProjectJson, config: MinionsC
 /** Writes the provisioned tokens into the mounted secrets dir; a store read failure only warns. */
 async function materialize(json: boolean, projectId: string): Promise<void> {
   try { await materializeSecrets(projectId); } catch (e) {
-    say(json, `warning: a stored token is not available to the container: ${e instanceof MinionsError ? e.message : 'credential store unreadable'}`);
+    say(json, `warning: a stored token is not available to the runtime: ${e instanceof MinionsError ? e.message : 'credential store unreadable'}`);
   }
 }
 
@@ -331,7 +331,7 @@ export function register(program: Command): void {
     }));
 
   program.command('doctor')
-    .description('Check host tools, Docker, the container, Claude auth, and configuration')
+    .description('Check host tools, the host runtime, Claude auth, and configuration')
     .option('--all', 'check every project registered on this machine (host-wide checks once)')
     .action(action(async (o: { all?: boolean }, cmd: Command) => {
       requireMode('host');
@@ -347,7 +347,7 @@ export function register(program: Command): void {
     }));
 
   program.command('start')
-    .description('Start the agent runtime (container, or the host runtime), import the repo, and attach the coordinator')
+    .description('Start the host runtime, import the repo, and attach the coordinator')
     .option('--no-attach', 'start the runtime without attaching to the coordinator')
     .action(action(async (o: { attach: boolean }, cmd: Command) => {
       requireMode('host');
@@ -359,10 +359,10 @@ export function register(program: Command): void {
     }));
 
   program.command('upgrade')
-    .description('Upgrade the project container (or the host runtime: plugin and shims) to the installed minions (drains workers, keeps volumes); in the runtime: record an upgrade request for the owner')
+    .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace); in the runtime: record an upgrade request for the owner')
     .option('--timeout <seconds>', `wait this long for active workers (default ${DEFAULT_UPGRADE_TIMEOUT_SEC}; 0 with --now)`)
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
-    .option('--from-container [branch]', 'first export the container branches and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
+    .option('--from-container [branch]', 'first export the agents\' branches from the runtime workspace and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--reason <text>', 'runtime: why the upgrade is needed (shown to the owner)')
@@ -370,10 +370,10 @@ export function register(program: Command): void {
     .action(action(async (o: UpgradeFlags & { reason?: string; all?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
-        // The container can only propose: record a request; the owner applies it on the host.
+        // The runtime can only propose: record a request; the owner applies it on the host.
         const hostOnly = [o.all ? '--all' : null, o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
         if (hostOnly.length) {
-          throw new MinionsError('PRECONDITION', `${hostOnly.join(', ')}: not available in an upgrade request (the owner picks how to drain, and a CLI rebuild is never requested from the container).`, 'Request `minions upgrade [--from-container [branch]] --reason <text>`.');
+          throw new MinionsError('PRECONDITION', `${hostOnly.join(', ')}: not available in an upgrade request (the owner picks how to drain, and a CLI rebuild is never requested from the runtime).`, 'Request `minions upgrade [--from-container [branch]] --reason <text>`.');
         }
         const r = await withRequestDb((db) => recordUpgradeRequest(db, { fromContainer: o.fromContainer, reason: o.reason, dryRun }));
         emit(r, { json, human: formatRecord });
@@ -456,7 +456,7 @@ export function register(program: Command): void {
   }
 
   program.command('down')
-    .description('Stop the agent runtime: remove the container (volumes kept) or stop the host runtime tmux server')
+    .description('Stop the host runtime: its tmux server (workspace and state kept)')
     .option('--dry-run', 'show what would be stopped')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
