@@ -92,8 +92,10 @@ describe('settings requests add publish (runtime)', () => {
   });
 
   it('needs a summary, refuses upgrade options, and a dry run records nothing', async () => {
-    expect((await cli(['settings', 'requests', 'publish'])).env.error?.message).toMatch(/--summary is required/);
-    expect((await cli(['settings', 'requests', 'add', 'publish', 'cr_00000000', '--summary', 's'])).env.error?.message).toMatch(/takes no request id/);
+    expect((await cli(['settings', 'requests', 'add', 'publish'])).env.error?.message).toMatch(/--summary is required/);
+    for (const flag of [['--reason', 'r'], ['--sync']]) {
+      expect((await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', ...flag])).env.error?.message).toMatch(/not an option of a publish request/);
+    }
     const dry = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--dry-run']);
     expect(dry.env.data).toMatchObject({ recorded: false, dryRun: true });
     expect(rows()).toHaveLength(0);

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cliBackups, globToRegExp, main, matchesAny, NOTICE_MAX, noticeText, paths, pickRequest, prevImageTag, procStart, setSeams, type RunOpts, type RunResult } from '../scripts/dev/self-update.mjs';
+import { cliBackups, globToRegExp, main, matchesAny, NOTICE_MAX, noticeText, paths, pickRequest, prevImageTag, procStart, setSeams, syncOf, type RunOpts, type RunResult } from '../scripts/dev/self-update.mjs';
 
 const root = join(import.meta.dirname, '..');
 const SCRIPT = join(root, 'scripts', 'dev', 'self-update.mjs');
@@ -271,6 +271,18 @@ describe('self-update helpers', () => {
     expect(pickRequest([], 'main')).toBeNull();
   });
 
+  it('reads the sync branch from `sync` (settings requests add upgrade --sync) and from older `fromContainer` rows', () => {
+    expect(syncOf(request('cr_aaaaaaaa', { payload: { sync: true } }))).toBe(true);
+    expect(syncOf(request('cr_aaaaaaaa', { payload: { sync: null, fromContainer: true } }))).toBeNull();
+    expect(syncOf(request('cr_aaaaaaaa', { payload: { fromContainer: 'main' } }))).toBe('main');
+    const reqs = [
+      request('cr_aaaaaaaa', { payload: { fromContainer: true }, createdAt: '2026-10-29T11:00:00.000Z' }),
+      request('cr_bbbbbbbb', { payload: { sync: 'main' }, createdAt: '2026-10-29T10:00:00.000Z' }),
+      request('cr_cccccccc', { payload: { sync: null }, createdAt: '2026-10-29T09:00:00.000Z' }),
+    ];
+    expect(pickRequest(reqs, 'main')?.id).toBe('cr_bbbbbbbb');
+  });
+
   it('the previous-image tag, the sensitive-path globs and the CLI backups', () => {
     expect(prevImageTag('minions-runtime:0.1.0')).toBe('minions-runtime:0.1.0-prev');
     expect(prevImageTag('registry:5000/minions')).toBe('registry:5000/minions:latest-prev');
@@ -374,7 +386,7 @@ describe('self-update polling', () => {
   it('no open request: nothing is taken', async () => {
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
-    expect(r.out).toContain('no open upgrade --from-container request');
+    expect(r.out).toContain('no open upgrade --sync request');
     expect(dockerLog()).not.toMatch(/requests mark/);
   });
 
@@ -1052,11 +1064,11 @@ describe('self-update packaging', () => {
 
 describe('self-update trigger (phase 4)', () => {
   // The trigger is an instruction for this repository's coordinator, not shipped behaviour: CLAUDE.md asks for the
-  // same request the script takes (upgrade --from-container on the base branch), and the shipped templates do not.
+  // same request the script takes (upgrade --sync on the base branch), and the shipped templates do not.
   const claudeMd = readFileSync(join(root, 'CLAUDE.md'), 'utf8');
 
-  it('CLAUDE.md asks the coordinator for an upgrade --from-container request after meaningful merges only', () => {
-    expect(claudeMd).toMatch(/minions upgrade --from-container --reason "[^"]+" --json/);
+  it('CLAUDE.md asks the coordinator for an upgrade --sync request after meaningful merges only', () => {
+    expect(claudeMd).toMatch(/minions settings requests add upgrade --sync --reason "[^"]+" --json/);
     expect(claudeMd).toMatch(/After an `integrated` notice/); // task-82.5: the trigger is the local integrator's landing
     expect(claudeMd).toMatch(/git diff --name-only <main before>\.\.main/); // task-82.5: the check for meaningful changes
     expect(claudeMd).toMatch(/without waiting to be asked/);

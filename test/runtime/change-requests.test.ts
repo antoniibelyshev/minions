@@ -150,7 +150,7 @@ describe('settings requests add upgrade (runtime)', () => {
     // The in-runtime branch of `minions upgrade` (which only recorded a request) is gone, and so is --reason.
     const old = await cli(['upgrade']);
     expect(old.env.error).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', hint: expect.stringContaining('settings requests add upgrade') });
-    expect((await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'x'])).env.ok).toBe(false);
+    expect((await cli(['upgrade', '--reason', 'x'])).env.ok).toBe(false);
     expect(rows().filter((r) => r.status === 'proposed')).toHaveLength(1); // each upgrade request replaced the previous one
   });
 

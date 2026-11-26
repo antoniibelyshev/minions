@@ -56,7 +56,7 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
 export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'failed', 'rejected', 'expired'] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
 /**
- * `upgrade` (`minions upgrade` in the runtime), `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17)
+ * `upgrade` and `publish` (`settings requests add upgrade|publish` in the runtime, docs/design/autonomy.md Decision 17)
  * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
  */
 export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;

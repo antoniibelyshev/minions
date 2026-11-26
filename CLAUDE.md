@@ -18,7 +18,7 @@ merge by hand, apply the same rule after your merge.
 When the range is meaningful, request the update yourself, without waiting to be asked:
 
 ```bash
-minions upgrade --from-container --reason "self-update: <first sha>..<last sha>, <one-line summary>" --json
+minions settings requests add upgrade --sync --reason "self-update: <first sha>..<last sha>, <one-line summary>" --json
 ```
 
 - Request once per batch of landings, and check `minions settings requests --json` first. A `proposed` `upgrade`
