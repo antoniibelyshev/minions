@@ -182,14 +182,6 @@ export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | unde
   }
 }
 
-/** Launch permission mode reported by `minions coordinator --probe --json` (undefined: older output). */
-function probePermission(stdout: string): { mode: string; fallback: boolean; reason: string } | undefined {
-  try {
-    const p = (JSON.parse(stdout) as { data?: { permission?: { mode?: unknown; fallback?: unknown; reason?: unknown } } }).data?.permission;
-    return p && typeof p.mode === 'string' ? { mode: p.mode, fallback: p.fallback === true, reason: String(p.reason ?? '') } : undefined;
-  } catch { return undefined; }
-}
-
 /**
  * workspace.worktrees (task-3): the coordinator sandbox cannot create <repo>/.git/worktrees, so `minions work claim`
  * fails without it. A missing directory is created here, outside the sandbox, and reported.

@@ -290,6 +290,7 @@ packages 2 to 4. If package 2 has not landed, leave its 3 `container` keys alone
 - Estimate: about -1,400 lines. Expected `help --all` diff: `runtime` and `tools` gone, `init` without `--runtime`.
 
 **F-2. Host-only upgrade, doctor, start, down, import/export.** Depends on: F-1.
+- Delete A1 (docker.ts), which F-1 kept (see Removals: its remaining users are F-2 files).
 - B2 (`upgrade.ts`: drop `image`, `recreate`, `import`, compose paths, `UpgradeResult.image`), the rest of B1,
   B3, B6, B9, B13 and B15. `restartRequired` leaves `status`. The `upgrade --from-container` help is reworded (H6).
 - Tests: **port** upgrade.test.ts's drain, interrupt, pause-marker and plugin-regeneration cases to the host target
@@ -335,7 +336,7 @@ split it into "F-2a upgrade.ts and its tests" and "F-2b doctor, transfer and the
 
 ## Removals
 
-### F-1 (task-144.7, in progress)
+### F-1 (task-144.7)
 
 Measured on the branch against base `47f01b52`.
 
@@ -346,8 +347,16 @@ Measured on the branch against base `47f01b52`.
 | A2 restart-required.ts, A3 linux-host.ts, A4 tools.ts, A5 runtime-cli.ts, A6 runtime-kind.ts | deleted | -722 |
 | `minions runtime`, `minions tools`, `init --runtime` (also `setup --runtime`, which forwarded it) | deleted | |
 | doctor `docker.*`, `image`, `container`, `restart` checks, the container exec checks and `container.tmp` | deleted | |
+| doctor permission-mode reporting (`probePermission`) and doctor-permission-mode.test.ts | **deleted (deviation)**: B3 keeps the test, but only the container branch read the probe's permission field; the host `claude.capabilities` check never did, so the test had no host case to keep | -81 |
+| `test/docker/**` entry in test/tiers.ts | deleted (F-4 item, moved forward): test/docker/runtime.test.ts was the only file, and tiers.test.ts fails on an entry with no files | -1 |
+| Unit tests that assumed `init` writes Docker (setup, setup-edge, setup-harness, settings-cli) | expectations moved to the host runtime; the setup container step and wizard notes stay (B5, F-2) | |
+| Refusal tests: test/host/docker-refusal.test.ts (start, upgrade, down, import, export, pull, status, settings, auth, channel, mode through the CLI; doctor `runtime` fail; uninstall prints the volume names) and status-all.test.ts (`docker (migrate)`) | added | +~130 |
 | A1 docker.ts | **not deleted (deviation)**: upgrade.ts (F-2), transfer.ts, install.ts `composeYaml`, uninstall.ts, settings-cli.ts and autostart.ts still use `Compose` and the image functions. Deleting it needs F-2's upgrade rewrite and test port. `parseErrorEnvelope` moved to core/output.ts. | 386 kept |
 
-Baseline (smaller-minions.md): command 1: 41,432 -> 40,262 non-test lines under `src/` (149 files). Command 5: 0 aliases.
-Command 8: see the task result (unit tier not yet green on this branch). Command 3 (`help --all` diff): not run yet (needs
-`npm run build`); expected diff: `runtime` and `tools` gone, `init` and `setup` without `--runtime`.
+Baseline (smaller-minions.md), measured at the head of the branch against a build of `47f01b52`:
+- Command 1: 41,432 -> 40,254 non-test lines under `src/` (154 -> 149 files).
+- Command 3 (`help --all` and `help --all --json` diff against the base build): exactly `runtime` and `tools` gone from
+  the command list; per-command help additionally shows `init` and `setup` without `--runtime`. No other change.
+- Command 5: 0 aliases (unchanged).
+- Command 6: settings keys unchanged against the base (the `container` keys go in F-3).
+- Command 8: unit tier 152 files passed; 2,444 tests passed, 3 skipped (`npm run test:unit`).

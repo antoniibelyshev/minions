@@ -1,5 +1,5 @@
 // `minions settings --list --json` and `minions settings set <key> <value>` through the real program
-// (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). Docker is faked as not running.
+// (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). The runtime is faked as not running.
 import { existsSync, readFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,12 @@ vi.mock('../../src/host/docker.js', async (orig) => {
   const real = await orig<typeof import('../../src/host/docker.js')>();
   class Compose extends real.Compose { override async isRunning() { return false; } }
   return { ...real, Compose };
+});
+// The projects are host projects: fake the runtime as not running (no tmux probe in the unit tier).
+vi.mock('../../src/host/runtime.js', async (orig) => {
+  const real = await orig<typeof import('../../src/host/runtime.js')>();
+  class HostRuntime extends real.HostRuntime { override async isRunning() { return false; } }
+  return { ...real, HostRuntime };
 });
 // This suite runs the host CLI; the dev container it may run in has /opt/minions/config (the container marker).
 vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
