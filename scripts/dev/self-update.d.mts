@@ -8,6 +8,7 @@ export declare function main(argv: string[], io?: MainIo): Promise<number>;
 export declare function hostRoot(env?: NodeJS.ProcessEnv, platform?: string, home?: string): string;
 export declare const isMinionsCheckout: (dir: string) => boolean;
 export declare function pickRequest<T extends { id?: unknown; createdAt?: unknown }>(requests: T[], baseBranch: string): T | null;
+export declare function syncOf(r: { payload?: Record<string, unknown> } | null | undefined): unknown;
 export declare function procStart(pid: number): string | null;
 export declare const paths: (home: string) => { dir: string; lock: string; log: string; state: string };
 export declare function prevImageTag(tag: string): string;
