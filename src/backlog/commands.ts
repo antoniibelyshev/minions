@@ -8,7 +8,7 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
-import { redactSecrets } from '../core/redact.js';
+import { scrubCredentials } from '../core/redact.js';
 import { containerPaths } from '../core/paths.js';
 import { TASK_STATUSES } from './backlogmd.js';
 import { JOB_LABEL, parseJobSpec } from './job-spec.js';
@@ -113,13 +113,19 @@ const readTextFile = (f: string) => (f === '-' ? readStdin() : readFile(f, 'utf8
 
 /**
  * Masks credential-shaped text before it is written to the backlog (task-195): task files are exported, copied
- * into transfer bundles and read by workers, so a token must never reach them. Same rules as the /observe scrub
- * (src/core/redact.ts); `redacted` turns true once anything was masked, for the command's JSON response.
+ * into transfer bundles and read by workers, so a token must never reach them. The adapter masks every write
+ * itself (src/backlog/backlogmd.ts); the commands mask too, with the same rules (src/core/redact.ts), so their
+ * JSON response can say `redacted: true` once anything was masked.
  */
-function secretScrub() {
-  const s = { redacted: false, text: (t: string): string => { const r = redactSecrets(t); if (r.redactions) s.redacted = true; return r.text; } };
-  return s;
+class SecretScrub {
+  redacted = false;
+  readonly text = (t: string): string => {
+    const r = scrubCredentials(t);
+    if (r.redactions) this.redacted = true;
+    return r.text;
+  };
 }
+const secretScrub = () => new SecretScrub();
 const redactedFlag = (s: { redacted: boolean }) => (s.redacted ? { redacted: true as const } : {});
 
 /** `backlog show`: the task's free text masked with the shared rules (also task files written before task-195). */

@@ -30,7 +30,7 @@ const maskSecretValue = (_m: string, head: string, value: string): string => {
 };
 
 /** Masks credential-shaped substrings; returns the text and how many were masked. */
-export function redactSecrets(text: string): { text: string; redactions: number } {
+export function scrubCredentials(text: string): { text: string; redactions: number } {
   const marks = (s: string) => (s.match(/\[REDACTED/g) ?? []).length;
   let out = redact(text);
   for (const [re, rep] of EXTRA_SECRET_PATTERNS) out = out.replace(re, rep);

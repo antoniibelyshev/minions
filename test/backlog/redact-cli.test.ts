@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { redactSecrets } from '../../src/core/redact.js';
+import { scrubCredentials } from '../../src/core/redact.js';
 import { scrub } from '../../src/runtime/observation.js';
 import { defaults } from '../helpers.js';
 import { MemoryBacklog, runCli } from './harness.js';
@@ -39,9 +39,9 @@ const create = async (key: string, extra: string[] = []) => {
   return data<{ task: { id: string; version: string }; redacted?: boolean }>(c.out);
 };
 
-describe('redactSecrets (shared rules)', () => {
+describe('scrubCredentials (shared rules)', () => {
   it('masks GitHub tokens, Telegram bot tokens and password= pairs', () => {
-    const r = redactSecrets(`gh ${GH} tg ${TG} ${PW}`);
+    const r = scrubCredentials(`gh ${GH} tg ${TG} ${PW}`);
     for (const s of SECRETS) expect(r.text).not.toContain(s);
     expect(r.text).toBe('gh gh*_[REDACTED] tg [REDACTED_BOT_TOKEN] password=[REDACTED]');
     expect(r.redactions).toBe(3);
@@ -55,12 +55,12 @@ describe('redactSecrets (shared rules)', () => {
       'the token total is 1.2M; tokens: 1.2M used today; password reset flow is out of scope',
       'run 12:30 build 2026-11-27T10:00:00Z',
     ];
-    for (const p of plain) expect(redactSecrets(p), p).toEqual({ text: p, redactions: 0 });
+    for (const p of plain) expect(scrubCredentials(p), p).toEqual({ text: p, redactions: 0 });
   });
 
   it('is the same scrub the /observe bundle uses', () => {
     const t = `gh ${GH} tg ${TG} ${PW}`;
-    expect(scrub(t, '/nonexistent-home')).toBe(redactSecrets(t).text);
+    expect(scrub(t, '/nonexistent-home')).toBe(scrubCredentials(t).text);
   });
 });
 

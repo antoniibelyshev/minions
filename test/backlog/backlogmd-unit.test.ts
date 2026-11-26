@@ -150,6 +150,35 @@ describe('adapter CLI handling (fake CLI through the exec seam)', () => {
     } finally { done(); }
   });
 
+  it('masks credential-shaped text on every write, including runtime notes that bypass the CLI (task-195)', async () => {
+    const GH = `ghp_${'A1b2C3d4E5'.repeat(4)}`;
+    const TG = `123456789:AAH${'x9Y8z7W6v5'.repeat(3)}`;
+    const raw = (args: string[]) => args.join('\n');
+    const { a, calls, done } = await setup((args) => (args[1] === 'create' ? { stdout: 'Created task TASK-7' } : view()));
+    try {
+      // What the scheduler writes after a worker result: `minions: <role> <status> at <sha>: <summary>`.
+      await a.addNote('task-7', `minions: engineer complete at 4650b304fc93: used ${GH} and bot ${TG}, password=hunter2secret`);
+      expect(calls.at(-1)).toEqual(['task', 'edit', 'TASK-7',
+        '--append-notes=minions: engineer complete at 4650b304fc93: used gh*_[REDACTED] and bot [REDACTED_BOT_TOKEN], password=[REDACTED]']);
+
+      await a.createTask({ title: `T ${GH}`, description: 'd password=hunter2secret', acceptanceCriteria: [`c ${TG}`], idempotencyKey: 'k-redact' });
+      const create = calls.find((c) => c[1] === 'create')!;
+      for (const s of [GH, TG, 'hunter2secret']) expect(raw(create)).not.toContain(s);
+      expect(create).toContain('--ac=c [REDACTED_BOT_TOKEN]');
+      expect(create.at(-1)).toBe('T gh*_[REDACTED]');
+
+      const cur = await a.getTask('task-7');
+      await a.updateTask('task-7', cur.version, { title: `New ${GH}`, description: `bot ${TG}` });
+      const edit = calls.filter((c) => c[1] === 'edit').at(-1)!;
+      for (const s of [GH, TG]) expect(raw(edit)).not.toContain(s);
+      expect(edit).toContain('--title=New gh*_[REDACTED]');
+
+      const plain = 'wip at 4650b304fc931c00ef085113b05c9066a4080905, see https://example.com/a/b for task-195';
+      await a.addNote('task-7', plain);
+      expect(calls.at(-1)).toEqual(['task', 'edit', 'TASK-7', `--append-notes=${plain}`]);
+    } finally { done(); }
+  });
+
   it('updateTask: CONFLICT on a stale version without editing; label diffs and meta edits as argv; no-op patch edits nothing', async () => {
     const { a, calls, done } = await setup(() => view());
     try {

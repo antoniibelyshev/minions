@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
-import { redactSecrets } from '../core/redact.js';
+import { scrubCredentials } from '../core/redact.js';
 import type { RuntimeDb } from './db.js';
 import { withOpenRuns } from './runner/record.js';
 import { parseScope, scopedMetaKey, sessionScope, type SessionScope } from './session-scope.js';
@@ -52,7 +52,7 @@ export function contextResetSettings(cfg: Pick<MinionsConfig, 'coordinator'>): C
 // ---------------------------------------------------------------- handoff file
 
 /** Masks credential-shaped substrings (the shared scrub, src/core/redact.ts); returns the text and how many were masked. */
-export const redactHandoff = redactSecrets;
+export const redactHandoff = scrubCredentials;
 
 export interface StoredHandoff {
   version: 1; writtenAt: string; session: string | null; bytes: number; redactions: number; text: string;
