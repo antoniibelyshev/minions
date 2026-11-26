@@ -93,7 +93,8 @@ export const fileStateStore: StateStore = {
 
 // ---------------------------------------------------------------- per-project operations
 
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean }
+/** `project`: the project.json loaded by this pass's projects() (realOps reads it from here; a new pass reloads it). */
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean; project?: ProjectJson }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -405,13 +406,13 @@ async function headOfRef(repo: string, ref: string): Promise<string | null> {
 }
 
 export function realOps(): PublisherOps {
-  const load = (p: PublisherProject) => loadProjectJson(p.projectId);
+  const load = async (p: PublisherProject) => p.project ?? loadProjectJson(p.projectId);
   return {
     async projects() {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}) });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}), project: pj });
       }
       return out;
     },
@@ -664,7 +665,7 @@ export interface TerminalPublish { request: ChangeRequestView; plan: PublishPlan
 export async function publishFromTerminal(project: ProjectJson, requestId: string, o: { confirm: (q: string) => Promise<boolean | null>; dryRun?: boolean; ops?: PublisherOps }): Promise<TerminalPublish> {
   if (inMinionsContainer()) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'Publishing runs only on the host.');
   const ops = o.ops ?? realOps();
-  const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch };
+  const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch, project };
   const open = await ops.requests(p);
   if (open === null) throw new MinionsError('PRECONDITION', 'The runtime is not reachable, so its publish requests cannot be read.', 'Run `minions start --no-attach` first.');
   const request = open.find((r) => r.id === requestId);
