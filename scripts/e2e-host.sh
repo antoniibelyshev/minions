@@ -108,6 +108,8 @@ expect_eq "$(json 'd.data.checks.find(c=>c.name==="runtime").status' <<<"$doc")"
 for t in tmux claude backlog git; do expect_eq "$(json "d.data.checks.find(c=>c.name===\"host.$t\").status" <<<"$doc")" ok "doctor: host.$t"; done
 expect_eq "$(json 'd.data.checks.some(c=>c.name.startsWith("docker."))' <<<"$doc")" false "doctor does not check Docker"
 # The demo is a Node project with local integration and no verification.setupCommands, so setup warns (task-136).
+expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").status' <<<"$doc")" warn "doctor: setup warns"
+expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").detail.includes("verification.setupCommands is empty")' <<<"$doc")" true "doctor: setup gap is the missing verification.setupCommands"
 expect_eq "$(json '!d.data.checks.find(c=>c.name==="setup").detail.includes("no verification commands")' <<<"$doc")" true "doctor: setup check (verification commands inferred)"
 
 step "start --no-attach: warning, separate workspace clone, state"
