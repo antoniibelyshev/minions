@@ -387,6 +387,7 @@ function telegramGuidance(cfg: MinionsConfig): string {
     '- Controls arrive as plain language (table below). Run the matching command with `--json` and reply with the outcome in one or two lines, never the raw JSON. `minions work cancel` ends the leases (the dispatcher stops their workers; worktrees and branches stay) and marks each released task `blocked` ("owner cancelled" note), so the dispatcher does not start it again until the owner asks (set it back to ready then). If it reports `blockFailed`, tell the owner: those tasks were not blocked and the dispatcher may start them again. A longer sentence that only resembles a control is an ordinary request.',
     `- **When the channel drops** (owner messages stop arriving, \`reply\` fails, or \`minions status\` shows a \`telegram poller\` problem): ${MINIONS_POLLER_RECOVERY_HINT} Never launch other claude sessions yourself outside a controlled live run (see Testing), and never ask a worker to.`,
     '- Answer on the channel the owner used: a Telegram message gets a Telegram reply, a terminal message a terminal answer. When the channel was down, say so once it is back and ask the owner to resend anything important.',
+    '- Telegram renders a safe formatting subset of your `reply` text: `**bold**`, `~~strike~~`, `` `code` ``, fenced ``` blocks, `# heading` lines (bold) and `- ` bullets; everything else shows as typed (no single-`*` italics, no `[text](url)` links). Poll questions and options stay plain.',
     `- ${threadingGuidance()}`,
     `- ${outboxGuidance(cfg)}`,
     '',

@@ -411,6 +411,19 @@ describe('composeDigest (deterministic)', () => {
     expect(d.text).not.toContain('<answer>');
   });
 
+  it('a multi-choice question (--multiple) gets "(several allowed)" after its question line; the layout is otherwise unchanged', () => {
+    const base = { kind: 'question' as const, taskId: 'task-2', text: 'Which audits?', options: ['Docs', 'Tests'] };
+    const single = composeDigest(input({ items: [item({ key: 'question:task-2:1', ...base })], tasks: [], approvals: [], merged: [], spend: null }));
+    const multi = composeDigest(input({ items: [item({ key: 'question:task-2:1', ...base, multiple: true })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(multi.text).toContain(['Questions:', 'Q1 (task-2) Which audits? (several allowed)', '  1. Docs', '  2. Tests', '  3. Other'].join('\n'));
+    expect(multi.text.replace(' (several allowed)', '')).toBe(single.text);
+    expect(multi.questions[0]).toMatchObject({ options: ['Docs', 'Tests', 'Other'], multiple: true });
+    expect(single.questions[0]!.multiple).toBeUndefined();
+    const polled = composeDigest(input({ polls: true, items: [item({ key: 'question:task-2:1', ...base, multiple: true })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(polled.text).toContain('Q1 (task-2) Which audits? (several allowed) (answer in the poll below)');
+    expect(questionPoll({ key: 'question:x:1', text: 'Pick', options: ['A', 'B'], multiple: true })).toEqual({ question: 'Pick', options: ['A', 'B', 'Other'], multiple: true });
+  });
+
   it('the compute poll renders its three choices, numbered as choiceOfVote reads them', () => {
     const options = Object.values(COMPUTE_OPTIONS);
     const text = 'Goal Speed: the next step is Benchmark, about 3 h of machine time. Run it?';

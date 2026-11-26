@@ -36,7 +36,8 @@ import { atomicWrite, ensureDir, sha256 } from '../util/fsutil.js';
 import { redact } from '../util/redact.js';
 import { checkTelegramTokenFormat } from '../token.js';
 import { claudeOwner, isOfficialServerCmdline } from '../isolation.js';
-import { BotApi, defaultSleep, FileTooLargeError, nextOffset, OffsetFile, retryAfterMs, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
+import { BotApi, defaultSleep, FileTooLargeError, isParseEntitiesError, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, retryAfterMs, splitMessage, TELEGRAM_MAX_CHARS, type Fetch, type TelegramMessage, type TelegramUpdate } from '../bot-api.js';
+import { endsInFence, escapeHtml, toTelegramHtml } from '../html.js';
 import { DEFAULT_HINTS, type ChannelConfig, type ChannelHints, type TokenSource } from '../config.js';
 import {
   assertAllowedChat, botCommand, commandReply, ConflictTracker, downloadTarget, gate, LOCKED_ACCESS, MessageMap, normalizeRef, pairingText,
@@ -244,7 +245,7 @@ const REPLY_TOOL = {
   inputSchema: {
     type: 'object',
     properties: {
-      text: { type: 'string', description: 'Plain text (no markup); cut at 4000 characters.' },
+      text: { type: 'string', description: 'Plain text (no markup); longer than 4000 characters is sent as several threaded messages.' },
       chat_id: { type: 'string', description: 'Defaults to the paired owner DM.' },
       reply_to: { type: 'string', description: 'message_id to reply to; defaults to the owner\'s latest message in the chat.' },
       ref: { type: 'string', description: 'Thread ref, e.g. 58 or task-67; appended as "ref: #<ref>".' },
@@ -323,6 +324,40 @@ export function coordinatorEligible(o: {
 
 /** The plain-claude default: any session may take the lock (first live session wins), with a fresh launch id. */
 const anyoneEligible = async (): Promise<PollerEligibility> => ({ ok: true, launchId: randomBytes(8).toString('hex') });
+
+/**
+ * The messages of one outbound text: `text` is what is sent plain (the ref footer on the last only), `body` the part of
+ * the caller's text it carries. With `split` each is at most MESSAGE_MAX_CHARS; without, one message. With `html`
+ * each also carries `html`, its Telegram HTML (the converter runs per chunk, after the split, on the raw text): a
+ * fenced block that crosses a chunk boundary is closed at the end of one chunk and reopened at the start of the next,
+ * the footer is appended plain after the converted text, and a chunk whose HTML exceeds Telegram's 4,096 characters
+ * is split again (with `split`).
+ */
+export function outboundChunks(text: string, ref: string | null, split: boolean, html = false): { text: string; body: string; html?: string }[] {
+  const bodies = [text];
+  if (split) {
+    bodies.splice(0, 1, ...splitMessage(text));
+    const last = bodies.pop()!;
+    const footer = withRefFooter('', ref).length;
+    bodies.push(...(withRefFooter(last, ref).length <= MESSAGE_MAX_CHARS ? [last] : splitMessage(last, MESSAGE_MAX_CHARS - footer)));
+  }
+  if (!html) return bodies.map((body, i) => ({ text: i === bodies.length - 1 ? withRefFooter(body, ref) : body, body }));
+  return htmlChunks(bodies, false, ref, split);
+}
+
+/** outboundChunks' HTML half: `bodies` in order, the first starting inside a fenced block when `open`; `ref` goes on the last. */
+function htmlChunks(bodies: string[], open: boolean, ref: string | null, split: boolean): { text: string; body: string; html: string }[] {
+  const out: { text: string; body: string; html: string }[] = [];
+  bodies.forEach((body, i) => {
+    const chunkRef = i === bodies.length - 1 ? ref : null;
+    const closes = endsInFence(body, open);
+    const rendered = withRefFooter(toTelegramHtml(`${open ? '```\n' : ''}${body}${closes ? '\n```' : ''}`), chunkRef && escapeHtml(chunkRef));
+    if (rendered.length <= TELEGRAM_MAX_CHARS || !split || body.length < 2) out.push({ text: withRefFooter(body, chunkRef), body, html: rendered });
+    else out.push(...htmlChunks(splitMessage(body, Math.ceil(body.length / 2)), open, chunkRef, split));
+    open = closes;
+  });
+  return out;
+}
 
 export interface ChannelServerOptions {
   config: ChannelConfig;
@@ -546,7 +581,7 @@ export class ChannelServer {
     if (g.action === 'pair') {
       if (edited) return;
       await this.saveAccess(g.access);
-      await this.opts.api.sendMessage(m.chat!.id, pairingText(g.code, g.isResend));
+      await this.opts.api.sendMessage(m.chat!.id, pairingText(g.code, g.isResend, this.config.hints.pair));
       return;
     }
     const download = await this.downloadAttachment(m, u.update_id);
@@ -616,20 +651,48 @@ export class ChannelServer {
 
   /**
    * Sends a message to the allowlisted owner DM (or `chatId`) and records it. `replyTo`: a message id, null for none,
-   * undefined for the owner's latest message. Returns the message id.
+   * undefined for the owner's latest message. A text longer than MESSAGE_MAX_CHARS (footer included) goes out as
+   * several messages (config `messageSplit`): the first replies to `replyTo`, each later one to the previous chunk, the
+   * ref footer is on the last only, and every chunk is recorded with the same ref. Returns the last message id.
    */
   async send(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number> {
+    return (await this.sendChunks(o)).at(-1)!;
+  }
+
+  /** send, returning every message id of the text in order (one per chunk). */
+  async sendChunks(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number[]> {
     if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
     if (!o.text.trim()) throw new ChannelError('PRECONDITION', 'text is required');
     const chatId = assertAllowedChat(await this.access(), o.chatId);
     const ref = this.ref(o.ref);
     const map = await this.messageMap();
     const replyTo = o.replyTo === undefined ? map.lastInbound(chatId) : o.replyTo ?? undefined;
-    const id = await this.opts.api.sendMessage(chatId, withRefFooter(o.text, ref), { replyTo });
-    if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
-    map.record({ messageId: id, chatId, ref, textHead: textHead(o.text), sentAt: new Date(this.now()).toISOString() });
-    await this.saveMessages(map);
-    return id;
+    const ids: number[] = [];
+    let previous = replyTo;
+    try {
+      for (const chunk of outboundChunks(o.text, ref, this.config.messageSplit, this.config.formatting === 'html')) {
+        const id = await this.sendChunk(chatId, chunk, previous);
+        if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
+        map.record({ messageId: id, chatId, ref, textHead: textHead(chunk.body), sentAt: new Date(this.now()).toISOString() });
+        ids.push(id);
+        previous = id;
+      }
+    } finally {
+      await this.saveMessages(map);
+    }
+    return ids;
+  }
+
+  /** One chunk: as HTML when it has any, resent once as plain text when Telegram rejects the markup (400 "can't parse entities"). */
+  private async sendChunk(chatId: string, chunk: { text: string; html?: string }, replyTo: number | undefined): Promise<number | null> {
+    if (chunk.html === undefined) return this.opts.api.sendMessage(chatId, chunk.text, { replyTo });
+    try {
+      return await this.opts.api.sendMessage(chatId, chunk.html, { replyTo, html: true });
+    } catch (e) {
+      if (!isParseEntitiesError(e)) throw e;
+      this.log(`telegram channel: Telegram rejected the HTML of a message (${(e as Error).message}); resending it as plain text`);
+      return this.opts.api.sendMessage(chatId, chunk.text, { replyTo });
+    }
   }
 
   /** Sends a native poll (see send for `replyTo`, except that undefined means none). */
@@ -756,6 +819,8 @@ export interface ChannelServerDeps {
   output: Writable;
   /** Read (and the token variable deleted from it) only for a `{ env }` token source. */
   env?: Record<string, string | undefined>;
+  /** The Bot API transport (tests: a fake Bot API); default the global fetch. */
+  fetch?: Fetch;
 }
 
 /**
@@ -766,7 +831,7 @@ export interface ChannelServerDeps {
 export async function runChannelServer(config: ChannelConfig, deps: ChannelServerDeps): Promise<void> {
   const { token, botId } = await readChannelToken(config.token, deps.env, config.hints);
   const log = fileLog(config.logFile);
-  const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints), ...(deps.fetch ? { fetch: deps.fetch } : {}) });
   const server = new ChannelServer({ config, api, botId, proc: deps.proc, ...(deps.eligible ? { eligible: deps.eligible } : {}), log });
   await server.activate();
   const stop = new AbortController();

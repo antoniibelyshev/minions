@@ -1021,13 +1021,14 @@ export function register(program: Command): void {
     .addOption(new Option('--hold <hold>', 'digest: hold it for the next owner digest; none: send now; default: per kind (delivered, feature and question are held while routine.enabled and the owner is not in the chat)'))
     .option('--session <key>', 'the coordinator session it comes from (general | task:<id> | thread:<id>; default: MINIONS_SESSION): an answer to a question routes back to it')
     .option('--option <text>', 'a question\'s choice (repeat: 2 to 10, recommended first): sent as a Telegram poll', (v: string, acc: string[] = []) => [...acc, v])
-    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; hold?: string; session?: string; option?: string[] }, cmd: Command) => {
+    .option('--multiple', 'the poll allows several answers (only with --kind question and --option)')
+    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; hold?: string; session?: string; option?: string[]; multiple?: boolean }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const session = notifySession(o.session);
       const text = await readInput(o.textFile, 'the notification text', 'Pipe the text in (never pass it as an argument) or use --text-file <path>.');
       const d = getDb();
       const holdUntil = holdFor(d, await getConfig(), o.kind, o.hold);
-      const r = { ...enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, holdUntil, session, options: o.option ?? null }), heldUntil: holdUntil };
+      const r = { ...enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, holdUntil, session, options: o.option ?? null, multiple: o.multiple === true }), heldUntil: holdUntil };
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => (x.created ? `queued ${x.item.key}${x.item.nextAttemptAt && x.item.attempts === 0 ? ` (held for the digest at ${x.item.nextAttemptAt})` : ''}` : `${x.item.key} already ${x.item.deliveredAt ? 'delivered' : 'queued'} (no-op)`) });
     }));
   notify.command('pending').description('List undelivered notifications due now, oldest first (send each, then ack it)')
@@ -1378,7 +1379,7 @@ export function register(program: Command): void {
           let spend: SpendReport | null = null;
           try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
           const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg), polls: true });
-          return { text: r.text, keys: r.keys, questions: r.questions.map((q) => ({ key: q.key, question: q.question, options: q.options })) };
+          return { text: r.text, keys: r.keys, questions: r.questions.map((q) => ({ key: q.key, question: q.question, options: q.options, ...(q.multiple ? { multiple: true } : {}) })) };
         },
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {

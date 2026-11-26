@@ -53,6 +53,11 @@ if (!process.argv.includes('--schema-only')) {
     },
   });
   chmodSync('dist/cli.js', 0o755);
+  // The Telegram channel plugin's own server (packages/telegram-channel, task-183), so a checkout has a runnable
+  // plugin after one build. Gitignored; the package's `npm run build` makes the same file.
+  const pluginCli = 'packages/telegram-channel/plugin/server/cli.js';
+  await build({ ...common, define: {}, entryPoints: ['packages/telegram-channel/src/bin.ts'], outfile: pluginCli, banner: { js: '#!/usr/bin/env node' } });
+  chmodSync(pluginCli, 0o755);
   // Build stamp read by `minions upgrade` to tell whether the installed CLI matches a checkout.
   // MINIONS_BUILD_KIND=packed is set by install.sh (and by the upgrade's own reinstall) for a packed
   // tarball install; any other build (git-URL prepare, plain `npm run build`) records 'source'.

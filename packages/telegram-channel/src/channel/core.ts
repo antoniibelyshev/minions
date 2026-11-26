@@ -93,8 +93,9 @@ export function gate(access: ChannelAccess, m: TelegramMessage, now: number, new
   return { action: 'pair', code, isResend: false, access: { ...access, pending } };
 }
 
-export const pairingText = (code: string, isResend: boolean) =>
-  `${isResend ? 'Still pending' : 'Pairing required'}: approve it on the host: \`minions telegram access pair ${code}\` in the project directory (never over Telegram).`;
+/** The pairing reply: `hint` (ChannelConfig.hints.pair) says how to approve, `{code}` replaced by the code. */
+export const pairingText = (code: string, isResend: boolean, hint: string) =>
+  `${isResend ? 'Still pending' : 'Pairing required'}: ${hint.replaceAll('{code}', code)}`;
 
 /**
  * The outbound check of every tool: the chat must be in allowFrom (Telegram DM chat_id == user_id). Without a chat_id

@@ -17,6 +17,9 @@ export type TokenSource = { file: string } | { env: string };
 /** `lock`: one poller per state dir (channel.lock); `none`: no lock file and no eligibility check. */
 export type PollerPolicy = 'lock' | 'none';
 export const POLLER_POLICIES: readonly PollerPolicy[] = ['lock', 'none'];
+/** `html`: outbound text rendered as Telegram HTML (a safe markdown subset, src/html.ts); `plain`: sent as typed. */
+export type Formatting = 'html' | 'plain';
+export const FORMATTINGS: readonly Formatting[] = ['html', 'plain'];
 export const DM_POLICIES: readonly DmPolicy[] = ['pairing', 'allowlist', 'disabled'];
 
 /** Host-specific hints of the server's errors (what the owner runs to fix them). */
@@ -27,6 +30,8 @@ export interface ChannelHints {
   auth: string;
   /** Another process polls the bot (409). */
   conflict: string;
+  /** How a stranger's pairing code is approved, sent with the code; `{code}` stands for the code. */
+  pair: string;
 }
 
 export interface ChannelConfig {
@@ -38,6 +43,10 @@ export interface ChannelConfig {
   serverName: string;
   toolPrefix: string;
   refFooter: boolean;
+  /** Split an outbound text longer than 4,000 characters into several threaded messages (off: one message, cut hard at Telegram's limit). */
+  messageSplit: boolean;
+  /** How outbound text is rendered (`html`: **bold**, `code`, fenced blocks, headings, bullets; plain fallback when Telegram rejects the markup). */
+  formatting: Formatting;
   botCommands: BotMenuCommand[];
   extraCommands: BotMenuCommand[];
   pollerPolicy: PollerPolicy;
@@ -59,6 +68,7 @@ export const DEFAULT_HINTS: ChannelHints = {
   token: 'Store the bot token with `telegram-channel token set` (it reads the token from stdin).',
   auth: 'Store the token again with `telegram-channel token set`.',
   conflict: 'Stop the other poller or remove the webhook.',
+  pair: 'approve it in a terminal on the computer running Claude Code: `telegram-channel access pair {code}` (never over Telegram).',
 };
 
 /** Prefix of a server's MCP tools as Claude Code names them: `mcp__<server>__`. */
@@ -113,6 +123,12 @@ function hint(option: string, v: unknown, fallback: string): string {
   return v;
 }
 
+function pairHint(v: unknown): string {
+  const h = hint('hints.pair', v, DEFAULT_HINTS.pair);
+  if (!h.includes('{code}')) throw invalid('hints.pair', 'must contain {code}');
+  return h;
+}
+
 /**
  * The full config: explicit fields of `partial` win over the env layer (`TELEGRAM_CHANNEL_STATE_DIR`, `CLAUDE_CONFIG_DIR`,
  * `HOME`), which wins over the built-in defaults. Throws INVALID_CONFIG naming the first bad option.
@@ -129,7 +145,7 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
   const pollSeconds = p.pollSeconds ?? DEFAULT_POLL_SECONDS;
   if (typeof pollSeconds !== 'number' || !Number.isInteger(pollSeconds) || pollSeconds < 0 || pollSeconds > 50) throw invalid('pollSeconds', 'must be a whole number from 0 to 50');
   if (p.access !== undefined && !isObj(p.access)) throw invalid('access', 'must be { policy }');
-  if (p.hints !== undefined && !isObj(p.hints)) throw invalid('hints', 'must be { token, auth, conflict }');
+  if (p.hints !== undefined && !isObj(p.hints)) throw invalid('hints', 'must be { token, auth, conflict, pair }');
   if (p.inbox !== undefined && !isObj(p.inbox)) throw invalid('inbox', 'must be { dir, maxBytes }');
   const inbox = (p.inbox ?? {}) as Record<string, unknown>;
   const maxBytes = inbox.maxBytes ?? BOT_API_FILE_MAX_BYTES;
@@ -144,12 +160,14 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     serverName,
     toolPrefix: prefix,
     refFooter: bool('refFooter', p.refFooter ?? true),
+    messageSplit: bool('messageSplit', p.messageSplit ?? true),
+    formatting: oneOf('formatting', p.formatting ?? 'html', FORMATTINGS),
     botCommands: commands('botCommands', p.botCommands ?? SERVER_COMMANDS),
     extraCommands: commands('extraCommands', p.extraCommands ?? []),
     pollerPolicy: oneOf('pollerPolicy', p.pollerPolicy ?? 'lock', POLLER_POLICIES),
     pollSeconds,
     inbox: { dir: absPath('inbox.dir', inbox.dir ?? join(stateDir, 'inbox')), maxBytes },
-    hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict) },
+    hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict), pair: pairHint(hints.pair) },
     ...(p.groups !== undefined ? { groups: p.groups } : {}),
   };
 }
