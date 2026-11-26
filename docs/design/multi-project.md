@@ -162,7 +162,7 @@ the coordinator wrapper detached, the dispatcher and supervisor through the wrap
 recorded interrupted by the existing recovery and re-queued by its rule. **Telegram is the gap:** Claude Code asks to
 confirm the development channel at every start (host-runtime.md "Telegram on the host"), so a detached start has no
 poller until the owner attaches once. The host bot then says "project X is back; attach once for Telegram:
-`minions start` in <repo>". Until then the team works and its notices queue in the outbox.
+`minions start` in <repo>" (a project without a Telegram token just gets "is back after the restart"). Until then the team works and its notices queue in the outbox.
 
 **Failure modes.** A stale coordinator or helper lock: the locks carry pid, start time and boot id, so a lock from
 before the reboot is already stale to `start`; a live holder means the project is running and the pass skips it.
