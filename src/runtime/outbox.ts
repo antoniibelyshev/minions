@@ -32,12 +32,14 @@ export interface OutboxItem {
   options?: string[];
   /** A poll that allows several answers (only with options). */
   multiple?: boolean;
+  /** Files sent after the text, each as a reply to it (absolute paths checked at enqueue, src/runtime/outbox-files.ts). */
+  files?: string[];
 }
 
 interface OutboxRow {
   dedup_key: string; kind: string; task_id: string | null; text: string; created_at: string;
   attempts: number; last_error: string | null; next_attempt_at: string | null; delivered_at: string | null; delivered_via: string | null;
-  session: string | null; answered_at: string | null; options_json?: string | null; poll_multiple?: number | null;
+  session: string | null; answered_at: string | null; options_json?: string | null; poll_multiple?: number | null; files_json?: string | null;
 }
 
 const toItem = (r: OutboxRow): OutboxItem => ({
@@ -46,6 +48,7 @@ const toItem = (r: OutboxRow): OutboxItem => ({
   session: r.session ?? null, answeredAt: r.answered_at ?? null,
   ...(r.options_json ? { options: parseOptions(r.options_json) } : {}),
   ...(r.options_json && r.poll_multiple ? { multiple: true } : {}),
+  ...(r.files_json ? { files: parseOptions(r.files_json) } : {}),
 });
 
 function parseOptions(json: string): string[] {
@@ -53,6 +56,8 @@ function parseOptions(json: string): string[] {
 }
 
 export const MAX_POLL_OPTIONS = 10;
+/** At most this many files per notification (`notify enqueue --file`). */
+export const MAX_FILES = 5;
 export const MAX_POLL_OPTION_LENGTH = 100;
 export const MAX_POLL_QUESTION_LENGTH = 300;
 
@@ -313,6 +318,8 @@ export interface EnqueueInput {
   options?: string[] | null;
   /** The poll allows several answers (needs options). */
   multiple?: boolean;
+  /** Files sent after the text (absolute paths, already checked by checkOutboxFiles; never with options or a digest). */
+  files?: string[] | null;
 }
 export interface EnqueueResult { created: boolean; item: OutboxItem }
 
@@ -337,11 +344,17 @@ export function enqueue(db: RuntimeDb, input: EnqueueInput, clock: Clock = syste
     if (new Set(options).size !== options.length) throw new MinionsError('PRECONDITION', 'The options must be distinct.');
     if ([...text].length > MAX_POLL_QUESTION_LENGTH) throw new MinionsError('PRECONDITION', `A poll question is at most ${MAX_POLL_QUESTION_LENGTH} characters (got ${[...text].length}).`, 'Shorten the question; put the context in a separate status message first.');
   }
+  const files = input.files?.length ? input.files : null;
+  if (files) {
+    if (options) throw new MinionsError('PRECONDITION', 'A question with options (a poll) cannot carry files.', 'Send the files with a separate status notification first, then the question.');
+    if (input.kind === 'digest') throw new MinionsError('PRECONDITION', 'The digest never carries files.', 'Send the files with a status notification.');
+    if (files.length > MAX_FILES) throw new MinionsError('PRECONDITION', `At most ${MAX_FILES} files per notification (got ${files.length}).`, 'Send the most useful ones; put the rest in a second notification.');
+  }
   return db.transaction(() => {
     const existing = get(db, key);
     if (existing) return { created: false, item: existing };
-    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, next_attempt_at, session, options_json, poll_multiple) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
-      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.holdUntil ?? null, input.session ?? null, options ? JSON.stringify(options) : null, options && input.multiple ? 1 : 0);
+    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, next_attempt_at, session, options_json, poll_multiple, files_json) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)',
+      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.holdUntil ?? null, input.session ?? null, options ? JSON.stringify(options) : null, options && input.multiple ? 1 : 0, files ? JSON.stringify(files) : null);
     db.addEvent('notify-enqueue', input.taskId ?? null, { key, kind: input.kind, ...(input.holdUntil ? { holdUntil: input.holdUntil } : {}), ...(input.session ? { session: input.session } : {}) });
     return { created: true, item: get(db, key)! };
   });
@@ -372,6 +385,11 @@ export function ack(db: RuntimeDb, key: string, via = 'unknown', clock: Clock = 
     db.addEvent('notify-delivered', item.taskId, { key, via });
     return { item: get(db, key)!, alreadyDelivered: false };
   });
+}
+
+/** Keeps an error on a delivered item (a file that was not sent after its text), without scheduling a retry. */
+export function noteError(db: RuntimeDb, key: string, error: string): void {
+  db.exec('UPDATE outbox SET last_error = ? WHERE dedup_key = ?', redactError(error) || 'send failed', key);
 }
 
 /** Records a failed send: counts the attempt and schedules the next one after a backoff. The row is never dropped. */
