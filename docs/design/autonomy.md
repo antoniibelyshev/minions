@@ -961,6 +961,17 @@ options: [one-coordinator-context.md](one-coordinator-context.md); per-package r
 - **Trade-off accepted:** supervised (terminal-only) projects now spend model tokens in headless task sessions without
   the owner present, and the terminal session's context grows until the owner clears it.
 
+## Decision 23. Security gaps on the host runtime (design)
+
+Status: **design only (task-201), awaiting the owner's poll.** [security-gaps.md](security-gaps.md) maps, from the
+code, which process holds which secret and when, and designs the fix for the two "Known limits" below on the macOS
+host runtime: keep granted secrets in the worker's own env and rely on the sandbox's same-sandbox process rule against
+siblings (a broker and per-worker macOS users are weighed and not recommended first), add per-lease sandbox read
+fences for sibling config dirs, logs, submissions and scratch, and mask known secret values (and their encodings) at
+submit, at record, in the worker tail and in outbound Telegram text. The measure holds only with the sandbox on; this
+project runs with `coordinator.sandbox false`, so `status` and `doctor` would show isolation as off. Three packages of
+at most about 400 lines (a fourth for the broker option).
+
 ## Reversed decisions
 
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
@@ -998,12 +1009,14 @@ what replaced them:
 
 ## Known limits (review of the build, 2026-10-31)
 
-- **Secrets in Docker.** Workers run as the same user as the coordinator: a worker's env is readable through
-  `/proc/<pid>/environ`, and the secrets dir through a Bash path the guard cannot see. On the host runtime the
-  sandbox is the boundary for the files; whether sandboxed Bash can read a running worker's env (`ps eww <pid>`, same
-  uid) is not verified. A per-worker uid or a secret broker would close both.
+- **Secrets across workers.** Workers run as the same user as the coordinator. On the host runtime the sandbox is the
+  boundary for the secrets dir; Claude Code's Seatbelt profile allows process info only within the same sandbox, but
+  that `ps eww <pid>` of a sibling fails is not yet measured, and with `coordinator.sandbox false` (this project) a
+  worker's Bash reads every same-uid env and file. Sibling config dirs (transcripts), logs and submissions under the
+  state dir are readable to every sandboxed worker. Design: [security-gaps.md](security-gaps.md) (Decision 23).
 - **Secret values are not masked** in worker results or in the coordinator's view of them (the process runner masks
-  its own). The worker log and config dir are removed when the lease ends.
+  its own). The worker log and config dir are removed when the lease ends. Design: [security-gaps.md](security-gaps.md)
+  part C.
 - **Process-harness roles** do not receive owner secrets or `env` yet; a launch of a role with a grant is refused.
 - **`control undo`** restores the overlay snapshot from before a revision: later changes are reverted too, and the
   response lists every key it changes.
