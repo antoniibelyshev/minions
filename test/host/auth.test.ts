@@ -1,6 +1,6 @@
 // Claude authorization: schema, presets, provisioning, compose, refresh, defaults. Uses only fake
 // helpers (temp scripts / injected runners), a temp HOME for ~/.claude/settings.json, and temp MINIONS_HOME.
-import { chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -216,7 +216,7 @@ describe('auth show: Codex key status (task-14.14)', () => {
 });
 
 describe('provisioning', () => {
-  it('helper writes a 0600 key in a 0700 dir; the key never reaches compose.yaml, project.json, or output', async () => {
+  it('helper writes a 0600 key in a 0700 dir; the key never reaches project.json or output', async () => {
     const repo = makeRepo(env.root);
     const r0 = await init(repo);
     const id = r0.plan.projectId;
@@ -227,25 +227,22 @@ describe('provisioning', () => {
     expect(readFileSync(p.apiKeyFile, 'utf8')).toBe(KEY);
     expect(statSync(p.apiKeyFile).mode & 0o777).toBe(0o600);
     expect(statSync(p.secretsDir).mode & 0o777).toBe(0o700);
-    const compose = readFileSync(p.composeYaml, 'utf8');
+    // The host runtime (the only one) writes no compose.yaml.
+    expect(existsSync(p.composeYaml)).toBe(false);
     const project = readFileSync(p.projectJson, 'utf8');
     const show = await runAuthShow({}, { cwd: repo });
-    for (const text of [compose, project, JSON.stringify(r), formatAuthPlan(r.plan), JSON.stringify(show), formatAuthShow(show), readFileSync(p.authStateJson, 'utf8')]) {
+    for (const text of [project, JSON.stringify(r), formatAuthPlan(r.plan), JSON.stringify(show), formatAuthShow(show), readFileSync(p.authStateJson, 'utf8')]) {
       expect(text).not.toContain(KEY);
     }
     expect(JSON.parse(project).claudeAuth).toEqual({ method: 'helper', command: [helper, '--flag'], env: { ANTHROPIC_BASE_URL: CENTRAL_URL } });
     expect(JSON.stringify(show)).not.toContain('abc123'); // env values are masked
     expect(show.secret).toMatchObject({ present: true, mode: '0600' });
-    expect(compose).toContain('MINIONS_AUTH_METHOD: "helper"');
-    expect(compose).toContain('CLAUDE_CODE_API_KEY_HELPER_TTL_MS:');
 
-    // Switching back to login removes the key file and the key-method env (the secrets directory
-    // stays mounted: it also carries the GitHub/Telegram tokens).
+    // Switching back to login removes the key file.
     const back = await runAuthSet('login', [], { yes: true }, { cwd: repo });
     expect(back.removedKeyFile).toBe(true);
     expect(() => statSync(p.apiKeyFile)).toThrow();
-    expect(readFileSync(p.composeYaml, 'utf8')).toContain('MINIONS_AUTH_METHOD: "login"');
-    expect(readFileSync(p.composeYaml, 'utf8')).not.toContain('CLAUDE_CODE_API_KEY_HELPER_TTL_MS');
+    expect(JSON.parse(readFileSync(p.projectJson, 'utf8')).claudeAuth).toEqual({ method: 'login' });
   });
 
   it('refresh failure keeps the old key and records a redacted error', async () => {
@@ -327,7 +324,7 @@ describe('defaults.json and init', () => {
     expect(r.plan.claudeAuth.method).toBe('helper');
     const pj = JSON.parse(readFileSync(projectPaths(r.plan.projectId).projectJson, 'utf8'));
     expect(pj.claudeAuth).toEqual({ method: 'helper', command: [helper] });
-    expect(readFileSync(projectPaths(r.plan.projectId).composeYaml, 'utf8')).toContain('/opt/minions/secrets');
+    expect(pj.runtime).toBe('host');
     // Changing the default later does not change the existing project (rerun keeps project.json's setting).
     await runAuthSet('login', [], { yes: true, global: true }, { cwd: env.root });
     const again = await init(repo);
@@ -382,7 +379,7 @@ describe('auth set login --headless-token (task-96)', () => {
 
       const show = await runAuthShow({}, { cwd: repo });
       expect(show.headless).toMatchObject({ state: 'ok', kind: 'oauth-token' });
-      for (const text of [JSON.stringify(r), formatAuthPlan(r.plan), JSON.stringify(show), formatAuthShow(show), readFileSync(p.projectJson, 'utf8'), readFileSync(p.composeYaml, 'utf8'), readFileSync(p.credentialsJson, 'utf8')]) {
+      for (const text of [JSON.stringify(r), formatAuthPlan(r.plan), JSON.stringify(show), formatAuthShow(show), readFileSync(p.projectJson, 'utf8'), readFileSync(p.credentialsJson, 'utf8')]) {
         expect(text).not.toContain(OAUTH);
       }
 
