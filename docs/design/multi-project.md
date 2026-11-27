@@ -212,6 +212,16 @@ dispatcher log tail filtered to the task (40 lines). **No secrets:** the whole b
 replaced by `~`, and env, secrets, credentials and `access.json` are never read. **Size:** at most 8 KB of
 description; sections are cut tail-first in the order log, notes, leases, and the cut is stated.
 
+**Project observation** (task-202). A bare `/observe` (no text, no `--task`), or `settings requests observe` without
+text, captures the whole project as it is now instead of one incident: the header ("project observation (no text)",
+the replied-to message), outcomes since the last retrospective (the status outcome line) and the last five outcome
+records; the tasks that are awaiting-human, blocked or changes-requested with their last note line, and the
+dispatcher's open holds; spend today against the caps (tokens, attempts, cap reached or not) and the owner budget
+percent; the last integration and the queue; open owner questions (count and keys); and the last 20 error or warning
+lines of `logs/dispatcher.log` and `logs/telegram-gateway.log`. Same redaction and 8 KB cut, in the order logs, then
+task lists, then the rest; the header and the spend stay. `--task` without text files that task's bundle with "task
+observation (no text)"; the usage line is only the answer to a `--task` that is not a task id.
+
 **Rejected.** (a) The source coordinator files into the target's backlog itself: its sandbox denies other projects'
 dirs by design, and opening that would let any project's agents write another team's backlog. (b) Forward to the
 target project's bot: bots do not see other bots' messages, and the target's coordinator would get it as unverified

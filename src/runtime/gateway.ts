@@ -19,7 +19,8 @@
 //   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
 //   closed goal proposals are stopped.
 // - `/observe <text>` (docs/design/multi-project.md part 5): builds the evidence bundle (src/runtime/observation.ts) and
-//   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator.
+//   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator. A bare
+//   `/observe` files a project observation (the whole project as it is now); `/observe --task <id>` alone, the task's.
 import { mkdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -38,7 +39,7 @@ import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
 import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
 import type { ComputeChoice } from './goals.js';
-import { observationSections, parseObserveCommand, recordObservationRequest, renderObservation, repliedOutbox, resolveObservationTask } from './observation.js';
+import { parseObserveCommand, recordObservation, repliedOutbox } from './observation.js';
 import { ack, enqueue, fail, noteError, pending } from './outbox.js';
 import { checkOutboxFile, fileRoots, type FileRoots } from './outbox-files.js';
 import { runtimePaths } from './paths.js';
@@ -85,6 +86,8 @@ export interface GatewayDeps {
   computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
   /** One backlog task with its notes (`/observe`'s bundle); null when unknown or unreadable. */
   task?: (id: string) => Promise<Task | null>;
+  /** The backlog's tasks (a bare `/observe`'s project bundle: tasks needing attention, the queue); null when unreadable. */
+  tasks?: () => Promise<Task[] | null>;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -164,18 +167,19 @@ async function applyGoalVote(d: GatewayDeps, n: ChannelNotification, pollMessage
   } catch (e) { d.log(`minions gateway: applying the vote on ${key} failed: ${(e as Error).message}`); }
 }
 
-export const OBSERVE_USAGE = 'Usage: /observe [--task task-N] <what you saw> (as a reply to a bot message, or alone).';
+/** Shown only for a --task value that is not a task id. */
+export const OBSERVE_USAGE = 'Usage: /observe [--task task-N] [what you saw] (--task takes a task id such as task-12; a bare /observe files the whole project).';
 
-/** `/observe`: builds the evidence bundle, stores an observation request and returns the ack. */
+/** `/observe`: builds the evidence bundle (bare: the whole project), stores an observation request and returns the ack. */
 async function observeReply(d: GatewayDeps, c: { text: string; task: string | null; badTask?: true }, n: ChannelNotification, now: Date): Promise<string> {
-  if (!c.text || c.badTask) return OBSERVE_USAGE;
+  if (c.badTask) return OBSERVE_USAGE;
   const replied = repliedOutbox(d.db, num(n.meta.reply_to_message_id));
-  const taskId = resolveObservationTask({ explicit: c.task, replied, text: c.text });
-  const task = taskId && d.task ? await d.task(taskId).catch(() => null) : null;
   const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, kind: replied?.kind ?? null } : null;
-  const bundle = renderObservation(observationSections({ db: d.db, state: d.state, config: await d.config(), text: c.text, taskId, reply, task, now }));
-  const r = recordObservationRequest(d.db, { text: c.text, taskId, bundle });
-  d.log(`minions gateway: observation ${r.id}${taskId ? ` on ${taskId}` : ''} queued`);
+  const { request: r, project, taskId } = await recordObservation({
+    db: d.db, state: d.state, config: await d.config(), now, text: c.text, task: c.task, replied, reply, tasks: d.tasks, getTask: d.task,
+  });
+  d.log(`minions gateway: ${project ? 'project ' : ''}observation ${r.id}${taskId ? ` on ${taskId}` : ''} queued`);
+  if (project) return `Project observation queued as ${r.id}; the host files it into the intake project.`;
   return `Observation queued as ${r.id}${taskId ? ` (${taskId})` : ''}; the host files it into the intake project.`;
 }
 
@@ -303,7 +307,7 @@ export type BudgetCommand =
 export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
   { command: 'budget', description: 'spend vs caps; /budget day|task <usd|tokens|off>' },
-  { command: 'observe', description: 'file what you saw, with the evidence, into the intake project' },
+  { command: 'observe', description: 'file what you saw with the evidence (bare: the whole project) into the intake project' },
 ];
 
 export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps).';

@@ -195,6 +195,18 @@ describe('settings requests observe (terminal form)', () => {
     expect(target.tasks.size).toBe(1);
   });
 
+  it('without text or --task records a project observation (empty stdin, no --task) and files it', async () => {
+    const shop = fakeRuntime();
+    const target = fakeRuntime();
+    const w = world([SHOP, MINIONS], { [SHOP.projectId]: shop, [MINIONS.projectId]: target });
+    const r = await observeFromTerminal(pj, '', undefined, w.deps);
+    const rec = shop.execs.find((e) => e.args[3] === 'observe')!;
+    expect(rec.args).toEqual(['minions', 'settings', 'requests', 'observe', '--json']);
+    expect(rec.input).toBe('');
+    expect(r).toMatchObject({ requestId: shop.requests[0]!.id, intake: 'minions' });
+    expect(target.tasks.size).toBe(1);
+  });
+
   it('refuses without an intake project before recording anything', async () => {
     const shop = fakeRuntime();
     const w = world([SHOP], { [SHOP.projectId]: shop });
