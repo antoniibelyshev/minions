@@ -361,9 +361,9 @@ Baseline (smaller-minions.md), measured at the head of the branch against a buil
 - Command 6: settings keys unchanged against the base (the `container` keys go in F-3).
 - Command 8: unit tier 152 files passed; 2,444 tests passed, 3 skipped (`npm run test:unit`).
 
-### F-2 (task-144.8), first part
+### F-2 (task-144.8)
 
-Measured on the branch against base `03b00664`. **Partial**: the rows marked "open" are left for the next attempt.
+Measured on the branch against base `03b00664` (the merge base; two engineer attempts on one branch).
 
 | Item | Status | Lines |
 |---|---|---|
@@ -372,14 +372,21 @@ Measured on the branch against base `03b00664`. **Partial**: the rows marked "op
 | B6 transfer.ts: `composeTarget` and the `compose` option; `target` is required. state-transfer's compose/Runner case deleted; units.test.ts's export refusal ported to a host target | done | |
 | H6: `upgrade --from-container` help: "first export the agents' branches from the runtime workspace and fast-forward …" | done | |
 | Descriptions: `doctor`, `start`, `upgrade`, `down` no longer name the container; `work`, `hook`, `coordinator run/sync/restart/handoff/supervise`, `work integrate` say "(runtime only)" | done | |
-| B15 `status.restartRequired` | already gone with F-1 (A2); `status.channel.restartRequired` (configured channel differs from the running coordinator's) is not a Docker fact and stays | |
-| B3 doctor (Docker-only hints and `runtime: 'docker'` parameters), B9 uninstall (`compose down`, volumes), B13 publisher/publisher-cli/control-overlay/status-all/runtime.ts (`HOST_RUNTIME_WARNING`, H8), the dead `auth telegram`/`codex` container branches in commands.ts | open | |
-| `scripts/dev/self-update.mjs` Docker branch and its dev-self-update(-unit) cases | open | |
-| A1 docker.ts | open: install.ts (`composeYaml`, `resolveGpus`) and settings-cli.ts (`Compose`) are F-3 files; uninstall.ts and autostart.ts still use `Compose` | 386 kept |
+| B15 `status.restartRequired` | already gone with F-1 (A2); `status.channel.restartRequired` (configured channel differs from the running coordinator's) is not a Docker fact and stays. runtime/commands.ts: the remaining container texts (`workspace` description, `telegram` and `status` delegation comments, the live-run hint) | done | |
+| B3 doctor: the `runtime` parameter of `hostAuthChecks`, `telegramCredentialCheck` and `telegramReadiness` (Docker default), the `network-none` readiness case, the image hints (`telegram.access`, `backlog.cli`) | done | |
+| H8: `HOST_RUNTIME_WARNING` (the per-start warning on stderr and the block in `init`), `HOST_CONFIRM_WORD`, the doctor `runtime` warn check. `HOST_RUNTIME_SHORT` is reworded (no "Use Docker") and stays as the one `init` warning that states what agents can reach | done | |
+| B9 uninstall: `compose down` (with `-v` for `--delete-data`), `DOCKER_UNAVAILABLE`, the `container` field of `uninstall --json` and its "Container:" line; a Docker project still gets its volume names printed (H3). `--delete-data` help names the host data | done | |
+| B13 publisher (`preparePublish`'s runtime check), status-all (the "container is not running" row text), control-overlay (comment). publisher-cli has no Docker branch (only `type Runner`) | done | |
+| commands.ts: the dead `apply`/`needsRestart` branches of `auth telegram`/`codex` (`appliedToRunningContainer` stays in `--json`, always false) | done | |
+| `scripts/dev/self-update.mjs`: compose exec, the previous-image tag (`prevImageTag`, `tagPrevious`, `prevPin`), the image health check, the image re-tag in the rollback, `apply.previousImage`; a project whose runtime is not `host` is a start refusal. dev-self-update-unit runs against the host shim fake (image-only cases deleted: missing `-prev`, container on another image, `-prev` pin, image rebuilt without a CLI backup, `-prev` gone); dev-self-update (integration) runs against a fake shim | done | 1,050 -> 944 (script) |
+| A1 docker.ts | **not deleted (deviation)**: install.ts (`composeYaml`, `resolveGpus`) and settings-cli.ts (`Compose`) are F-3 files (B4, B10); autostart.ts (in no inventory row) still uses `Compose`; the other 15 importers use only `type Runner`/`packageRoot`, which move to core when it goes. Delete it with F-3 | 386 kept |
 
-Baseline (smaller-minions.md), measured at the head of the branch against base `03b00664`:
-- Command 1: 40,318 -> 40,219 non-test lines under `src/` (150 files, unchanged).
-- Command 3: not run against a base build in this attempt; the changes to `help --all` are the descriptions listed above
-  and the `--from-container` option text (no command or option added or removed).
-- Command 5: 0 aliases (unchanged). Command 6: unchanged.
-- Command 8: unit tier 153 files passed; 2,445 tests passed, 3 skipped (`npm run test:unit`).
+Baseline (smaller-minions.md), measured at the head of the branch against a build of base `03b00664`:
+- Command 1: 40,318 -> 40,175 non-test lines under `src/` (150 files, unchanged). The estimate (-550) assumed A1
+  (386 lines) and the F-3 settings rows go here; see the A1 row.
+- Command 3: `help --all --json` is unchanged (same command lists). `help --all` and per-command help differ in
+  descriptions only: `start`, `upgrade`, `down`, `uninstall`, `doctor`, `work`, `hook`, `workspace`, the
+  `upgrade --from-container` option (H6) and the `uninstall --delete-data` option. No command or option added or
+  removed.
+- Command 5: 0 aliases (unchanged). Command 6: unchanged (no schema change).
+- Command 8: unit tier 153 files passed; 2,439 tests passed, 3 skipped (`npm run test:unit`).
