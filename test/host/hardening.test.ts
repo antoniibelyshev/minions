@@ -406,6 +406,10 @@ describe('Keychain avoidance (H3)', () => {
     const other = makeRepo(env.root, 'docker-repo');
     const r = await runInit({ mode: 'independent', path: other, yes: true, visibility: 'private', dockerProbe: async () => ({ daemon: true, serverVersion: '1', compose: true, composeVersion: '1' }) });
     const otherId = r.plan.projectId;
+    // A project of the removed Docker runtime (no "runtime" field) that still holds a Keychain token.
+    const pj = JSON.parse(readFileSync(projectPaths(otherId).projectJson, 'utf8'));
+    delete pj.runtime;
+    writeFileSync(projectPaths(otherId).projectJson, JSON.stringify(pj, null, 2) + '\n');
     await Cred.provisionCodexKey({ projectId: otherId, token: TOKEN, repoPath: other, runner, platform: 'darwin', env: {} });
     expect((await Cred.loadCredentialRefs(otherId)).codex?.backend).toBe('keychain');
     const { project } = await hostProject();

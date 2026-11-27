@@ -43,9 +43,10 @@ describe('init against real git', () => {
     expect(r.plan.writes.some((w) => w.inRepo)).toBe(false);
     expect(existsSync(repoPaths(repo).dir)).toBe(false);
     const paths = projectPaths(r.plan.projectId);
-    for (const p of [paths.projectJson, paths.configJson, paths.composeYaml, paths.runtimeConfigJson, join(paths.pluginDir, 'coordinator.md')]) {
+    for (const p of [paths.projectJson, paths.configJson, paths.runtimeConfigJson, join(paths.pluginDir, 'coordinator.md')]) {
       expect(existsSync(p), p).toBe(true);
     }
+    expect(existsSync(paths.composeYaml)).toBe(false); // the host runtime (the only one) writes no compose.yaml
     const manifest = JSON.parse(readFileSync(paths.manifestJson, 'utf8'));
     expect(manifest.files.map((f: { path: string }) => f.path)).toContain(join(paths.pluginDir, 'agents', 'engineer.md'));
   });
