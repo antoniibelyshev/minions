@@ -2,8 +2,8 @@
 // of every project registered on this machine, one row each.
 //
 // Architecture decisions:
-// - Each project is asked through its own runtime (`minions status --json` via the publisher's runtimeHandle, Docker
-//   or host), never by opening its database: the runtime owns its DB and its schema version.
+// - Each project is asked through its own runtime (`minions status --json` via the publisher's runtimeHandle, through
+//   the host shim), never by opening its database: the runtime owns its DB and its schema version.
 // - Projects are asked in parallel (at most STATUS_ALL_CONCURRENCY at a time), each with a short timeout
 //   (STATUS_ALL_TIMEOUT_MS), so hung runtimes cost about one timeout, not one each; a runtime that is not running is
 //   reported, never started, and a bad or late answer becomes `reachable: false` with a short error (exit 0).
@@ -71,7 +71,7 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime };
   const down = (error: string): StatusAllRow => ({ ...base, reachable: false, outcomes: null, spend: null, error: shortError(error) });
   if (p.error) return down(p.error);
-  if (!r) return down(p.runtime === 'host' ? 'not running (the host runtime has not been started)' : 'not running (the project container is not running)');
+  if (!r) return down('not running (the host runtime has not been started)');
   let s: Record<string, unknown>;
   try {
     const d = parseEnvelope<unknown>(r, 'status');

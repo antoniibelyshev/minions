@@ -11,8 +11,8 @@ const proj = (projectId: string, name: string, extra: Partial<StatusAllProject> 
   ({ projectId, name, repoPath: `/repos/${name}`, runtime: 'docker', ...extra });
 const step = (id: UpgradeStep['id'], status: UpgradeStep['status'], detail: string = id): UpgradeStep => ({ id, status, detail });
 const result = (projectId: string, over: Partial<UpgradeResult> = {}): UpgradeResult => ({
-  projectId, dryRun: false, ok: true, interrupted: [], coordinator: null, image: { tag: 't', rebuild: false, fingerprint: null, previous: null },
-  steps: [step('preflight', 'done'), step('pause', 'done'), step('drain', 'done'), step('recreate', 'done'), step('resume', 'done'), step('coordinator', 'done')],
+  projectId, dryRun: false, ok: true, interrupted: [], coordinator: null,
+  steps: [step('preflight', 'done'), step('pause', 'done'), step('drain', 'done'), step('shim', 'done'), step('resume', 'done'), step('coordinator', 'done')],
   ...over,
 });
 /** What runUpgrade throws when the drain wait ends without --now (its abort resumed the starts it paused). */
@@ -69,22 +69,22 @@ describe('upgrade --all', () => {
   });
 
   it('one failure does not stop the rest; failed carries the step and message; exit is failure', async () => {
-    const thrown = new MinionsError('INTERNAL', 'Upgrade failed while recreating the container: compose up failed', undefined, {
-      steps: [step('preflight', 'done'), step('pause', 'done'), step('drain', 'done'), step('recreate', 'failed', 'compose up failed')],
+    const thrown = new MinionsError('INTERNAL', 'Upgrade failed while regenerating the host runtime shims: EACCES', undefined, {
+      steps: [step('preflight', 'done'), step('pause', 'done'), step('drain', 'done'), step('shim', 'failed', 'EACCES')],
     });
     const { f, calls } = ops([proj('a', 'alpha'), proj('b', 'beta'), proj('c', 'gamma'), proj('d', 'delta')], {
-      a: thrown, b: new Error('docker went away'), c: result('c', { ok: false, steps: [step('recreate', 'done'), step('workspace', 'failed', 'disk full'), step('coordinator', 'done')] }), d: result('d'),
+      a: thrown, b: new Error('runtime went away'), c: result('c', { ok: false, steps: [step('shim', 'done'), step('workspace', 'failed', 'disk full'), step('coordinator', 'done')] }), d: result('d'),
     });
     const r = await runFleetUpgrade(f);
     expect(calls).toEqual(['a', 'b', 'd', 'c']);
     expect(r.ok).toBe(false);
     const by = Object.fromEntries(r.projects.map((p) => [p.projectId, p]));
-    expect(by.a).toMatchObject({ outcome: 'failed', step: 'recreate', detail: expect.stringMatching(/compose up failed/) });
-    expect(by.b).toMatchObject({ outcome: 'failed', step: 'upgrade', detail: 'docker went away' });
+    expect(by.a).toMatchObject({ outcome: 'failed', step: 'shim', detail: expect.stringMatching(/EACCES/) });
+    expect(by.b).toMatchObject({ outcome: 'failed', step: 'upgrade', detail: 'runtime went away' });
     expect(by.c).toMatchObject({ outcome: 'failed', step: 'workspace', detail: 'disk full' });
     expect(by.d!.outcome).toBe('upgraded');
     const text = formatFleetUpgrade(r);
-    expect(text).toContain('alpha (a): failed at recreate: Upgrade failed while recreating the container: compose up failed');
+    expect(text).toContain('alpha (a): failed at shim: Upgrade failed while regenerating the host runtime shims: EACCES');
     expect(text).toContain('1 upgraded, 3 failed');
   });
 
@@ -123,7 +123,7 @@ describe('upgrade --all', () => {
   });
 
   it('--dry-run lists every project\'s steps and changes nothing', async () => {
-    const planned = (id: string) => () => result(id, { dryRun: true, steps: [step('preflight', 'done', 'container running'), step('pause', 'planned', 'pause new starts'), step('recreate', 'planned', 'docker compose up')] });
+    const planned = (id: string) => () => result(id, { dryRun: true, steps: [step('preflight', 'done', 'host runtime prepared'), step('pause', 'planned', 'pause new starts'), step('shim', 'planned', 'regenerate the shims')] });
     const { f, calls, log } = ops([proj('a', 'alpha'), proj('b', 'beta'), proj('c', 'gamma')], { a: planned('a'), b: planned('b') }, { stopped: ['c'] });
     const r = await runFleetUpgrade(f, { dryRun: true });
     expect(calls).toEqual(['a', 'b']);
@@ -131,7 +131,7 @@ describe('upgrade --all', () => {
     expect(r).toMatchObject({ dryRun: true, ok: true });
     expect(r.projects.map((p) => p.outcome)).toEqual(['planned', 'planned', 'skipped']);
     const text = formatFleetUpgrade(r);
-    expect(text).toMatch(/alpha \(a\): planned[^]*\[plan\] pause: pause new starts[^]*beta \(b\): planned[^]*\[plan\] recreate: docker compose up/);
+    expect(text).toMatch(/alpha \(a\): planned[^]*\[plan\] pause: pause new starts[^]*beta \(b\): planned[^]*\[plan\] shim: regenerate the shims/);
     expect(text).toContain('Upgrade plan (dry run; nothing changed): 2 planned, 1 skipped.');
   });
 

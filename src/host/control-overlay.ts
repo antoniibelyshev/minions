@@ -4,7 +4,7 @@
 // "no verification commands" while the coordinator has set them.
 //
 // The overlay is a local file of the host runtime (<host state>/control/overlay.json); read directly.
-// The overlay is container-written: it is merged only when the whole result validates; otherwise it is ignored with a
+// The overlay is runtime-written (agent-reachable): it is merged only when the whole result validates; otherwise it is ignored with a
 // warning. Nothing here writes it.
 import { readFile } from 'node:fs/promises';
 import { applyControl, type EffectiveConfig, type Source } from '../config/resolve.js';

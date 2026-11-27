@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modeDefaults } from '../../src/config/modes.js';
 import { MinionsError } from '../../src/core/errors.js';
@@ -14,7 +14,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { nodeVersionOk } from '../../src/host/doctor.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { bindProject, resolveIdentity, sharedProjectId, type Registry } from '../../src/host/registry.js';
-import { exportRepo, secretLikePaths } from '../../src/host/transfer.js';
+import { exportRepo, secretLikePaths, type TransferTarget } from '../../src/host/transfer.js';
 import { runWizard, type WizardIO } from '../../src/host/wizard.js';
 import { makeRepo, withHome } from './fixtures.js';
 
@@ -341,17 +341,22 @@ describe('transfer + doctor helpers', () => {
     const env = withHome();
     try {
       const repo = makeRepo(env.root);
-      const copies: string[][] = [];
-      const fake = {
-        // container output names a traversal path: it must be ignored
-        exec: async () => ({ code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: { path: '/state/exports/..', refs: ['refs/heads/main'] } }) }),
-        cp: async (src: string, dst: string) => { copies.push([src, dst]); symlinkSync(join(repo, '.git', 'config'), dst); },
-      } as unknown as Compose;
-      await expect(exportRepo({ ...project(), repoPath: repo }, { compose: fake, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
-      expect(copies).toHaveLength(1);
-      expect(copies[0]![0]).toMatch(/^app:\/state\/exports\/export-[\w-]+\.bundle$/);
-      expect(copies[0]![1]).toBe(join(projectPaths(ID).exportsDir, copies[0]![0]!.split('/').pop()!));
-      expect(existsSync(copies[0]![1]!)).toBe(false);
+      const dirs = { import: join(env.root, 'rt', 'import'), exports: join(env.root, 'rt', 'exports') };
+      mkdirSync(dirs.exports, { recursive: true });
+      const fetched: string[][] = [];
+      const target: TransferTarget = {
+        dirs, hostFs: true,
+        // runtime output names a traversal path: it must be ignored; the agent-writable bundle is swapped for a symlink
+        exec: async (args) => {
+          symlinkSync(join(repo, '.git', 'config'), args[3]!);
+          return { code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: { path: `${dirs.exports}/..`, refs: ['refs/heads/main'] } }) };
+        },
+        putFile: async () => undefined,
+        getFile: async (src, dst) => { fetched.push([src, dst]); },
+      };
+      await expect(exportRepo({ ...project(), repoPath: repo }, { target, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
+      expect(fetched).toEqual([]);
+      expect(readdirSync(projectPaths(ID).exportsDir)).toEqual([]);
     } finally { env.cleanup(); }
   });
 

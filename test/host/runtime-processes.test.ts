@@ -28,7 +28,7 @@ const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
 const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_WARNING, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
 const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');

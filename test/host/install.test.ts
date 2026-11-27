@@ -23,7 +23,7 @@ const { runInit } = await import('../../src/host/install.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { runUninstall } = await import('../../src/host/uninstall.js');
+const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
 const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
@@ -178,9 +178,9 @@ describe('init', () => {
     expect(u.kept.map((k) => k.path)).toEqual([paths.configJson]);
     expect(existsSync(paths.composeYaml)).toBe(false);
     expect(existsSync(paths.configJson)).toBe(true);
-    expect(u.volumesKept).toHaveLength(5);
-    expect(runner).toHaveBeenCalledWith('docker', expect.arrayContaining(['down']), expect.anything());
-    expect(JSON.stringify(runner.mock.calls)).not.toContain('"-v"');
+    expect(u.volumesKept).toEqual([]); // a host project has no Docker volumes
+    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker'); // no compose down (host-only-runtime.md B9)
+    expect(formatUninstall(u)).not.toMatch(/Container|docker volume rm/);
     expect((await loadRegistry()).projects[r.plan.projectId]).toBeUndefined();
     expect(fsStatus(repo).join('\n')).toBe('');
   });
@@ -192,7 +192,8 @@ describe('init', () => {
     const e = await failure(runUninstall({ cwd: repo, deleteData: true, runner, confirm: async () => false }));
     expect(e.code).toBe('PRECONDITION');
     expect(runner).not.toHaveBeenCalled();
-    await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
-    expect(runner).toHaveBeenCalledWith('docker', expect.arrayContaining(['down', '-v']), expect.anything());
+    const u = await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
+    expect(u.volumesKept).toEqual([]);
+    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker');
   });
 });

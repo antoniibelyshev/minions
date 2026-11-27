@@ -167,23 +167,22 @@ describe('host runtime: hook, poller status and doctor readiness', () => {
   it('doctor names the minions channel server on the host, or terminal with the precise reason', () => {
     const facts = { token: 'ok', runtime: 'host', network: 'outbound-internet' } as const;
     const okRes = resolveChannel('telegram', { ...facts, probe: { available: true, summary: 'ok', items: [] } });
-    expect(telegramReadiness(okRes, undefined, 'stored' as never, 'host')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/minions channel server is available/) });
+    expect(telegramReadiness(okRes, undefined, 'stored' as never)).toMatchObject({ status: 'ok', detail: expect.stringMatching(/minions channel server is available/) });
     const old = 'the minions Telegram channel server cannot start: Claude Code 2.1.200 predates the development channel flag';
     const badRes = resolveChannel('telegram', { ...facts, probe: { available: false, summary: old, items: [] } });
     const check = { name: 'telegram.server', status: 'unavailable' as const, detail: old, hint: 'Update Claude Code on the host.' };
-    expect(telegramReadiness(badRes, check, 'stored' as never, 'host')).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/predates.*terminal-only/), hint: 'Update Claude Code on the host.' });
-    expect(telegramReadiness(resolveChannel('telegram', facts), undefined, 'stored' as never, 'host').detail).toMatch(/minions channel server was not checked/);
+    expect(telegramReadiness(badRes, check, 'stored' as never)).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/predates.*terminal-only/), hint: 'Update Claude Code on the host.' });
+    expect(telegramReadiness(resolveChannel('telegram', facts), undefined, 'stored' as never).detail).toMatch(/minions channel server was not checked/);
   });
 });
 
 describe('doctor telegram.credential on the host runtime', () => {
-  it('auto without a token: not needed on the host (no BotFather / auth telegram hint); the Docker hint is unchanged', () => {
+  it('auto without a token: not needed on the host (no BotFather / auth telegram hint)', () => {
     const missing = { state: 'missing', detail: 'no Telegram bot token provisioned' } as const;
-    const host = telegramCredentialCheck(missing, 'auto', 'host');
+    const host = telegramCredentialCheck(missing, 'auto');
     expect(host).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not needed .*host runtime/) });
     expect(host.hint).toBeUndefined();
     expect(JSON.stringify(host)).not.toMatch(/BotFather|minions auth telegram/);
-    expect(telegramCredentialCheck(missing, 'auto', 'docker').hint).toMatch(/BotFather/);
   });
 });
 

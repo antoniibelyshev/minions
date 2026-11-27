@@ -24,7 +24,7 @@ import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProject
 import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, saveRegistry, sharedProjectId, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { askMode, modeRequired, runWizard, type WizardIO } from './wizard.js';
-import { HOST_RUNTIME_SHORT, HOST_RUNTIME_WARNING, runtimeOf, type RuntimeKind } from './runtime.js';
+import { HOST_RUNTIME_SHORT, runtimeOf, type RuntimeKind } from './runtime.js';
 import { hostRuntimePaths } from '../core/paths.js';
 
 // ---------------------------------------------------------------- manifest + journal
@@ -758,8 +758,7 @@ export function formatPlan(plan: InitResult['plan']): string {
   L.push('', 'Effective permissions:');
   for (const e of ['allow', 'ask', 'deny'] as const) L.push(`  ${e.padEnd(5)}: ${plan.permissions[e].join(', ') || '—'}`);
   L.push('', `Git identity for agent commits: ${plan.gitIdentity.name} <${plan.gitIdentity.email}>`);
-  L.push(`Agent runtime: ${plan.runtime === 'host' ? 'host (no Docker; LESS SAFE, see warning)' : 'docker (hardened container)'}`);
-  if (plan.runtime === 'host') L.push(...HOST_RUNTIME_WARNING.map((l) => `  ${l}`));
+  L.push(`Agent runtime: ${plan.runtime === 'host' ? 'host' : 'docker (hardened container)'}`);
   if (plan.runtime === 'docker') L.push(`Container: ${plan.container.image}, ${plan.container.cpus} CPUs, ${plan.container.memoryMiB} MiB, ${plan.container.pidsLimit} pids, ports: ${plan.container.publishPorts.map((p) => `127.0.0.1:${p.host}->${p.container}`).join(', ') || 'none'}`);
   L.push(`Verification commands (run by the agents in the ${plan.runtime === 'host' ? 'host runtime workspace' : 'container'}): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
   L.push(`Claude authorization: ${plan.claudeAuth.method}${plan.claudeAuth.preset ? ` (${plan.claudeAuth.preset})` : ''}: ${plan.claudeAuth.source}`);

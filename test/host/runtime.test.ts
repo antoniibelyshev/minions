@@ -28,7 +28,7 @@ const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
 const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_SHORT, HOST_RUNTIME_WARNING, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HOST_RUNTIME_SHORT, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
 const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');
@@ -111,7 +111,8 @@ describe('runtime selection is host-controlled', () => {
     expect((await loadProjectJson(id)).runtime).toBe('host');
     expect(r.plan.warnings.join('\n')).toMatch(/agents run as your macOS user/);
     const text = formatInit(r);
-    for (const l of HOST_RUNTIME_WARNING) expect(text).toContain(l);
+    expect(text.split(HOST_RUNTIME_SHORT)).toHaveLength(2); // stated once, as setup text (H8)
+    expect(text).not.toMatch(/WARNING|LESS SAFE|Use Docker/);
     expect(r.plan.externalSetup.join('\n')).toMatch(/tmux, claude .* backlog/);
   });
 
@@ -119,8 +120,8 @@ describe('runtime selection is host-controlled', () => {
     const repo = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true, dockerProbe: dockerDown });
     const text = formatInit(r);
-    // The less-safe warning and the deferred-features list name containers on purpose; every other line is runtime-specific.
-    const own = text.split('\n').filter((l) => ![...HOST_RUNTIME_WARNING, HOST_RUNTIME_SHORT].some((w) => l.includes(w.trim())) && !/^Agent runtime:|companion containers/.test(l));
+    // The deferred-features list names containers on purpose; every other line is runtime-specific.
+    const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|companion containers/.test(l));
     expect(own.join('\n')).not.toMatch(/container|BotFather|minions auth telegram|DM your bot|pair/i);
     expect(text).toContain('Claude authorization: login: your Claude Code login on this Mac');
     expect(text).toMatch(/Communication: auto \(terminal: the host runtime has no Telegram\)/);
@@ -213,7 +214,7 @@ describe('host runtime processes', () => {
     expect(tools.find((t) => t.name === 'gh')).toBeUndefined();
   });
 
-  it('doctor in host mode: warn-level runtime check, host tools, no Docker calls', async () => {
+  it('doctor in host mode: no runtime warning (H8), host tools, no Docker calls', async () => {
     const { repo } = await hostProject();
     const calls: string[] = [];
     const runner = async (cmd: string, args: string[]) => {
@@ -225,7 +226,7 @@ describe('host runtime processes', () => {
     };
     const r = await runDoctor({ cwd: repo, runner });
     const by = (n: string) => r.checks.find((c) => c.name === n);
-    expect(by('runtime')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/macOS user/) });
+    expect(by('runtime')).toBeUndefined(); // the host warning is setup text only (host-only-runtime.md H8)
     expect(by('host.tmux')!.status).toBe('ok');
     expect(by('host.backlog')).toMatchObject({ status: 'fail', hint: expect.stringMatching(/backlog.md/) });
     expect(by('docker.daemon')).toBeUndefined();
@@ -245,7 +246,7 @@ describe('minions upgrade on the host runtime', () => {
     const up = program.commands.find((c) => c.name() === 'upgrade')!;
     const opt = (flag: string) => up.options.find((o) => o.long === flag);
     expect(opt('--rebuild-cli')?.description).toMatch(/rebuilding\/reinstalling the global CLI .*review it first/);
-    expect(opt('--from-container')?.description).toMatch(/^first export the container branches .*strict fast-forward on a clean tree only$/);
+    expect(opt('--from-container')?.description).toMatch(/^first export the agents' branches from the runtime workspace .*strict fast-forward on a clean tree only$/);
     expect(opt('--from-container')?.description).not.toMatch(/built|install/);
     expect(opt('--timeout')).toBeDefined();
     expect(opt('--now')).toBeDefined();

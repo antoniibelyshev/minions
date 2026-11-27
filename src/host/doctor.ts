@@ -27,7 +27,7 @@ import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-chec
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
 import { harnessView } from '../runtime/sandbox/probe.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
-import { HOST_RUNTIME_SHORT, HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
+import { HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
 import type { ProjectJson } from './project.js';
 import { projectPaths } from '../core/paths.js';
 import { access } from 'node:fs/promises';
@@ -46,9 +46,9 @@ export function nodeVersionOk(v: string): boolean {
 
 type Add = (name: string, status: CheckStatus, detail: string, hint?: string) => void;
 
-/** Host-side auth checks that need no container: method, secret file, helper/source resolvable. */
-export async function hostAuthChecks(projectId: string, a: ClaudeAuth, add: Add, runtime: 'docker' | 'host' = 'docker'): Promise<void> {
-  add('claude.auth.method', 'ok', `${a.method}${a.preset ? ` (${a.preset})` : ''}: ${describeSource(a, runtime)}`);
+/** Host-side auth checks that need no runtime: method, secret file, helper/source resolvable. */
+export async function hostAuthChecks(projectId: string, a: ClaudeAuth, add: Add): Promise<void> {
+  add('claude.auth.method', 'ok', `${a.method}${a.preset ? ` (${a.preset})` : ''}: ${describeSource(a, 'host')}`);
   if (!isKeyAuth(a)) return;
   const s = await secretStatus(projectId);
   const limit = a.method === 'helper' ? 2 * (a.refreshMinutes ?? DEFAULT_REFRESH_MINUTES) : null;
@@ -95,16 +95,14 @@ export function mergeReadiness(
   return ['ok', `local delivery (nothing is pushed); ${am.detail}`];
 }
 
-export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: MinionsConfig['communication']['channel'] | undefined, runtime: 'docker' | 'host' = 'docker'): Check {
+export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: MinionsConfig['communication']['channel'] | undefined): Check {
   const name = 'telegram.credential';
   switch (s.state) {
     case 'ok': return { name, status: 'ok', detail: `ok: ${s.detail}${channel === 'terminal' || !channel ? ' (unused: communication.channel is terminal; `minions channel set auto` uses it)' : ''}` };
     case 'missing': return channel === 'telegram'
       ? { name, status: 'warn', detail: `missing: ${s.detail}`, hint: 'Run `minions auth telegram`; until then the coordinator runs terminal-only.' }
-      : channel === 'auto' && runtime === 'host'
-        ? { name, status: 'ok', detail: 'missing: not needed (host runtime: communication.channel auto runs the coordinator in the terminal)' }
       : channel === 'auto'
-        ? { name, status: 'ok', detail: 'missing: optional (communication.channel is auto: terminal until a bot token is stored)', hint: 'For Telegram: create a bot with BotFather, then `minions auth telegram` and `minions down && minions start`.' }
+        ? { name, status: 'ok', detail: 'missing: not needed (host runtime: communication.channel auto runs the coordinator in the terminal)' }
         : { name, status: 'ok', detail: 'missing: not needed (communication.channel is terminal)' };
     default: return { name, status: 'warn', detail: `invalid: ${s.detail}`, hint: 'Store the token again with `minions auth telegram`.' };
   }
@@ -114,7 +112,7 @@ function telegramAccessCheck(r: { code: number; stdout: string; stderr: string }
   const name = 'telegram.access';
   let data: { access?: { state?: string; detail?: string; hint?: string }; coordinator?: { telegram?: { enabled?: boolean; reason?: string } } | null } | undefined;
   try { const env = JSON.parse(r.stdout) as { ok?: boolean; data?: typeof data }; if (env.ok) data = env.data; } catch { /* below */ }
-  if (r.code !== 0 || !data?.access?.state) return { name, status: 'warn', detail: `telegram status unavailable: ${short(r.stderr || r.stdout) || 'no output'}`, hint: '`minions start` rebuilds an outdated image.' };
+  if (r.code !== 0 || !data?.access?.state) return { name, status: 'warn', detail: `telegram status unavailable: ${short(r.stderr || r.stdout) || 'no output'}`, hint: '`minions upgrade` refreshes an outdated runtime.' };
   const launched = data.coordinator?.telegram;
   const suffix = launched ? (launched.enabled ? '; running coordinator has Telegram' : `; running coordinator is terminal-only (${launched.reason ?? 'unknown reason'})`) : '';
   const detail = redact(`${data.access.state}: ${data.access.detail ?? ''}${suffix}`);
@@ -123,8 +121,8 @@ function telegramAccessCheck(r: { code: number; stdout: string; stderr: string }
 
 /**
  * telegram.poller (task-51): whether the bot.pid poller is the running coordinator's, from the same
- * `minions telegram status --json`. Another claude session in the container that loads the plugin
- * replaces the coordinator's poller; this says so, with the recovery hint. Absent from older images.
+ * `minions telegram status --json`. Another claude session in the runtime that loads the plugin
+ * replaces the coordinator's poller; this says so, with the recovery hint. Absent from older runtimes.
  */
 export function telegramPollerCheck(r: { code: number; stdout: string }): Check | null {
   if (r.code !== 0) return null;
@@ -166,16 +164,14 @@ export function setupGapsCheck(config: Pick<MinionsConfig, 'verification' | 'com
 }
 
 /** Overall Telegram readiness from the channel resolution. Never 'fail': terminal is the baseline. */
-export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state'], runtime: 'docker' | 'host' = 'docker'): Check {
+export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state']): Check {
   const name = 'telegram';
-  const host = runtime === 'host';
   if (res.configured === 'terminal') return { name, status: 'ok', detail: 'terminal mode (Telegram not selected)' };
   if (!res.wantsTelegram) return { name, status: 'ok', detail: `auto: terminal mode (${res.reason})` };
   switch (res.cause) {
-    case 'network-none': return { name, status: 'unavailable', detail: 'unavailable: container.network is none; the coordinator runs terminal-only' };
     case 'no-token': case 'invalid-token':
       return { name, status: 'warn', detail: `${token === 'missing' ? 'missing' : 'invalid'}: bot token ${token}; the coordinator runs terminal-only`, hint: 'Run `minions auth telegram`.' };
-    case 'unchecked': return { name, status: 'warn', detail: `unknown: bot token stored; the minions channel server was not checked (${host ? 'host runtime not prepared' : 'container not running'})`, hint: 'Run `minions start`, then rerun doctor.' };
+    case 'unchecked': return { name, status: 'warn', detail: `unknown: bot token stored; the minions channel server was not checked (host runtime not prepared)`, hint: 'Run `minions start`, then rerun doctor.' };
     case 'plugin-unavailable': case 'probe-not-run':
       return { name, status: 'unavailable', detail: `unavailable: ${tgPlugin?.detail ?? res.reason}; the coordinator runs terminal-only`, ...(tgPlugin?.hint ? { hint: tgPlugin.hint } : {}) };
     default: return { name, status: 'ok', detail: `ok: bot token stored and the minions channel server is available${res.configured === 'auto' ? ' (communication.channel auto)' : ''} (see telegram.access for pairing)` };
@@ -249,7 +245,7 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
 /**
  * integration.* checks (local integration, task-82.4) from the runtime's `minions status --json`: its integration
  * block carries the problems the runtime derived (stale lock, halted queue, a dirty checkout, a crash during
- * `git merge --ff-only`). No block (an older image): no checks. One ok line when all is well.
+ * `git merge --ff-only`). No block (an older runtime): no checks. One ok line when all is well.
  */
 export function integrationDoctorChecks(r: { code: number; stdout: string }): Check[] {
   if (r.code !== 0) return [];
@@ -266,7 +262,7 @@ export function integrationDoctorChecks(r: { code: number; stdout: string }): Ch
 }
 
 /**
- * The `backlog.cli` check from `backlog --version` in the container. A release outside the line the
+ * The `backlog.cli` check from `backlog --version` in the runtime. A release outside the line the
  * in-process task reader was validated against is a warning, not a failure: listings still work, through
  * one `backlog task view` per task (task-24.9).
  */
@@ -276,11 +272,11 @@ export function backlogCliCheck(r: { code: number; stdout: string; stderr: strin
   const v = short(r.stdout);
   const note = fastPathHint(v);
   return note
-    ? { name, status: 'warn', detail: `backlog.md ${v}: ${note}`, hint: 'Use the backlog.md version the minions image ships (`minions upgrade`), or ignore if listings are fast enough.' }
+    ? { name, status: 'warn', detail: `backlog.md ${v}: ${note}`, hint: 'Install the tested release on the host (`npm install -g backlog.md@1.54.0`), or ignore if listings are fast enough.' }
     : { name, status: 'ok', detail: `backlog.md ${v}` };
 }
 
-/** The generated plugin (mounted read-only into the container) against what the installed package renders. */
+/** The generated plugin (read by the coordinator and workers) against what the installed package renders. */
 export function pluginDoctorCheck(c: PluginCheck | Error, hostRuntime = false): Check {
   const refresh = hostRuntime ? '`minions down && minions start`' : '`minions upgrade` (or `minions down && minions start`)';
   if (c instanceof Error) return { name: 'plugin', status: 'warn', detail: `could not compare the plugin with the installed package: ${short(c.message)}` };
@@ -307,7 +303,6 @@ export async function runDoctor(opts: {
   const hostMode = !!pre && runtimeOf(pre) === 'host';
   if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));
   if (hostMode) {
-    add('runtime', 'warn', HOST_RUNTIME_SHORT);
     for (const t of await hostTools(runner)) {
       add(`host.${t.name}`, t.ok ? 'ok' : t.required ? 'fail' : 'warn', t.detail, t.ok ? undefined : `Install: ${t.hint}`);
     }
@@ -321,7 +316,7 @@ export async function runDoctor(opts: {
     const project = pre ?? await loadProjectJson(ref.projectId);
     add('project', 'ok', `${project.projectId} (${project.visibility}, ${project.mode}) at ${project.repoPath}`);
     const auth = authOf(project);
-    await hostAuthChecks(project.projectId, auth, add, runtimeOf(project));
+    await hostAuthChecks(project.projectId, auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.
     for (const c of await publishingChecks(project, { runner }).catch((): PublishCheck[] => [])) checks.push(c);
     const baseUrl = containerEnv(auth).ANTHROPIC_BASE_URL;
@@ -351,7 +346,7 @@ export async function runDoctor(opts: {
     const channel = config?.communication.channel;
     const tgCred = await telegramCredentialStatus(project.projectId, { runner })
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
-    checks.push(telegramCredentialCheck(tgCred, channel, runtimeOf(project)));
+    checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
     const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project), network: config?.container.network ?? 'outbound-internet' } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
@@ -372,7 +367,7 @@ export async function runDoctor(opts: {
       const probe = tgPlugin ? { available: tgPlugin.status === 'ok', summary: tgPlugin.detail, items: [] } : undefined;
       const res = resolveChannel(channel, { ...facts, probe });
       add('communication.channel', 'ok', `configured ${res.configured}, effective ${res.effective}${res.cause === 'unchecked' ? ' (predicted)' : ''}: ${res.reason}`);
-      checks.push(telegramReadiness(res, tgPlugin, tgCred.state, facts.runtime));
+      checks.push(telegramReadiness(res, tgPlugin, tgCred.state));
     }
     if (config) {
       const nodeProject = await stat(join(ref.repoPath, 'package.json')).then((x) => x.isFile(), () => false);

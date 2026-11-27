@@ -96,7 +96,7 @@ const lease = (id: string): LeaseInfo => ({ id, task_id: `task-${id}`, role: 'en
 
 function opts(w: HostWorld, over: Partial<UpgradeOptions> = {}): UpgradeOptions {
   return {
-    projectId: ID, imageTag: 'unused', timeoutSec: 60, host: hostTarget(w), pollMs: 1, sleep: async () => undefined, interrupt: noInterrupts,
+    projectId: ID, timeoutSec: 60, host: hostTarget(w), pollMs: 1, sleep: async () => undefined, interrupt: noInterrupts,
     refresh: async () => { w.events.push('files'); return []; },
     materialize: async () => { w.events.push('secrets'); },
     ...over,
@@ -116,7 +116,6 @@ describe('runUpgrade on the host runtime', () => {
     expect(r.steps.find((s) => s.id === 'helpers')?.detail).toMatch(/stopped session supervisor \(pid 101\), dispatcher \(pid 102\)/);
     expect(r.steps.find((s) => s.id === 'helpers-check')?.detail).toMatch(/back on the installed build: session supervisor \(pid 201\), dispatcher \(pid 202\)/);
     expect(r.coordinator).toMatchObject({ action: 'restarted' });
-    expect(r.steps.some((s) => s.id === 'image' || s.id === 'recreate' || s.id === 'import')).toBe(false);
   });
 
   it('a successful upgrade marks the open (proposed or failed) upgrade requests applied; a confirmed one is the self-update script\'s', async () => {
@@ -225,11 +224,6 @@ describe('runUpgrade on the host runtime', () => {
     expect(sleeps).toBe(5);
     expect(r.steps.find((s) => s.id === 'helpers-check')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/not running yet after 10s: the coordinator wrapper's watch starts the session supervisor within 60 s and the dispatcher within 20 s/) });
     expect(r.helpers?.map((h) => h.back)).toEqual([null, null]);
-  });
-
-  it('needs exactly one of compose and host', async () => {
-    const w = world();
-    await expect(runUpgrade({ ...opts(w), host: undefined })).rejects.toThrow(/exactly one/);
   });
 });
 

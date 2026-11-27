@@ -1,40 +1,36 @@
-// `minions upgrade` (host): moves a running project onto the installed minions package without losing
-// progress. The host drives the container through `docker compose exec`; lease and pause state stay in
-// the runtime DB (state volume). Decision record: docs/design/bootstrap.md, "Upgrade".
+// `minions upgrade` (host): moves a running host runtime onto the installed minions package without losing
+// progress. Every runtime command runs through the project's minions shim; lease and pause state stay in the runtime
+// DB. Decision records: docs/design/bootstrap.md "Upgrade", docs/design/host-runtime.md, host-only-runtime.md H5.
 //
-// Order: preflight -> pause starts + request a drain -> wait for the leases to wind down -> refresh derived files -> image (rebuilt only when
-// the build fingerprint changed) -> secrets -> recreate the container (named volumes kept) -> workspace
-// setup -> origin configuration (importRepo) -> resume starts -> coordinator restart --recover.
+// Order (HOST_UPGRADE_STEPS): source phase -> preflight -> pause starts + request a drain -> wait for the leases to
+// wind down -> refresh derived files -> secrets -> regenerate the shim -> workspace setup -> stop the helpers ->
+// resume starts -> coordinator restart --recover -> check the helpers are back.
 //
 // - Starts are resumed before the coordinator restarts: its recovery prompt dispatches only when starts
 //   are not paused. Starts paused by the user before the upgrade stay paused.
-// - Any failure before the container is recreated (including a secrets failure) resumes starts and leaves
-//   the running container as is. After the recreate, every remaining step is still attempted (best effort)
+// - Any failure before the shim is regenerated (including a secrets failure) resumes starts and leaves the runtime
+//   as is. The shim step is the point of no return: after it, every remaining step is still attempted (best effort)
 //   and failures are reported.
 // - A pause made by an upgrade that did not finish is remembered in <project dir>/upgrade.json with its
 //   runtime `controls` event id, so a rerun resumes exactly that pause and never a later one by the user.
-// - SIGINT/SIGTERM before the recreate resumes the starts this upgrade paused and prints a rerun hint;
-//   after the recreate has started it only prints the hint (the marker makes the rerun finish the job).
+// - SIGINT/SIGTERM before the shim step resumes the starts this upgrade paused and prints a rerun hint;
+//   after it has started it only prints the hint (the marker makes the rerun finish the job).
 // - The drain request (`minions pause --starts --drain --reason upgrade`, durable in the runtime DB) makes
 //   running workers commit work in progress (`wip:`) and return partial results (a PreToolUse hook in the
 //   plugin); recovery re-dispatches their tasks. Resuming starts clears it; when the starts stay paused
 //   (the user's pause) the finish or abort clears it with `minions resume --drain`. A runtime without
-//   drain support (an older image) is only waited for. --timeout/--now stay the hard fallback.
+//   drain support (an older CLI) is only waited for. --timeout/--now stay the hard fallback.
 // - The drain tolerates a few failed status polls (backoff), and a --now release answered with CONFLICT
 //   "already ended" means the lease finished on its own.
-// - Never `compose down -v`, never removes volumes, never re-clones the workspace: the repository clone,
-//   worktrees, Backlog.md tasks, runtime DB and Claude login all live in named volumes.
-// - Before all of that, the optional source phase (src/host/upgrade-source.ts) runs: --from-container
-//   fast-forwards a host branch to the container's base branch, and an installed CLI that differs from
-//   the project's minions checkout is rebuilt/reinstalled (the rest then runs on the new CLI) or the
-//   exact command is printed and the upgrade stops before any container step.
-// - Host runtime (opts.host, task-7): the same source phase, preflight, pause, drain, files, secrets, resume and
-//   coordinator steps run through the project's minions shim instead of `docker compose exec`. There is no image,
-//   container or import step: in their place the `shim` step regenerates the minions shim for the installed
-//   CLI (prepareHostRuntime), and it is the point of no return the recreate is for Docker. The preflight refuses a
+// - Never re-clones the workspace: the repository clone, worktrees, Backlog.md tasks and runtime DB stay in place.
+// - Before all of that, the optional source phase (src/host/upgrade-source.ts) runs: --from-container exports the
+//   agents' branches from the runtime workspace and fast-forwards a host branch to the agents' base branch, and an
+//   installed CLI that differs from the project's minions checkout is rebuilt/reinstalled (the rest then runs on the
+//   new CLI) or the exact command is printed and the upgrade stops before any runtime step.
+// - The `shim` step regenerates the minions shim for the installed CLI (prepareHostRuntime). The preflight refuses a
 //   CLI that lives in (or links into) the agent-writable host runtime dirs: the shims run it outside the sandbox.
 //   The coordinator restart (no --force) is refused while a worker lease is active, so it runs only after the drain.
-// - Host runtime helpers: the detached session supervisor (`coordinator supervise`) and dispatcher (`work dispatch`)
+// - Helpers: the detached session supervisor (`coordinator supervise`) and dispatcher (`work dispatch`)
 //   outlive the coordinator restart and keep their old in-memory code (and their locks, so the new wrapper's watches
 //   start nothing; an old helper may also reject the regenerated config). The `helpers` step stops them after the shim
 //   and workspace steps and before the resume: identity-checked SIGTERM (pid, start time, boot id and command line of
@@ -43,7 +39,6 @@
 //   with a notice. Any respawn (the old wrapper's watch, then the restarted wrapper's) goes through the regenerated shim,
 //   so it runs the installed build. Nothing running: skipped, never a failure. After the coordinator restart,
 //   `helpers-check` waits (bounded) for each stopped helper to be back under a new pid, or says when it will start.
-//   Docker needs neither step: the recreate ends every process of the old container.
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { displayText } from '../core/control-chars.js';
@@ -51,9 +46,8 @@ import { MinionsError } from '../core/errors.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import type { RunOptions, RunResult } from '../core/exec.js';
-import { materializeSecrets, upClearingSecretsOnFailure } from './credentials.js';
-import { aptImageTag, buildFingerprint, ensureAptImage, ensureImage, imageBuildLabel, packageRoot, type Compose, type Runner } from './docker.js';
-import { parseEnvelope, type ImportResult } from './transfer.js';
+import { materializeSecrets } from './credentials.js';
+import { parseEnvelope } from './transfer.js';
 import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from './upgrade-source.js';
 import type { StatusAllProject } from './status-all.js';
 import { isChangeRequestId } from '../runtime/change-requests.js';
@@ -67,13 +61,10 @@ export function upgradeTimeout(raw: string | undefined, now: boolean): number {
   if (!Number.isSafeInteger(n)) throw new MinionsError('PRECONDITION', `--timeout must be a whole number of seconds (got "${raw}").`);
   return n;
 }
-export const UPGRADE_RELEASE_REASON = 'interrupted by minions upgrade --now (container recreated); re-dispatch on recovery';
+export const UPGRADE_RELEASE_REASON = 'interrupted by minions upgrade --now (runtime upgraded); re-dispatch on recovery';
 
-export type UpgradeStepId = 'sync' | 'cli' | 'preflight' | 'pause' | 'drain' | 'files' | 'image' | 'secrets' | 'recreate' | 'shim' | 'workspace' | 'import' | 'helpers' | 'resume' | 'coordinator' | 'helpers-check';
-/**
- * The steps of a host-runtime upgrade (no image, container or origin step; `shim` takes the recreate's place; the
- * detached helpers are stopped before the resume and checked after the coordinator restart).
- */
+export type UpgradeStepId = 'sync' | 'cli' | 'preflight' | 'pause' | 'drain' | 'files' | 'secrets' | 'shim' | 'workspace' | 'helpers' | 'resume' | 'coordinator' | 'helpers-check';
+/** The steps of an upgrade (the detached helpers are stopped before the resume and checked after the coordinator restart). */
 export const HOST_UPGRADE_STEPS: readonly UpgradeStepId[] = ['sync', 'cli', 'preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check'];
 
 /** A detached runtime helper of the host runtime: the live holder of its lock in the runtime DB. */
@@ -93,7 +84,7 @@ const HELPER_WATCH: Record<HelperKind, string> = { supervisor: 'within 60 s', di
 export const DEFAULT_HELPER_WAIT_MS = 60_000;
 const HELPER_POLL_MS = 2_000;
 
-/** What a host-runtime upgrade drives instead of the container (src/host/upgrade-host.ts builds it; faked in tests). */
+/** What an upgrade drives: the host runtime (src/host/upgrade-host.ts builds it; faked in tests). */
 export interface HostUpgradeTarget {
   /** Runs `minions ...` through the project's minions shim (HostRuntime.exec). */
   exec: (args: string[], opts?: RunOptions) => Promise<RunResult>;
@@ -121,21 +112,20 @@ export interface UpgradeResult {
   steps: UpgradeStep[];
   /** Leases released by --now (their tasks are re-dispatched by the coordinator's recovery). */
   interrupted: LeaseInfo[];
-  image: { tag: string; rebuild: boolean; fingerprint: string | null; previous: string | null };
   coordinator: { action?: string; running?: boolean; reason?: string } | null;
   /** Source phase (present when it ran): the --from-container fast-forward and the installed-CLI check. */
   sync?: SyncResult | null;
   cli?: CliCheck | null;
-  /** The upgrade stopped before the container steps: run `command`, then `rerun`. */
+  /** The upgrade stopped before the runtime steps: run `command`, then `rerun`. */
   stopped?: SourceStop | null;
-  /** The container steps ran on the newly installed CLI (after a rebuild/reinstall). */
+  /** The runtime steps ran on the newly installed CLI (after a rebuild/reinstall). */
   continued?: boolean;
-  /** After the files step: how the plugin the container mounts compares with the installed package (null: not checked). */
+  /** After the files step: how the plugin the runtime loads compares with the installed package (null: not checked). */
   plugin?: { matches: boolean; detail: string } | null;
   /** Open upgrade requests (proposed or failed) this successful upgrade marked `applied` (absent: none, or not read). */
   requestsApplied?: string[];
   /**
-   * Host runtime: the helpers the `helpers` step found running and whether each one exited (`stopped`), and after the
+   * The helpers the `helpers` step found running and whether each one exited (`stopped`), and after the
    * coordinator restart the pid each one came back with (`back`; null: not back within the wait).
    */
   helpers?: { kind: HelperKind; pid: number; stopped: boolean; back?: number | null }[];
@@ -143,38 +133,27 @@ export interface UpgradeResult {
 
 export interface UpgradeOptions {
   projectId: string;
-  imageTag: string;
-  /** Docker runtime: the project container. Exactly one of compose and host is given. */
-  compose?: Compose;
-  /** Host runtime: the shims, instead of a container (task-7). */
-  host?: HostUpgradeTarget;
+  /** The host runtime: the shims and helpers (task-7). */
+  host: HostUpgradeTarget;
   /** Seconds to wait for active leases to end (0: do not wait). */
   timeoutSec: number;
   /** Release the leases still active when the wait ends instead of aborting. */
   now?: boolean;
   dryRun?: boolean;
-  /** Runner for image inspect/build (the compose handle carries its own). */
-  runner?: Runner;
-  /** Package root the image is built from (default: the running CLI's package). */
-  root?: string;
-  /** Regenerates compose.yaml, the runtime config and the plugin from the installed package. */
+  /** Regenerates the runtime config and the plugin from the installed package. */
   refresh: () => Promise<string[]>;
-  /** Docker: container.aptPackages after `refresh` (the image step builds their derived image; absent = none). */
-  aptPackages?: () => readonly string[] | undefined;
   /** After the refresh: how the plugin on disk differs from the installed package (null: it matches). */
   checkPlugin?: () => Promise<string | null>;
-  /** Re-runs the repository import, which (re)configures origin; an existing clone is only refreshed (Docker only). */
-  importRepo?: () => Promise<ImportResult>;
   materialize?: () => Promise<unknown>;
   log?: (msg: string) => void;
   sleep?: (ms: number) => Promise<void>;
   clock?: () => number;
   pollMs?: number;
-  /** Host runtime: how long `helpers-check` waits for the stopped helpers to come back (default DEFAULT_HELPER_WAIT_MS). */
+  /** How long `helpers-check` waits for the stopped helpers to come back (default DEFAULT_HELPER_WAIT_MS). */
   helperWaitMs?: number;
   /** Source phase run first (--from-container sync and the CLI check); see src/host/upgrade-source.ts. */
   source?: () => Promise<SourcePhase<UpgradeResult>>;
-  /** SIGINT/SIGTERM handling during the container steps (default: the process signals). */
+  /** SIGINT/SIGTERM handling during the runtime steps (default: the process signals). */
   interrupt?: InterruptHooks;
 }
 
@@ -213,7 +192,7 @@ interface RuntimeStatus {
 }
 export const UPGRADE_DRAIN_REASON = 'upgrade';
 const DRAIN_PAUSE = ['minions', 'pause', '--starts', '--drain', '--reason', UPGRADE_DRAIN_REASON, '--json'];
-/** The runtime rejected --drain (an image from before task-3.7). */
+/** The runtime rejected --drain (a CLI from before task-3.7). */
 const noDrainSupport = (e: unknown) => /unknown option/i.test(errMsg(e));
 /** <project dir>/upgrade.json: the pause this upgrade made (the runtime `controls` event id when known). */
 export interface UpgradeMarker { pausedStarts: boolean; at: string; eventId?: number }
@@ -253,24 +232,20 @@ function alreadyEnded(r: { stdout: string; stderr: string }): boolean {
 
 export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
   const { projectId } = opts;
-  const host = opts.host ?? null;
-  const compose = opts.compose ?? null;
-  if (!host === !compose) throw new MinionsError('INTERNAL', 'runUpgrade needs exactly one of compose (Docker) and host (host runtime).');
-  const exec = (args: string[], o: RunOptions): Promise<RunResult> => (host ? host.exec(args, o) : compose!.exec(args, o));
-  const where = host ? 'the host runtime' : 'the container';
+  const { host } = opts;
+  const exec = (args: string[], o: RunOptions): Promise<RunResult> => host.exec(args, o);
+  const where = 'the host runtime';
   const log = opts.log ?? (() => undefined);
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const clock = opts.clock ?? Date.now;
   const pollMs = opts.pollMs ?? 5000;
-  const root = opts.root ?? packageRoot();
   const steps: UpgradeStep[] = [];
   const step = (id: UpgradeStepId, status: UpgradeStepStatus, detail: string) => { steps.push({ id, status, detail }); if (!opts.dryRun) log(`${id}: ${detail}`); };
   const result: UpgradeResult = {
-    projectId, dryRun: !!opts.dryRun, ok: true, steps, interrupted: [],
-    image: { tag: opts.imageTag, rebuild: false, fingerprint: null, previous: null }, coordinator: null,
+    projectId, dryRun: !!opts.dryRun, ok: true, steps, interrupted: [], coordinator: null,
   };
 
-  // ---- source phase (host only; before any container step) ----
+  // ---- source phase (before any runtime step) ----
   if (opts.source) {
     const s = await opts.source();
     steps.push(...s.steps);
@@ -284,7 +259,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     }
   }
 
-  // Container-side status: pause state and active leases (runtime DB in the state volume).
+  // Runtime status: pause state and active leases (runtime DB).
   const status = async (): Promise<RuntimeStatus> => {
     const r = await exec(['minions', 'status', '--json'], { allowFailure: true, timeoutMs: 60_000 });
     if (r.code !== 0 && !r.stdout.trim()) throw new MinionsError('INTERNAL', `status failed in ${where}: ${lastLine(r)}`);
@@ -298,26 +273,17 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
   };
 
   // ---- preflight (read-only) ----
-  // Host runtime: "running" means prepared (the shim reaches the runtime DB; the coordinator need not run).
-  const container: { state: 'running' | 'absent' | 'unknown'; reason: string } = host
-    ? (await host.prepared() ? { state: 'running', reason: 'host runtime prepared' } : { state: 'absent', reason: 'the host runtime has not been started' })
-    : await compose!.containerState();
-  const fingerprint = host ? null : buildFingerprint(root);
-  const previous = host ? null : await imageBuildLabel(opts.imageTag, opts.runner).catch(() => null);
-  const rebuild = !host && (previous === null || (fingerprint !== null && previous !== fingerprint));
-  const cliProblem = host && container.state === 'running' ? await host.cliProblem() : null;
-  result.image = { tag: opts.imageTag, rebuild, fingerprint, previous };
+  // "Running" means prepared (the shim reaches the runtime DB; the coordinator need not run).
+  const running = await host.prepared();
+  const cliProblem = running ? await host.cliProblem() : null;
   const marker = await readJsonIfExists<UpgradeMarker>(markerPath(projectId)).catch(() => undefined);
   let before: RuntimeStatus | null = null;
   let preflightError: string | null = null;
-  if (host && container.state !== 'running') preflightError = 'the host runtime has not been started for this project (run `minions start --no-attach` first)';
+  if (!running) preflightError = 'the host runtime has not been started for this project (run `minions start --no-attach` first)';
   else if (cliProblem) preflightError = cliProblem;
-  else if (container.state === 'unknown') preflightError = `container state is unknown (${container.reason})`;
-  else if (rebuild && fingerprint === null) preflightError = `the package at ${root} has no dist/cli.js; cannot build the runtime image`;
-  else if (container.state === 'running') {
+  else {
     try { before = await status(); } catch (e) { preflightError = `cannot read the runtime status: ${errMsg(e)}`; }
   }
-  const running = container.state === 'running';
   // Starts paused by an unfinished upgrade (the very pause its marker recorded) count as ours; any other
   // pause, including one the user made after a manual resume, is the user's and stays paused.
   const inherited = inheritedPause(marker, before);
@@ -326,8 +292,8 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
   if (opts.dryRun) {
     const p = (id: UpgradeStepId, detail: string) => step(id, 'planned', detail);
     if (preflightError) { step('preflight', 'failed', preflightError); result.ok = false; }
-    else step('preflight', 'done', host ? 'host runtime prepared; the installed CLI is outside the agent-writable dirs' : `container ${container.state}; image ${rebuild ? (previous === null ? 'missing' : 'outdated') : 'current'}`);
-    if (!running) { step('pause', 'skipped', `${host ? 'host runtime' : 'container'} not running`); step('drain', 'skipped', `${host ? 'host runtime' : 'container'} not running`); }
+    else step('preflight', 'done', 'host runtime prepared; the installed CLI is outside the agent-writable dirs');
+    if (!running) { step('pause', 'skipped', 'host runtime not running'); step('drain', 'skipped', 'host runtime not running'); }
     else {
       if (userPaused) step('pause', 'skipped', 'starts already paused (left paused)');
       else if (inherited) step('pause', 'skipped', 'starts still paused by an unfinished upgrade (resumed at the end)');
@@ -337,43 +303,29 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
         ? `release ${n} active lease(s) now and report them interrupted: ${before!.activeLeases.map(leaseLabel).join(', ')}`
         : `ask ${n} worker(s) to commit work in progress and return partial results, wait up to ${opts.timeoutSec}s, then ${opts.now ? 'release the rest (reported interrupted)' : 'abort and resume starts'}`);
     }
-    if (host) {
-      p('files', 'regenerate the runtime config and plugin from the installed package');
-      p('secrets', 'materialize stored tokens into the project secrets dir');
-      p('shim', host.shimPlan);
-      p('workspace', 'minions workspace setup (through the shim)');
-      const live = running ? host.helpers.live() : null;
-      const now = live === null ? 'not readable now' : live.length ? `running now: ${live.map(helperLabel).join(', ')}` : 'none running now';
-      p('helpers', `stop the project's session supervisor and dispatcher if they run (${now}): identity-checked SIGTERM while the drain holds, so the coordinator wrapper restarts them on the installed build`);
-      if (userPaused) step('resume', 'skipped', 'starts were paused before the upgrade; left paused'); else p('resume', 'resume new starts (minions resume --starts)');
-      p('coordinator', 'minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain)');
-      p('helpers-check', `wait up to ${Math.round((opts.helperWaitMs ?? DEFAULT_HELPER_WAIT_MS) / 1000)}s for the stopped helpers to be back under a new pid (else they start on the wrapper's next watch tick)`);
-      return result;
-    }
-    p('files', 'regenerate compose.yaml, runtime config and plugin from the installed package');
-    if (rebuild) p('image', `build ${opts.imageTag} (${previous === null ? 'missing' : 'fingerprint changed'})`); else step('image', 'skipped', 'fingerprint unchanged; no rebuild');
-    p('secrets', 'materialize stored tokens into the secrets mount');
-    p('recreate', 'docker compose up --force-recreate (named volumes kept)');
-    p('workspace', 'minions workspace setup');
-    p('import', 'refresh the repository import (existing clone kept)');
+    p('files', 'regenerate the runtime config and plugin from the installed package');
+    p('secrets', 'materialize stored tokens into the project secrets dir');
+    p('shim', host.shimPlan);
+    p('workspace', 'minions workspace setup (through the shim)');
+    const live = running ? host.helpers.live() : null;
+    const now = live === null ? 'not readable now' : live.length ? `running now: ${live.map(helperLabel).join(', ')}` : 'none running now';
+    p('helpers', `stop the project's session supervisor and dispatcher if they run (${now}): identity-checked SIGTERM while the drain holds, so the coordinator wrapper restarts them on the installed build`);
     if (userPaused) step('resume', 'skipped', 'starts were paused before the upgrade; left paused'); else p('resume', 'resume new starts (minions resume --starts)');
-    p('coordinator', 'minions coordinator restart --recover');
+    p('coordinator', 'minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain)');
+    p('helpers-check', `wait up to ${Math.round((opts.helperWaitMs ?? DEFAULT_HELPER_WAIT_MS) / 1000)}s for the stopped helpers to be back under a new pid (else they start on the wrapper's next watch tick)`);
     return result;
   }
 
   if (preflightError) {
     step('preflight', 'failed', preflightError);
-    throw new MinionsError('PRECONDITION', `Upgrade not started: ${preflightError}.`,
-      host ? 'Fix the cause and rerun `minions upgrade`.' : container.state === 'unknown' ? 'Check `docker compose ps` for the project, then rerun `minions upgrade`.' : 'Fix the cause and rerun `minions upgrade`.', { steps });
+    throw new MinionsError('PRECONDITION', `Upgrade not started: ${preflightError}.`, 'Fix the cause and rerun `minions upgrade`.', { steps });
   }
-  step('preflight', 'done', host ? 'host runtime prepared; the installed CLI is outside the agent-writable dirs' : `container ${container.state}; image ${rebuild ? 'needs a rebuild' : 'current'}`);
-  // With the container down the pause state is unreadable until the recreate: the marker is checked then.
-  const deferred = !running && !!marker?.pausedStarts;
+  step('preflight', 'done', 'host runtime prepared; the installed CLI is outside the agent-writable dirs');
   // A marker whose pause is gone or is not ours any more is stale: drop it so it cannot claim a later pause.
-  if (marker && !inherited && !deferred) await rm(markerPath(projectId), { force: true });
+  if (marker && !inherited) await rm(markerPath(projectId), { force: true });
 
-  // From here until the recreate, a failure (or SIGINT/SIGTERM) resumes what we paused and leaves the
-  // container running.
+  // From here until the shim step, a failure (or SIGINT/SIGTERM) resumes what we paused and leaves the
+  // runtime as it was.
   let ownPause = inherited;
   // A drain this upgrade asked for, or one left by an earlier run: the finish or abort clears it.
   let drainRequested = !!before?.draining;
@@ -397,7 +349,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
 
   // ---- interrupt handling ----
   const hooks = opts.interrupt ?? processInterrupts;
-  let recreating = false;
+  let pastReturn = false;
   let interrupted: NodeJS.Signals | null = null;
   let handled: Promise<void> = Promise.resolve();
   let pausing: Promise<unknown> | null = null;
@@ -405,13 +357,13 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     if (interrupted) { hooks.exit(signalExit(sig)); return; } // a second signal: exit now
     interrupted = sig;
     handled = (async () => {
-      if (recreating) {
-        hooks.notice(`minions upgrade interrupted (${sig}) after the ${host ? 'shim regeneration' : 'container recreate'} started; ${host ? 'the workspace is' : 'volumes are'} kept. Rerun \`minions upgrade\` to finish (it resumes the starts it paused).`);
+      if (pastReturn) {
+        hooks.notice(`minions upgrade interrupted (${sig}) after the shim regeneration started; the workspace is kept. Rerun \`minions upgrade\` to finish (it resumes the starts it paused).`);
         return;
       }
       await pausing?.catch(() => undefined); // an in-flight pause must not land after the resume
-      let state = host ? 'the shims were not regenerated' : 'the container was not recreated';
-      if ((ownPause || drainRequested) && running) {
+      let state = 'the shims were not regenerated';
+      if (ownPause || drainRequested) {
         const which = ownPause ? '--starts' : '--drain';
         try { const done = await undo(); if (done) state += done === 'starts resumed' ? ' and starts were resumed' : ` and the ${done}`; }
         catch (e) { state += `; starts are still paused (${errMsg(e)}): run \`minions resume ${which}\`,`; }
@@ -434,18 +386,18 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     if (e && typeof e === 'object' && aborted.has(e)) throw e; // already reported by an inner abort
     await checkpoint();
     if (!steps.some((s) => s.id === id)) step(id, 'failed', errMsg(e));
-    if ((ownPause || drainRequested) && running) {
+    if (ownPause || drainRequested) {
       const which = ownPause ? '--starts' : '--drain';
       try { step('resume', 'done', `${await undo()} after the aborted upgrade`); }
       catch (re) { step('resume', 'failed', `${errMsg(re)}; run \`minions resume ${which}\``); }
     }
     const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', errMsg(e));
-    const out = new MinionsError(err.code, `Upgrade aborted at ${id}: ${err.message}`, err.hint ?? 'The container was not recreated; fix the cause and rerun `minions upgrade`.', { steps });
+    const out = new MinionsError(err.code, `Upgrade aborted at ${id}: ${err.message}`, err.hint ?? 'The shims were not regenerated; fix the cause and rerun `minions upgrade`.', { steps });
     aborted.add(out);
     throw out;
   };
 
-  /** A drain poll that tolerates a few failed `status` calls (busy container, slow exec) before giving up. */
+  /** A drain poll that tolerates a few failed `status` calls (busy runtime DB, slow exec) before giving up. */
   const pollStatus = async (): Promise<RuntimeStatus> => {
     for (let i = 0; ; i++) {
       try { return await status(); } catch (e) {
@@ -481,89 +433,84 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     step('helpers-check', 'skipped', `${back.length ? `back: ${back.join(', ')}; ` : ''}not running yet after ${Math.round(waitMs / 1000)}s: the coordinator wrapper's watch starts ${later}; check with \`minions status\``);
   };
 
-  const containerSteps = async (): Promise<UpgradeResult> => {
+  const runtimeSteps = async (): Promise<UpgradeResult> => {
     // ---- pause + drain ----
-    if (!running) {
-      step('pause', 'skipped', 'container not running');
-      step('drain', 'skipped', 'container not running');
-    } else {
-      if (userPaused) step('pause', 'skipped', 'starts already paused (left paused after the upgrade)');
-      else if (inherited) step('pause', 'skipped', 'starts still paused by an unfinished upgrade (resumed at the end)');
-      else {
-        try {
-          const at = new Date().toISOString();
-          await writeJson(markerPath(projectId), { pausedStarts: true, at } satisfies UpgradeMarker);
-          ownPause = true;
-          // One call pauses starts and records the drain request; an older runtime only pauses.
-          const r = await (pausing = execOk(DRAIN_PAUSE, 'pause').then((x) => { drainRequested = true; return x; }, (e: unknown) => {
-            if (!noDrainSupport(e)) throw e;
-            log('pause: the running runtime does not support drain requests; its workers are only waited for');
-            return execOk(['minions', 'pause', '--starts', '--json'], 'pause');
-          }));
-          // Remember which pause event is ours, so a stale marker can never claim a later user pause.
-          let eventId: number | undefined;
-          try { eventId = parseEnvelope<{ pauseChanges?: { starts?: PauseChange | null } }>(r.stdout, 'pause').pauseChanges?.starts?.id; } catch { /* older runtime */ }
-          if (typeof eventId === 'number') await writeJson(markerPath(projectId), { pausedStarts: true, at, eventId } satisfies UpgradeMarker);
-          step('pause', 'done', drainRequested ? 'new starts paused; drain requested' : 'new starts paused');
-          await checkpoint();
-        } catch (e) { await abort('pause', e); }
-      }
-      // Starts were already paused: still ask running workers to wind down (the pause itself is kept).
-      if ((userPaused || inherited) && before!.activeLeases.length && !before!.draining) {
-        try {
-          await (pausing = execOk(DRAIN_PAUSE, 'drain request'));
-          drainRequested = true;
-          log('pause: drain requested (starts were already paused)');
-        } catch (e) {
-          log(`pause: could not request a drain (${errMsg(e)}); the workers are only waited for`);
-        }
-        await checkpoint();
-      }
+    if (userPaused) step('pause', 'skipped', 'starts already paused (left paused after the upgrade)');
+    else if (inherited) step('pause', 'skipped', 'starts still paused by an unfinished upgrade (resumed at the end)');
+    else {
       try {
-        const deadline = clock() + opts.timeoutSec * 1000;
-        let leases = before!.activeLeases;
-        let shown = '';
-        for (;;) {
-          if (leases.length === 0) break;
-          const ids = leases.map((l) => l.id).join(',');
-          if (ids !== shown) { log(`${drainRequested ? 'winding down' : 'waiting for'} ${leases.length} active lease(s): ${leases.map(leaseLabel).join(', ')}`); shown = ids; }
-          if (clock() >= deadline) break;
-          await sleep(Math.min(pollMs, Math.max(0, deadline - clock())));
-          await checkpoint();
-          leases = (await pollStatus()).activeLeases;
-        }
-        const started = before!.activeLeases.length;
-        if (leases.length === 0) step('drain', 'done', started && drainRequested ? `${started} lease(s) wound down; their tasks are re-dispatched after the upgrade` : 'no active leases');
-        else if (!opts.now) {
-          step('drain', 'failed', `${leases.length} lease(s) still active after ${opts.timeoutSec}s: ${leases.map(leaseLabel).join(', ')}`);
-          await abort('drain', new MinionsError('PRECONDITION', `${leases.length} worker lease(s) still active after ${opts.timeoutSec}s (${leases.map((l) => l.task_id).join(', ')})`,
-            'Starts were resumed and the container was not touched. Rerun with a longer --timeout, or with --now to release them (their tasks are re-dispatched after the upgrade).'));
-        } else {
-          const ended: LeaseInfo[] = [];
-          for (const l of leases) {
-            await checkpoint();
-            const r = await exec(['minions', 'work', 'release', l.id, '--reason', UPGRADE_RELEASE_REASON, '--json'], { allowFailure: true, timeoutMs: 120_000 });
-            if (r.code === 0) { result.interrupted.push({ id: l.id, task_id: l.task_id, role: l.role }); continue; }
-            // The lease ended between the last poll and its release: it finished normally, nothing to interrupt.
-            if (alreadyEnded(r)) { ended.push(l); continue; }
-            const done = result.interrupted.length ? `; already released (re-dispatched after the upgrade): ${result.interrupted.map(leaseLabel).join(', ')}` : '';
-            step('drain', 'failed', `work release ${l.id} failed: ${lastLine(r)}${done}`);
-            await abort('drain', new MinionsError('INTERNAL', `work release ${l.id} failed in ${where}: ${lastLine(r)}${done}`));
-          }
-          const parts = [
-            ...(result.interrupted.length ? [`released ${result.interrupted.length} lease(s) as interrupted: ${result.interrupted.map(leaseLabel).join(', ')}`] : []),
-            ...(ended.length ? [`${ended.length} lease(s) ended on their own before the release: ${ended.map(leaseLabel).join(', ')}`] : []),
-          ];
-          step('drain', 'done', parts.join('; '));
-        }
-      } catch (e) { await abort('drain', e); }
+        const at = new Date().toISOString();
+        await writeJson(markerPath(projectId), { pausedStarts: true, at } satisfies UpgradeMarker);
+        ownPause = true;
+        // One call pauses starts and records the drain request; an older runtime only pauses.
+        const r = await (pausing = execOk(DRAIN_PAUSE, 'pause').then((x) => { drainRequested = true; return x; }, (e: unknown) => {
+          if (!noDrainSupport(e)) throw e;
+          log('pause: the running runtime does not support drain requests; its workers are only waited for');
+          return execOk(['minions', 'pause', '--starts', '--json'], 'pause');
+        }));
+        // Remember which pause event is ours, so a stale marker can never claim a later user pause.
+        let eventId: number | undefined;
+        try { eventId = parseEnvelope<{ pauseChanges?: { starts?: PauseChange | null } }>(r.stdout, 'pause').pauseChanges?.starts?.id; } catch { /* older runtime */ }
+        if (typeof eventId === 'number') await writeJson(markerPath(projectId), { pausedStarts: true, at, eventId } satisfies UpgradeMarker);
+        step('pause', 'done', drainRequested ? 'new starts paused; drain requested' : 'new starts paused');
+        await checkpoint();
+      } catch (e) { await abort('pause', e); }
     }
+    // Starts were already paused: still ask running workers to wind down (the pause itself is kept).
+    if ((userPaused || inherited) && before!.activeLeases.length && !before!.draining) {
+      try {
+        await (pausing = execOk(DRAIN_PAUSE, 'drain request'));
+        drainRequested = true;
+        log('pause: drain requested (starts were already paused)');
+      } catch (e) {
+        log(`pause: could not request a drain (${errMsg(e)}); the workers are only waited for`);
+      }
+      await checkpoint();
+    }
+    try {
+      const deadline = clock() + opts.timeoutSec * 1000;
+      let leases = before!.activeLeases;
+      let shown = '';
+      for (;;) {
+        if (leases.length === 0) break;
+        const ids = leases.map((l) => l.id).join(',');
+        if (ids !== shown) { log(`${drainRequested ? 'winding down' : 'waiting for'} ${leases.length} active lease(s): ${leases.map(leaseLabel).join(', ')}`); shown = ids; }
+        if (clock() >= deadline) break;
+        await sleep(Math.min(pollMs, Math.max(0, deadline - clock())));
+        await checkpoint();
+        leases = (await pollStatus()).activeLeases;
+      }
+      const started = before!.activeLeases.length;
+      if (leases.length === 0) step('drain', 'done', started && drainRequested ? `${started} lease(s) wound down; their tasks are re-dispatched after the upgrade` : 'no active leases');
+      else if (!opts.now) {
+        step('drain', 'failed', `${leases.length} lease(s) still active after ${opts.timeoutSec}s: ${leases.map(leaseLabel).join(', ')}`);
+        await abort('drain', new MinionsError('PRECONDITION', `${leases.length} worker lease(s) still active after ${opts.timeoutSec}s (${leases.map((l) => l.task_id).join(', ')})`,
+          'Starts were resumed and the runtime was not touched. Rerun with a longer --timeout, or with --now to release them (their tasks are re-dispatched after the upgrade).'));
+      } else {
+        const ended: LeaseInfo[] = [];
+        for (const l of leases) {
+          await checkpoint();
+          const r = await exec(['minions', 'work', 'release', l.id, '--reason', UPGRADE_RELEASE_REASON, '--json'], { allowFailure: true, timeoutMs: 120_000 });
+          if (r.code === 0) { result.interrupted.push({ id: l.id, task_id: l.task_id, role: l.role }); continue; }
+          // The lease ended between the last poll and its release: it finished normally, nothing to interrupt.
+          if (alreadyEnded(r)) { ended.push(l); continue; }
+          const done = result.interrupted.length ? `; already released (re-dispatched after the upgrade): ${result.interrupted.map(leaseLabel).join(', ')}` : '';
+          step('drain', 'failed', `work release ${l.id} failed: ${lastLine(r)}${done}`);
+          await abort('drain', new MinionsError('INTERNAL', `work release ${l.id} failed in ${where}: ${lastLine(r)}${done}`));
+        }
+        const parts = [
+          ...(result.interrupted.length ? [`released ${result.interrupted.length} lease(s) as interrupted: ${result.interrupted.map(leaseLabel).join(', ')}`] : []),
+          ...(ended.length ? [`${ended.length} lease(s) ended on their own before the release: ${ended.map(leaseLabel).join(', ')}`] : []),
+        ];
+        step('drain', 'done', parts.join('; '));
+      }
+    } catch (e) { await abort('drain', e); }
 
-    // ---- files + image ----
+    // ---- files ----
     try {
       const warnings = await opts.refresh();
       for (const w of warnings) log(`warning: ${w}`);
-      // Report a plugin that still differs (files edited by the user are kept): the container mounts it as is.
+      // Report a plugin that still differs (files edited by the user are kept): the runtime loads it as is.
       let plugin = '';
       if (opts.checkPlugin) {
         const mismatch = await opts.checkPlugin().catch((e: unknown) => `could not be compared with the installed package: ${errMsg(e)}`);
@@ -574,84 +521,48 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
       step('files', 'done', `derived files regenerated${plugin}`);
       await checkpoint();
     } catch (e) { await abort('files', e); }
-    if (!host) try {
-      const built = await ensureImage(opts.imageTag, { runner: opts.runner, root, onBuild: log });
-      const apt = opts.aptPackages?.();
-      const aptBuilt = await ensureAptImage(opts.imageTag, apt, { runner: opts.runner, onBuild: log });
-      result.image.rebuild = built || aptBuilt;
-      const builtTags = [...(built ? [opts.imageTag] : []), ...(aptBuilt ? [aptImageTag(opts.imageTag, apt)] : [])];
-      step('image', builtTags.length ? 'done' : 'skipped', builtTags.length ? `built ${builtTags.join(', ')}` : 'fingerprint unchanged; no rebuild');
-      await checkpoint();
-    } catch (e) { await abort('image', e); }
 
-    // ---- secrets + recreate ----
-    // A token that cannot be read now would be missing in the new container: stop while the old one still runs.
+    // ---- secrets + shim ----
+    // A token that cannot be read now would be missing after the upgrade: stop while the runtime is unchanged.
     try {
       await (opts.materialize ?? (() => materializeSecrets(projectId)))();
       step('secrets', 'done', 'stored tokens materialized');
       await checkpoint();
     } catch (e) {
-      await abort('secrets', aborted.has(e as object) ? e : new MinionsError('PRECONDITION', `a stored token is not available to the container: ${errMsg(e)}`,
-        'The container was not recreated. Check the credentials with `minions doctor` (or `minions auth telegram`), then rerun `minions upgrade`.'));
+      await abort('secrets', aborted.has(e as object) ? e : new MinionsError('PRECONDITION', `a stored token is not available to the runtime: ${errMsg(e)}`,
+        'The shims were not regenerated. Check the credentials with `minions doctor` (or `minions auth telegram`), then rerun `minions upgrade`.'));
     }
-    recreating = true;
-    if (host) {
-      try { step('shim', 'done', await host.regenerate()); } catch (e) {
-        step('shim', 'failed', errMsg(e));
-        throw new MinionsError('INTERNAL', `Upgrade failed while regenerating the host runtime shims: ${errMsg(e)}`,
-          'Rerun `minions upgrade` (it also resumes the starts it paused) or `minions start --no-attach`.', { steps });
-      }
-    } else try {
-      await upClearingSecretsOnFailure({ up: () => compose!.recreate() }, projectId);
-      step('recreate', 'done', 'container recreated; named volumes kept');
-    } catch (e) {
-      step('recreate', 'failed', errMsg(e));
-      throw new MinionsError('INTERNAL', `Upgrade failed while recreating the container: ${errMsg(e)}`,
-        'Volumes are intact. Rerun `minions upgrade` (it also resumes the starts it paused) or `minions start`.', { steps });
+    pastReturn = true;
+    try { step('shim', 'done', await host.regenerate()); } catch (e) {
+      step('shim', 'failed', errMsg(e));
+      throw new MinionsError('INTERNAL', `Upgrade failed while regenerating the host runtime shims: ${errMsg(e)}`,
+        'Rerun `minions upgrade` (it also resumes the starts it paused) or `minions start --no-attach`.', { steps });
     }
 
-    // ---- after the recreate: best effort, every step attempted ----
+    // ---- after the shim step: best effort, every step attempted ----
     const attempt = async (id: UpgradeStepId, fn: () => Promise<string>) => {
       try { step(id, 'done', await fn()); } catch (e) { step(id, 'failed', errMsg(e)); result.ok = false; }
     };
     await attempt('workspace', async () => { await execOk(['minions', 'workspace', 'setup', '--json'], 'workspace setup'); return 'state layout and runtime DB checked'; });
-    if (!host) await attempt('import', async () => {
-      if (!opts.importRepo) throw new MinionsError('INTERNAL', 'no repository import given');
-      const r = await opts.importRepo();
-      for (const w of r.warnings) log(`warning: ${w}`);
-      return `${r.baseBranch} refreshed`;
-    });
-    // ---- host runtime: stop the detached helpers (they run the old code; the wrapper restarts them on the new) ----
+    // ---- stop the detached helpers (they run the old code; the wrapper restarts them on the new) ----
     const stopped: NonNullable<UpgradeResult['helpers']> = [];
-    if (host) {
-      try {
-        const live = host.helpers.live();
-        if (live === null) step('helpers', 'skipped', 'the runtime DB is not readable; no helper stopped (if a supervisor or dispatcher still runs the old build, `minions doctor` lists it)');
-        else if (!live.length) step('helpers', 'skipped', 'no session supervisor or dispatcher running');
-        else {
-          for (const h of live) stopped.push({ kind: h.kind, pid: h.lock.pid, stopped: await host.helpers.stop(h).catch(() => false) });
-          result.helpers = stopped;
-          const stuck = stopped.filter((h) => !h.stopped);
-          const done = stopped.filter((h) => h.stopped).map((h) => `${HELPER_LABEL[h.kind]} (pid ${h.pid})`);
-          if (stuck.length) {
-            const pids = stuck.map((h) => h.pid).join(' ');
-            step('helpers', 'failed', `${done.length ? `stopped ${done.join(', ')}; ` : ''}${stuck.map((h) => `${HELPER_LABEL[h.kind]} (pid ${h.pid})`).join(', ')} did not exit and keeps running the old build: check \`ps -o pid,lstart,command -p ${stuck.map((h) => h.pid).join(',')}\`, then \`kill ${pids}\``);
-            result.ok = false;
-          } else step('helpers', 'done', `stopped ${done.join(', ')}; the coordinator wrapper restarts them on the installed build`);
-        }
-      } catch (e) { step('helpers', 'failed', errMsg(e)); result.ok = false; }
-    }
-    let notOurs = userPaused ? 'starts were paused before the upgrade; left paused' : 'starts were not paused by the upgrade';
-    if (deferred) {
-      try {
-        const s = await status();
-        ownPause = inheritedPause(marker, s);
-        if (!ownPause) {
-          await rm(markerPath(projectId), { force: true });
-          if (s.paused.starts) notOurs = 'starts are paused, but not by the unfinished upgrade; left paused';
-        }
-      } catch { ownPause = true; /* unreadable: trust the marker, as before */ }
-    }
+    try {
+      const live = host.helpers.live();
+      if (live === null) step('helpers', 'skipped', 'the runtime DB is not readable; no helper stopped (if a supervisor or dispatcher still runs the old build, `minions doctor` lists it)');
+      else if (!live.length) step('helpers', 'skipped', 'no session supervisor or dispatcher running');
+      else {
+        for (const h of live) stopped.push({ kind: h.kind, pid: h.lock.pid, stopped: await host.helpers.stop(h).catch(() => false) });
+        result.helpers = stopped;
+        const stuck = stopped.filter((h) => !h.stopped);
+        const done = stopped.filter((h) => h.stopped).map((h) => `${HELPER_LABEL[h.kind]} (pid ${h.pid})`);
+        if (stuck.length) {
+          const pids = stuck.map((h) => h.pid).join(' ');
+          step('helpers', 'failed', `${done.length ? `stopped ${done.join(', ')}; ` : ''}${stuck.map((h) => `${HELPER_LABEL[h.kind]} (pid ${h.pid})`).join(', ')} did not exit and keeps running the old build: check \`ps -o pid,lstart,command -p ${stuck.map((h) => h.pid).join(',')}\`, then \`kill ${pids}\``);
+          result.ok = false;
+        } else step('helpers', 'done', `stopped ${done.join(', ')}; the coordinator wrapper restarts them on the installed build`);
+      }
+    } catch (e) { step('helpers', 'failed', errMsg(e)); result.ok = false; }
+    const notOurs = userPaused ? 'starts were paused before the upgrade; left paused' : 'starts were not paused by the upgrade';
     if (ownPause) await attempt('resume', async () => { await resume(); return 'new starts resumed'; });
     else if (drainRequested) await attempt('resume', async () => { await clearDrain(); return `drain request cleared; ${notOurs}`; });
     else step('resume', 'skipped', notOurs);
@@ -661,7 +572,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
       result.coordinator = d;
       return `${d.action ?? 'unknown'} (${d.reason ?? ''})`;
     });
-    if (host) await helpersCheck(host.helpers, stopped, steps.some((x) => x.id === 'coordinator' && x.status === 'done'));
+    await helpersCheck(host.helpers, stopped, steps.some((x) => x.id === 'coordinator' && x.status === 'done'));
     if (result.ok) {
       const applied = await closeOpenRequests(exec, new Date(clock()).toISOString()).catch((e: unknown) => { log(`warning: upgrade requests not marked applied: ${errMsg(e)}`); return []; });
       if (applied.length) { result.requestsApplied = applied; log(`requests: marked ${applied.join(', ')} applied`); }
@@ -670,7 +581,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
   };
 
   const off = hooks.subscribe(onSignal);
-  try { return await containerSteps(); } finally { off(); }
+  try { return await runtimeSteps(); } finally { off(); }
 }
 
 
@@ -704,8 +615,8 @@ export function formatUpgrade(r: UpgradeResult): string {
   return [
     r.dryRun ? `Upgrade plan for ${r.projectId} (dry run; nothing changed):` : `Upgrade of ${r.projectId}: ${r.stopped ? 'stopped' : r.ok ? 'complete' : 'finished with failures'}.`,
     ...r.steps.map((s) => `  [${mark[s.status]}] ${s.id}: ${s.detail}`),
-    ...(r.stopped ? [`Stopped before the container steps (nothing in the container changed): ${r.stopped.reason}.`, 'Run:', `  ${r.stopped.command}`, 'then:', `  ${r.stopped.rerun}`] : []),
-    ...(r.continued ? ['The container steps ran on the newly installed CLI.'] : []),
+    ...(r.stopped ? [`Stopped before the runtime steps (nothing in the runtime changed): ${r.stopped.reason}.`, 'Run:', `  ${r.stopped.command}`, 'then:', `  ${r.stopped.rerun}`] : []),
+    ...(r.continued ? ['The runtime steps ran on the newly installed CLI.'] : []),
     ...(r.interrupted.length ? [`Interrupted leases (re-dispatched by the coordinator's recovery): ${r.interrupted.map(leaseLabel).join(', ')}`] : []),
     ...(r.requestsApplied?.length ? [`Upgrade request(s) marked applied: ${r.requestsApplied.join(', ')}`] : []),
   ].join('\n');
@@ -785,7 +696,7 @@ export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boo
     try {
       if (p.error || !(await ops.exists(p.repoPath))) { add({ outcome: 'failed', step: 'missing', detail: `${p.repoPath}: ${p.error ?? 'repository not found'}` }); continue; }
       if (!(await ops.running(p))) {
-        add({ outcome: 'skipped', detail: `stopped: ${p.runtime === 'host' ? 'host runtime' : 'container'} not running; its next \`minions start\` uses the installed CLI` });
+        add({ outcome: 'skipped', detail: `stopped: host runtime not running; its next \`minions start\` uses the installed CLI` });
         continue;
       }
       if (await ops.current(p)) { add({ outcome: 'already current', detail: 'the running runtime matches the installed minions; no open upgrade request' }); continue; }

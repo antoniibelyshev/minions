@@ -102,7 +102,7 @@ describe('login method wording', () => {
     expect(auth.describeSource(login, 'host')).not.toMatch(/container/);
     const { hostAuthChecks } = await import('../../src/host/doctor.js');
     const lines: string[] = [];
-    await hostAuthChecks('p', login, (name, _s, detail) => { lines.push(`${name}: ${detail}`); }, 'host');
+    await hostAuthChecks('p', login, (name, _s, detail) => { lines.push(`${name}: ${detail}`); });
     expect(lines).toEqual([expect.stringMatching(/^claude\.auth\.method: login: your Claude Code login on this Mac/)]);
   });
 });

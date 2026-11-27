@@ -559,7 +559,7 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
 }
 
-/** Host CLI: run the same command in the project runtime (container or host runtime) and exit with its code. */
+/** Host CLI: run the same command in the project's host runtime and exit with its code. */
 async function delegate(cmd: Command, o: { tty?: boolean } = {}): Promise<void> {
   const code = await delegateToRuntime(process.argv.slice(2), { json: globalOpts(cmd).json, ...o });
   process.exit(code);
@@ -689,7 +689,7 @@ export function register(program: Command): void {
     }));
 
   // work
-  const work = program.command('work').description('Claim, record and release worker leases (container only)');
+  const work = program.command('work').description('Claim, record and release worker leases (runtime only)');
   work.command('next').description('List the stages that can be claimed now (task, role, agent type, workflow position, suggested model, reason), in dispatch order')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
@@ -842,7 +842,7 @@ export function register(program: Command): void {
     }));
   // Task-82.2: the local integrator (src/runtime/integrator.ts). Hidden: phase 3 starts it detached after a local
   // approval; the worker hooks refuse it to subagents like `work run`.
-  work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (container only)')
+  work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (runtime only)')
     .option('--adopt-base', 'clear a halted queue and take the current base branch as the integration base (after checking the reset or rewrite is intended)')
     .action(action(async (o: { adoptBase?: boolean }, cmd: Command) => {
       requireMode('runtime');
@@ -1072,7 +1072,7 @@ export function register(program: Command): void {
     }));
 
   // hooks (never fail toward Claude Code: always exit 0)
-  const hook = program.command('hook').description('Claude Code hook handlers (container only)');
+  const hook = program.command('hook').description('Claude Code hook handlers (runtime only)');
   // Exit explicitly once the decision is written: an open stdin or DB handle must not keep node alive (a hang
   // would defeat the fail-closed gates). The empty write's callback fires after earlier stdout writes flushed.
   const exitHook = () => { process.stdout.write('', () => process.exit(0)); };
@@ -1120,7 +1120,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       process.exitCode = await launchCoordinator(cfg);
     }));
-  coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (container only)')
+  coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (runtime only)')
     .option('--recover', 'start claude with the recovery prompt (recover skill, then resume the queue)')
     .action(action(async (o: { recover?: boolean }) => {
       requireMode('runtime');
@@ -1147,7 +1147,7 @@ export function register(program: Command): void {
         exitAfterSignal: (c) => process.exit(c),
       });
     }));
-  coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (container only)')
+  coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (runtime only)')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--start-detached', 'start the coordinator session without attaching when it is not running')
     .action(action(async (o: { force?: boolean; startDetached?: boolean }, cmd: Command) => {
@@ -1161,7 +1161,7 @@ export function register(program: Command): void {
       }, o);
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
-  coord.command('restart').description('Kill the coordinator session and relaunch it detached (container only; used by the host upgrade)')
+  coord.command('restart').description('Kill the coordinator session and relaunch it detached (runtime only; used by the host upgrade)')
     .option('--recover', 'start with the recovery prompt: reconcile leases, re-dispatch, resume the queue')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--detach', 'advanced: run the restart in a detached process and return at once (the coordinator restarting itself; output in <state>/logs/context-reset.log)')
@@ -1187,7 +1187,7 @@ export function register(program: Command): void {
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
 
-  coord.command('handoff').description(`Advanced (used by the coordinator itself): write the context-reset handoff from stdin (at most ${HANDOFF_MAX_BYTES} bytes, secrets redacted, replaces the previous one), --read it at startup, or --check whether a reset is due (container only)`)
+  coord.command('handoff').description(`Advanced (used by the coordinator itself): write the context-reset handoff from stdin (at most ${HANDOFF_MAX_BYTES} bytes, secrets redacted, replaces the previous one), --read it at startup, or --check whether a reset is due (runtime only)`)
     .option('--read', 'print the stored handoff (a fresh coordinator reads it at startup)')
     .option('--check', 'report whether a context reset is due: triggers, blockers (active leases, drain) and the steps')
     .action(action(async (o: { read?: boolean; check?: boolean }, cmd: Command) => {
@@ -1215,7 +1215,7 @@ export function register(program: Command): void {
 
   // Task-57 phase 5: the session supervisor (src/runtime/supervisor.ts). Hidden: the wrapper starts it detached; the
   // worker hooks refuse it to subagents like live-run.
-  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached; starts and stops the headless coordinator sessions (container only)')
+  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached; starts and stops the headless coordinator sessions (runtime only)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
       const paths = runtimePaths();
@@ -1292,7 +1292,7 @@ export function register(program: Command): void {
     }));
   // Task-96: the coordinator's controlled live Claude run. Coordinator-only (the pre-bash hook refuses it to every
   // subagent, like `work run|claim|release`), refused while any worker lease is active, fresh CLAUDE_CONFIG_DIR.
-  coord.command('live-run').description('Coordinator only: run one headless claude for a controlled live check in a fresh CLAUDE_CONFIG_DIR with the runtime\'s Claude credential (claude args after --, prompt on stdin); refused while any worker lease is active (container only)')
+  coord.command('live-run').description('Coordinator only: run one headless claude for a controlled live check in a fresh CLAUDE_CONFIG_DIR with the runtime\'s Claude credential (claude args after --, prompt on stdin); refused while any worker lease is active (runtime only)')
     .argument('[claudeArgs...]', 'arguments for claude, after --')
     .option('--cwd <dir>', 'absolute working directory of the run (default: the current one)')
     .option('--keep-dir', 'keep the run dir (the fresh config dir with its transcripts) instead of removing it')
@@ -1301,7 +1301,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       if (runtimeMode() === 'host-runtime') {
         throw new MinionsError('PRECONDITION', 'Live Claude runs are not available in the host runtime: its Bash commands are sandboxed (no secrets dir, no Anthropic API network), and it has no Telegram channel to protect.',
-          'Run the check from your own terminal on the host, or use the Docker runtime.');
+          'Run the check from your own terminal on the host.');
       }
       const { json, dryRun } = globalOpts(cmd);
       const d = getDb();
@@ -1320,7 +1320,7 @@ export function register(program: Command): void {
       process.exitCode = liveRunExitCode(r);
     }));
 
-  // telegram: credential-free capability probe. Host mode delegates to the container, where Claude Code runs.
+  // telegram: credential-free capability probe. Host mode delegates to the runtime, where Claude Code runs.
   const tg = program.command('telegram').description('Telegram channel support (docs/design/telegram.md, docs/design/telegram-channel.md)');
   tg.command('probe').description('Report whether the minions Telegram channel server can run (Claude Code version, token file, command); needs no credentials')
     .action(action(async (_o: unknown, cmd: Command) => {
@@ -1414,7 +1414,7 @@ export function register(program: Command): void {
     .action(accessAction(() => ({ kind: 'list' })));
 
   // workspace
-  const ws = program.command('workspace').description('Container workspace and state setup (container only)');
+  const ws = program.command('workspace').description('Runtime workspace and state setup (runtime only)');
   ws.command('setup').description('Create /state layout, runtime DB and Backlog.md config (idempotent)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
@@ -1495,7 +1495,7 @@ export function register(program: Command): void {
       emit(r, { json: globalOpts(cmd).json, human: humanRoutineReport });
     }));
 
-  // status / pause / resume (host mode delegates to the container)
+  // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --all: every project on this machine (host)')
     .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
     .action(action(async (o: { all?: boolean }, cmd: Command) => {
