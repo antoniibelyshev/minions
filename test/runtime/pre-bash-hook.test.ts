@@ -1,7 +1,7 @@
 // task-14.5 (agent-runtimes D10, child task 8): the Claude-subagent PreToolUse(Bash) hook denies
 // `minions work run|claim|release` when agent_id is set; the coordinator is allowed; the hook fails closed.
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { coordinatorOnlyWorkCommand, preBashHook, preFileHook, PRE_BASH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, runHook } from '../../src/runtime/hooks.js';
 import { stateGuard } from '../../src/runtime/state-guard.js';
 import { scanShell } from '../../src/runtime/shell-scan.js';
@@ -71,10 +71,14 @@ describe('preBashHook', () => {
   });
 
   it('runHook pre-bash denies unparseable input and needs no runtime context', async () => {
-    const load = async () => { throw new Error('no context'); };
-    expect(decision(await runHook('pre-bash', load, '{broken'))?.permissionDecision).toBe('deny');
-    expect(decision(await runHook('pre-bash', load, JSON.stringify(bash('minions work run x', sub))))?.permissionDecision).toBe('deny');
-    expect((await runHook('pre-bash', load, JSON.stringify(bash('ls', sub)))).stdout).toBeUndefined();
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true); // runHook prints the decision for Claude Code
+    try {
+      const load = async () => { throw new Error('no context'); };
+      expect(decision(await runHook('pre-bash', load, '{broken'))?.permissionDecision).toBe('deny');
+      expect(decision(await runHook('pre-bash', load, JSON.stringify(bash('minions work run x', sub))))?.permissionDecision).toBe('deny');
+      expect((await runHook('pre-bash', load, JSON.stringify(bash('ls', sub)))).stdout).toBeUndefined();
+      expect(out).toHaveBeenCalledTimes(2);
+    } finally { out.mockRestore(); }
   });
 });
 

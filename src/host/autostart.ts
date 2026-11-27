@@ -22,6 +22,7 @@ import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
 import { dockerProbe } from './discovery.js';
+import { loadCredentialRefs } from './credentials.js';
 import { Compose } from './docker.js';
 import { loadProjectJson } from './project.js';
 import type { ProjectPass, PublisherProject } from './publisher.js';
@@ -44,6 +45,8 @@ export interface AutostartDeps {
   /** `minions start --no-attach` in the project's repo. */
   start(p: PublisherProject): Promise<{ ok: boolean; detail: string }>;
   upgradePending(p: PublisherProject): Promise<boolean>;
+  /** Whether the project has a Telegram bot token stored (the notice only then asks to attach once for Telegram). */
+  telegramToken(p: PublisherProject): Promise<boolean>;
   /** Enqueues the notice in the project's runtime outbox; false when the runtime is not up or it failed. */
   notify(p: PublisherProject, key: string, text: string): Promise<boolean>;
   now(): number;
@@ -85,6 +88,7 @@ export function realAutostartDeps(): AutostartDeps {
       return { ok: false, detail: err?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) || `exit ${r.code}`) };
     },
     upgradePending: async () => false, // no restart check: the host runtime is always upgraded (host-only-runtime.md H5)
+    telegramToken: async (p) => !!(await loadCredentialRefs(p.projectId)).telegram,
     notify: (p, key, text) => runtimeExec(p, ['minions', 'notify', 'enqueue', '--key', key, '--kind', 'status'], text).catch(() => false),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -136,7 +140,8 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
         return;
       }
       const pending = await o.upgradePending(project).catch(() => false);
-      await notice(`is back after the restart; attach once for Telegram: minions start in ${project.repoPath}.`
+      const telegram = await o.telegramToken(project).catch(() => false);
+      await notice((telegram ? `is back after the restart; attach once for Telegram: minions start in ${project.repoPath}.` : 'is back after the restart.')
         + (pending ? ' An upgrade is pending (not applied automatically): run `minions upgrade` there.' : ''));
     },
   };

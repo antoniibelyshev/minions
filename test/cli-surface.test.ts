@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Command } from 'commander';
-import { buildProgram } from '../src/program.js';
+import { buildProgram, fromCommanderError, throwCommanderErrors } from '../src/program.js';
+import { reportError } from '../src/core/output.js';
 import { generatePlugin } from '../src/plugin/generate.js';
 import { MODES } from '../src/config/schema.js';
 import {
@@ -201,6 +202,39 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     const help = await run(['help', 'stop', '--json']);
     expect(help.code).not.toBe(0);
     expect(JSON.parse(help.out).error.code).toBe('NOT_FOUND');
+  });
+
+  it('with --json, commander errors are an ok:false envelope on stdout (the src/cli.ts path)', async () => {
+    const runJson = async (args: string[]) => {
+      const program = buildProgram();
+      throwCommanderErrors(program);
+      let out = '';
+      const write = process.stdout.write.bind(process.stdout);
+      const writeErr = process.stderr.write.bind(process.stderr);
+      const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
+      process.stdout.write = sink;
+      process.stderr.write = sink;
+      let code = 0;
+      try {
+        await program.parseAsync(['node', 'minions', ...args]);
+      } catch (err) {
+        code = reportError(fromCommanderError(err), { json: true });
+      } finally {
+        process.stdout.write = write;
+        process.stderr.write = writeErr;
+      }
+      return { out, code };
+    };
+    const unknown = await runJson(['stop', '--json']);
+    expect(unknown.code).toBe(8);
+    expect(JSON.parse(unknown.out)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', message: expect.stringContaining("unknown command 'stop'") } });
+    const missing = await runJson(['backlog', 'goals', 'propose', '--draft', '{}', '--json']);
+    expect(missing.code).toBe(11);
+    expect(JSON.parse(missing.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('--session') } });
+    const option = await runJson(['status', '--bogus', '--json']);
+    expect(JSON.parse(option.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('--bogus') } });
+    const sub = await runJson(['work', '--json']);
+    expect(JSON.parse(sub.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: 'A subcommand is required.' } });
   });
 
   it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {

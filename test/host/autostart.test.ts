@@ -27,6 +27,7 @@ function fake(over: Partial<AutostartDeps> & { docker?: Set<string> } = {}) {
     coordinatorLive: async () => false,
     start: async (p) => { active++; maxActive = Math.max(maxActive, active); await Promise.resolve(); started.push(p.name); active--; return { ok: true, detail: 'started' }; },
     upgradePending: async () => false,
+    telegramToken: async () => true,
     notify: async (p, key, text) => { notices.push({ project: p.name, key, text }); return true; },
     now: () => clock,
     sleep: async (ms) => { clock += ms; },
@@ -68,6 +69,13 @@ describe('autostart pass', () => {
     expect(f.notices[0]!.text).toContain('attach once for Telegram: minions start in /repo/shop');
     expect(f.notices[0]!.text).not.toContain('upgrade');
     expect(f.notices[1]!.text).toContain('An upgrade is pending (not applied automatically)');
+  });
+
+  it('the attach-for-Telegram hint only goes to projects with a Telegram token', async () => {
+    const f = fake({ telegramToken: async (p) => p.projectId === 'a' });
+    await f.run([A, B]);
+    expect(f.notices[0]!.text).toContain('attach once for Telegram');
+    expect(f.notices[1]!.text).toBe('is back after the restart.');
   });
 
   it('does nothing for unmarked projects (homes without autostart entries read and write nothing)', async () => {
