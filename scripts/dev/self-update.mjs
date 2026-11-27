@@ -1,30 +1,27 @@
 #!/usr/bin/env node
 // Coordinator self-update for the minions project developing itself (docs/design/coordinator-self-update.md).
-// Host-only dev tool: it lives in the minions checkout, is never shipped (package.json "files" leaves scripts/ out,
-// the image copies only dist/ and templates/), and nothing installs or starts it. The owner starts it on the host;
+// Host-only dev tool: it lives in the minions checkout, is never shipped (package.json "files" leaves scripts/ out),
+// and nothing installs or starts it. The owner starts it on the host;
 // stopping it is the kill switch.
 //
 // Phase 1: start refusals, the lock, the log and state files, polling for `upgrade --from-container` change
-// requests, taking one (`settings requests mark <id> --status confirmed`, through this script's own `docker exec`
-// into the runtime container), idle detection and --dry-run.
+// requests, taking one (`settings requests mark <id> --status confirmed`, through the project's host runtime shim),
+// idle detection and --dry-run.
 // Phase 2: the apply. Sync (`minions pull`: export and strict fast-forward of the base), the host gate (`npm ci`, `npm run typecheck`, `npm test`)
-// on the exact synced commit in a throwaway worktree, the previous-image tag (`<imageTag>-prev`), the upgrade
-// (`minions upgrade --rebuild-cli`, a second run, so building the synced commits is allowed), outcome marking and
-// the owner notice (`notify enqueue`, own docker exec). A SHA that failed the gate is recorded as bad and is never
-// tried again.
-// Phase 3: the health check (fresh-process CLI checks, restartRequired and the coordinator launch current, the
-// container on the expected image, Telegram poller and doctor checks, at most one coordinator restart; polled for up to
-// 5 minutes) and the rollback (CLI backup reinstall, `<imageTag>-prev` tagged back, `down` and `start --no-attach` on
-// the old CLI, coordinator restart --recover). Not healthy records the SHA as bad.
+// on the exact synced commit in a throwaway worktree, the upgrade (`minions upgrade --rebuild-cli`, a second run, so
+// building the synced commits is allowed), outcome marking and the owner notice (`notify enqueue` through the shim).
+// A SHA that failed the gate is recorded as bad and is never tried again.
+// Phase 3: the health check (fresh-process CLI checks, the coordinator launch current, Telegram poller and doctor
+// checks, at most one coordinator restart; polled for up to 5 minutes) and the rollback (CLI backup reinstall, `down`
+// and `start --no-attach` on the old CLI, coordinator restart --recover). Not healthy records the SHA as bad.
 // Task-82.5: the idle check also waits while the local integrator holds a live `integration_lock`.
-// Task-7: the host runtime too. Runtime verbs then go through the project's minions shim
-// (<project dir>/host/bin/minions, run in <project dir>/host/workspace) instead of `docker compose exec`; there is no
-// image, so no previous-image tag, no image check in the health probe and no image re-tag in the rollback (the CLI
-// backup reinstall, `down`, `start --no-attach` and `coordinator restart --recover` stay). `minions upgrade` itself
-// regenerates the plugin and the shims for the new CLI and restarts the coordinator after the drain.
+// The host runtime is the only runtime (docs/design/host-only-runtime.md H1): runtime verbs go through the project's
+// minions shim (<project dir>/host/bin/minions, run in <project dir>/host/workspace). `minions upgrade` itself
+// regenerates the plugin and the shims for the new CLI and restarts the coordinator after the drain. A project of the
+// removed Docker runtime is a start refusal.
 //
-// Plain Node ESM with no imports from src/: it runs against the installed `minions` CLI and `docker`. It never puts
-// a token or secret in argv or the log, and it treats every request field from the container as untrusted text.
+// Plain Node ESM with no imports from src/: it runs against the installed `minions` CLI. It never puts a token or
+// secret in argv or the log, and it treats every request field from the runtime as untrusted text.
 //
 // Usage: node scripts/dev/self-update.mjs [--repo <path>] [--dry-run] [--once] [--interval <seconds>] [--gate-dir <path>] [--health-window <seconds>]
 import { execFile, spawnSync } from 'node:child_process';
@@ -34,14 +31,13 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const SERVICE = 'app';
 const DEFAULT_INTERVAL_S = 30;
 const GIT_SPEC = /^(git\+|git:|github:|gitlab:|bitbucket:|gist:)|\.git(#|$)/;
 const CONFIRM_DETAIL = 'taken by the host self-update script (scripts/dev/self-update.mjs)';
 const INTERRUPTED_DETAIL = 'self-update: the script stopped while handling this request; it is not run again';
 const MIN = 60_000;
 /** Step timeouts (ms). The gate's `npm test` is the slow step (the design's target: under 10 minutes in total). */
-const TIMEOUTS = { sync: 10 * MIN, worktree: 2 * MIN, ci: 20 * MIN, typecheck: 15 * MIN, test: 60 * MIN, docker: 2 * MIN, upgrade: 60 * MIN, npmInstall: 30 * MIN, down: 10 * MIN, start: 30 * MIN };
+const TIMEOUTS = { sync: 10 * MIN, worktree: 2 * MIN, ci: 20 * MIN, typecheck: 15 * MIN, test: 60 * MIN, upgrade: 60 * MIN, npmInstall: 30 * MIN, down: 10 * MIN, start: 30 * MIN };
 const SHA = /^[0-9a-f]{40}$/;
 
 // ---------------------------------------------------------------- small helpers
@@ -160,8 +156,7 @@ function findProject(home, commonDir) {
   const pj = readJson(join(dir, 'project.json'));
   if (!pj) return null;
   return {
-    projectId, dir, runtime: pj.runtime ?? 'docker', baseBranch: String(pj.baseBranch ?? 'main'), imageTag: String(pj.imageTag ?? ''),
-    composeName: `minions-${projectId.slice(0, 8).toLowerCase()}`, composeFile: join(dir, 'compose.yaml'),
+    projectId, dir, runtime: pj.runtime ?? 'docker', baseBranch: String(pj.baseBranch ?? 'main'),
     // Host runtime (hostRuntimePaths in src/core/paths.ts): the minions shim and the workspace it runs in.
     hostShim: join(dir, 'host', 'bin', 'minions'), hostWorkspace: join(dir, 'host', 'workspace'),
   };
@@ -181,7 +176,7 @@ async function gatherFacts(repoArg) {
   const commonDir = commonDirRaw ? real(commonDirRaw) ?? commonDirRaw : null;
   const project = commonDir ? findProject(home, commonDir) : null;
   if (!project) refusals.push(`no minions project is registered for ${repo} under ${home}`);
-  else if (project.runtime !== 'docker' && project.runtime !== 'host') refusals.push(`the project runtime is "${clean(project.runtime, 40)}", not docker or host`);
+  else if (project.runtime !== 'host') refusals.push(`the project runtime is "${clean(project.runtime, 40)}", not host (the Docker runtime was removed; \`minions doctor\` shows the migration steps)`);
   let delivery = null;
   const cfg = await run('minions', ['--json', 'settings', '--explain'], { cwd: repo, timeoutMs: 60_000 });
   const env = envelope(cfg.stdout);
@@ -202,23 +197,18 @@ async function gatherFacts(repoArg) {
   return { repo, home, cli, project, delivery, sensitivePaths, refusals };
 }
 
-// ---------------------------------------------------------------- runtime access (own docker exec, or the host shim)
+// ---------------------------------------------------------------- runtime access (the host runtime's shim)
 
-const composeArgv = (p, ...args) => ['compose', '-p', p.composeName, '-f', p.composeFile, ...args];
-const isHost = (p) => p?.runtime === 'host';
-
-/** Docker: the project container runs. Host runtime: `minions start` prepared it (its shim is a regular file). */
+/** `minions start` prepared the host runtime (its shim is a regular file). */
 async function runtimeRunning(p) {
-  if (isHost(p)) { try { return lstatSync(p.hostShim).isFile(); } catch { return false; } }
-  const r = await run('docker', composeArgv(p, 'ps', '--status', 'running', '-q', SERVICE), { timeoutMs: 30_000 });
-  return r.code === 0 && r.stdout.trim().length > 0;
+  try { return lstatSync(p.hostShim).isFile(); } catch { return false; }
 }
 
-/** The argv of a runtime verb: `docker compose exec` into the container, or the host runtime's minions shim. */
-const runtimeArgv = (p, args) => (isHost(p) ? [p.hostShim, [...args, '--json'], p.hostWorkspace] : ['docker', composeArgv(p, 'exec', '-T', SERVICE, 'minions', ...args, '--json'), undefined]);
+/** The argv of a runtime verb: the host runtime's minions shim, run in its workspace. */
+const runtimeArgv = (p, args) => [p.hostShim, [...args, '--json'], p.hostWorkspace];
 
 /**
- * A runtime verb through `docker compose exec` (as runtimeJson in src/host/change-requests.ts). A stopped runtime is
+ * A runtime verb through the shim (as runtimeJson in src/host/change-requests.ts). A stopped runtime is
  * `{ state: 'not-running' }`, which callers treat as "retry later", never as a failure of the request.
  */
 async function runtimeVerb(p, args, input) {
@@ -326,7 +316,7 @@ function logEvent(file, event) {
   try { chmodSync(file, 0o600); } catch { /* best effort */ }
 }
 
-const EMPTY_STATE = { version: 1, lastApplied: null, badShas: [], current: null, prevPin: null };
+const EMPTY_STATE = { version: 1, lastApplied: null, badShas: [], current: null };
 function readState(file) {
   const s = readJson(file);
   return s && s.version === 1 ? { ...EMPTY_STATE, ...s, badShas: Array.isArray(s.badShas) ? s.badShas : [] } : { ...EMPTY_STATE };
@@ -343,11 +333,6 @@ function writeState(file, state) {
 class Stopped extends Error {}
 
 const short = (sha) => (typeof sha === 'string' ? sha.slice(0, 12) : '?');
-
-/** `<imageTag>-prev` (an image name without a tag gets `:latest-prev`). */
-export function prevImageTag(tag) {
-  return tag.slice(tag.lastIndexOf('/') + 1).includes(':') ? `${tag}-prev` : `${tag}:latest-prev`;
-}
 
 /** Minimal glob, the same rules as globToRegExp() in src/config/capabilities.ts. */
 export function globToRegExp(glob) {
@@ -380,28 +365,14 @@ function planLines(ctx, reqId) {
   const p = ctx.facts.project;
   const gate = join(ctx.gateDir, '<sha>-<random>');
   const [cmd, mark] = runtimeArgv(p, ['settings', 'requests', 'mark', reqId, '--status', 'confirmed', '--detail', '<detail>']);
-  if (isHost(p)) {
-    return [
-      `${cmd} ${mark.join(' ')}   (in ${p.hostWorkspace})`,
-      `minions --json pull   (in ${ctx.facts.repo}; the base must be fast-forwarded or up to date; the target is the new ${p.baseBranch})`,
-      `git worktree add --detach ${gate} <target>   (a target recorded as bad is not tried again)`,
-      `npm ci && npm run typecheck && npm test   (in ${gate}, MINIONS_TEST_MAX_WORKERS=2, scratch MINIONS_HOME; then the worktree is removed)`,
-      'host runtime: no image, so no previous-image tag',
-      'minions --json upgrade --rebuild-cli   (packed reinstall with the CLI backup; drain, plugin and shims regenerated, coordinator restart --recover)',
-      `health check for up to ${Math.round((ctx.healthWindowMs ?? HEALTH_WINDOW_MS) / 1000)} s: minions --version, minions --json status (coordinatorLaunch current), Telegram poller and doctor checks, at most one coordinator restart`,
-      'not healthy: npm install -g <the CLI backup the upgrade made>, minions --json down, minions --json start --no-attach, coordinator restart --recover (through the shim); health check again',
-      `mark the request applied or failed, and enqueue the owner notice (notify enqueue --key self-update:${reqId} --kind status)`,
-    ].map((l) => `  ${l}`);
-  }
   return [
-    `${cmd} ${mark.join(' ')}`,
+    `${cmd} ${mark.join(' ')}   (in ${p.hostWorkspace})`,
     `minions --json pull   (in ${ctx.facts.repo}; the base must be fast-forwarded or up to date; the target is the new ${p.baseBranch})`,
     `git worktree add --detach ${gate} <target>   (a target recorded as bad is not tried again)`,
     `npm ci && npm run typecheck && npm test   (in ${gate}, MINIONS_TEST_MAX_WORKERS=2, scratch MINIONS_HOME; then the worktree is removed)`,
-    `docker tag ${p.imageTag || '<imageTag>'} ${p.imageTag ? prevImageTag(p.imageTag) : '<imageTag>-prev'}`,
-    'minions --json upgrade --rebuild-cli',
-    `health check for up to ${Math.round((ctx.healthWindowMs ?? HEALTH_WINDOW_MS) / 1000)} s: minions --version, minions --json status (restartRequired and coordinatorLaunch current), the container on the new image, Telegram poller and doctor checks, at most one coordinator restart`,
-    `not healthy: npm install -g <the CLI backup the upgrade made>, docker tag ${p.imageTag ? `${prevImageTag(p.imageTag)} ${p.imageTag}` : '<imageTag>-prev <imageTag>'}, minions --json down, minions --json start --no-attach, coordinator restart --recover; health check again`,
+    'minions --json upgrade --rebuild-cli   (packed reinstall with the CLI backup; drain, plugin and shims regenerated, coordinator restart --recover)',
+    `health check for up to ${Math.round((ctx.healthWindowMs ?? HEALTH_WINDOW_MS) / 1000)} s: minions --version, minions --json status (coordinatorLaunch current), Telegram poller and doctor checks, at most one coordinator restart`,
+    'not healthy: npm install -g <the CLI backup the upgrade made>, minions --json down, minions --json start --no-attach, coordinator restart --recover (through the shim); health check again',
     `mark the request applied or failed, and enqueue the owner notice (notify enqueue --key self-update:${reqId} --kind status)`,
   ].map((l) => `  ${l}`);
 }
@@ -487,51 +458,6 @@ async function runGate(ctx, sha, step) {
   }
 }
 
-/** Image ID (sha256:...) of a tag, or null (missing image, docker failed). */
-async function imageIdOf(tag) {
-  const r = await run('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { timeoutMs: TIMEOUTS.docker });
-  const v = r.code === 0 ? r.stdout.trim() : '';
-  return v || null;
-}
-const shortImg = (id) => (typeof id === 'string' ? clean(id.replace(/^sha256:/, ''), 80).slice(0, 12) : '?');
-
-/**
- * Keeps the running image as `<imageTag>-prev` for the rollback (the CLI backup is made by applyCli itself).
- *
- * A retry must never replace a known-good `-prev` with a bad image. state.prevPin is the image the last `-prev` tag
- * protects; it is cleared only when a health check passes (after the upgrade or after a rollback). While it is set, an
- * apply whose current image is another one (a rollback that failed, a stop during the upgrade) keeps `-prev` as it is.
- */
-async function tagPrevious(ctx, p) {
-  if (!p.imageTag) return { ok: false, detail: 'the project has no imageTag' };
-  const id = await run('docker', ['image', 'inspect', '--format', '{{.Id}}', p.imageTag], { timeoutMs: TIMEOUTS.docker });
-  const imageId = id.code === 0 ? id.stdout.trim() : '';
-  if (!imageId) return { ok: false, detail: `docker image inspect ${p.imageTag} failed: ${tail(id)}` };
-  const prev = prevImageTag(p.imageTag);
-  const pin = readState(ctx.files.state).prevPin;
-  if (pin && pin !== imageId) {
-    const prevId = await imageIdOf(prev);
-    if (prevId === pin) {
-      return { ok: true, kept: true, prev, imageId: prevId,
-        detail: `${prev} (${shortImg(prevId)}) kept: the last update was not confirmed healthy, so ${p.imageTag} (${shortImg(imageId)}) does not replace it` };
-    }
-  }
-  const t = await run('docker', ['tag', p.imageTag, prev], { timeoutMs: TIMEOUTS.docker });
-  if (t.code !== 0) return { ok: false, detail: `docker tag ${p.imageTag} ${prev} failed: ${tail(t)}` };
-  writeState(ctx.files.state, { ...readState(ctx.files.state), prevPin: imageId });
-  return { ok: true, detail: `${p.imageTag} (${clean(imageId, 80)}) kept as ${prev}`, prev, imageId };
-}
-
-/** The image ID the project container runs, or null when no container runs (or docker failed). */
-async function containerImage(p) {
-  const ps = await run('docker', composeArgv(p, 'ps', '-q', SERVICE), { timeoutMs: TIMEOUTS.docker });
-  const cid = ps.code === 0 ? ps.stdout.trim().split('\n')[0]?.trim() ?? '' : '';
-  if (!/^[0-9a-f]{1,64}$/.test(cid)) return null;
-  const r = await run('docker', ['inspect', '--format', '{{.Image}}', cid], { timeoutMs: TIMEOUTS.docker });
-  const v = r.code === 0 ? r.stdout.trim() : '';
-  return v || null;
-}
-
 /** Telegram poller states that mean the owner cannot reach the coordinator (src/telegram/isolation.ts PollerState). */
 const POLLER_DOWN = ['missing', 'dead', 'foreign'];
 
@@ -539,16 +465,14 @@ const POLLER_DOWN = ['missing', 'dead', 'foreign'];
  * One health probe (docs/design/coordinator-self-update.md, Apply path step 6), all in fresh child processes:
  * - `minions --version` answers with a version line and `minions --json status` with an ok envelope (as
  *   checkCliHealth in src/host/cli-backup.ts);
- * - that status reports `restartRequired.state` `current` (image label, CLI version, credential mounts, coordinator
- *   launch fingerprint: src/host/restart-required.ts) and `coordinatorLaunch.state` `current` (the coordinator runs,
- *   with the current launch fingerprint);
- * - the project container runs `expectImage` (null: any image);
+ * - that status reports `coordinatorLaunch.state` `current` (the coordinator runs, with the current launch
+ *   fingerprint);
  * - when the coordinator has Telegram (`channel.effective`), the status's `telegramPoller` is not missing, dead or
  *   foreign, and `minions --json doctor` has no `fail` for telegram.plugin or
  *   telegram.poller. Doctor runs only when everything else passed: it is the slow probe.
  * `lock` is the coordinator lock holder (pid and acquiredAt), to count restarts.
  */
-async function healthProbe(ctx, expectImage) {
+async function healthProbe(ctx) {
   const repo = ctx.facts.repo;
   const problems = [];
   const v = await run('minions', ['--version'], { cwd: repo, timeoutMs: 60_000 });
@@ -561,9 +485,6 @@ async function healthProbe(ctx, expectImage) {
   if (!env?.ok) problems.push(`\`minions status\` failed (exit ${s.code}): ${clean(env?.error?.message ?? tail(s, 200), 200)}`);
   else {
     const d = env.data ?? {};
-    const rr = d.restartRequired;
-    // Host runtime: no container to compare (restartRequired is not-applicable there; the status is the runtime's own).
-    if (!isHost(ctx.facts.project) && rr?.state !== 'current') problems.push(`restart required is ${clean(rr?.state ?? 'missing', 40)}, not current${rr?.detail ? ` (${clean(rr.detail, 200)})` : ''}`);
     const launch = d.coordinatorLaunch?.state;
     if (launch !== 'current') problems.push(launch === 'not-running' ? 'the coordinator is not running' : `the coordinator launch is ${clean(launch ?? 'unknown', 40)}, not current`);
     if (d.coordinatorLock && typeof d.coordinatorLock.pid === 'number') lock = `${d.coordinatorLock.pid}@${clean(d.coordinatorLock.acquiredAt, 40)}`;
@@ -573,18 +494,13 @@ async function healthProbe(ctx, expectImage) {
       if (POLLER_DOWN.includes(poller)) problems.push(`the Telegram poller is ${poller}`);
     }
   }
-  const host = isHost(ctx.facts.project);
-  const img = host ? null : await containerImage(ctx.facts.project);
-  if (host) { /* no container: the coordinator launch above is the runtime check */ }
-  else if (!img) problems.push('no project container runs');
-  else if (expectImage && img !== expectImage) problems.push(`the container runs image ${shortImg(img)}, not ${shortImg(expectImage)}`);
   if (!problems.length && telegram) {
     const doc = envelope((await run('minions', ['--json', 'doctor'], { cwd: repo, timeoutMs: 5 * MIN })).stdout);
     const checks = Array.isArray(doc?.data?.checks) ? doc.data.checks : null;
     if (!checks) problems.push('`minions doctor` gave no report');
     else for (const c of checks.filter((x) => (x?.name === 'telegram.plugin' || x?.name === 'telegram.poller') && x.status === 'fail')) problems.push(`${c.name}: ${clean(c.detail, 200)}`);
   }
-  return { ok: !problems.length, lock, detail: problems.length ? problems.join('; ') : `minions ${clean(version, 40)}, coordinator running, ${host ? 'host runtime' : `container on image ${shortImg(img)}`}` };
+  return { ok: !problems.length, lock, detail: problems.length ? problems.join('; ') : `minions ${clean(version, 40)}, coordinator running, host runtime` };
 }
 
 /** The design's window: 5 minutes. Healthy needs HEALTH_SETTLE passing probes in a row (one at the end of the window). */
@@ -605,7 +521,7 @@ async function pause(ctx, ms) {
  * `o.maxPolls` ends it sooner, after that many probes: for a state the window cannot change (a rollback that stopped
  * at the CLI reinstall) or that must already be healthy (a failed upgrade that replaced nothing).
  */
-async function healthCheck(ctx, expectImage, o = {}) {
+async function healthCheck(ctx, o = {}) {
   const windowMs = ctx.healthWindowMs ?? HEALTH_WINDOW_MS;
   const t0 = Date.now();
   const holders = new Set();
@@ -614,7 +530,7 @@ async function healthCheck(ctx, expectImage, o = {}) {
   let lastLock = null;
   for (;;) {
     if (ctx.isStopping?.()) throw new Stopped('stopped during the health check');
-    const r = await healthProbe(ctx, expectImage);
+    const r = await healthProbe(ctx);
     polls++;
     if (r.lock) holders.add(r.lock);
     const out = (healthy, detail) => ({ ok: healthy, healthy, polls, restarts: Math.max(0, holders.size - 1), detail });
@@ -676,25 +592,16 @@ async function minionsJson(repo, args, timeoutMs) {
 }
 
 /**
- * Rolls back to the previous build: the CLI backup is reinstalled, `<imageTag>-prev` is tagged as `<imageTag>` again,
- * then `minions down` and `minions start --no-attach` run on the old CLI, and the coordinator is restarted with
- * `--recover` through the script's own docker exec (`start --no-attach` starts it only when it has Telegram; the
- * upgrade ends the same way). The old image carries the old CLI's build fingerprint as its `minions.build` label, so
- * the old CLI's ensureImage does not rebuild it. If the CLI cannot be reinstalled the rollback stops there: a
- * `start` on the new CLI would rebuild the image from the new code.
+ * Rolls back to the previous build: the CLI backup is reinstalled, then `minions down` and `minions start --no-attach`
+ * run on the old CLI (it regenerates the plugin and the shims), and the coordinator is restarted with `--recover`
+ * through the shim (`start --no-attach` starts it only when it has Telegram; the upgrade ends the same way). If the
+ * CLI cannot be reinstalled the rollback stops there: a `start` on the new CLI would run the new build again.
  */
 async function rollback(ctx, apply, step, backupsBefore) {
   const p = ctx.facts.project;
   const repo = ctx.facts.repo;
   const cli = await step('rollback-cli', () => restoreCli(ctx.facts.home, backupsBefore));
-  if (!cli.ok) return { ok: false, imageRestored: false, stoppedAtCli: true, detail: `the CLI backup could not be reinstalled (${cli.detail}); the rollback stopped there` };
-  const prev = apply.previousImage;
-  const img = !prev ? { ok: true, detail: 'host runtime: no image to re-tag' } : await step('rollback-image', async () => {
-    const id = await imageIdOf(prev.tag);
-    if (id !== prev.id) return { ok: false, detail: `${prev.tag} is ${id ? `image ${shortImg(id)}` : 'missing'}, not the kept ${shortImg(prev.id)}; \`minions start\` rebuilds the image from the old CLI instead` };
-    const t = await run('docker', ['tag', prev.tag, p.imageTag], { timeoutMs: TIMEOUTS.docker });
-    return t.code === 0 ? { ok: true, detail: `${prev.tag} (${shortImg(prev.id)}) tagged as ${p.imageTag} again` } : { ok: false, detail: `docker tag ${prev.tag} ${p.imageTag} failed: ${tail(t)}` };
-  });
+  if (!cli.ok) return { ok: false, stoppedAtCli: true, detail: `the CLI backup could not be reinstalled (${cli.detail}); the rollback stopped there` };
   const down = await step('rollback-down', () => minionsJson(repo, ['down'], TIMEOUTS.down));
   const start = await step('rollback-start', () => minionsJson(repo, ['start', '--no-attach'], TIMEOUTS.start));
   const coord = await step('rollback-coordinator', async () => {
@@ -702,9 +609,9 @@ async function rollback(ctx, apply, step, backupsBefore) {
     if (r.state === 'ok') return { ok: true, detail: `coordinator restart --recover: ${clean(r.data?.action ?? 'done', 40)}` };
     return { ok: false, detail: r.state === 'not-running' ? 'the runtime is not running' : `coordinator restart --recover failed: ${r.message}` };
   });
-  const failed = [['image re-tag', img], ['down', down], ['start', start], ['coordinator restart', coord]].filter(([, r]) => !r.ok).map(([n]) => n);
-  return { ok: !failed.length, imageRestored: img.ok,
-    detail: failed.length ? `rolled back with failures (${failed.join(', ')}; see the log)` : prev ? `rolled back to the previous CLI and image (${prev.tag})` : 'rolled back to the previous CLI (host runtime: plugin and shims regenerated by the old CLI)' };
+  const failed = [['down', down], ['start', start], ['coordinator restart', coord]].filter(([, r]) => !r.ok).map(([n]) => n);
+  return { ok: !failed.length,
+    detail: failed.length ? `rolled back with failures (${failed.join(', ')}; see the log)` : 'rolled back to the previous CLI (plugin and shims regenerated by the old CLI)' };
 }
 
 /** The outbox rejects longer texts (MAX_TEXT_LENGTH 4000 in src/runtime/outbox.ts); the notice stays below it. */
@@ -796,17 +703,17 @@ async function flushOutcome(ctx) {
   return 'done';
 }
 
-/** The apply of a taken (confirmed) request: sync, gate, previous-image tag, upgrade, outcome. */
+/** The apply of a taken (confirmed) request: sync, gate, upgrade, outcome. */
 async function applyRequest(ctx, req) {
   const { facts, files } = ctx;
   const p = facts.project;
   const repo = facts.repo;
   const base = p.baseBranch;
-  const apply = { request: req.id, base, from: null, to: null, range: [], rangeTruncated: false, sensitive: [], scriptChanged: false, steps: [], previousImage: null, health: null, rollback: null };
+  const apply = { request: req.id, base, from: null, to: null, range: [], rangeTruncated: false, sensitive: [], scriptChanged: false, steps: [], health: null, rollback: null };
   const step = stepper(ctx, apply);
   apply.from = await git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${base}`]);
 
-  // 1. Sync: export the container branches and strictly fast-forward host main (never forced).
+  // 1. Sync: export the runtime workspace's branches and strictly fast-forward host main (never forced).
   const sync = await step('sync', () => minionsPull(repo, TIMEOUTS.sync));
   if (!sync.ok) return finishApply(ctx, apply, 'failed', `self-update: the sync was refused (${sync.detail}); nothing was built`);
   const to = await git(repo, ['rev-parse', '--verify', '-q', `refs/heads/${base}`]);
@@ -827,59 +734,46 @@ async function applyRequest(ctx, req) {
   }
   if (st.lastApplied === to) return finishApply(ctx, apply, 'applied', `self-update: already at ${short(to)}; nothing to do`, { notice: false });
 
-  // 2. Host gate on the exact synced commit (container evidence is not trusted for this).
+  // 2. Host gate on the exact synced commit (runtime evidence is not trusted for this).
   const gate = await runGate(ctx, to, step);
   if (!gate.ok) {
     const verdict = gate.bad ? `${short(to)} is recorded as bad` : `${short(to)} is not recorded as bad (not a typecheck or test failure; a new request tries it again)`;
     return finishApply(ctx, apply, 'failed', `self-update: the host gate failed at ${short(to)} (${gate.detail}); nothing was built; ${verdict}`, { bad: gate.bad === true });
   }
 
-  // 3. Keep the previous image for the rollback (Docker only: the host runtime has no image).
-  const host = isHost(p);
-  if (!host) {
-    const tag = await step('previous-image', () => tagPrevious(ctx, p));
-    if (!tag.ok) return finishApply(ctx, apply, 'failed', `self-update: the previous image could not be kept (${tag.detail}); nothing was built`);
-    apply.previousImage = { tag: tag.prev, id: tag.imageId, ...(tag.kept ? { kept: true } : {}) };
-  }
-
-  // 4. Upgrade: a second run, so building the synced commits is allowed (drain, rebuild, recreate, restart --recover).
+  // 3. Upgrade: a second run, so building the synced commits is allowed (drain, CLI rebuild, shims, restart --recover).
   // The CLI backups before it tell which backup the upgrade made (the CLI to reinstall on a rollback).
   const backupsBefore = new Set(cliBackups(facts.home).map((b) => b.name));
-  const imageBefore = host ? null : await imageIdOf(p.imageTag);
   const up = await step('upgrade', () => minionsUpgrade(repo, ['--rebuild-cli'], TIMEOUTS.upgrade));
 
-  // 5. Health: the container must run the image the tag names now (rebuilt or, with an unchanged fingerprint, the same).
+  // 4. Health.
   if (up.ok) {
-    const want = host ? null : await imageIdOf(p.imageTag);
-    const h = await step('health', () => healthCheck(ctx, want));
+    const h = await step('health', () => healthCheck(ctx));
     apply.health = { healthy: h.healthy, detail: clean(h.detail, 600), polls: h.polls, restarts: h.restarts };
     if (h.healthy) {
-      writeState(files.state, { ...readState(files.state), prevPin: null });
       return finishApply(ctx, apply, 'applied', `self-update ${short(apply.from)}..${short(to)}`);
     }
   }
 
-  // 6. Roll back. Only an unhealthy result after a complete upgrade records the SHA as bad: a failed upgrade step
-  // (docker build, registry, drain) can be transient, so a new request tries that SHA again.
+  // 5. Roll back. Only an unhealthy result after a complete upgrade records the SHA as bad: a failed upgrade step
+  // (origin, build, drain) can be transient, so a new request tries that SHA again.
   const bad = up.ok;
   const why = up.ok ? `not healthy after the upgrade to ${short(to)} (${apply.health.detail})` : `minions upgrade --rebuild-cli failed (${up.detail})`;
   const verdictOf = () => (bad ? `${short(to)} is recorded as bad` : `${short(to)} is not recorded as bad (the upgrade itself failed, which can be transient; a new request tries it again)`);
-  // A failed upgrade that replaced neither the CLI (no new backup: applyCli backs up before every reinstall) nor the
-  // image needs no rollback when the coordinator is healthy on the build it had: no down and start then.
-  if (!up.ok && (host || imageBefore) && !cliBackups(facts.home).some((b) => !backupsBefore.has(b.name)) && (host || (await imageIdOf(p.imageTag)) === imageBefore)) {
-    const same = await step('health-unchanged', () => healthCheck(ctx, imageBefore, { maxPolls: HEALTH_SETTLE }));
+  // A failed upgrade that did not replace the CLI (no new backup: applyCli backs up before every reinstall) needs no
+  // rollback when the coordinator is healthy on the build it had: no down and start then.
+  if (!up.ok && !cliBackups(facts.home).some((b) => !backupsBefore.has(b.name))) {
+    const same = await step('health-unchanged', () => healthCheck(ctx, { maxPolls: HEALTH_SETTLE }));
     if (same.healthy) {
       apply.rollback = { ok: true, skipped: true, detail: 'nothing to roll back', healthy: true, health: clean(same.detail, 600) };
-      writeState(files.state, { ...readState(files.state), prevPin: null });
-      return finishApply(ctx, apply, 'failed', `self-update: ${why}; it replaced neither the CLI nor the image and the coordinator is healthy on the current build, so nothing was rolled back or restarted; ${verdictOf()}`);
+      return finishApply(ctx, apply, 'failed', `self-update: ${why}; it did not replace the CLI and the coordinator is healthy on the current build, so nothing was rolled back or restarted; ${verdictOf()}`);
     }
   }
   const rb = await rollback(ctx, apply, step, backupsBefore);
   // A rollback that stopped at the CLI reinstall restarted nothing, so waiting out the window cannot help: the owner
   // hears it after HEALTH_SETTLE probes.
-  const after = await step('health-after-rollback', () => healthCheck(ctx, rb.imageRestored && apply.previousImage ? apply.previousImage.id : null, rb.stoppedAtCli ? { maxPolls: HEALTH_SETTLE } : {}));
+  const after = await step('health-after-rollback', () => healthCheck(ctx, rb.stoppedAtCli ? { maxPolls: HEALTH_SETTLE } : {}));
   apply.rollback = { ok: rb.ok, detail: rb.detail, healthy: after.healthy, health: clean(after.detail, 600) };
-  if (after.healthy) writeState(files.state, { ...readState(files.state), prevPin: null });
   const verdict = verdictOf();
   const tail2 = after.healthy ? 'the coordinator is healthy again on the previous build' : `no healthy coordinator even after the rollback (${clean(after.detail, 300)})`;
   return finishApply(ctx, apply, 'failed', `self-update: ${why}; ${rb.detail}; ${tail2}; ${verdict}`, { bad });
@@ -914,7 +808,7 @@ async function pollOnce(ctx) {
   if (list.state === 'error') { say(`could not list change requests: ${list.message}; retry later`); return 'error'; }
   const req = pickRequest(list.requests, p.baseBranch);
   if (!req) { say('no open upgrade --from-container request'); return 'none'; }
-  const what = `${req.id} (upgrade --from-container ${req.payload.fromContainer === true ? p.baseBranch : clean(req.payload.fromContainer, 60)}, created ${clean(req.createdAt, 40)}, reason from the container: "${clean(req.reason, 120)}")`;
+  const what = `${req.id} (upgrade --from-container ${req.payload.fromContainer === true ? p.baseBranch : clean(req.payload.fromContainer, 60)}, created ${clean(req.createdAt, 40)}, reason from the runtime: "${clean(req.reason, 120)}")`;
   const idle = await idleState(p);
   if (idle.state === 'not-running') { say(`request ${what}: runtime not running: retry later`); return 'not-running'; }
   if (idle.state === 'error') { say(`request ${what}: cannot tell whether the runtime is idle (${idle.message}); not taken, retry later`); return 'error'; }
@@ -996,7 +890,7 @@ export async function main(argv, io = {}) {
       'self-update plan (dry run: nothing is marked, written or logged)',
       `  checkout: ${facts.repo ?? o.repo}`,
       `  installed CLI: ${facts.cli ? `${facts.cli.kind} (${facts.cli.detail})` : 'unknown'}`,
-      `  project: ${facts.project ? `${facts.project.projectId} (runtime ${facts.project.runtime}, base ${facts.project.baseBranch}, ${facts.project.runtime === 'host' ? `shim ${facts.project.hostShim}` : `compose ${facts.project.composeName}`})` : 'not found'}`,
+      `  project: ${facts.project ? `${facts.project.projectId} (runtime ${facts.project.runtime}, base ${facts.project.baseBranch}, shim ${facts.project.hostShim})` : 'not found'}`,
       `  delivery: ${facts.delivery ?? 'unknown'}`,
       ...(facts.home ? [`  state: ${paths(facts.home).dir}`] : []),
     ].join('\n') + '\n');
