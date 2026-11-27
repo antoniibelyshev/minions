@@ -378,7 +378,7 @@ export async function publishSettings(project: ProjectJson): Promise<{ mode: Pub
 export async function preparePublish(project: ProjectJson, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }> {
   const h = await runtimeHandle(project);
   if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
-  if (runtimeOf(project) === 'host') await prepareHostRuntime(project);
+  await prepareHostRuntime(project);
   const exported = await exportRepo(project, h.exportTarget);
   const target = sha ?? await headOfRef(project.repoPath, `refs/remotes/minions/${project.baseBranch}`);
   if (!target) return { plan: null, tasks: [], error: `the agents have no ${project.baseBranch} branch yet` };

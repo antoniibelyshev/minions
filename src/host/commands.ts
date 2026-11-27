@@ -27,7 +27,7 @@ import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
-import { HOST_RUNTIME_WARNING, HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
+import { HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
 import { registerMode } from './mode-cli.js';
 import { registerDefaults } from './defaults-cli.js';
 import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, registerChannel } from './channel-cli.js';
@@ -116,12 +116,11 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
 const runtimeOfProject = async (projectId: string) => { requireHostProject(await loadProjectJson(projectId)); return 'host' as const; };
 
 /**
- * Prepares the host runtime: warning, host tools, Claude key (key methods), token copies,
+ * Prepares the host runtime: host tools, Claude key (key methods), token copies,
  * shims, and the state layout. Nothing Docker-related runs.
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
   const p = await openProject(json, opts.cwd);
-  process.stderr.write(HOST_RUNTIME_WARNING.join('\n') + '\n'); // always (stderr): also in --json mode
   await requireHostTools();
   const auth = authOf(p.project);
   if (isKeyAuth(auth) && opts.provision) {
@@ -248,10 +247,10 @@ export function register(program: Command): void {
     readHeadlessToken: async ({ stdin }) => stdin ? readStdinSecret()
       : process.stdin.isTTY ? readSecret('Headless Claude token from `claude setup-token` (input hidden): ')
         : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the headless token.', 'Run in a terminal, or pipe it: `minions auth set login --headless-token --stdin --yes < token-file`.'); })(),
-    // A copy into a running container's secrets mount applies at once (live runs read the file at each start).
+    // The host runtime reads its token copies at the next start: nothing is applied to a running runtime.
     applySecrets: async (projectId) => {
       await loadHostProject(projectId);
-      return 'not-running'; // live runs are Docker-runtime only
+      return 'not-running';
     },
   });
   program.command('init [path]')
@@ -320,7 +319,7 @@ export function register(program: Command): void {
         emit(r, { json, human: formatSetup });
         if (r.steps.some((s) => s.status === 'failed')) process.exitCode = 1;
         const tty = interactive && !!process.stdout.isTTY && !!io;
-        // The coordinator is a TUI in tmux: attaching needs a terminal (compose exec allocates a TTY).
+        // The coordinator is a TUI in tmux: attaching needs a terminal.
         if (r.ready && tty && o.attachCoordinator && /^y(es)?$/i.test(await io!.ask('Attach to the coordinator now? (y/n)', 'y'))) {
           io!.close?.();
           // Same path as `minions start` (dedicated tmux server, key refresh timer).
@@ -551,13 +550,10 @@ export function register(program: Command): void {
       const ref = await projectForPath(process.cwd());
       const project = await loadHostProject(ref.projectId);
       // The host runtime reads the token at the next start: nothing is applied to a running runtime here.
-      const needsRestart = false;
-      const apply = async () => false;
       if (o.remove) {
         const r = dryRun ? { removed: false, backend: null } : await removeTelegramToken(project.projectId);
-        const applied = !dryRun && r.removed ? await apply() : false;
-        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: applied, ...(needsRestart ? { restartRequired: true } : {}) }, { json, human: () => dryRun ? 'Would remove the stored Telegram bot token.'
-          : r.removed ? `Removed the Telegram bot token (${r.backend}).${applied ? ' The coordinator now runs terminal-only.' : ''}` : 'No Telegram bot token was stored.' });
+        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: false }, { json, human: () => dryRun ? 'Would remove the stored Telegram bot token.'
+          : r.removed ? `Removed the Telegram bot token (${r.backend}).` : 'No Telegram bot token was stored.' });
         return;
       }
       const guidance = telegramBotGuidance();
@@ -571,17 +567,14 @@ export function register(program: Command): void {
       // Explicit "terminal" would leave the token unused: offer auto (same path as `minions channel set auto`).
       const interactive = !o.stdin && !json && !!process.stdin.isTTY;
       const channel = await offerAutoChannel(project, { interactive, confirm: confirmDefaultYes });
-      const applied = await apply();
       const eff = await loadEffectiveConfig(project).catch(() => undefined);
       const resolved = eff ? await hostChannel(project, eff.config) : null;
-      emit({ ...r, mountedPath: CONTAINER.telegramTokenFile, appliedToRunningContainer: applied, ...(needsRestart ? { restartRequired: true } : {}),
+      emit({ ...r, mountedPath: CONTAINER.telegramTokenFile, appliedToRunningContainer: false,
         channel: { configured: resolved?.configured ?? channel.configured, effective: resolved?.effective ?? 'terminal', reason: resolved?.reason ?? null, switchedToAuto: channel.switched, hint: channel.hint } }, { json, human: () => [
         `Stored the Telegram bot token for bot ${r.botId} in ${backendLabel(r.backend)} (${r.ref}).`,
         r.verification ? `Verification: ${r.verification.status} — ${r.verification.detail}` : 'Not checked with Telegram (pass --verify to call getMe).',
         ...r.warnings.map((w) => `warning: ${w}`),
-        applied ? 'Applied to the running container (controlled coordinator restart when needed).'
-          : needsRestart ? 'The running container has no secrets mount (created before this feature); run `minions start` to recreate it so the token becomes visible.'
-            : 'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',
+        'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',
         ...(channel.result ? [formatChannelSet(channel.result)] : []),
         resolved ? `communication.channel: ${formatChannel(resolved)}` : '',
         ...(channel.hint ? [`hint: ${channel.hint}`] : []),
@@ -602,12 +595,10 @@ export function register(program: Command): void {
       const { json, dryRun } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
       const project = await loadHostProject(ref.projectId);
-      const needsRestart = false;
-      const apply = async () => false; // process harnesses run only in the removed Docker runtime
+      // Nothing is applied to a running runtime here: the key is read at the next start.
       if (o.remove) {
         const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(project.projectId);
-        const applied = !dryRun && r.removed ? await apply() : false;
-        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: applied }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key (Codex).'
+        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: false }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key (Codex).'
           : r.removed ? `Removed the OpenAI API key (${r.backend}).` : 'No OpenAI API key was stored.' });
         return;
       }
@@ -619,13 +610,10 @@ export function register(program: Command): void {
         : process.stdin.isTTY ? await readSecret('OpenAI API key (input hidden): ')
           : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the key.', 'Run in a terminal, or pipe it: `minions auth codex --stdin < key-file`.'); })();
       const r = await provisionCodexKey({ projectId: project.projectId, token, repoPath: ref.repoPath });
-      const applied = await apply();
-      emit({ ...r, mountedPath: CONTAINER.codexKeyFile, appliedToRunningContainer: applied, ...(needsRestart ? { restartRequired: true } : {}) }, { json, human: () => [
+      emit({ ...r, mountedPath: CONTAINER.codexKeyFile, appliedToRunningContainer: false }, { json, human: () => [
         `Stored the OpenAI API key in ${backendLabel(r.backend)} (${r.ref}).`,
         ...r.warnings.map((w) => `warning: ${w}`),
-        applied ? `Updated ${CONTAINER.codexKeyFile} in the running container.`
-          : needsRestart ? 'The running container has no secrets mount (created before this feature); run `minions start` to recreate it so the key becomes visible.'
-            : `It is mounted read-only at ${CONTAINER.codexKeyFile} on the next \`minions start\`.`,
+        'It is read at the next `minions start`.',
       ].join('\n') });
     }));
 
@@ -639,8 +627,8 @@ export function register(program: Command): void {
   registerSettings(program, { confirm: confirmMarked });
 
   program.command('uninstall')
-    .description('Remove generated files unchanged since generation; keep data volumes unless --delete-data')
-    .option('--delete-data', 'also delete the Docker volumes (repository clone, backlog, runtime DB, Claude login)')
+    .description('Remove generated files unchanged since generation; keep the runtime data unless --delete-data')
+    .option('--delete-data', 'also delete the host runtime data (workspace clone with the agents\' branches, backlog, runtime DB)')
     .option('-y, --yes', 'confirm without prompting')
     .option('--dry-run', 'show what would be removed')
     .action(action(async (o: { deleteData?: boolean; yes?: boolean }, cmd: Command) => {

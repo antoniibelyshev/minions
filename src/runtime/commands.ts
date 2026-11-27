@@ -559,7 +559,7 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
 }
 
-/** Host CLI: run the same command in the project runtime (container or host runtime) and exit with its code. */
+/** Host CLI: run the same command in the project's host runtime and exit with its code. */
 async function delegate(cmd: Command, o: { tty?: boolean } = {}): Promise<void> {
   const code = await delegateToRuntime(process.argv.slice(2), { json: globalOpts(cmd).json, ...o });
   process.exit(code);
@@ -1301,7 +1301,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       if (runtimeMode() === 'host-runtime') {
         throw new MinionsError('PRECONDITION', 'Live Claude runs are not available in the host runtime: its Bash commands are sandboxed (no secrets dir, no Anthropic API network), and it has no Telegram channel to protect.',
-          'Run the check from your own terminal on the host, or use the Docker runtime.');
+          'Run the check from your own terminal on the host.');
       }
       const { json, dryRun } = globalOpts(cmd);
       const d = getDb();
@@ -1320,7 +1320,7 @@ export function register(program: Command): void {
       process.exitCode = liveRunExitCode(r);
     }));
 
-  // telegram: credential-free capability probe. Host mode delegates to the container, where Claude Code runs.
+  // telegram: credential-free capability probe. Host mode delegates to the runtime, where Claude Code runs.
   const tg = program.command('telegram').description('Telegram channel support (docs/design/telegram.md, docs/design/telegram-channel.md)');
   tg.command('probe').description('Report whether the minions Telegram channel server can run (Claude Code version, token file, command); needs no credentials')
     .action(action(async (_o: unknown, cmd: Command) => {
@@ -1414,7 +1414,7 @@ export function register(program: Command): void {
     .action(accessAction(() => ({ kind: 'list' })));
 
   // workspace
-  const ws = program.command('workspace').description('Container workspace and state setup (runtime only)');
+  const ws = program.command('workspace').description('Runtime workspace and state setup (runtime only)');
   ws.command('setup').description('Create /state layout, runtime DB and Backlog.md config (idempotent)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
@@ -1495,7 +1495,7 @@ export function register(program: Command): void {
       emit(r, { json: globalOpts(cmd).json, human: humanRoutineReport });
     }));
 
-  // status / pause / resume (host mode delegates to the container)
+  // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --all: every project on this machine (host)')
     .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
     .action(action(async (o: { all?: boolean }, cmd: Command) => {
