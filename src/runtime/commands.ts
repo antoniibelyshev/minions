@@ -1355,6 +1355,7 @@ export function register(program: Command): void {
         controlBase: async () => validateConfig(await readJson(paths.configJson), paths.configJson),
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
         task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
+        tasks: async () => { try { return await (await getBacklog()).listTasks(); } catch { return null; } },
         digest: async () => {
           const d = getDb();
           const cfg = await getConfig();

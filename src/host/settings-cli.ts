@@ -6,8 +6,8 @@
 // `settings requests [--all]` lists the upgrade and publish requests recorded in the runtime (src/runtime/change-requests.ts);
 // `settings requests publish` records a publish request in the runtime and, on the host, publishes one after a terminal
 // confirmation; the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
-// `settings requests observe <text>` on the host builds the observation bundle in this project's runtime and files it
-// into the intake project directly (docs/design/multi-project.md part 5).
+// `settings requests observe [text]` on the host builds the observation bundle in this project's runtime and files it
+// into the intake project directly (docs/design/multi-project.md part 5); without text and --task, a project observation.
 import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { projectOverlayText } from './control-overlay.js';
@@ -20,7 +20,7 @@ import { readJson } from '../core/fsutil.js';
 import { openBacklog } from '../backlog/factory.js';
 import { validateConfig } from '../config/resolve.js';
 import { withControl } from '../runtime/control.js';
-import { observationSections, recordObservationRequest, renderObservation, resolveObservationTask } from '../runtime/observation.js';
+import { recordObservation } from '../runtime/observation.js';
 import {
   FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordPublishRequest,
   runtimeProjectFacts, TASK_ID_PATTERN, withRequestDb, type ChangeRequestView, type RecordResult,
@@ -304,13 +304,12 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       emit(r, { json, human: formatTerminalPublish });
     }));
   requests.command('observe [text]')
-    .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); prints the new task id')
+    .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); without text, the whole project (or the --task); prints the new task id')
     .option('--task <id>', 'the task it is about (default: a task-N in the text)')
     .action(action(async (text: string | undefined, o: { task?: string }, c: Command) => {
       const { json } = globalOpts(c);
       if (runtimeMode() !== 'host') { emit(await recordTerminalObservation(await stdinText(), o.task), { json, human: formatRequestLine }); return; }
-      if (!text?.trim()) throw new MinionsError('PRECONDITION', 'Say what you saw: `minions settings requests observe "<text>" [--task <id>]`.');
-      const r = await observeFromTerminal(await currentProject(), text.trim(), o.task);
+      const r = await observeFromTerminal(await currentProject(), text?.trim() ?? '', o.task);
       emit(r, { json, human: (x: typeof r) => `Filed as ${x.taskId} in ${x.intake} (request ${x.requestId}).` });
     }));
   requests.command('serve', { hidden: true })
@@ -376,18 +375,21 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
   }
 }
 
-/** Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it). */
+/**
+ * Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it).
+ * The text on stdin; empty with no --task: a project observation, as a bare `/observe` (src/runtime/observation.ts).
+ */
 async function recordTerminalObservation(text: string, task: string | undefined): Promise<ChangeRequestView> {
-  if (!text.trim()) throw new MinionsError('PRECONDITION', 'The observation text is empty (pass it on stdin).');
   if (task !== undefined && !TASK_ID_PATTERN.test(task)) throw new MinionsError('PRECONDITION', `--task: "${displayText(task).slice(0, 40)}" is not a task id (task-<n>).`);
   const paths = runtimePaths();
   const config = withControl(validateConfig(await readJson(paths.configJson), paths.configJson), paths.state);
   return withRequestDb(async (db) => {
-    const taskId = resolveObservationTask({ explicit: task ?? null, replied: null, text });
     const backlog = openBacklog(config, { idempotency: { get: (k) => db.idempotency.get(k), put: (k, t) => db.idempotency.put(k, t) }, root: paths.backlog });
-    const t = taskId ? await backlog.getTask(taskId).catch(() => null) : null;
-    const bundle = renderObservation(observationSections({ db, state: paths.state, config, text: text.trim(), taskId, reply: null, task: t, now: new Date() }));
-    return recordObservationRequest(db, { text, taskId, bundle, via: 'terminal' });
+    const r = await recordObservation({
+      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, via: 'terminal',
+      tasks: () => backlog.listTasks(), getTask: (id) => backlog.getTask(id),
+    });
+    return r.request;
   });
 }
 
