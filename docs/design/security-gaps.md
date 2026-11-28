@@ -1,7 +1,11 @@
 # Security gaps on the host runtime (design)
 
-Status: **design only (task-201), awaiting the owner's poll.** Goal "Close the known security gaps" (owner approved
-the design on 2026-11-27). Pointer: [autonomy.md Decision 23](autonomy.md#decision-23-security-gaps-on-the-host-runtime-design).
+Status: **built: packages 1-3** (task-204 read fences and the isolation test, task-205 value masking, task-206 prompt
+rule, short-secret warning, `isolation` in `status`/`doctor`, docs); the owner chose option 1 on 2026-11-28. Package 4
+(broker) was not chosen. Measured in package 1: Seatbelt refuses a rename inside a read-denied dir, so the write-only
+results dir of B1 did not hold and each lease submits into its own results subdir (the fallback of open question 2).
+User-facing summary: [guide.md "Security model"](../guide.md#security-model). Goal "Close the known security gaps"
+(owner approved the design on 2026-11-27). Pointer: [autonomy.md Decision 23](autonomy.md#decision-23-security-gaps-on-the-host-runtime-design).
 Scope: the macOS host runtime only ([host-only-runtime.md](host-only-runtime.md)); Docker is gone, and so is
 everything that assumed a uid boundary inside a container.
 

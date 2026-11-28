@@ -727,6 +727,15 @@ gets the host `central` binary, your `~/.claude`, the Keychain, or a way to run 
 - Tokens, environment dumps, and private task payloads are never logged, and logs are kept bounded with predictable secret values redacted.
 - Ticket and repository content is treated as untrusted. External commands use argument arrays, never shell strings built from that content.
 
+**Worker isolation and secret masking (host runtime):**
+
+- **Per-lease read fences.** With the sandbox on, each worker's Bash can read only its own lease files in the state dir: other workers' config dirs (transcripts), logs, run records, submissions (each lease submits into its own results subdir) and scratch dirs are denied, as are the coordinator sessions' config dirs and the secrets dir. A sibling's environment is out of reach too (`ps eww <pid>` fails: the sandbox shows process info only within the same sandbox). Workers' file tools are kept out of the state and secrets dirs by the plugin's file hook. An integration test (macOS) runs these probes against Claude Code's real sandbox profile (sandbox-runtime 0.0.81, as bundled with Claude Code 2.1.311); rerun it after a Claude Code upgrade.
+- **What a worker still holds.** A role granted a secret (`minions secrets grant`) has that value in its own environment and can use or print it. Every worker prompt says never to print a secret or an environment dump (`env`, `printenv`, `set`, `ps e`); masking is the backstop.
+- **Value masking.** Every known value of 8 bytes or more (owner secrets, the Claude API key, the Telegram bot token, the headless login token), plain and JSON-escaped, base64 (standard or URL) or percent-encoded, is replaced by `[REDACTED]` before it is stored or sent: in `work submit`, again when the dispatcher records the result (it adds the finding `runtime: masked N secret value(s)`), in the output tail kept when a worker exits, and in outbound Telegram text.
+- **What masking cannot catch:** a value a worker derives or re-encodes in a way the runtime cannot know (split, reversed, hashed, encrypted, a token minted with it); values under 8 bytes (`minions secrets set` warns and stores them anyway); anything a worker reads elsewhere while the sandbox is off; and values committed to the repository (nothing scans commits).
+- **The isolation line.** `minions status` shows `isolation: on`, or `isolation: OFF` in red with the cause: `coordinator.sandbox` is false, or `coordinator.unsandboxedCommands` or `coordinator.sshHosts` is set (those commands run outside the sandbox, so the fences do not hold for them). `minions doctor` reports the same as its `isolation` check. With the sandbox off, a worker's Bash runs as you and can read every file and every same-user process environment, including its siblings'; only masking remains.
+- **What you can do.** Keep `coordinator.sandbox` on (`minions settings set coordinator.sandbox true`), keep `unsandboxedCommands` and `sshHosts` empty or narrow, grant each secret only to the roles that need it, and use values of 8 bytes or more.
+
 There is no default production credential injection and no deployment authority.
 
 ## Running without Docker
