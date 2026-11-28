@@ -5,6 +5,7 @@ import { exactWorkerRole, workerRoleNames, type RoleDef } from '../config/roles.
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, writeJson } from '../core/fsutil.js';
+import { maskJsonText } from '../core/redact.js';
 import type { Lease, LeaseRole, RuntimeDb } from './db.js';
 import type { RecordResponse, Scheduler, TaskBrief, UsageFlag } from './scheduler.js';
 
@@ -279,15 +280,37 @@ export async function fetchBrief(db: RuntimeDb, p: HandoffPaths, leaseId: string
   }
 }
 
+const MASKED_FINDING = /^runtime: masked (\d+) secret value\(s\)$/;
+
+/**
+ * A submission with every known secret value masked (core/redact.ts maskJsonText: the result keeps its shape) and,
+ * when any was, the finding `runtime: masked N secret value(s)` (an earlier one of the same kind is summed into it).
+ * A masked value is a finding, never a rejection (docs/design/security-gaps.md, open question 4).
+ */
+export function maskSubmission(raw: string, values: readonly string[]): { text: string; masked: number } {
+  const r = maskJsonText(raw, values);
+  const doc = r.json as { findings?: unknown } | undefined;
+  if (!r.masked || !doc || typeof doc !== 'object' || Array.isArray(doc)) return { text: r.text, masked: r.masked };
+  const findings = Array.isArray(doc.findings) ? doc.findings : doc.findings === undefined ? [] : null;
+  if (!findings) return { text: r.text, masked: r.masked };
+  const at = findings.findIndex((f) => typeof f === 'string' && MASKED_FINDING.test(f));
+  const total = r.masked + (at >= 0 ? Number(MASKED_FINDING.exec(findings[at] as string)![1]) : 0);
+  const line = `runtime: masked ${total} secret value(s)`;
+  doc.findings = at >= 0 ? findings.map((f, i) => (i === at ? line : f)) : [...findings, line];
+  return { text: JSON.stringify(doc, null, 2) + '\n', masked: r.masked };
+}
+
 export interface SubmitResponse { leaseId: string; path: string; bytes: number; replaced: boolean; message: string }
 
 /**
  * Stores a worker's raw result for the coordinator to record. Content is not judged here: `record`
  * validates it exactly as a piped result. A later submit replaces an earlier one (until recorded).
  */
-export async function submitResult(db: RuntimeDb, p: HandoffPaths, leaseId: string, raw: string, caller: LeaseCaller): Promise<SubmitResponse> {
+export async function submitResult(db: RuntimeDb, p: HandoffPaths, leaseId: string, input: string, caller: LeaseCaller, opts: { secretValues?: readonly string[] } = {}): Promise<SubmitResponse> {
   assertLeaseOwner(db, leaseId, caller);
-  if (!raw.trim()) throw new MinionsError('PRECONDITION', 'Empty result: nothing submitted.', 'Pipe the WorkerResult JSON on stdin.');
+  if (!input.trim()) throw new MinionsError('PRECONDITION', 'Empty result: nothing submitted.', 'Pipe the WorkerResult JSON on stdin.');
+  // `work submit` passes the values of its role's granted secrets (from its own env): none is ever written.
+  const raw = opts.secretValues ? maskSubmission(input, opts.secretValues).text : input;
   const path = submissionPath(p, leaseId);
   let replaced = false;
   try { await stat(path); replaced = true; } catch { /* first submission */ }
@@ -315,12 +338,18 @@ export async function readSubmission(p: HandoffPaths, leaseId: string, opts: { c
  * once the result is final (valid, or unvalidated after the correction) the lease's files are removed (the DB keeps it).
  * The lease is checked first, so an ended lease reports CONFLICT rather than a missing file.
  */
-export async function recordSubmitted(sched: Scheduler, p: HandoffPaths, leaseId: string, opts: { correction?: boolean; usage?: UsageFlag } = {}): Promise<RecordResponse> {
+export async function recordSubmitted(sched: Scheduler, p: HandoffPaths, leaseId: string, opts: { correction?: boolean; usage?: UsageFlag; secretValues?: readonly string[] } = {}): Promise<RecordResponse> {
   checkId(leaseId);
   await sched.requireActive(leaseId);
-  const raw = await readSubmission(p, leaseId, opts);
-  const r = await sched.record(leaseId, raw, opts);
   const path = submissionPath(p, leaseId);
+  let raw = await readSubmission(p, leaseId, opts);
+  // The dispatcher re-masks with every known value before the record, so the DB (and a set-aside rejected file) never holds one.
+  const { secretValues, ...recordOpts } = opts;
+  if (secretValues) {
+    const m = maskSubmission(raw, secretValues);
+    if (m.text !== raw) { raw = m.text; await atomicWrite(path, raw, { mode: 0o600 }); }
+  }
+  const r = await sched.record(leaseId, raw, recordOpts);
   if (!r.valid && r.correctionAllowed) {
     await rename(path, rejectedPath(p, leaseId));
     return { ...r, message: `Result rejected; one bounded correction is allowed: relay the listed errors to the worker, have it fix them and run \`minions work submit ${leaseId}\` again, then \`minions work record ${leaseId} --submitted --correction\`.` };

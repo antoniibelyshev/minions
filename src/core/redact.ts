@@ -37,3 +37,55 @@ export function scrubCredentials(text: string): { text: string; redactions: numb
   out = out.replace(SECRET_KEY_VALUE, maskSecretValue);
   return { text: out, redactions: Math.max(0, marks(out) - marks(text)) };
 }
+
+/** Values shorter than this many UTF-8 bytes are never masked: they would eat ordinary text. */
+export const MIN_MASK_BYTES = 8;
+const MASK = '[REDACTED]';
+
+/** A value and the encoded forms it may appear in: JSON-escaped, base64 (standard and URL-safe, padded or not), percent-encoded. */
+function valueForms(value: string): string[] {
+  const b64 = Buffer.from(value, 'utf8').toString('base64');
+  const url = b64.replace(/\+/g, '-').replace(/\//g, '_');
+  const forms = new Set([value, JSON.stringify(value).slice(1, -1), b64, b64.replace(/=+$/, ''), url, url.replace(/=+$/, ''), encodeURIComponent(value)]);
+  return [...forms];
+}
+
+/**
+ * Masks every known secret value of {@link MIN_MASK_BYTES} or more (and its encoded forms) with `[REDACTED]`, then
+ * applies {@link scrubCredentials}. `masked` counts the value occurrences replaced (not the pattern scrubs). Masks
+ * keep JSON text valid JSON. Never logs or returns a value.
+ */
+export function maskValues(text: string, values: readonly string[]): { text: string; masked: number } {
+  const forms = new Set<string>();
+  for (const v of values) if (Buffer.byteLength(v, 'utf8') >= MIN_MASK_BYTES) for (const f of valueForms(v)) forms.add(f);
+  let out = text;
+  let masked = 0;
+  // Longest first, so a form that contains another is replaced whole.
+  for (const f of [...forms].sort((a, b) => b.length - a.length)) {
+    const parts = out.split(f);
+    if (parts.length === 1) continue;
+    masked += parts.length - 1;
+    out = parts.join(MASK);
+  }
+  return { text: scrubCredentials(out).text, masked };
+}
+
+/**
+ * {@link maskValues} for JSON text: when `text` parses, each string (and key) is masked on its own, so a mask can never
+ * change the document's shape; the original text is kept when nothing changes. Text that does not parse is masked whole.
+ */
+export function maskJsonText(text: string, values: readonly string[]): { text: string; masked: number; json: unknown } {
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch { const r = maskValues(text, values); return { ...r, json: undefined }; }
+  let masked = 0;
+  let changed = false;
+  const one = (s: string): string => { const r = maskValues(s, values); masked += r.masked; if (r.text !== s) changed = true; return r.text; };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return one(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [one(k), walk(x)]));
+    return v;
+  };
+  const json = walk(doc);
+  return { text: changed ? JSON.stringify(json, null, 2) + '\n' : text, masked, json };
+}

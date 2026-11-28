@@ -46,6 +46,7 @@ import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
 import { clearDrain, requestDrain } from './drain.js';
 import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorkerRole, submissionPath, submitResult, sweepScratchOnStart, type CompactClaim } from './handoff.js';
+import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
@@ -722,7 +723,9 @@ export function register(program: Command): void {
       const cfg = await getConfig();
       requireWorkerRole(cfg, o.role); // before reading the result: an unknown role never gets that far
       const raw = await readInput(o.resultFile);
-      const r = await submitResult(getDb(), runtimePaths(), leaseId, raw, { role: o.role, cwd: process.cwd(), config: cfg });
+      // The worker's sandboxed Bash cannot read the secrets dir but holds its role's granted values in its env: mask those.
+      const secretValues = grantedEnvValues(secretManifestPath(runtimePaths().configJson), o.role, process.env);
+      const r = await submitResult(getDb(), runtimePaths(), leaseId, raw, { role: o.role, cwd: process.cwd(), config: cfg }, { secretValues });
       emit(r, { json: globalOpts(cmd).json, human: (d) => d.message });
     }));
   work.command('record <leaseId>').description('Record a worker result (submitted file, JSON on stdin, or --result-file)')
@@ -900,6 +903,7 @@ export function register(program: Command): void {
         stopOrphans: async () => orphanStopLines(await stopStateDirOrphans(paths.state, paths.db, ['dispatcher'])),
         scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) } }),
         launch: launchWorker(d, { paths, log }),
+        secretValues: () => knownSecretValues(paths),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,
         notify: (hold) => notifyHold(d, hold),
         // An unknown start time counts as alive (never release a lease a worker may still write to).

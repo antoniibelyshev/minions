@@ -16,6 +16,7 @@ import type { MinionsConfig } from '../config/schema.js';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureRealDir } from '../core/fsutil.js';
+import { maskValues } from '../core/redact.js';
 import { CONTAINER } from '../core/paths.js';
 import { resolveOnPath } from '../host/auth.js';
 import { generatePlugin } from '../plugin/generate.js';
@@ -26,7 +27,7 @@ import { checkHeadlessArgs, credentialEnv, HEADLESS_DROP_ENV, prepareHeadlessCre
 import { WORKER_LEASE_ENV, WORKER_ROLE_ENV } from './hooks.js';
 import type { RuntimePaths } from './paths.js';
 import { DEFAULT_TIMING, supervise, type SpawnSpec, type StopReason } from './runner/supervise.js';
-import { readManifest, secretEnv, secretManifestPath } from './secrets.js';
+import { knownSecretValues, readManifest, secretEnv, secretManifestPath } from './secrets.js';
 import { SESSION_ENV_ALLOW, SESSION_ENV_ALLOW_PREFIXES } from './sessions.js';
 
 /** Plugin dirs kept under <state>/run/dispatch/plugin (one per config the dispatcher has run workers with). */
@@ -175,6 +176,13 @@ export function parseStreamLine(line: string): { sessionId?: string; tokens?: nu
   } catch { return null; }
 }
 
+/**
+ * The tail a WorkerExit carries (the supervisor's stderr tail, else the log tail): every known secret value masked
+ * before it is cut, so it reaches neither the hold message nor the release reason.
+ */
+export const exitTail = (stderrTail: string, logTail: string, secretValues: readonly string[]): string =>
+  maskValues(stderrTail || logTail, secretValues).text.slice(-2048);
+
 /** Usage, model, session id and the last non-JSON lines of a worker's output log. */
 export function summarizeWorkerLog(text: string): { tokens: number | null; model: string | null; sessionId: string | null; tail: string } {
   let tokens: number | null = null, model: string | null = null, sessionId: string | null = null;
@@ -186,7 +194,7 @@ export function summarizeWorkerLog(text: string): { tokens: number | null; model
     if (e.model) model = e.model;
     if (e.tokens !== undefined) tokens = (tokens ?? 0) + e.tokens;
   }
-  return { tokens, model, sessionId, tail: plain.slice(-5).join('\n').slice(-2048) };
+  return { tokens, model, sessionId, tail: plain.slice(-5).join('\n').slice(-8192) };
 }
 
 export const workerLogPath = (state: string, leaseId: string) => join(dispatchRunDir(state), `${leaseId}.log`);
@@ -220,9 +228,10 @@ export function launchWorker(db: RuntimeDb, deps: WorkerLaunchDeps & { log?: (l:
       },
     }).then(async (o): Promise<WorkerExit> => {
       const log = summarizeWorkerLog(await readFile(logFile, 'utf8').catch(() => ''));
+      const values = await knownSecretValues(deps.paths).catch(() => [] as string[]);
       return {
         code: o.code, signal: o.signal, stopped: o.stopped, tokens: cmd.kind === 'claude' ? log.tokens : null, model: log.model,
-        sessionId: log.sessionId ?? i.correction?.resume ?? null, stderrTail: (o.stderrTail || log.tail).slice(-2048), spawnError: o.spawnError,
+        sessionId: log.sessionId ?? i.correction?.resume ?? null, stderrTail: exitTail(o.stderrTail, log.tail, values), spawnError: o.spawnError,
       };
     });
     // The run record wants the pid; a spawn error resolves `done` without one.
