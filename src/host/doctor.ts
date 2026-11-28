@@ -26,6 +26,7 @@ import { publishingChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
 import { harnessView } from '../runtime/sandbox/probe.js';
+import { ISOLATION_FIX, isolationStatus } from '../runtime/isolation.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
 import { HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
 import type { ProjectJson } from './project.js';
@@ -141,6 +142,14 @@ async function telegramRuntimeChecks(ex: (args: string[]) => Promise<{ code: num
   checks.push({ name, status: tg.status, detail: tg.detail, ...(tg.hint ? { hint: tg.hint } : {}) });
   if (status) { checks.push(telegramAccessCheck(status)); const pc = telegramPollerCheck(status); if (pc) checks.push(pc); }
   return { name, status: tg.status, detail: tg.detail, ...(tg.hint ? { hint: tg.hint } : {}) };
+}
+
+/** isolation: the same verdict as the `minions status` line; off is a warning (the owner's trade-off), never a failure. */
+export function isolationCheck(config: Pick<MinionsConfig, 'coordinator'>): Check {
+  const i = isolationStatus(config);
+  return i.state === 'on'
+    ? { name: 'isolation', status: 'ok', detail: 'on: agent commands run in the sandbox with per-lease read fences' }
+    : { name: 'isolation', status: 'warn', detail: `off: ${i.causes.join('; ')}`, hint: ISOLATION_FIX };
 }
 
 /**
@@ -372,6 +381,7 @@ export async function runDoctor(opts: {
     if (config) {
       const nodeProject = await stat(join(ref.repoPath, 'package.json')).then((x) => x.isFile(), () => false);
       checks.push(setupGapsCheck(config, { telegramToken: tgCred.state, nodeProject }));
+      checks.push(isolationCheck(config));
     }
   } catch (e) {
     add('project', 'warn', isMinionsError(e) ? e.message : String(e), 'Run `minions init` in this repository.');

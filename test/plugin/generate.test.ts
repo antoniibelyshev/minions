@@ -111,6 +111,14 @@ describe('generatePlugin', () => {
     }
   });
 
+  it('every worker prompt forbids printing secret values or environment dumps (task-206)', async () => {
+    const { read } = await gen();
+    for (const [agent] of WORKER_AGENTS) {
+      const md = await read(`agents/${agent}.md`);
+      expect(md, agent).toContain('- Never print, echo or log a secret value or an environment dump (`env`, `printenv`, `set`, `ps e`); name secrets, never quote them.');
+    }
+  });
+
   it('worker prompts include the result contract and role policy', async () => {
     const { read } = await gen();
     for (const [agent, role] of WORKER_AGENTS) {

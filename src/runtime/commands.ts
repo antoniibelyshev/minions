@@ -83,6 +83,7 @@ import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { worktreeVerifier } from './verify-step.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
+import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
@@ -410,6 +411,8 @@ export interface StatusReport {
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
   integration?: IntegrationStatus;
+  /** Sandbox-backed isolation (docs/design/security-gaps.md): off when the sandbox is off or an owner setting runs commands outside it. */
+  isolation?: IsolationStatus;
   backlogError?: string;
 }
 
@@ -450,6 +453,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     coordinatorLock: d.coordinatorLock() ?? null,
   };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
+  report.isolation = isolationStatus(cfg);
   if (deps.channel) report.channel = await deps.channel().catch(() => undefined);
   if (deps.launch) report.coordinatorLaunch = await deps.launch().catch(() => undefined);
   if (deps.poller) report.telegramPoller = await deps.poller().catch(() => undefined);
@@ -493,12 +497,13 @@ function roleCapacityLine(c: NonNullable<StatusReport['capacity']>): string {
   return roles.map(([r, x]) => (x.limited ? `${x.active}/${x.max} ${r}` : `${x.active} ${r}`)).join(', ');
 }
 
-export function humanStatus(s: StatusReport): string {
+export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): string {
   const out = [
     `config revision ${s.configRevision}  mode ${s.mode}`,
     `paused: intake=${s.paused.intake} starts=${s.paused.starts}`,
     ...(s.draining ? [`draining: ${s.draining.reason} since ${s.draining.requestedAt} (${s.activeLeases.length} lease(s) winding down)`] : []),
     ...(s.lastDrainNotice ? [`last drain notice: ${s.lastDrainNotice.at} to ${s.lastDrainNotice.agentType} ${s.lastDrainNotice.agentId} (lease ${s.lastDrainNotice.leaseId}, ${s.lastDrainNotice.taskId ?? '-'}, drain event ${s.lastDrainNotice.eventId}, via ${s.lastDrainNotice.via})`] : []),
+    ...(s.isolation ? [humanIsolation(s.isolation, o.color)] : []),
     ...(s.channel ? [`channel: configured ${s.channel.configured}, effective ${s.channel.effective} (${s.channel.source === 'launch' ? 'running coordinator' : 'predicted'}: ${s.channel.reason})${s.channel.restartRequired ? '; restart required: `minions upgrade`' : ''}`] : []),
     ...(s.telegramPoller && s.telegramPoller.state !== 'not-applicable' ? [humanPoller(s.telegramPoller)] : []),
     s.capacity ? `capacity: ${s.capacity.activeTasks}/${s.capacity.maxActiveTasks} tasks, ${roleCapacityLine(s.capacity)}` : 'capacity: unknown',
@@ -1521,7 +1526,7 @@ export function register(program: Command): void {
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
-      emit(r, { json: globalOpts(cmd).json, human: humanStatus });
+      emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });
     }));
   const pauseLike = (name: 'pause' | 'resume') => {
     const c = program.command(name)
