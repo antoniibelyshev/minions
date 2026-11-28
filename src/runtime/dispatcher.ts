@@ -124,6 +124,11 @@ export interface DispatcherDeps {
   taskStatus(sched: Scheduler, taskId: string): Promise<string | null>;
   /** Hands a hold to the coordinator (task session inbox, wake reason, ...). Never throws into the dispatcher. */
   notify(hold: DispatchHold, cfg: MinionsConfig): Promise<void> | void;
+  /**
+   * Every known secret value (production: secrets.ts knownSecretValues): a submission is re-masked with them before it
+   * is recorded, so the DB never holds one. Omitted: no value masking.
+   */
+  secretValues?(): Promise<readonly string[]>;
   /** Whether the worker of a run record still runs (same pid and start time). Default: never (nothing adopted). */
   workerAlive?(r: DispatchRunRecord): Promise<boolean>;
   /** Stops an adopted worker's process group (identity checked by the caller), e.g. past its wall-clock limit. */
@@ -249,7 +254,7 @@ export class Dispatcher {
     const sched = await this.d.scheduler(cfg);
     let outcome: 'recorded' | 'released';
     try {
-      const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0 });
+      const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0, ...await this.masking() });
       outcome = 'recorded';
       await this.afterRecord(cfg, sched, l, r, rec?.corrections ?? 1, rec?.sessionId ?? null);
     } catch {
@@ -532,7 +537,7 @@ export class Dispatcher {
     const usage = exit.tokens !== null ? { tokens: exit.tokens, model: exit.model } : undefined;
     let r: RecordResponse;
     try {
-      r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}) });
+      r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}), ...await this.masking() });
     } catch (e) {
       // Someone else ended the lease meanwhile (a release, a cancel): theirs is the decision.
       if (this.d.db.lease(run.leaseId)?.status !== 'active') return;
@@ -549,6 +554,12 @@ export class Dispatcher {
       return;
     }
     await this.afterRecord(cfg, sched, lease, r, run.corrections, exit.sessionId ?? run.handle.sessionId(), run.stage);
+  }
+
+  /** The known secret values for recordSubmitted; an unreadable set masks nothing by value (the pattern scrub still runs). */
+  private async masking(): Promise<{ secretValues?: readonly string[] }> {
+    if (!this.d.secretValues) return {};
+    return { secretValues: await this.d.secretValues().catch(() => [] as string[]) };
   }
 
   private async afterRecord(cfg: MinionsConfig, sched: Scheduler, lease: Lease, r: RecordResponse, corrections: number, sessionId: string | null, stage?: NextStage): Promise<void> {

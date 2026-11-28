@@ -19,6 +19,7 @@ import { HELPER_LOCKS, openDb, SCHEMA_VERSION } from './db.js';
 import { dispatcherAlive } from './dispatcher.js';
 import { supervisorAlive } from './supervisor.js';
 import type { RuntimePaths } from './paths.js';
+import { knownSecretValues } from './secrets.js';
 
 export const STATE_BACKUP_FORMAT = 'minions-state-backup';
 export const STATE_BACKUP_VERSION = 1;
@@ -175,20 +176,6 @@ export function allowedArchivePath(p: string, type: 'file' | 'dir'): boolean {
   return (STATE_BACKUP_DIRS as readonly string[]).includes(segs[0]!);
 }
 
-/** Secret values mounted for this runtime (files in the secrets dir); archived content must not contain any. */
-async function secretValues(secretsDir: string): Promise<string[]> {
-  const names = await readdir(secretsDir).catch(() => [] as string[]);
-  const out: string[] = [];
-  for (const n of names) {
-    const f = join(secretsDir, n);
-    const st = await lstat(f).catch(() => null);
-    if (!st?.isFile() || st.size > 64 * 1024) continue;
-    const v = (await readFile(f, 'utf8').catch(() => '')).trim();
-    if (v.length >= 8) out.push(v);
-  }
-  return out;
-}
-
 export interface StateExportResult {
   path: string; bytes: number; sha256: string; createdAt: string; schemaVersion: number;
   files: number; skipped: StateManifest['skipped']; activeLeases: number;
@@ -200,7 +187,8 @@ export interface StateExportResult {
  */
 export async function createStateBackup(paths: Pick<RuntimePaths, 'state' | 'db' | 'secretsDir'>, outFile: string, opts: { now?: Date } = {}): Promise<StateExportResult> {
   const createdAt = (opts.now ?? new Date()).toISOString();
-  const secrets = await secretValues(paths.secretsDir);
+  // Secret values of this runtime (secrets dir and owner secrets); archived content must not contain any.
+  const secrets = await knownSecretValues({ secretsDir: paths.secretsDir });
   const holdsSecret = (b: Buffer) => secrets.some((s) => b.includes(s));
   const skipped: StateManifest['skipped'] = [];
   const entries: TarEntry[] = [];

@@ -27,6 +27,7 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
+import { maskValues } from '../core/redact.js';
 import { BotApi, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
@@ -43,6 +44,7 @@ import { parseObserveCommand, recordObservation, repliedOutbox } from './observa
 import { ack, enqueue, fail, noteError, pending } from './outbox.js';
 import { checkOutboxFile, fileRoots, type FileRoots } from './outbox-files.js';
 import { runtimePaths } from './paths.js';
+import { knownSecretValues } from './secrets.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
 import { routineSettings } from './routine.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
@@ -88,6 +90,8 @@ export interface GatewayDeps {
   task?: (id: string) => Promise<Task | null>;
   /** The backlog's tasks (a bare `/observe`'s project bundle: tasks needing attention, the queue); null when unreadable. */
   tasks?: () => Promise<Task[] | null>;
+  /** Every known secret value (secrets.ts knownSecretValues): outbound text is masked by value. Omitted: no value masking. */
+  secretValues?: () => Promise<readonly string[]>;
 }
 
 const num = (v: string | undefined): number | null => {
@@ -226,8 +230,22 @@ async function sendFiles(d: GatewayDeps, key: string, files: string[], replyTo: 
   }
 }
 
+/** The sender with every text, poll question and option masked by value (core/redact.ts maskValues) before it goes out. */
+function maskingSender(s: GatewaySender, values: readonly string[]): GatewaySender {
+  const m = (t: string) => maskValues(t, values).text;
+  return {
+    send: (o) => s.send({ ...o, text: m(o.text) }),
+    ...(s.sendChunks ? { sendChunks: (o: { text: string; replyTo?: number | null }) => s.sendChunks!({ ...o, text: m(o.text) }) } : {}),
+    sendPoll: (o) => s.sendPoll({ ...o, question: m(o.question), options: o.options.map(m) }),
+    ...(s.stopPoll ? { stopPoll: (id: number) => s.stopPoll!(id) } : {}),
+    ...(s.sendFile ? { sendFile: (o: { path: string; photo: boolean; replyTo?: number | null }) => s.sendFile!(o) } : {}),
+  };
+}
+
 /** Sends every due outbox item (and a due digest); a failed send stops the round. */
-export async function deliverDue(d: GatewayDeps): Promise<{ sent: string[]; failed: string | null }> {
+export async function deliverDue(deps: GatewayDeps): Promise<{ sent: string[]; failed: string | null }> {
+  const values = deps.secretValues ? await deps.secretValues().catch(() => [] as string[]) : [];
+  const d: GatewayDeps = values.length ? { ...deps, sender: maskingSender(deps.sender, values) } : deps;
   const now = d.now?.() ?? new Date();
   const cfg = await d.config();
   const clock = () => now;
@@ -515,7 +533,7 @@ export async function runGateway(o: RunGatewayOptions): Promise<void> {
     const raw = await readFile(accessFile, 'utf8').then((t) => JSON.parse(t) as unknown, () => null);
     return parseAccess(raw).allowFrom.includes(userId);
   });
-  const deps: GatewayDeps = { ...o, sender: server, log, isOwner };
+  const deps: GatewayDeps = { ...o, sender: server, log, isOwner, secretValues: () => knownSecretValues(runtimePaths()) };
   let inbound = Promise.resolve();
   server.onNotification((n) => {
     inbound = inbound.then(() => routeInbound(deps, n)).then(
