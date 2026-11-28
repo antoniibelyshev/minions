@@ -20,9 +20,10 @@ import { maskValues } from '../core/redact.js';
 import { CONTAINER } from '../core/paths.js';
 import { resolveOnPath } from '../host/auth.js';
 import { generatePlugin } from '../plugin/generate.js';
-import { coordinatorSettings, effectivePermissionMode, runtimeAuthMethod, type HostHardening, type RuntimeAuthMethod } from './coordinator.js';
+import { coordinatorSettings, effectivePermissionMode, runtimeAuthMethod, withLeaseFences, type HostHardening, type RuntimeAuthMethod } from './coordinator.js';
 import type { RuntimeDb } from './db.js';
 import { dispatchRunDir, workerPrompt, type LaunchInput, type WorkerExit, type WorkerHandle } from './dispatcher.js';
+import { leaseResultsDir } from './handoff.js';
 import { checkHeadlessArgs, credentialEnv, HEADLESS_DROP_ENV, prepareHeadlessCredential, type HeadlessCredential, type ReadText } from './headless.js';
 import { WORKER_LEASE_ENV, WORKER_ROLE_ENV } from './hooks.js';
 import type { RuntimePaths } from './paths.js';
@@ -123,9 +124,16 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
   const plan = await prepareHeadlessCredential(method, deps.paths, deps.readText);
   if (mode === 'bypassPermissions') plan.settings = { ...plan.settings, permissions: {} };
-  const flagSettings: Record<string, unknown> = {
-    ...coordinatorSettings(cfg, { telegram: false, auth: method, host: deps.host, paths: deps.paths }),
-  };
+  // A fresh config dir per lease (the correction resumes the session, so it reuses the lease's dir).
+  const runDir = dispatchRunDir(deps.paths.state);
+  const configDir = join(runDir, 'config', claim.leaseId);
+  const resultsDir = leaseResultsDir(deps.paths, claim.leaseId);
+  // Per-lease read fences (docs/design/security-gaps.md B1): other leases' files stay out of the sandboxed Bash.
+  const flagSettings = withLeaseFences(coordinatorSettings(cfg, { telegram: false, auth: method, host: deps.host, paths: deps.paths }), {
+    shared: [runDir, join(deps.paths.state, 'run', 'sessions'), deps.paths.results, deps.paths.scratch],
+    readable: [join(runDir, 'plugin')],
+    own: [configDir, workerLogPath(deps.paths.state, claim.leaseId), claim.scratchDir ?? join(deps.paths.scratch, claim.leaseId), resultsDir],
+  });
   const pluginDir = deps.pluginDir ? await deps.pluginDir(cfg) : await livePluginDir(cfg, deps.paths);
   const model = stage.agentModel ?? stage.suggestedModel;
   const args = [
@@ -145,10 +153,9 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   checkHeadlessArgs(args, { coordinatorConfigDir: '', secret: plan.secret, allowBypass });
   const bin = deps.claudeBin ?? await resolveOnPath('claude', env.PATH);
   if (!bin) throw new MinionsError('PRECONDITION', 'Claude Code (`claude`) is not on PATH.');
-  // A fresh config dir per lease (the correction resumes the session, so it reuses the lease's dir).
-  const configDir = join(dispatchRunDir(deps.paths.state), 'config', claim.leaseId);
-  await ensureRealDir(join(dispatchRunDir(deps.paths.state), 'config'), 0o700);
+  await ensureRealDir(join(runDir, 'config'), 0o700);
   await ensureRealDir(configDir, 0o700);
+  await ensureRealDir(resultsDir, 0o700);
   await atomicWrite(join(configDir, 'settings.json'), JSON.stringify(plan.settings, null, 2) + '\n', { mode: 0o600 });
   // The coordinator's plain `env`, then the owner secrets granted to the role (docs/design/autonomy.md Decision 4); a
   // granted secret without a value refuses the launch. minions' own variables win over both.

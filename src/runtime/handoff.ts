@@ -16,7 +16,7 @@ import type { RecordResponse, Scheduler, TaskBrief, UsageFlag } from './schedule
  *   `minions work brief <leaseId> --role <role>` from inside its worktree. The coordinator only reads
  *   the compact claim output and passes the `minions-lease:` marker plus notes.
  * - Results: the worker writes its WorkerResult with `minions work submit <leaseId> --role <role>`
- *   (stdin) to `<results>/<leaseId>.json`; the coordinator records it with
+ *   (stdin) to `<results>/<leaseId>/<leaseId>.json`; the coordinator records it with
  *   `minions work record <leaseId> --submitted` without reading it.
  *
  * Ownership (decision): a lease's brief/submission is usable only while the lease is active, by a caller
@@ -48,8 +48,13 @@ function checkId(leaseId: string): void {
 }
 
 export const briefPath = (p: HandoffPaths, leaseId: string) => { checkId(leaseId); return join(p.briefs, `${leaseId}.json`); };
-export const submissionPath = (p: HandoffPaths, leaseId: string) => { checkId(leaseId); return join(p.results, `${leaseId}.json`); };
-export const rejectedPath = (p: HandoffPaths, leaseId: string) => { checkId(leaseId); return join(p.results, `${leaseId}.rejected.json`); };
+/**
+ * The lease's own results dir `<results>/<leaseId>/`: a worker's sandbox may read and write only its own
+ * (coordinator.ts withLeaseFences; a write-only shared dir would refuse the atomic rename).
+ */
+export const leaseResultsDir = (p: HandoffPaths, leaseId: string) => { checkId(leaseId); return join(p.results, leaseId); };
+export const submissionPath = (p: HandoffPaths, leaseId: string) => join(leaseResultsDir(p, leaseId), `${leaseId}.json`);
+export const rejectedPath = (p: HandoffPaths, leaseId: string) => join(leaseResultsDir(p, leaseId), `${leaseId}.rejected.json`);
 /** The lease's scratch dir, or null when no scratch parent is configured. */
 export const scratchDirOf = (p: HandoffPaths, leaseId: string): string | null => { checkId(leaseId); return p.scratch ? join(p.scratch, leaseId) : null; };
 
@@ -102,8 +107,8 @@ export async function sweepScratch(p: HandoffPaths, activeLeaseIds: Iterable<str
 export async function removeLeaseFiles(p: HandoffPaths, leaseId: string, opts: { keepScratch?: boolean } = {}): Promise<string[]> {
   if (!LEASE_ID.test(leaseId)) return [];
   const errors: string[] = [];
-  for (const path of [briefPath(p, leaseId), submissionPath(p, leaseId), rejectedPath(p, leaseId)]) {
-    try { await rm(path, { force: true }); } catch (e) { errors.push(`${path}: ${(e as Error).message}`); }
+  for (const path of [briefPath(p, leaseId), leaseResultsDir(p, leaseId)]) {
+    try { await rm(path, { recursive: true, force: true }); } catch (e) { errors.push(`${path}: ${(e as Error).message}`); }
   }
   if (!opts.keepScratch) errors.push(...await removeScratch(p, leaseId));
   return errors;
