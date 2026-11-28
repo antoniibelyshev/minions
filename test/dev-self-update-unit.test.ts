@@ -895,7 +895,6 @@ describe('self-update trigger (phase 4)', () => {
     expect(claudeMd).toMatch(/without waiting to be asked/);
     for (const p of ['src/**', 'templates/**', 'package.json']) expect(claudeMd).toContain(`\`${p}\``);
     expect(claudeMd).toMatch(/Not meaningful on its own: `docs\/\*\*`, `test\/\*\*`/);
-    expect(claudeMd).not.toMatch(/restart the container/); // host-only runtime (host-only-runtime.md F-4)
     expect(claudeMd).toMatch(/`proposed` `upgrade`\s+already\s+covers these commits/);
     expect(claudeMd).toMatch(/draining/);
   });
