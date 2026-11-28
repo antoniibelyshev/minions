@@ -24,14 +24,14 @@ const { MinionsError } = await import('../../src/core/errors.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
-const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
 afterEach(() => env.cleanup());
 
 const init = (path: string, extra: Partial<Parameters<typeof runInit>[0]> = {}) =>
-  runInit({ mode: 'independent', path, yes: true, dockerProbe: dockerUp, ...extra });
+  runInit({ mode: 'independent', path, yes: true, ...extra });
 
 async function failure(p: Promise<unknown>) {
   try { await p; } catch (e) { if (e instanceof MinionsError) return e; throw e; }
@@ -72,7 +72,7 @@ describe('init', () => {
     cfg.execution.maxEngineers = 1;
     const cfgFile = join(env.root, 'cfg.json');
     writeFileSync(cfgFile, JSON.stringify(cfg));
-    const again = await runInit({ mode: 'independent', path: repo, configFile: cfgFile, dockerProbe: dockerUp });
+    const again = await runInit({ mode: 'independent', path: repo, configFile: cfgFile });
     const w = again.plan.writes.find((x) => x.path === engineer)!;
     expect(w.action).toBe('drift');
     expect(again.applied!.skipped.map((s) => s.path)).toContain(engineer);

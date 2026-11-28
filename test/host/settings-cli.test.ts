@@ -16,11 +16,6 @@ vi.mock('../../src/plugin/generate.js', async () => {
     },
   };
 });
-vi.mock('../../src/host/docker.js', async (orig) => {
-  const real = await orig<typeof import('../../src/host/docker.js')>();
-  class Compose extends real.Compose { override async isRunning() { return false; } }
-  return { ...real, Compose };
-});
 // The projects are host projects: fake the runtime as not running (no tmux probe in the unit tier).
 vi.mock('../../src/host/runtime.js', async (orig) => {
   const real = await orig<typeof import('../../src/host/runtime.js')>();
@@ -188,11 +183,11 @@ describe('settings set: what took effect now vs needs a restart or an upgrade (t
     const live = envelope((await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--yes', '--json'])).out);
     expect(live.ok).toBe(true);
     expect(live.data).toMatchObject({ key: 'execution.maxActiveTasks', class: 'live', hostOwned: false, takesEffect: 'now',
-      needsRestart: false, needsUpgrade: false, restart: null, written: true });
+      needsRestart: false, restart: null, written: true });
     expect(live.data.effect).toMatch(/^takes effect now: the runtime reads the regenerated config on its next command/);
 
     const restart = envelope((await cli(repo, ['settings', 'set', 'communication.progress', 'quiet', '--no-restart', '--json'])).out);
-    expect(restart.data).toMatchObject({ class: 'restart', hostOwned: false, takesEffect: 'restart', needsRestart: true, needsUpgrade: false,
+    expect(restart.data).toMatchObject({ class: 'restart', hostOwned: false, takesEffect: 'restart', needsRestart: true,
       restart: { action: 'offered' } });
     expect(restart.data.effect).toMatch(/after a coordinator restart/);
 
@@ -205,10 +200,10 @@ describe('settings set: what took effect now vs needs a restart or an upgrade (t
 
     const list = envelope((await cli(repo, ['settings', '--list', '--json'])).out).data as { settings: Record<string, unknown>[] };
     const row = (k: string) => list.settings.find((s) => s.key === k)!;
-    expect(row('execution.maxActiveTasks')).toMatchObject({ apply: 'live', class: 'live', hostOwned: false, needsRestart: false, needsUpgrade: false });
-    expect(row('delivery.merge')).toMatchObject({ apply: 'prompt', class: 'restart', hostOwned: true, needsRestart: true, needsUpgrade: false });
+    expect(row('execution.maxActiveTasks')).toMatchObject({ apply: 'live', class: 'live', hostOwned: false, needsRestart: false });
+    expect(row('delivery.merge')).toMatchObject({ apply: 'prompt', class: 'restart', hostOwned: true, needsRestart: true });
     expect(row('models.coordinator')).toMatchObject({ apply: 'launch', class: 'restart', hostOwned: false, needsRestart: true });
-    for (const s of list.settings) expect(Object.keys(s), String(s.key)).toEqual(expect.arrayContaining(['class', 'hostOwned', 'needsUpgrade', 'apply', 'needsRestart']));
+    for (const s of list.settings) expect(Object.keys(s), String(s.key)).toEqual(expect.arrayContaining(['class', 'hostOwned', 'apply', 'needsRestart']));
   });
 
   it('human output says when the change takes effect; --dry-run says it would', async () => {

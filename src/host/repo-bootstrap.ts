@@ -6,7 +6,7 @@
 import { readdir } from 'node:fs/promises';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 
 /** Entries an empty new directory may already hold. */
 const IGNORABLE = new Set(['.DS_Store']);

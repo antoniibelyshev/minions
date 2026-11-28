@@ -24,7 +24,7 @@ const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/pr
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { MinionsError } = await import('../../src/core/errors.js');
-const { dockerDown, dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 const { addOrigin } = await import('./fs-git.js');
 type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
 type SetupResult = import('../../src/host/setup.js').SetupResult;
@@ -90,7 +90,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const a = scripted({ 'Mode': '1', 'Set up Telegram': 'y' }, [TG_TOKEN]);
     const rt = fakeRuntime();
-    const r = await runSetup({ path: repo, yes: false, io: a.io, visibility: 'private', runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: a.io, visibility: 'private', runtime: rt.runtime });
 
     // Order of the questions: the mode first, then what defaults.json does not answer, then the integrations and the container.
     const order = ['Mode', 'Claude authorization', 'Apply this plan?',
@@ -137,7 +137,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const a = scripted({ 'Installation visibility': 'private' });
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(a.asked.find((x) => x.startsWith('Set up Telegram'))).toBeDefined();
     expect(a.asked.some((x) => x.startsWith('secret:'))).toBe(false);
     expect(step(r, 'telegram').status).toBe('skipped');
@@ -152,7 +152,7 @@ describe('minions setup', () => {
   });
   it('every printed command names the repository (shell-quoted), so it works from any directory', async () => {
     const repo = makeRepo(env.root, "my repo's dir");
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime });
     const q = `'${r.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
     expect(r.init.plan.repoPath).toContain("my repo's dir");
     expect(r.ready).toBe(true);
@@ -170,7 +170,7 @@ describe('minions setup', () => {
 
   it('declining the container step says how to start later from any directory', async () => {
     const repo = makeRepo(env.root);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: scripted({ 'Installation visibility': 'private', 'Build and start the container': 'n' }).io, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: scripted({ 'Installation visibility': 'private', 'Build and start the container': 'n' }).io, runtime: fakeRuntime().runtime });
     const rp = shellQuote(r.init.plan.repoPath); // quoted when the temp path has a space (host TMPDIR)
     expect(step(r, 'container').later).toBe(`Run \`minions setup ${rp}\` again or \`cd ${rp} && minions start\` to start the container and attach the coordinator.`);
     expect(r.nextSteps[0]).toBe(`Run \`cd ${rp} && minions start\` to start the container and attach the coordinator.`);
@@ -180,7 +180,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const a = scripted({ 'Installation visibility': 'private', 'Build and start the container': 'n' });
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(rt.calls).toEqual([]);
     expect(step(r, 'container')).toMatchObject({ status: 'skipped', later: expect.stringContaining('minions start') });
     expect(r.attach).toBeNull();
@@ -190,7 +190,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     const first = await runSetup({ mode: 'independent', 
-      path: repo, yes: false, runtime: rt.runtime, dockerProbe: dockerUp,
+      path: repo, yes: false, runtime: rt.runtime,
       io: scripted({ 'Installation visibility': 'private', 'Set up Telegram': 'y' }, [TG_TOKEN]).io,
     });
     const paths = projectPaths(first.projectId);
@@ -201,7 +201,7 @@ describe('minions setup', () => {
 
     const a = scripted();
     rt.calls.length = 0;
-    const again = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const again = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(again.projectId).toBe(first.projectId);
     expect(again.rerun).toBe(true);
     expect(a.asked.find((q) => q.startsWith('Project configuration: keep it or change it?'))).toBeDefined();
@@ -219,11 +219,11 @@ describe('minions setup', () => {
   it('every printed command in the kept and import branches also names the repository', async () => {
     const repo = makeRepo(env.root, "my repo's dir");
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
     const q = `'${first.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
     const inRepo = (c: string) => `\`cd ${q} && ${c}\``;
     // kept import + telegram disabled (token kept)
-    const kept = await runSetup({ mode: 'independent', path: repo, yes: false, runtime: rt.runtime, dockerProbe: dockerUp,
+    const kept = await runSetup({ mode: 'independent', path: repo, yes: false, runtime: rt.runtime,
       io: scripted({ 'Telegram is set up': 'disable' }).io });
     expect(step(kept, 'import').detail).toContain(inRepo('minions import'));
     expect(step(kept, 'telegram').detail).toContain(inRepo('minions auth telegram --remove'));
@@ -234,7 +234,7 @@ describe('minions setup', () => {
   it('every printed command in the dry-run branch also names the repository', async () => {
     const rt = fakeRuntime();
     const repo3 = makeRepo(env.root, "my repo's dir 3");
-    const d = await runSetup({ mode: 'independent', path: repo3, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const d = await runSetup({ mode: 'independent', path: repo3, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime });
     const q3 = `'${d.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
     const planned = formatSetup(d); // the init plan above the setup plan is shared with `minions init`
     for (const m of planned.slice(planned.indexOf('Setup plan')).matchAll(/\`([^\`]*minions [^\`]*)\`/g)) {
@@ -245,13 +245,13 @@ describe('minions setup', () => {
   it('rerun with "change" asks the mode again and rebuilds the configuration from it; the runtime and the token stay', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
     expect(step(first, 'telegram').status).toBe('done');
     const a = scripted({
       'Project configuration: keep it or change it?': 'change',
       'Mode': 'supervised',
     });
-    const r = await runSetup({ path: repo, yes: false, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(a.asked.find((q) => q.startsWith('Mode'))).toBe('Mode (independent/supervised)');
     expect(a.asked.some((q) => q.startsWith('Installation visibility'))).toBe(false); // visibility stays as installed
     expect(step(r, 'init').status).toBe('changed');
@@ -265,7 +265,7 @@ describe('minions setup', () => {
   it('--yes uses defaults: optional integrations off, core steps on, no prompts', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'],
       ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
@@ -276,7 +276,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     const a = scripted({ 'Installation visibility': 'private', 'Set up Telegram': 'y' }, ['not-a-token']);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(step(r, 'telegram')).toMatchObject({ status: 'failed', later: expect.stringContaining('minions auth telegram') });
     expect(JSON.stringify(step(r, 'telegram'))).not.toContain('not-a-token');
     expect((await loadCredentialRefs(r.projectId)).telegram).toBeUndefined();
@@ -288,7 +288,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     const a = scripted();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: a.io, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: a.io, runtime: rt.runtime });
     expect(r.dryRun).toBe(true);
     expect(a.asked).toEqual([]);
     expect(rt.calls).toEqual([]);
@@ -303,7 +303,7 @@ describe('minions setup', () => {
   it('--dry-run --runtime host plans the host launch: no Telegram question, container or pairing', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime, dockerProbe: dockerDown });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime });
     expect(rt.calls).toEqual([]);
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/host runtime has no Telegram/) });
     expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);
@@ -315,14 +315,14 @@ describe('minions setup', () => {
 
   it('refuses to run without prompts unless --yes or --dry-run', async () => {
     const repo = makeRepo(env.root);
-    await expect(runSetup({ mode: 'independent', path: repo, yes: false, runtime: fakeRuntime().runtime, dockerProbe: dockerUp })).rejects.toBeInstanceOf(MinionsError);
+    await expect(runSetup({ mode: 'independent', path: repo, yes: false, runtime: fakeRuntime().runtime })).rejects.toBeInstanceOf(MinionsError);
   });
 
   it('a container failure is reported as a failed step with how to retry', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     rt.runtime.start = async () => { throw new MinionsError('DOCKER_UNAVAILABLE', 'Docker daemon is not reachable.'); };
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(step(r, 'container')).toMatchObject({ status: 'failed', detail: 'Docker daemon is not reachable.' });
     expect(r.ready).toBe(false);
     expect(r.steps.some((s) => s.id === 'coordinator')).toBe(false);
@@ -332,7 +332,7 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     rt.runtime.kind = async () => 'host';
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp, tokens: { telegram: TG_TOKEN } });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN } });
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('host runtime has no Telegram') });
     expect(await readTelegramToken(r.projectId)).toBeNull();
     expect(r.pairing).toEqual([]);
@@ -402,7 +402,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const w = walkthroughIO(firstRun, [TG_TOKEN, PUB_TOKEN]);
     const rt = fakeRuntime();
     const pub = fakePublisher();
-    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime, publisher: pub.publisher });
 
     // Promise 1: each step prints a plain-words explanation before its first prompt.
     expect(explanationBefore(w.transcript, 'Mode')).toMatch(/supervised/);
@@ -444,7 +444,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
   it('without a git remote or a publisher token the host service is installed, not skipped; the step keeps its id', async () => {
     const repo = makeRepo(env.root);
     const pub = fakePublisher();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: pub.publisher });
     expect(pub.calls).toEqual(['ensureService']);
     expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; no git remote \(origin\): publishing is unavailable/) });
     // The --json id stays `publish`; the summary names it the host service.
@@ -457,12 +457,12 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     addOrigin(repo, 'git@example.com:me/demo.git');
     const pub = fakePublisher();
     const w = walkthroughIO([['Mode', '1'], ['Set up Telegram', 'n'], ['Publish approved work', 'n']]);
-    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: fakeRuntime().runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: fakeRuntime().runtime, publisher: pub.publisher });
     expect(pub.calls).toEqual(['ensureService']);
     expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; publishing not set up; push by hand/) });
 
     const broken = { ...pub.publisher, ensureService: async () => { throw new MinionsError('PRECONDITION', 'launchctl bootstrap failed'); } };
-    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: broken, dockerProbe: dockerUp });
+    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: broken });
     expect(step(again, 'publish')).toMatchObject({ status: 'failed', detail: expect.stringContaining('the host service could not be installed: launchctl bootstrap failed'),
       later: expect.stringContaining('settings requests serve') });
     expect(step(again, 'coordinator').status).not.toBe('failed');
@@ -472,7 +472,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const repo = makeRepo(env.root);
     const w = walkthroughIO(firstRun, ['not-a-token', TG_TOKEN]);
     const rt = fakeRuntime();
-    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime });
     expect(w.asked().filter((q) => q.startsWith('secret:Telegram bot token'))).toHaveLength(2);
     const hint = explanationBefore(w.transcript.slice(w.transcript.findIndex((t) => t.text.startsWith('secret:')) + 1), 'secret:Telegram bot token');
     expect(hint).toMatch(/does not look like a Telegram bot token.*Create a bot with \/newbot.*Try again \(2 attempt\(s\) left\)/);
@@ -486,7 +486,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const repo = makeRepo(env.root);
     const w = walkthroughIO(firstRun, ['bad-1', 'bad-2', 'bad-3']);
     const rt = fakeRuntime();
-    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: rt.runtime });
     expect(w.asked().filter((q) => q.startsWith('secret:Telegram bot token'))).toHaveLength(3);
     expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
     expect(formatSetup(r)).toMatch(/later: Run `minions setup .*` again/);
@@ -497,7 +497,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
 
   it('a piped wrong token is not retried (no terminal to ask again): failed with the fix, setup continues', async () => {
     const repo = makeRepo(env.root);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, tokens: { telegram: 'not-a-token' }, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, tokens: { telegram: 'not-a-token' }, runtime: fakeRuntime().runtime });
     expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
     expect(step(r, 'coordinator').status).toBe('done');
   });
@@ -507,11 +507,11 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     addOrigin(repo, 'git@example.com:me/demo.git');
     const rt = fakeRuntime();
     const pub = fakePublisher();
-    const first = await runSetup({ path: repo, yes: false, io: walkthroughIO(firstRun, [TG_TOKEN, PUB_TOKEN]).io, visibility: 'private', runtime: rt.runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    const first = await runSetup({ path: repo, yes: false, io: walkthroughIO(firstRun, [TG_TOKEN, PUB_TOKEN]).io, visibility: 'private', runtime: rt.runtime, publisher: pub.publisher });
     rt.calls.length = 0; pub.calls.length = 0;
 
     const w = walkthroughIO([]);
-    const r = await runSetup({ path: repo, yes: false, io: w.io, runtime: rt.runtime, publisher: pub.publisher, dockerProbe: dockerUp });
+    const r = await runSetup({ path: repo, yes: false, io: w.io, runtime: rt.runtime, publisher: pub.publisher });
     expect(r.projectId).toBe(first.projectId);
     expect(w.printed()).toContain(`minions is already set up for this repository (project ${r.projectId}).`);
     expect(formatSetup(r)).toContain('(rerun: existing installation detected)');

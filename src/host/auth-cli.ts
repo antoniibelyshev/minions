@@ -18,7 +18,7 @@ import {
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
 import { loadEffectiveConfig, loadHostProject } from './project.js';
 import { projectForPath } from './registry.js';
-import { probeSecretsAccess, secretFileMode, type SecretsAccess } from './secrets-access.js';
+import { SECRET_FILE_MODE } from './secrets-access.js';
 
 export interface AuthSetFlags {
   file?: string;
@@ -122,8 +122,7 @@ export interface AuthPlan {
   notes: string[];
 }
 
-/** `access` decides the key file mode shown in `writes` (0600, or 0640 with a private group on Linux). */
-export function authPlan(a: ClaudeAuth, projectId: string | null, access: SecretsAccess = probeSecretsAccess(), headless: HeadlessTokenPlan['action'] | null = null): AuthPlan {
+export function authPlan(a: ClaudeAuth, projectId: string | null, headless: HeadlessTokenPlan['action'] | null = null): AuthPlan {
   const paths = projectId ? projectPaths(projectId) : null;
   const notes: string[] = [];
   const headlessToken = headless && paths ? { action: headless, file: paths.claudeHeadlessTokenFile, containerPath: CONTAINER.claudeHeadlessTokenFile } : null;
@@ -135,7 +134,7 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, access: Secret
     notes.push('The key is readable by any process in the container (all agents share it).');
     if (a.method === 'helper') notes.push('The helper command runs on the host with your user rights; it is stored only in host-side configuration.');
   }
-  if (projectId) notes.push('compose.yaml is regenerated; `minions start` recreates the container with the new settings.');
+  if (projectId) notes.push('`minions start` applies the new settings.');
   else notes.push('Applies to projects created by `minions init` from now on; existing projects keep their setting.');
   return {
     scope: projectId ? 'project' : 'global',
@@ -145,8 +144,8 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, access: Secret
       : `${summarize(a).source}; on every \`minions start\`, \`minions auth refresh\`${a.method === 'helper' ? ` and every ${a.refreshMinutes ?? 30} min while \`minions start\` is attached` : ''}`,
     containerSettings: isKeyAuth(a) ? { apiKeyHelper: API_KEY_HELPER } : null,
     headlessToken,
-    writes: projectId ? [paths!.projectJson, paths!.composeYaml, ...(isKeyAuth(a) ? [`${paths!.apiKeyFile} (${secretFileMode(access).toString(8).padStart(4, '0')})`] : []),
-      ...(headlessToken?.action === 'store' ? ['host credential store (Keychain, Secret Service or a 0600 file)', `${headlessToken.file} (${secretFileMode(access).toString(8).padStart(4, '0')})`] : []),
+    writes: projectId ? [paths!.projectJson, ...(isKeyAuth(a) ? [`${paths!.apiKeyFile} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
+      ...(headlessToken?.action === 'store' ? ['host credential store (Keychain, Secret Service or a 0600 file)', `${headlessToken.file} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
       ...(headlessToken?.action === 'remove' ? [`host credential store and ${headlessToken.file} (removed)`] : [])] : [defaultsPath()],
     notes,
   };
@@ -191,7 +190,7 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
   const headless = o.headlessToken ? 'store' : o.removeHeadlessToken ? 'remove' : null;
   if (headless && o.global) throw new MinionsError('INVALID_CONFIG', 'The headless token is per project: run `minions auth set login --headless-token` inside the project, without --global.');
   const ref = o.global ? null : await projectForPath(deps.cwd);
-  const plan = authPlan(a, ref?.projectId ?? null, probeSecretsAccess(), headless);
+  const plan = authPlan(a, ref?.projectId ?? null, headless);
   const warnings: string[] = [];
   if (a.method === 'helper') {
     const cmd = a.command[0]!;

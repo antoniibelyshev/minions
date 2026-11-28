@@ -4,8 +4,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Secrets modes under the default (owner) access, whoever runs the suite: see pin-secrets-access.ts.
-vi.mock('../../src/host/secrets-access.js', async (orig) => (await import('./pin-secrets-access.js')).pinOwnerAccess(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { join: j } = await import('node:path');
@@ -24,13 +22,12 @@ const { MinionsError } = await import('../../src/core/errors.js');
 const { projectPaths } = await import('../../src/core/paths.js');
 const { validateConfig } = await import('../../src/config/resolve.js');
 const { ProjectJsonSchema } = await import('../../src/host/project.js');
-const { composeYaml } = await import('../../src/host/docker.js');
 const { coordinatorSettings, runtimeAuthMethod } = await import('../../src/runtime/coordinator.js');
 const auth = await import('../../src/host/auth.js');
 const { buildAuth, runAuthRefresh, runAuthSet, runAuthShow, formatAuthPlan, formatAuthShow } = await import('../../src/host/auth-cli.js');
 const { runWizard } = await import('../../src/host/wizard.js');
 const { discover } = await import('../../src/host/discovery.js');
-const { dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 const { defaults } = await import('../helpers.js');
 
 const KEY = 'fake-key-1234567890abcdef';
@@ -40,7 +37,7 @@ let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
 afterEach(() => env.cleanup());
 
-const init = (repo: string) => runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp, centralOnPath: false });
+const init = (repo: string) => runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', centralOnPath: false });
 
 function fakeHelper(name: string, body: string): string {
   const p = join(env.root, name);
@@ -63,9 +60,8 @@ async function failure(p: Promise<unknown>) {
 
 const baseProject = {
   version: 1 as const, projectId: '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f', repoPath: '/r', gitCommonDir: '/r/.git', visibility: 'private' as const,
-  mode: 'supervised' as const, imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null,
+  mode: 'supervised' as const, baseBranch: 'main', remoteUrl: null,
   gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-  container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' as const },
 };
 
 describe('schema', () => {
@@ -135,9 +131,6 @@ describe('presets', () => {
       env: { ANTHROPIC_BASE_URL: CENTRAL_URL },
     });
     expect(auth.containerEnv(a)).toEqual({ ANTHROPIC_BASE_URL: 'http://host.docker.internal:19516/wire/abc123/claude-code/anthropic' });
-    const y = composeYaml({ ...baseProject, claudeAuth: a });
-    expect(y).toContain('ANTHROPIC_BASE_URL: "http://host.docker.internal:19516/wire/abc123/claude-code/anthropic"');
-    expect(y).not.toContain('OTHER');
   });
 
   it('jbcentral without a base URL fails with a `central add claude` hint; --base-url overrides', async () => {
@@ -286,32 +279,6 @@ describe('provisioning', () => {
   });
 });
 
-describe('compose + coordinator', () => {
-  it('mounts the secrets DIRECTORY read-only (never the file, never the key); key env only for key methods', () => {
-    const login = composeYaml(baseProject);
-    expect(login).toContain('target: "/opt/minions/secrets"');
-    expect(login).not.toContain('anthropic-api-key');
-    expect(login).toContain('MINIONS_AUTH_METHOD: "login"');
-    expect(login).not.toContain('CLAUDE_CODE_API_KEY_HELPER_TTL_MS');
-    const y = composeYaml({ ...baseProject, claudeAuth: { method: 'api-key', source: { type: 'env', name: 'K' } } });
-    const secrets = projectPaths(baseProject.projectId).secretsDir;
-    expect(y).toContain([
-      '      - type: bind', `        source: ${JSON.stringify(secrets)}`, '        target: "/opt/minions/secrets"', '        read_only: true',
-    ].join('\n'));
-    expect(y).not.toContain('anthropic-api-key'); // a directory mount, so atomic replacements stay visible
-    expect(y).not.toMatch(/ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN/);
-  });
-
-  it('coordinator settings include apiKeyHelper only for key methods', () => {
-    expect(runtimeAuthMethod({})).toBe('login');
-    expect(runtimeAuthMethod({ MINIONS_AUTH_METHOD: 'helper' })).toBe('helper');
-    expect(runtimeAuthMethod({ MINIONS_AUTH_METHOD: 'cat /etc/passwd' })).toBe('login');
-    expect(coordinatorSettings(defaults(), { auth: 'login' })).not.toHaveProperty('apiKeyHelper');
-    for (const m of ['api-key', 'helper'] as const) {
-      expect(coordinatorSettings(defaults(), { auth: m }).apiKeyHelper).toBe('cat /opt/minions/secrets/anthropic-api-key');
-    }
-  });
-});
 
 describe('defaults.json and init', () => {
   it('global default applies to new projects; the project setting wins afterwards', async () => {

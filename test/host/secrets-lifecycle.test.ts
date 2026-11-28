@@ -4,11 +4,10 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 import { CONTAINER, projectPaths } from '../../src/core/paths.js';
-import { Compose } from '../../src/host/docker.js';
 import * as C from '../../src/host/credentials.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { runInit } from '../../src/host/install.js';
-import { dockerDown, dockerUp, makeRepo, withHome } from './fixtures.js';
+import { makeRepo, withHome } from './fixtures.js';
 
 type RunResult = import('../../src/core/exec.js').RunResult;
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -55,7 +54,7 @@ describe('container copy lifecycle', () => {
 
   it('doctor leaves copies alone when the container is running', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const id = r.plan.projectId;
     await plant(id);
     const runner = async (_c: string, args: string[]): Promise<RunResult> => args.includes('ps') ? ok('abc\n') : ok('{}');
@@ -65,32 +64,7 @@ describe('container copy lifecycle', () => {
   });
 });
 
-describe('Compose.hasSecretsMount', () => {
-  const runnerWith = (mounts: unknown, running = true) => async (_c: string, args: string[]): Promise<RunResult> => {
-    if (args[0] === 'inspect') { expect(args).toEqual(['inspect', '--format', '{{json .Mounts}}', 'abc123']); return ok(JSON.stringify(mounts)); }
-    return ok(running ? 'abc123\n' : '');
-  };
-  it('is true only when /opt/minions/secrets is among the container mounts', async () => {
-    expect(await new Compose(ID, runnerWith([{ Destination: '/workspace' }, { Destination: CONTAINER.secretsDir }])).hasSecretsMount()).toBe(true);
-    expect(await new Compose(ID, runnerWith([{ Destination: '/workspace' }])).hasSecretsMount()).toBe(false);
-    expect(await new Compose(ID, runnerWith([], false)).hasSecretsMount()).toBe(false);
-  });
-});
 
-describe('Compose.hasSecretsMount parsing edge cases', () => {
-  const withOut = (out: string, code = 0) => async (_c: string, args: string[]): Promise<RunResult> =>
-    args[0] === 'inspect' ? { code, stdout: out, stderr: '' } : ok('abc123\n');
-  it('is false for malformed, empty or failing inspect output', async () => {
-    for (const out of ['', 'not json', 'null', '{}', '[1,null]']) {
-      expect(await new Compose(ID, withOut(out)).hasSecretsMount().catch(() => 'threw')).toBe(false);
-    }
-    expect(await new Compose(ID, withOut(JSON.stringify([{ Destination: CONTAINER.secretsDir }]), 1)).hasSecretsMount()).toBe(false);
-  });
-  it('does not match lookalike destinations or the Source field', async () => {
-    const m = [{ Destination: `${CONTAINER.secretsDir}-old` }, { Destination: `${CONTAINER.secretsDir}X` }, { Destination: '/opt/minions' }, { Source: CONTAINER.secretsDir, Destination: '/elsewhere' }];
-    expect(await new Compose(ID, withOut(JSON.stringify(m))).hasSecretsMount()).toBe(false);
-  });
-});
 
 describe('upClearingSecretsOnFailure resilience', () => {
   it('still rethrows the original error and clears when one kind cannot be removed', async () => {
@@ -100,58 +74,7 @@ describe('upClearingSecretsOnFailure resilience', () => {
   });
 });
 
-describe('Compose.containerState', () => {
-  const st = (stdout: string, code = 0) => new Compose(ID, async () => ({ code, stdout, stderr: '' })).containerState();
-  const one = (State: string) => JSON.stringify({ Name: 'x', State });
-  it('is absent only for empty output, exited or dead', async () => {
-    expect((await st('')).state).toBe('absent');
-    expect((await st(one('exited'))).state).toBe('absent');
-    expect((await st(one('dead'))).state).toBe('absent');
-    expect((await st('[]')).state).toBe('absent');
-  });
-  it('is running for a running container (NDJSON or array)', async () => {
-    expect((await st(one('running'))).state).toBe('running');
-    expect((await st(`[${one('running')}]`)).state).toBe('running');
-  });
-  it('is unknown for restarting, paused, created, errors, timeouts, multiples and malformed output', async () => {
-    for (const s of ['restarting', 'paused', 'created']) expect((await st(one(s))).state).toBe('unknown');
-    expect((await st('', 1)).state).toBe('unknown');
-    expect((await st(one('exited'), 1)).state).toBe('unknown');
-    expect((await new Compose(ID, async () => { throw new Error('timed out'); }).containerState()).state).toBe('unknown');
-    expect((await st(`${one('exited')}\n${one('exited')}`)).state).toBe('unknown');
-    expect((await st('not json')).state).toBe('unknown');
-    expect((await st('{"Name":"x"}')).state).toBe('unknown');
-    expect((await st('null')).state).toBe('unknown');
-  });
-});
 
 
-describe('Compose.secretsVisibility (auth telegram / auth codex)', () => {
-  const mk = (running: boolean, mounts: unknown) => new Compose(ID, async (_c, args) =>
-    args[0] === 'inspect' ? ok(JSON.stringify(mounts)) : ok(running ? 'abc\n' : ''));
-  it('claims visibility only when running with the secrets mount', async () => {
-    expect(await mk(true, [{ Destination: CONTAINER.secretsDir }]).secretsVisibility()).toBe('mounted');
-    expect(await mk(true, [{ Destination: '/workspace' }]).secretsVisibility()).toBe('restart-required');
-    expect(await mk(false, []).secretsVisibility()).toBe('not-running');
-  });
-});
 
-describe('containerState edge cases (tester)', () => {
-  const st = (stdout: string) => new Compose(ID, async () => ({ code: 0, stdout, stderr: '' })).containerState();
-  it('treats extra fields as harmless and unexpected State casing as unknown (never deletes)', async () => {
-    expect((await st(JSON.stringify({ Name: 'x', State: 'exited', ExitCode: 137, Publishers: [], Health: '' }))).state).toBe('absent');
-    expect((await st(JSON.stringify({ State: 'Exited' }))).state).toBe('unknown');
-    expect((await st(JSON.stringify({ State: 'RUNNING' }))).state).toBe('unknown');
-    expect((await st(JSON.stringify({ State: 5 }))).state).toBe('unknown');
-  });
-  it('scopes the query to our service so other compose services are not counted', async () => {
-    let seen: string[] = [];
-    await new Compose(ID, async (_c, args) => { seen = args; return ok(''); }).containerState();
-    expect(seen.slice(-1)[0]).toBe('app');
-    expect(seen).toContain('-a');
-  });
-  it('tolerates blank lines and trailing newline in NDJSON', async () => {
-    expect((await st(`\n${JSON.stringify({ State: 'exited' })}\n\n`)).state).toBe('absent');
-  });
-});
 

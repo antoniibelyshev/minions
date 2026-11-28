@@ -13,7 +13,7 @@ const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { loadDefaults } = await import('../../src/host/auth.js');
 const { runInit } = await import('../../src/host/install.js');
 const { seedOwnerAccess } = await import('../../packages/telegram-channel/src/index.js');
-const { dockerUp, initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
+const { initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
@@ -81,7 +81,7 @@ describe('minions defaults', () => {
     await runDefaultsSet('git.email', 'bot@example.com');
     await runDefaultsSet('telegram.owner', '42');
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const project = await loadProjectJson(r.plan.projectId);
     expect(project).toMatchObject({ gitIdentity: { name: 'Minion Bot', email: 'bot@example.com' }, telegramOwner: '42' });
     expect(readJson(join(projectPaths(project.projectId).runtimeDir, 'project.json')).telegramOwner).toBe('42');

@@ -390,3 +390,29 @@ Baseline (smaller-minions.md), measured at the head of the branch against a buil
   removed.
 - Command 5: 0 aliases (unchanged). Command 6: unchanged (no schema change).
 - Command 8: unit tier 153 files passed; 2,439 tests passed, 3 skipped (`npm run test:unit`).
+
+### F-3 (task-144.9)
+
+Measured on the branch against base `1e0ad9a0`.
+
+| Item | Status | Lines |
+|---|---|---|
+| B14: the `container` section of the schema (9 keys), its mode defaults, `APT_PACKAGE`/`AptPackagesSchema`, the `network none` check of `listUnavailable` | deleted | |
+| Old configs: `container` is one `REMOVED_KEYS` entry (replacing package 2's three `container.*` keys); a layer that holds it (the shared `.minions/config.json` too) loads, with one warning per process on stderr (`CONTAINER_SECTION_WARNING`) | done | |
+| H2: `project.json` drops `imageTag` and `container` on read (`ProjectJsonSchema` preprocess) and never writes them; `runtime/project.json` loses `imageTag` | done | |
+| H4: the `recreate` class and `container-recreate` appliesOn; `git.identity` is `restart` (`control set` reports `coordinator-restart`); `settings restart` (and the restart `settings set` offers) runs `minions workspace setup` through the shim before `coordinator restart --recover`, and stops on a failed setup. `settings --json` loses `needsUpgrade`, `takesEffect: upgrade` and `UPGRADE_LATER` | done | |
+| B4 install.ts: compose.yaml in the plan, `syncContainerLimits`/`CONTAINER_LIMIT_KEYS`, the Docker plan and next-step lines, the Dockerfile note; `init --json` loses `docker` and `plan.container` | done | |
+| B5 setup/wizard: the `container.network none` Telegram skip and the CPU/memory notes. The setup step id `container` and its Docker wording stay (JSON surface; F-4 rewords) | partly | |
+| B10 settings rows (the `Container` group), `UPGRADE_LATER`, the compose running check of settings-cli | deleted | |
+| B12 discovery: `dockerProbe`, `DockerStatus`, `composeMajor`, `dockerfile`; `runInit`/`runSetup` lose `dockerProbe` | deleted | |
+| B16: `network-none` in channel resolution, `ChannelFacts.network`, the network in `launchFingerprint` (a running coordinator reports one restart-required channel change after the upgrade) | deleted | |
+| A7 secrets-access.ts: group mode, rootless detection, passwd/group parsing; left: `SECRET_DIR_MODE`/`SECRET_FILE_MODE` and `prepareSecretsDir` (narrows an old 0750/0640 back) | done | 183 -> 22 |
+| A1 docker.ts (F-1/F-2 deviation): deleted; `Runner` moved to core/exec.ts, `packageRoot` to core/paths.ts; autostart loses its Docker wait (a Docker project's `start` refuses with the migration steps) | deleted | -386 |
+| B11 (auth plan): compose.yaml and the container recreate note left the `auth set` plan. **Not done**: `containerSettings`/`API_KEY_HELPER`, the loopback rewrite (`--no-rewrite-loopback` is an option, and the task allows no `help --all` diff), `containerEnv` | partly | |
+| B17 (`TOOLS_PATH`/`CONTAINER_PATH`, `composeProjectName`, the `container` runtime mode, `inMinionsContainer`) and the rest of B16 (`COORDINATOR_TOOLS_GUIDANCE`, the container `API_KEY_HELPER`) | **not done**: follow-up | |
+| Tests: settings-container, gpus, secrets-access-qa and pin-secrets-access deleted; secrets-access reduced to the owner-only cases; the compose, relay (`spawnRelay`), image fingerprint and Docker-wait cases deleted with docker.ts; container-removal.test.ts added (old shared config with `container.cpus` loads with one warning, project.json read, git.identity class, `settings restart` runs workspace setup) | done | |
+
+Baseline (smaller-minions.md), measured at the head of the branch against a build of base `1e0ad9a0`:
+- Command 1: 40,641 -> 39,913 non-test lines under `src/` (151 -> 150 files).
+- Command 3: `help --all` and `help --all --json` identical to the base build.
+- Command 6: 113 -> **104** settings keys (9 fewer), 26 -> 25 sections.

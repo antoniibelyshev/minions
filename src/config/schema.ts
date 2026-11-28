@@ -113,12 +113,6 @@ export const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
  */
 export const RESERVED_ENV = /^(CLAUDE_|ANTHROPIC_|MINIONS_|TELEGRAM_|GIT_|GH_|SSH_|LD_|DYLD_|NODE_(?!ENV$)|NPM_CONFIG_|PYTHON|PERL|RUBY|XDG_|BASH|ZDOTDIR$|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|PATH$|HOME$|TMPDIR$|USER$|LOGNAME$|(HTTPS?|ALL|NO|FTP)_PROXY$|SSL_CERT_|CURL_|CARGO_HOME$|RUSTUP_HOME$|GO(PATH|ROOT|BIN|TOOLCHAIN)$|UV_(INSTALL_DIR|TOOL_DIR|TOOL_BIN_DIR|PYTHON_INSTALL_DIR)$)/;
 
-/** A Debian package name (Debian Policy 5.6.1), as `container.aptPackages` takes it: no version, no architecture. */
-export const APT_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,99}$/;
-export const MAX_APT_PACKAGES = 50;
-export const AptPackagesSchema = z.array(z.string().regex(APT_PACKAGE, 'must be a Debian package name (lowercase letters, digits, + - .)'))
-  .max(MAX_APT_PACKAGES);
-
 /** A project-defined worker role (D3). */
 
 export const CustomRoleSchema = z.object({
@@ -243,23 +237,6 @@ export const MinionsConfigSchema = z.object({
       requiredLabels: z.array(nonEmpty),
       allowedPaths: z.array(nonEmpty).min(1),
     }).strict(),
-  }).strict(),
-  container: z.object({
-    workspace: z.literal('named-volume'),
-    cpus: z.number().positive(),
-    memoryMiB: z.number().int().min(512),
-    pidsLimit: z.number().int().min(64),
-    /** Size cap (MiB) of the container's /tmp tmpfs, which is RAM counted against memoryMiB; unset = 1024. Large temp data goes to TMPDIR on disk. */
-    tmpSizeMiB: z.number().int().min(64).optional(),
-    publishPorts: z.array(z.object({ host: port, container: port }).strict()),
-    network: z.enum(['outbound-internet', 'none']),
-    /** Docker runtime: Debian packages added to the image (a derived image, rebuilt by `minions start` / `upgrade`). */
-    aptPackages: AptPackagesSchema.optional(),
-    /**
-     * Docker runtime: GPUs in the container. Unset/"auto" = every NVIDIA GPU when the host has the NVIDIA container
-     * toolkit (Linux); "nvidia" always; "none" never. Docker on macOS cannot pass Metal (MPS) through.
-     */
-    gpus: z.enum(['auto', 'nvidia', 'none']).optional(),
   }).strict(),
   execution: z.object({
     maxActiveTasks: z.number().int().min(1),

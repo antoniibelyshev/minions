@@ -31,10 +31,9 @@ import { fileObservation, markIn, NO_INTAKE, publishFromTerminal, realObservatio
 import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
-import { Compose } from './docker.js';
 import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime } from './runtime.js';
 import {
   SETTING_GROUPS, formatValue, listSettings, loadSettingsContext, parseSettingValue, planSetting, requireSetting, takesEffectOf, writeSetting,
   type SettingChange, type SettingClass, type SettingLayer, type SettingView, type SettingsContext, type TakesEffect,
@@ -47,9 +46,8 @@ export interface SettingsRuntime {
 }
 
 export const defaultSettingsRuntime: SettingsRuntime = {
-  running: (p) => (runtimeOf(p) === 'host' ? new HostRuntime(p).isRunning() : new Compose(p.projectId).isRunning()).catch(() => false),
-  exec: (p, args) => (runtimeOf(p) === 'host' ? new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000 })
-    : new Compose(p.projectId).exec(args, { allowFailure: true, timeoutMs: 120_000 })),
+  running: (p) => new HostRuntime(p).isRunning().catch(() => false),
+  exec: (p, args) => new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000 }),
 };
 
 export interface SettingsApplyDeps {
@@ -73,9 +71,18 @@ export interface RestartOutcome { action: 'restarted' | 'refused' | 'not-running
 
 export const RESTART_LATER = 'Restart the coordinator later with `minions settings restart` (graceful: waits for no active workers).';
 
-/** Graceful coordinator restart in the runtime: refused (not forced) while worker leases are active. */
+/**
+ * Graceful coordinator restart in the runtime: refused (not forced) while worker leases are active. Runs the
+ * `workspace setup` step of `minions start` first, through the shim (outside the sandbox), so git.identity applies
+ * (docs/design/host-only-runtime.md H4).
+ */
 export async function restartCoordinator(project: ProjectJson, runtime: SettingsRuntime): Promise<RestartOutcome> {
   if (!(await runtime.running(project))) return { action: 'not-running', detail: 'the runtime is not running; the next `minions start` uses the new settings' };
+  const setup = await runtime.exec(project, ['minions', 'workspace', 'setup', '--json']);
+  if (setup.code !== 0) {
+    const env = lastJson(setup.stdout);
+    return { action: 'failed', detail: `workspace setup failed: ${env?.error?.message ?? ((setup.stderr || setup.stdout).trim().split('\n').at(-1) ?? 'no output')}` };
+  }
   const r = await runtime.exec(project, ['minions', 'coordinator', 'restart', '--recover', '--json']);
   const env = lastJson<{ action?: string; reason?: string }>(r.stdout);
   if (env?.ok) return { action: 'restarted', detail: `${env.data?.action ?? 'restarted'} (${env.data?.reason ?? ''})` };
@@ -112,13 +119,11 @@ export interface SetResult {
   dryRun: boolean;
   loosens: string | null;
   needsRestart: boolean;
-  /** The change needs `minions upgrade` (class recreate); never run from here, only offered as a next step. */
-  needsUpgrade: boolean;
-  /** How a change of this setting takes effect (live / restart / recreate). */
+  /** How a change of this setting takes effect (live / restart / fixed). */
   class: SettingClass;
   /** Host-owned setting (policy, permissions, isolation). */
   hostOwned: boolean;
-  /** When this change takes effect: now, after a coordinator restart, or after an upgrade; null when nothing changed. */
+  /** When this change takes effect: now or after a coordinator restart; null when nothing changed. */
   takesEffect: TakesEffect | null;
   /** One-line explanation of takesEffect (empty when nothing changed). */
   effect: string;
@@ -127,14 +132,11 @@ export interface SetResult {
   nextSteps: string[];
 }
 
-export const UPGRADE_LATER = 'Run `minions upgrade` to recreate the container with the new value (volumes are kept).';
-
 /** The one-line explanation of when a change takes effect. */
 export function effectText(t: TakesEffect | null, dryRun = false): string {
   const w = dryRun ? 'would take' : 'takes';
   if (t === 'now') return `${w} effect now: the runtime reads the regenerated config on its next command (the coordinator prompt catches up at its next restart)`;
   if (t === 'restart') return `${w} effect after a coordinator restart (\`minions settings restart\`; graceful, refused while workers are active)`;
-  if (t === 'upgrade') return `${w} effect after \`minions upgrade\` (the container is recreated, volumes kept)`;
   return '';
 }
 
@@ -148,7 +150,7 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
     if (o.expectRevision !== undefined) throw new MinionsError('PRECONDITION', `--expect-revision applies to configuration settings; ${key} is a runtime control.`);
     const which = key === 'pause.intake' ? 'intake' : 'starts';
     const from = ctx.paused ? (ctx.paused[which] ? 'paused' : 'running') : null;
-    const base = { key, from, to: value, layer: 'runtime' as const, file: null, dryRun, loosens: null, needsRestart: false, needsUpgrade: false,
+    const base = { key, from, to: value, layer: 'runtime' as const, file: null, dryRun, loosens: null, needsRestart: false,
       class: def.class, hostOwned: def.hostOwned, restart: null, warnings: [] };
     const now = (changed: boolean) => ({ takesEffect: changed ? 'now' as const : null, effect: changed ? `${dryRun ? 'would take' : 'takes'} effect now: applied to the running runtime` : '' });
     if (!(await deps.runtime.running(project))) {
@@ -166,7 +168,7 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
   if (o.expectRevision !== undefined && change.revision !== o.expectRevision) throw revisionConflict(change.file, o.expectRevision, change.revision);
   const result: SetResult = {
     key, from: change.from, to: change.to, layer, file: change.file, changed: change.changed, written: false, dryRun,
-    loosens: change.loosens, needsRestart: change.needsRestart, needsUpgrade: change.needsUpgrade, class: change.class, hostOwned: change.hostOwned,
+    loosens: change.loosens, needsRestart: change.needsRestart, class: change.class, hostOwned: change.hostOwned,
     takesEffect: change.changed ? takesEffectOf(change.class) : null, effect: '', restart: null, warnings: [...change.warnings], nextSteps: [],
   };
   result.effect = effectText(result.takesEffect, dryRun);
@@ -180,7 +182,6 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
   result.written = true;
   if (layer === 'shared') result.nextSteps.push(`Commit ${change.file} so the change reaches everyone using this repository.`);
   if (change.needsRestart) result.restart = await maybeRestart(project, o, deps);
-  if (change.needsUpgrade) result.nextSteps.push(UPGRADE_LATER);
   return result;
 }
 
@@ -203,7 +204,7 @@ export function formatList(views: SettingView[]): string {
     const items = views.filter((v) => v.group === g);
     if (!items.length) continue;
     out.push(`${g}:`);
-    for (const v of items) out.push(`  ${v.key} = ${formatValue(v.value)}  (${v.source}${v.needsRestart ? '; restart' : ''}${v.needsUpgrade ? '; upgrade' : ''}${v.hostOwned ? '; host-owned' : ''})`);
+    for (const v of items) out.push(`  ${v.key} = ${formatValue(v.value)}  (${v.source}${v.needsRestart ? '; restart' : ''}${v.hostOwned ? '; host-owned' : ''})`);
   }
   return out.join('\n');
 }

@@ -5,9 +5,8 @@
 //             coordinator's prompt text catches up at its next restart, which is mentioned, not forced);
 // - restart:  baked into the generated prompt, the plugin or the coordinator launch arguments, so the graceful
 //             coordinator restart (`minions settings restart`) applies it;
-// - recreate: compose, the image or mounts, so `minions upgrade` applies it (container recreated, volumes kept);
 // - fixed:    identity, literals or derived values; changed by `minions setup`, not by `settings set`.
-// hostOwned keys are policy, permissions and isolation: the container can never propose them (task-53.3 adds
+// hostOwned keys are policy, permissions and isolation: the coordinator can never propose them (task-53.3 adds
 // the refusals; here the flag is metadata and display).
 //
 // An entry covers its key and everything below it (`capabilities` covers `capabilities.git.commit`); the most
@@ -16,7 +15,7 @@
 import { z } from 'zod';
 import { MinionsConfigSchema } from './schema.js';
 
-export const SETTING_CLASSES = ['live', 'restart', 'recreate', 'fixed'] as const;
+export const SETTING_CLASSES = ['live', 'restart', 'fixed'] as const;
 export type SettingClass = (typeof SETTING_CLASSES)[number];
 
 export interface KeyClass {
@@ -65,16 +64,10 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills'], 'restart', true,
     'coordinator permissions'),
   ...entries(['roles', 'workflows', 'harnesses'], 'restart', true, 'tools, edit scopes and process harnesses'),
-  // ---- recreate
-  ...entries(['git.identity'], 'recreate', false, 'applied only by workspace setup (install, upgrade or start)'),
-  ...entries(['container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB', 'container.gpus'], 'recreate', false, 'compose resource limits'),
-  ...entries(['container.aptPackages'], 'recreate', false,
-    'a derived image built by `minions upgrade` or the `minions start` of a stopped container (the container is the boundary: packages add no power)'),
-  ...entries(['container.network', 'container.publishPorts'], 'recreate', true,
-    'isolation of the container'),
+  ...entries(['git.identity'], 'restart', false, 'applied by workspace setup, which `minions settings restart`, start and upgrade run'),
   // ---- fixed
-  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch',
-    'container.workspace'], 'fixed', false, 'identity, literals or derived: a re-setup'),
+  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch'],
+    'fixed', false, 'identity, literals or derived: a re-setup'),
 ];
 
 const covers = (entry: string, path: string) => path === entry || path.startsWith(entry + '.');

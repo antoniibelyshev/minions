@@ -8,7 +8,7 @@ import { sha256 } from '../core/fsutil.js';
 import { projectPaths, volumeNames } from '../core/paths.js';
 import { clearSecrets, loadCredentialRefs } from './credentials.js';
 import { removeApprovalKeys } from './approvals.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { loadManifest } from './install.js';
 import { loadRegistry, projectForPath, saveRegistry } from './registry.js';
 import { readJsonIfExists } from '../core/fsutil.js';

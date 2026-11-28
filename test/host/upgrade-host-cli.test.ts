@@ -19,8 +19,8 @@ vi.mock('../../src/plugin/generate.js', async () => {
     },
   };
 });
-vi.mock('../../src/host/docker.js', async (orig) => {
-  const real = await orig<typeof import('../../src/host/docker.js')>();
+vi.mock('../../src/core/paths.js', async (orig) => {
+  const real = await orig<typeof import('../../src/core/paths.js')>();
   return { ...real, packageRoot: (from?: string) => fake.root ?? real.packageRoot(from) };
 });
 vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
@@ -30,7 +30,7 @@ const { hostRuntimePaths } = await import('../../src/core/paths.js');
 const { runInit } = await import('../../src/host/install.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { prepareHostRuntime } = await import('../../src/host/runtime.js');
-const { dockerDown, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -70,7 +70,7 @@ const ok = (): RunResult => ({ code: 0, stdout: '', stderr: '' });
 describe('minions upgrade --from-container on the host runtime (CLI)', () => {
   it('refuses a CLI inside the agent-writable workspace before touching the shim', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const id = r.plan.projectId;
     const project = await loadProjectJson(id);
     const hp = hostRuntimePaths(id);
@@ -101,7 +101,7 @@ describe('minions upgrade --from-container on the host runtime (CLI)', () => {
 
   it('prepareHostRuntime refuses a shim target inside the agent-writable dirs and leaves the shim as it was', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const project = await loadProjectJson(r.plan.projectId);
     const hp = hostRuntimePaths(project.projectId);
     await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/opt/minions/dist/cli.js' }, runner: async () => ok() });

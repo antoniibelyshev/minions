@@ -637,11 +637,11 @@ export interface TelegramDecision {
   server?: TelegramServer;
 }
 
-/** Channel facts inside the runtime: the mounted token, the runtime kind, the network, and the probe (when run). */
+/** Channel facts inside the runtime: the mounted token, the runtime kind and the probe (when run). */
 export function runtimeChannelFacts(cfg: MinionsConfig, token: MountedToken, probe: ChannelFacts['probe'], hostRuntime = runtimeMode() === 'host-runtime'): ChannelFacts {
   return {
     token: token.state, ...(token.state === 'invalid' ? { tokenDetail: `mounted but ${token.detail}` } : {}),
-    runtime: hostRuntime ? 'host' : 'docker', network: cfg.container.network, probe,
+    runtime: hostRuntime ? 'host' : 'docker', probe,
   };
 }
 
@@ -663,7 +663,7 @@ export function decideTelegram(cfg: MinionsConfig, token: MountedToken, probe: C
  */
 export function launchFingerprint(cfg: MinionsConfig, token: MountedToken): string {
   const tok = token.state === 'ok' ? createHash('sha256').update(token.token).digest('hex').slice(0, 16) : token.state;
-  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, network: cfg.container.network, token: tok })).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, token: tok })).digest('hex').slice(0, 16);
 }
 
 export interface LaunchRecord {

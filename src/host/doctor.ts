@@ -11,7 +11,7 @@ import { VERSION } from '../core/version.js';
 import { DEFAULT_REFRESH_MINUTES, authOf, containerEnv, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
@@ -357,7 +357,7 @@ export async function runDoctor(opts: {
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
     checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
-    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project), network: config?.container.network ?? 'outbound-internet' } as const;
+    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project) } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
     if (tgCred.sharedWith?.length) {
       add('telegram.bot', 'warn', `bot ${tgCred.botId} is also provisioned for project(s) ${tgCred.sharedWith.join(', ')}; only one coordinator can poll a bot at a time`,

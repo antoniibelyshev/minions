@@ -4,8 +4,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-// Secrets modes under the default (owner) access, whoever runs the suite: see pin-secrets-access.ts.
-vi.mock('../../src/host/secrets-access.js', async (orig) => (await import('./pin-secrets-access.js')).pinOwnerAccess(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { join: j } = await import('node:path');
@@ -21,7 +19,6 @@ vi.mock('../../src/plugin/generate.js', async () => {
 
 const C = await import('../../src/host/credentials.js');
 const { CONTAINER, credentialStoreDir, projectPaths } = await import('../../src/core/paths.js');
-const { composeYaml } = await import('../../src/host/docker.js');
 const { runInit } = await import('../../src/host/install.js');
 const { readSecret } = await import('../../src/host/wizard.js');
 const { redact } = await import('../../src/core/output.js');
@@ -297,7 +294,7 @@ describe('secret service store (Linux, secret-tool)', () => {
   it('host runtime: moveKeychainTokensToFileStore also moves Secret Service tokens to the 0600 file store', async () => {
     const repo = makeRepo(env.root);
     const { runner, items } = fakeSecretTool();
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: async () => ({ daemon: true, serverVersion: '1', compose: true, composeVersion: '2.29.1' }) });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const pid = r.plan.projectId;
     await C.provisionCodexKey({ projectId: pid, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux', hostRuntime: false });
     expect((await C.loadCredentialRefs(pid)).codex?.backend).toBe('secret-service');
@@ -309,47 +306,6 @@ describe('secret service store (Linux, secret-tool)', () => {
   });
 });
 
-describe('container mount', () => {
-  it('mounts the secrets directory read-only at a fixed path; never the credential store or a single file', () => {
-    const y = composeYaml({
-      version: 1, projectId: ID, repoPath: '/Users/x/repo', gitCommonDir: '/Users/x/repo/.git', visibility: 'private',
-      mode: 'supervised', imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: REMOTE,
-      gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-      container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' },
-    });
-    expect(CONTAINER.codexKeyFile).toBe('/opt/minions/secrets/codex-api-key');
-    const p = projectPaths(ID);
-    expect(y).toContain(`- type: bind\n        source: "${p.secretsDir}"\n        target: "/opt/minions/secrets"\n        read_only: true\n`);
-    expect(y).not.toContain(credentialStoreDir());
-    expect(y).not.toContain(p.codexKeyFile);
-    expect(y).not.toContain(p.credentialsJson);
-    expect(y).not.toMatch(/keychain/i);
-    expect(y).not.toContain('secrets:\n  '); // no compose top-level single-file secrets
-  });
-
-  it('token updates replace the file atomically (new inode) and stay visible through the directory path', async () => {
-    const repo = makeRepo(env.root);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo });
-    const p = projectPaths(ID);
-    expect(await C.materializeSecrets(ID)).toEqual({ telegram: false, codex: true, claude: false });
-    expect(mode(p.secretsDir)).toBe(0o700);
-    expect(mode(p.codexKeyFile)).toBe(0o600);
-    const ino = statSync(p.codexKeyFile).ino;
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN2, repoPath: repo });
-    await C.materializeSecrets(ID);
-    expect(statSync(p.codexKeyFile).ino).not.toBe(ino); // a single-file bind mount would go stale here
-    expect(readFileSync(p.codexKeyFile, 'utf8')).toBe(TOKEN2 + '\n');
-    expect(readdirSync(p.secretsDir)).toEqual(['codex-api-key']); // no temp files left behind
-    await C.clearSecrets(ID);
-    expect(existsSync(p.codexKeyFile)).toBe(false);
-    expect(existsSync(p.secretsDir)).toBe(true); // the mount source stays
-  });
-
-  it('materialize without a provisioned token leaves an empty secrets dir', async () => {
-    expect(await C.materializeSecrets(ID)).toEqual({ telegram: false, codex: false, claude: false });
-    expect(readdirSync(projectPaths(ID).secretsDir)).toEqual([]);
-  });
-});
 
 describe('status and redaction', () => {
   it('core redact masks the token formats', () => {

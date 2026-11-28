@@ -1,5 +1,8 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MinionsError } from './errors.js';
 
 /**
  * Host data root. MINIONS_HOME overrides (tests). macOS: ~/Library/Application Support/Minions.
@@ -205,3 +208,17 @@ export function withToolsPath(path: string): string {
   return [...have, ...TOOLS_PATH.filter((d) => !have.includes(d))].join(':');
 }
 export const imageTag = (packageVersion: string) => `minions-runtime:${packageVersion}`;
+
+/** Package root (directory with package.json named "minions"), resolved from the running CLI file. */
+export function packageRoot(from: string = fileURLToPath(import.meta.url)): string {
+  let dir = dirname(from);
+  for (;;) {
+    const pj = join(dir, 'package.json');
+    if (existsSync(pj)) {
+      try { if ((JSON.parse(readFileSync(pj, 'utf8')) as { name?: string }).name === 'minions') return dir; } catch { /* keep walking */ }
+    }
+    const up = dirname(dir);
+    if (up === dir) throw new MinionsError('INTERNAL', 'Cannot locate the minions package root.', 'Reinstall minions.');
+    dir = up;
+  }
+}

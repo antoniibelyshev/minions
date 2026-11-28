@@ -11,7 +11,7 @@ import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { ensureDir } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import { HOST_GIT } from './discovery.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { parseStateBackup, stateBackupName, type StateExportResult, type StateImportResult, type StateManifest } from '../runtime/state-backup.js';
 import type { ProjectJson } from './project.js';
 

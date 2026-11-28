@@ -22,8 +22,7 @@ const SECRET = TOKEN.split(':')[1]!;
 
 const project = (projectId: string, over: Partial<ProjectJson> = {}): ProjectJson => ({
   version: 1, projectId, repoPath: `/r/${projectId}`, gitCommonDir: `/r/${projectId}/.git`, visibility: 'private', mode: 'independent',
-  imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-  container: { cpus: 2, memoryMiB: 4096, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' }, ...over,
+  baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'Ada', email: 'ada@example.com' }, ...over,
 });
 const cfg = (channel: 'auto' | 'telegram' | 'terminal') => { const c = defaults(); c.communication.channel = channel; return c; };
 

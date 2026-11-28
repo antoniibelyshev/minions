@@ -35,7 +35,7 @@ const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSe
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
-const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -51,7 +51,7 @@ const no: RunResult = { code: 127, stdout: '', stderr: 'not found' };
 
 async function hostProject(extra: Parameters<typeof runInit>[0] extends infer T ? Partial<T> : never = {}) {
   const repo = makeRepo(env.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown, ...extra });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', ...extra });
   return { repo, r, id: r.plan.projectId };
 }
 
@@ -111,7 +111,7 @@ describe('host runtime processes', () => {
     expect(kept.hostData).toEqual({ path: hostRuntimePaths(id).root, deleted: false });
     expect(existsSync(hostRuntimePaths(id).state)).toBe(true);
     expect(existsSync(hostRuntimePaths(id).bin)).toBe(false);
-    const again = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
+    const again = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const id2 = again.plan.projectId;
     await prepareHostRuntime(await loadProjectJson(id2), { target: { node: process.execPath, cli: '/x' } });
     const del = await runUninstall({ cwd: repo, yes: true, deleteData: true, runner });

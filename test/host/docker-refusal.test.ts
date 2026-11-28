@@ -27,8 +27,7 @@ import { initFromTemplate, withHome } from './fixtures.js';
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
   version: 1, projectId: ID, repoPath: '/repos/alpha', gitCommonDir: '/repos/alpha/.git', visibility: 'private', mode: 'independent',
-  imageTag: 'minions:test', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
-  container: { cpus: 2, memoryMiB: 2048, pidsLimit: 256, publishPorts: [], network: 'outbound-internet' },
+  baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
   ...(runtime ? { runtime } : {}),
 });
 

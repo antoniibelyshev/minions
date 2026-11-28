@@ -29,7 +29,7 @@ describe('resolution matrix: channel × token stored × runtime', () => {
   ];
   for (const [channel, token, runtime, effective, wants, reason] of cases) {
     it(`${channel} / token ${token} / ${runtime} -> ${effective}`, () => {
-      const r = resolveChannel(channel, { token, runtime, network: 'outbound-internet', probe: available() });
+      const r = resolveChannel(channel, { token, runtime, probe: available() });
       expect(r).toMatchObject({ configured: channel, effective, wantsTelegram: wants, degraded: wants && effective === 'terminal' });
       expect(r.reason).toMatch(reason);
     });
@@ -46,9 +46,8 @@ describe('resolution matrix: channel × token stored × runtime', () => {
     expect(resolveChannel('auto', runtimeChannelFacts(defaults(), { state: 'missing' }, undefined, false)).reason).toMatch(/`minions auth telegram` enables Telegram/);
   });
 
-  it('auto follows the telegram fallback semantics: network none, invalid token, probe not run / failing', () => {
-    const base = { token: 'ok', runtime: 'docker', network: 'outbound-internet' } as const;
-    expect(resolveChannel('auto', { ...base, network: 'none', probe: available() })).toMatchObject({ effective: 'terminal', cause: 'network-none', degraded: true });
+  it('auto follows the telegram fallback semantics: invalid token, probe not run / failing', () => {
+    const base = { token: 'ok', runtime: 'docker' } as const;
     expect(resolveChannel('auto', { ...base, token: 'invalid', tokenDetail: 'not a Telegram bot token', probe: available() }))
       .toMatchObject({ effective: 'terminal', cause: 'invalid-token', reason: expect.stringMatching(/not a Telegram bot token/) });
     expect(resolveChannel('auto', { ...base, probe: null })).toMatchObject({ effective: 'terminal', cause: 'probe-not-run' });
@@ -62,10 +61,9 @@ describe('resolution matrix: channel × token stored × runtime', () => {
 });
 
 describe('coordinator launch decision uses the same resolution', () => {
-  const cfg = (channel: ChannelSetting, over: Partial<MinionsConfig['container']> = {}) => {
+  const cfg = (channel: ChannelSetting) => {
     const c = defaults();
     c.communication.channel = channel;
-    Object.assign(c.container, over);
     return c;
   };
   const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
@@ -79,7 +77,6 @@ describe('coordinator launch decision uses the same resolution', () => {
     expect(decideTelegram(cfg('auto'), tok, available(), false)).toMatchObject({ enabled: true, reason: expect.stringMatching(/auto: bot token stored/) });
     expect(decideTelegram(cfg('auto'), { state: 'missing' }, null, false)).toMatchObject({ enabled: false, reason: expect.stringMatching(/^auto: no Telegram bot token/) });
     expect(decideTelegram(cfg('auto'), tok, noBun(), false)).toMatchObject({ enabled: false, reason: expect.stringMatching(/2\.0\.1/) });
-    expect(decideTelegram(cfg('auto', { network: 'none' }), tok, available(), false)).toMatchObject({ enabled: false, reason: expect.stringMatching(/network is none/) });
   });
 
   it('explicit telegram and terminal keep their semantics', () => {
@@ -96,9 +93,6 @@ describe('host runtime: the minions channel server decides, with a precise fallb
   it('enables the minions server (not the plugin) when Claude Code is new enough and the shim exists', () => {
     const d = decideTelegram(cfg('auto'), tok, probe('2.1.308 (Claude Code)'), true);
     expect(d).toMatchObject({ enabled: true, server: 'minions', reason: expect.stringMatching(/minions channel server server:minions-telegram/) });
-    // container.network does not apply on the host.
-    const none = cfg('telegram'); none.container.network = 'none';
-    expect(decideTelegram(none, tok, probe('2.1.308'), true)).toMatchObject({ enabled: true, server: 'minions' });
     // Docker uses the same server.
     expect(decideTelegram(cfg('telegram'), tok, available(), false).server).toBe('minions');
   });

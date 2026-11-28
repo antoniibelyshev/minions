@@ -9,7 +9,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { checkPlugin, pluginMismatch, refreshDerived, runInit } from '../../src/host/install.js';
 import { loadEffectiveConfig, loadProjectJson } from '../../src/host/project.js';
 import { STATUS_RETRY_MS, UPGRADE_RELEASE_REASON, formatUpgrade, inheritedPause, runUpgrade, upgradeTimeout, type HostUpgradeTarget, type InterruptHooks, type LeaseInfo, type UpgradeMarker, type UpgradeOptions } from '../../src/host/upgrade.js';
-import { dockerUp, makeRepo, withHome } from './fixtures.js';
+import { makeRepo, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -784,7 +784,7 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
     for (const f of ['agents/engineer.md', 'coordinator.md']) appendFileSync(join(newPkg, 'plugin', f), `\n${NEW_LINE}\n`);
     // Installed with the old package.
     process.env.MINIONS_TEMPLATES = oldPkg;
-    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private' });
     const project = await loadProjectJson(init.plan.projectId);
     const config = (await loadEffectiveConfig(project)).config;
     const pluginDir = projectPaths(project.projectId).pluginDir;
@@ -846,7 +846,7 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
 // task-190: keys an earlier minions wrote into config.local.json and the schema later dropped (REMOVED_KEYS).
 describe('upgrade with a config.local.json written by an earlier minions', () => {
   it('loads the config and runs the upgrade (files step included): the removed keys are dropped, not refused', async () => {
-    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private' });
     const project = await loadProjectJson(init.plan.projectId);
     const before = (await loadEffectiveConfig(project)).config;
     writeFileSync(projectPaths(project.projectId).configLocalJson, JSON.stringify({

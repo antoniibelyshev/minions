@@ -35,7 +35,7 @@ const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSe
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
-const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -51,7 +51,7 @@ const no: RunResult = { code: 127, stdout: '', stderr: 'not found' };
 
 async function hostProject(extra: Parameters<typeof runInit>[0] extends infer T ? Partial<T> : never = {}) {
   const repo = makeRepo(env.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown, ...extra });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', ...extra });
   return { repo, r, id: r.plan.projectId };
 }
 
@@ -96,13 +96,13 @@ describe('runtime selection is host-controlled', () => {
   it('repository config cannot select the host runtime (strict schema)', async () => {
     expect(() => validateConfig({ ...defaults(), runtime: 'host' }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'shared', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'shared' });
     const shared = repoPaths(repo).configJson;
     writeFileSync(shared, JSON.stringify({ ...JSON.parse(readFileSync(shared, 'utf8')), runtime: 'host' }));
     const project = await loadProjectJson(r.plan.projectId);
     expect(project.runtime).toBe('host'); // written by init (H2), never read from repository config
     await expect(loadEffectiveConfig(project)).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
-    await expect(runInit({ mode: 'independent', path: repo, yes: true, dockerProbe: dockerUp })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+    await expect(runInit({ mode: 'independent', path: repo, yes: true })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
   it('init needs no Docker, records the runtime in project.json, and warns', async () => {
@@ -118,7 +118,7 @@ describe('runtime selection is host-controlled', () => {
 
   it('init --dry-run plans no container, Telegram or compose.yaml (terminal channel, host launch)', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true, dockerProbe: dockerDown });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true });
     const text = formatInit(r);
     // The deferred-features list names containers on purpose; every other line is runtime-specific.
     const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|companion containers/.test(l));
@@ -127,7 +127,7 @@ describe('runtime selection is host-controlled', () => {
     expect(text).toMatch(/Communication: auto \(terminal: the host runtime has no Telegram\)/);
     expect(r.plan.writes.map((w) => w.path)).not.toContain(projectPaths(r.plan.projectId).composeYaml);
     // applied: no compose.yaml, no Telegram next steps
-    const applied = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
+    const applied = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     expect(existsSync(projectPaths(applied.plan.projectId).composeYaml)).toBe(false);
     expect(applied.telegram).toBeUndefined();
     expect(applied.nextSteps.join('\n')).not.toMatch(/telegram|DM your bot/i);

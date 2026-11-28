@@ -10,7 +10,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { pluginDoctorCheck } from '../../src/host/doctor.js';
 import { checkPlugin, goalsSourcePath, pluginMismatch, refreshDerived, runInit } from '../../src/host/install.js';
 import { loadEffectiveConfig, loadProjectJson } from '../../src/host/project.js';
-import { dockerUp, makeRepo, tempDir, withHome } from './fixtures.js';
+import { makeRepo, tempDir, withHome } from './fixtures.js';
 
 const TEMPLATES = join(import.meta.dirname, '..', '..', 'templates');
 const NEW_LINE = 'NEW PACKAGE: hand results off with `minions work submit`.';
@@ -46,7 +46,7 @@ afterEach(() => {
 async function initOld() {
   process.env.MINIONS_TEMPLATES = oldPkg;
   const repo = makeRepo(home.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
   const project = await loadProjectJson(r.plan.projectId);
   const config = (await loadEffectiveConfig(project)).config;
   return { project, config, dir: projectPaths(project.projectId).pluginDir };

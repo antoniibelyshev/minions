@@ -23,7 +23,8 @@ import { shQuote } from '../runtime/coordinator.js';
 import { hardenedGitArgs, hardenedGitEnv } from '../runtime/git-hardening.js';
 import { moveKeychainTokensToFileStore, type MovedToken } from './credentials.js';
 import { KEY_HELPER_TTL_MS, authOf, isKeyAuth } from './auth.js';
-import { packageRoot, type Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
+import { packageRoot } from '../core/paths.js';
 import type { ProjectJson } from './project.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 

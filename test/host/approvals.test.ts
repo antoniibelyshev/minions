@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { generateApprovalKeyPair, signApproval, verifyApproval, verifyAnyApproval } from '../../src/core/approval.js';
 import { CONTAINER, credentialStoreDir, projectPaths } from '../../src/core/paths.js';
 import { approvalPublicKeyFile, approvalSigningKeyFile, approveOnHost, ensureApprovalKey, issueApproval, removeApprovalKeys } from '../../src/host/approvals.js';
-import { composeYaml } from '../../src/host/docker.js';
 import { hostSettings } from '../../src/runtime/coordinator.js';
 import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, inMinionsContainer, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';
 import { withHome } from './fixtures.js';
@@ -71,25 +70,6 @@ describe('host-held approval key', () => {
     expect(existsSync(keyFile) || existsSync(approvalPublicKeyFile(ID))).toBe(false);
   });
 
-  it('the signing key is absent from the container: no bind covers it; the public key path is a fixed read-only bind', async () => {
-    await ensureApprovalKey(ID);
-    const y = composeYaml({
-      version: 1, projectId: ID, repoPath: '/Users/x/repo', gitCommonDir: '/Users/x/repo/.git', visibility: 'private',
-      mode: 'supervised', imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null,
-      gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-      container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' },
-    });
-    const binds = [...y.matchAll(/- type: bind\n\s+source: "([^"]+)"\n\s+target: "([^"]+)"\n\s+read_only: true/g)].map((m) => ({ source: m[1]!, target: m[2]! }));
-    expect(binds.length).toBeGreaterThan(0);
-    const keyFile = approvalSigningKeyFile(ID);
-    for (const b of binds) expect(keyFile.startsWith(b.source + '/'), b.source).toBe(false);
-    expect(y).not.toContain(credentialStoreDir());
-    // The public key reaches the container through the read-only runtime config bind.
-    expect(binds).toContainEqual({ source: projectPaths(ID).runtimeDir, target: CONTAINER.configDir });
-    expect(CONTAINER.approvalPublicKey.startsWith(CONTAINER.configDir + '/')).toBe(true);
-    // Host runtime (no container config dir): the shim-pinned runtime config dir.
-    expect(runtimePaths({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: projectPaths(ID).runtimeConfigJson }, { inContainer: false }).approvalPublicKey).toBe(projectPaths(ID).approvalPublicKey);
-  });
 
   it('inside the container the verifier key path is the literal read-only bind, whatever the env says', () => {
     const LITERAL = '/opt/minions/config/approval-public-key.pem';

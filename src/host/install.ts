@@ -9,17 +9,17 @@ import { DEFERRED_FEATURES, listUnavailable, validateConfig, type Unavailable } 
 import { CAPABILITIES, type Effect, type MinionsConfig, type Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureDir, exists, readJsonIfExists, sha256, writeJson } from '../core/fsutil.js';
-import { TELEGRAM_TOKEN_CONTAINER_PATH, imageTag, projectPaths, registryPath, repoPaths, volumeNames } from '../core/paths.js';
+import { projectPaths, registryPath, repoPaths } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { generatePlugin } from '../plugin/generate.js';
 import { GOALS_FILE, GOALS_MAX_BYTES } from '../runtime/goals.js';
-import { discover, dockerProbe, type Discovery, type DockerProbe, type DockerStatus } from './discovery.js';
+import { discover, type Discovery } from './discovery.js';
 import { authOf, ensureSecretsDir, isKeyAuth, loadDefaults, resolveOnPath, summarize, type AuthSummary, type ClaudeAuth } from './auth.js';
 import {
   backendLabel, loadCredentialRefs, provisionTelegramToken,
   type CredentialsJson, type Fetch, type TelegramProvisionResult,
 } from './credentials.js';
-import { composeYaml, resolveGpus, type Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
 import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, saveRegistry, sharedProjectId, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
@@ -113,10 +113,9 @@ export interface InstallPlan {
   externalSetup: string[];
   notes: string[];
   warnings: string[];
-  container: ProjectJson['container'] & { image: string; volumes: string[] };
   gitIdentity: { name: string; email: string };
   claudeAuth: AuthSummary;
-  /** Agent runtime (host-only setting): docker (default) or host (less safe). */
+  /** Agent runtime: always host (docs/design/host-only-runtime.md H2). */
   runtime: RuntimeKind;
   discovery: Discovery;
 }
@@ -141,7 +140,6 @@ export interface InitOptions {
    * configuration (visibility stays as installed) instead of reusing it unchanged.
    */
   reconfigure?: boolean;
-  dockerProbe?: DockerProbe;
   runner?: Runner;
   /** Wizard: whether `central` is on PATH (default: PATH lookup, never executed). */
   centralOnPath?: boolean;
@@ -254,9 +252,9 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     throw modeRequired();
   }
   // The host runtime is the only one (host-only-runtime.md H2): a new project writes "runtime": "host"; a project
-  // installed for the removed Docker runtime is refused, never converted (H3). The Docker branches below go in F-3.
+  // installed for the removed Docker runtime is refused, never converted (H3).
   if (prevProject) requireHostProject(prevProject);
-  const runtime = 'host' as RuntimeKind;
+  const runtime: RuntimeKind = 'host';
   warnings.push(`${HOST_RUNTIME_SHORT}`);
   let claudeAuth: ClaudeAuth | undefined = prevProject?.claudeAuth ?? defaults.claudeAuth;
   const gitIdentity = { name: defaults.git?.name ?? discovery.git.userName ?? '', email: defaults.git?.email ?? discovery.git.userEmail ?? '' };
@@ -292,14 +290,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   const project: ProjectJson = {
     version: 1, projectId,
     repoPath: prevProject && await exists(prevProject.repoPath) && identity.source !== 'attached' ? prevProject.repoPath : repoPath,
-    gitCommonDir: commonDir, visibility: vis, mode: config.mode, imageTag: imageTag(VERSION),
+    gitCommonDir: commonDir, visibility: vis, mode: config.mode,
     baseBranch: config.git.baseBranch, remoteUrl: discovery.git.remoteUrl, gitIdentity: config.git.identity,
-    container: {
-      cpus: config.container.cpus, memoryMiB: config.container.memoryMiB, pidsLimit: config.container.pidsLimit,
-      ...(config.container.tmpSizeMiB !== undefined ? { tmpSizeMiB: config.container.tmpSizeMiB } : {}),
-      publishPorts: config.container.publishPorts, network: config.container.network,
-      ...(resolveGpus(config.container.gpus) ? { gpus: 'nvidia' as const } : {}),
-    },
     ...(claudeAuth ? { claudeAuth } : {}),
     runtime,
     ...(prevProject?.telegramOwner ?? defaults.telegram?.owner ? { telegramOwner: prevProject?.telegramOwner ?? defaults.telegram?.owner } : {}),
@@ -315,8 +307,6 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     desired.push({ path, content: Buffer.isBuffer(content) ? content : Buffer.from(content), inRepo: isInside(path, repoPath), note });
   add(paths.projectJson, json(project));
   if (vis === 'private') add(paths.configJson, json(config));
-  // compose.yaml is the Docker runtime's: the host runtime has no container (refreshDerived writes it on a switch to docker).
-  if (runtime === 'docker') add(paths.composeYaml, composeYaml(project));
   add(join(paths.runtimeDir, 'config.json'), json(effective));
   add(join(paths.runtimeDir, 'project.json'), json(runtimeProjectInfo(project)));
   const goals = await readGoalsSource(project);
@@ -378,8 +368,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     throw new MinionsError('PRECONDITION', `MINIONS_HOME (${paths.dir}) is inside the repository; private installs must not write into the repo.`);
   }
 
-  if (discovery.git.dirty) notes.push(`Working tree has uncommitted changes: they are left untouched and are not imported into the ${runtime === 'host' ? 'host runtime workspace' : 'container'}.`);
-  if (discovery.dockerfile) notes.push(runtime === 'host' ? 'A repository Dockerfile exists; it is not used by the host runtime.' : 'A repository Dockerfile exists; it is not built. The minions runtime image is used.');
+  if (discovery.git.dirty) notes.push(`Working tree has uncommitted changes: they are left untouched and are not imported into the host runtime workspace.`);
   if (vis === 'shared') notes.push('Shared install never modifies CLAUDE.md, AGENTS.md, or .claude/.');
 
   const unavailable = { settings: listUnavailable(config), features: [...DEFERRED_FEATURES] };
@@ -389,30 +378,14 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     communication: effective.communication,
     unavailable,
     externalSetup: [
-      ...(runtime === 'host' ? [
-        'Host runtime (no Docker): tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
-        `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
-        isKeyAuth(authOf(project))
-          ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
-          : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
-        'The coordinator gets the Claude Code sandbox (Bash writes limited to the workspace/state, credential directories unreadable); sandboxed commands run without prompts. For fully unattended work set `coordinator.permissionMode bypassPermissions` (and optionally `coordinator.sandbox false`) in your local config.',
-      ] : [
-        process.platform === 'linux' ? 'Docker Engine running and reachable by your user (compose v2+ plugin).' : 'Docker Desktop running (compose v2+).',
-        `Runtime image ${project.imageTag} is built from the installed package on first \`minions start\`.`,
-        isKeyAuth(authOf(project))
-          ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (mounted read-only; no /login needed).`
-          : 'Claude login inside the container on first start: run /login in the coordinator session (host login is not reused).',
-        'Repository is imported into the container from a Git bundle of committed history on first start.',
-      ]),
-      // The host runtime runs the coordinator in the terminal: no bot token, mount or pairing to set up.
-      ...(runtime === 'docker' && effective.communication.channel !== 'terminal' ? [
-        `Telegram bot token from BotFather, stored on the host (Keychain or 0600 file) and mounted read-only at ${TELEGRAM_TOKEN_CONTAINER_PATH}; only the coordinator process receives it.`,
-        'Pairing happens on the host (`minions telegram access pair <code>`, then `minions telegram access policy allowlist`); pair only yourself.',
-        'Telegram changes are restart-required: `minions start` restarts the coordinator in a controlled way.',
-      ] : []),
+      'Host runtime (no Docker): tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
+      `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
+      isKeyAuth(authOf(project))
+        ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
+        : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
+      'The coordinator gets the Claude Code sandbox (Bash writes limited to the workspace/state, credential directories unreadable); sandboxed commands run without prompts. For fully unattended work set `coordinator.permissionMode bypassPermissions` (and optionally `coordinator.sandbox false`) in your local config.',
     ],
     notes, warnings,
-    container: { ...project.container, image: project.imageTag, volumes: Object.values(volumeNames(projectId)) },
     gitIdentity: config.git.identity,
     claudeAuth: summarize(authOf(project), paths.secretsDir, runtime),
     runtime,
@@ -535,7 +508,6 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
   const goals = await readGoalsSource(project);
   const goalsCopy = join(paths.runtimeDir, GOALS_FILE);
   const files: [string, Buffer][] = [
-    ...(runtimeOf(project) === 'docker' ? [[paths.composeYaml, Buffer.from(composeYaml(project))] as [string, Buffer]] : []),
     [join(paths.runtimeDir, 'config.json'), json(effective)],
     [join(paths.runtimeDir, 'project.json'), json(runtimeProjectInfo(project))],
     ...(goals ? [[goalsCopy, goals] as [string, Buffer]] : []),
@@ -573,37 +545,9 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
   return warnings;
 }
 
-/** The container resource limits (recreate class) that `minions upgrade` copies from the config into project.json (container.gpus too, resolved). */
-export const CONTAINER_LIMIT_KEYS = ['cpus', 'memoryMiB', 'pidsLimit', 'tmpSizeMiB'] as const;
-
-/**
- * project.json with its container resource limits taken from the effective config (task-53.9). compose.yaml is
- * generated from project.json, which install / setup wrote from the config once; without this a
- * `settings set container.cpus` would never reach the container. Only the limits are copied: network and
- * publishPorts are isolation settings and stay as setup wrote them. An unset tmpSizeMiB drops the override
- * (the default cap applies). Writes project.json only when a value changed; returns the (possibly new) record.
- */
-export async function syncContainerLimits(project: ProjectJson, effective: MinionsConfig, nvidia?: () => boolean): Promise<ProjectJson> {
-  const container = { ...project.container };
-  for (const k of CONTAINER_LIMIT_KEYS) {
-    const v = effective.container[k];
-    if (v === undefined) delete container[k]; else container[k] = v;
-  }
-  const gpus = resolveGpus(effective.container.gpus, nvidia);
-  if (gpus) container.gpus = gpus; else delete container.gpus;
-  if ([...CONTAINER_LIMIT_KEYS, 'gpus' as const].every((k) => container[k] === project.container[k])) return project;
-  const next = ProjectJsonSchema.parse({ ...project, container });
-  await writeGenerated(project.projectId, projectPaths(project.projectId).projectJson, projectJsonBytes(next));
-  return next;
-}
-
-/**
- * The `files` step of `minions upgrade`: copies the config's container limits into project.json, then
- * regenerates compose.yaml, the runtime config and the plugin, so the recreate that follows applies them.
- */
+/** The `files` step of `minions upgrade`: regenerates the runtime config and the plugin. */
 export async function refreshForUpgrade(project: ProjectJson): Promise<string[]> {
-  const effective = (await loadEffectiveConfig(project)).config;
-  return refreshDerived(await syncContainerLimits(project, effective), effective);
+  return refreshDerived(project, (await loadEffectiveConfig(project)).config);
 }
 
 /** How the plugin on disk (the directory the container mounts) compares with the installed package. */
@@ -664,9 +608,8 @@ export const projectJsonBytes = (p: ProjectJson) => json(p);
 
 export interface InitResult {
   dryRun: boolean;
-  plan: Omit<InstallPlan, 'discovery'> & { discovery: Pick<Discovery, 'git' | 'instructions' | 'dockerfile' | 'host'> };
+  plan: Omit<InstallPlan, 'discovery'> & { discovery: Pick<Discovery, 'git' | 'instructions' | 'host'> };
   applied?: ApplyResult;
-  docker: DockerStatus;
   nextSteps: string[];
   /** Telegram bot token step (communication.channel is telegram). Never contains the token. */
   telegram?: { status: 'present' | 'stored' | 'skipped' | 'failed'; detail: string; provisioned?: Omit<TelegramProvisionResult, 'projectId'> };
@@ -702,17 +645,12 @@ async function offerTelegramToken(opts: InitOptions, plan: InitResult['plan']): 
 }
 
 export async function runInit(opts: InitOptions): Promise<InitResult> {
-  const probe = opts.dockerProbe ?? dockerProbe(opts.runner);
-  // The Docker runtime needs Docker: prepare() fails before writing anything (no silent host fallback;
-  // the host runtime is only ever an explicit, host-side choice).
-  const docker = await probe();
   const prep = await prepare(opts);
-  const hostRuntime = prep.plan.runtime === 'host';
   try {
     const { discovery, ...rest } = prep.plan;
-    const plan = { ...rest, discovery: { git: discovery.git, instructions: discovery.instructions, dockerfile: discovery.dockerfile, host: discovery.host } };
+    const plan = { ...rest, discovery: { git: discovery.git, instructions: discovery.instructions, host: discovery.host } };
     if (opts.dryRun) {
-      return { dryRun: true, plan, docker, nextSteps: ['Rerun without --dry-run to apply this plan.'] };
+      return { dryRun: true, plan, nextSteps: ['Rerun without --dry-run to apply this plan.'] };
     }
     if (!opts.yes && !opts.configFile && opts.io && plan.writes.some((w) => ['create', 'update', 'remove'].includes(w.action))) {
       opts.io.info(formatPlan(plan));
@@ -720,28 +658,18 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       if (!/^y(es)?$/i.test(ok)) throw new MinionsError('PRECONDITION', 'Installation cancelled; nothing was written.');
     }
     const applied = await apply(prep);
-    const after = docker;
-    // The secrets directory must exist: compose bind-mounts it with create_host_path: false.
+    // The secrets directory holds the Claude key copy and the token copies.
     await ensureSecretsDir(plan.projectId);
     // `minions setup` runs the Telegram step itself after the plan is applied.
     const telegram = opts.skipIntegrations ? undefined : await offerTelegramToken(opts, plan);
-    const tgReady = telegram?.status === 'stored' || telegram?.status === 'present';
     return {
-      dryRun: false, plan, applied, docker: after, ...(telegram ? { telegram } : {}),
+      dryRun: false, plan, applied, ...(telegram ? { telegram } : {}),
       nextSteps: [
         'Run `minions start` in this repository.',
-        ...(hostRuntime ? [
-          'Host runtime: agents run as your macOS user without Docker (see the warning above).',
-          prep.plan.claudeAuth.method === 'login'
-            ? 'The first start clones committed history into the host runtime workspace and opens the coordinator with your existing Claude Code login.'
-            : 'The first start provisions the Claude key, clones committed history into the host runtime workspace, and opens the coordinator.',
-        ] : [prep.plan.claudeAuth.method === 'login'
-          ? 'The first start builds the runtime image, imports committed history, and opens the coordinator; log in to Claude inside the container with /login.'
-          : 'The first start builds the runtime image, provisions the Claude key, imports committed history, and opens the coordinator.']),
-        ...(hostRuntime || plan.communication.channel === 'terminal' ? [] : [
-          ...(tgReady ? [] : ['Run `minions auth telegram` to store the Telegram bot token (entered without echo); until then the coordinator is terminal-only.']),
-          'After the first start, DM your bot, then pair on the host: `minions telegram access pair <code>`, then `minions telegram access policy allowlist` (not needed when `minions defaults set telegram.owner <id>` is set: that user is allowlisted).',
-        ]),
+        'Host runtime: agents run as your macOS user without Docker (see the warning above).',
+        prep.plan.claudeAuth.method === 'login'
+          ? 'The first start clones committed history into the host runtime workspace and opens the coordinator with your existing Claude Code login.'
+          : 'The first start provisions the Claude key, clones committed history into the host runtime workspace, and opens the coordinator.',
         'Run `minions doctor` to check readiness at any time.',
       ],
     };
@@ -758,9 +686,8 @@ export function formatPlan(plan: InitResult['plan']): string {
   L.push('', 'Effective permissions:');
   for (const e of ['allow', 'ask', 'deny'] as const) L.push(`  ${e.padEnd(5)}: ${plan.permissions[e].join(', ') || '—'}`);
   L.push('', `Git identity for agent commits: ${plan.gitIdentity.name} <${plan.gitIdentity.email}>`);
-  L.push(`Agent runtime: ${plan.runtime === 'host' ? 'host' : 'docker (hardened container)'}`);
-  if (plan.runtime === 'docker') L.push(`Container: ${plan.container.image}, ${plan.container.cpus} CPUs, ${plan.container.memoryMiB} MiB, ${plan.container.pidsLimit} pids, ports: ${plan.container.publishPorts.map((p) => `127.0.0.1:${p.host}->${p.container}`).join(', ') || 'none'}`);
-  L.push(`Verification commands (run by the agents in the ${plan.runtime === 'host' ? 'host runtime workspace' : 'container'}): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
+  L.push('Agent runtime: host');
+  L.push(`Verification commands (run by the agents in the host runtime workspace): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
   L.push(`Claude authorization: ${plan.claudeAuth.method}${plan.claudeAuth.preset ? ` (${plan.claudeAuth.preset})` : ''}: ${plan.claudeAuth.source}`);
   L.push(`Communication: ${plan.communication.channel}${plan.communication.channel === 'telegram' ? ' (terminal stays available; restart-required changes)'
     : plan.communication.channel === 'auto' ? (plan.runtime === 'host' ? ' (terminal: the host runtime has no Telegram)' : ' (Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal)') : ''}`);
