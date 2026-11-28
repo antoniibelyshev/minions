@@ -47,6 +47,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/headless.test.ts',
   'test/runtime/hook-commands-fail-closed.test.ts',
   'test/runtime/integrator.test.ts',
+  'test/runtime/lease-isolation.test.ts',
   'test/runtime/local-integration.test.ts',
   'test/runtime/run-signals.test.ts',
   'test/runtime/runner-adversarial.test.ts',

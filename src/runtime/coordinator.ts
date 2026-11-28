@@ -290,6 +290,44 @@ function withOwnerSandbox(sandbox: Record<string, unknown>, excluded: string[], 
   };
 }
 
+/** One worker's paths for its per-lease fences (docs/design/security-gaps.md B1). */
+export interface LeaseFence {
+  /** Dirs holding every lease's files: <state>/run/dispatch (config dirs, logs, run records), <state>/run/sessions, the results dir, the scratch root. */
+  shared: string[];
+  /** Readable inside `shared` for every worker: the live plugin dirs (<state>/run/dispatch/plugin). */
+  readable: string[];
+  /** The lease's own: its CLAUDE_CONFIG_DIR, log, scratch dir and results subdir (readable and writable). */
+  own: string[];
+}
+
+/**
+ * Per-lease read fences of a worker's sandbox (security-gaps.md B1): its sandboxed Bash cannot read another lease's
+ * transcripts, log, run record, submission or scratch, nor a coordinator session's config; its own are re-opened.
+ * Each shared dir is denied as the region glob `<dir>/**\/*`: the Claude Code sandbox (sandbox-runtime 0.0.81)
+ * re-emits a literal deny that lies inside an allowed dir (the state dir) after every allow, which would close the
+ * re-opens too, while a glob deny keeps the allows it covers (measured; the dirs' own listings of lease ids stay
+ * readable). Seatbelt refuses a rename inside a read-denied dir, so a write-only results dir breaks the atomic
+ * `work submit`: each lease writes its own results subdir instead (handoff.ts leaseResultsDir). Unchanged without
+ * a sandbox (coordinator.sandbox false, container runtime).
+ */
+export function withLeaseFences(settings: Record<string, unknown>, f: LeaseFence): Record<string, unknown> {
+  const sandbox = settings.sandbox as { filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[] } } | undefined;
+  if (!sandbox) return settings;
+  const fs = sandbox.filesystem;
+  return {
+    ...settings,
+    sandbox: {
+      ...sandbox,
+      filesystem: {
+        ...fs,
+        denyRead: [...fs.denyRead, ...f.shared.map((d) => `${d}/**/*`)],
+        allowRead: [...new Set([...fs.allowRead, ...f.readable, ...f.own])],
+        allowWrite: [...new Set([...fs.allowWrite, ...f.own])],
+      },
+    },
+  };
+}
+
 /** Shell metacharacters and globs a verification command may not contain in the host runtime. */
 const UNSAFE_COMMAND = /[*?;&|`$<>(){}\[\]\\!#~'"\n\r]/;
 /**
