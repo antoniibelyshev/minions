@@ -104,20 +104,19 @@ describe('login method wording', () => {
 });
 
 describe('env handling', () => {
-  it('rewrites loopback hosts to host.docker.internal and leaves others alone', () => {
-    expect(auth.rewriteLoopback(CENTRAL_URL)).toBe('http://host.docker.internal:19516/wire/abc123/claude-code/anthropic');
-    expect(auth.rewriteLoopback('http://localhost:8080')).toBe('http://host.docker.internal:8080');
-    expect(auth.rewriteLoopback('https://[::1]/x')).toBe('https://host.docker.internal/x');
-    expect(auth.rewriteLoopback('https://api.example.com/localhost')).toBe('https://api.example.com/localhost');
-    expect(auth.rewriteLoopback('http://localhost.example.com')).toBe('http://localhost.example.com');
-    expect(auth.rewriteLoopback('plain-value')).toBe('plain-value');
-    expect(auth.containerEnv({ method: 'login', env: { A: CENTRAL_URL }, rewriteLoopback: false }).A).toBe(CENTRAL_URL);
-  });
-
   it('masks everything after scheme+host:port', () => {
     expect(auth.maskValue(CENTRAL_URL)).toBe('http://127.0.0.1:19516/***');
     expect(auth.maskValue('http://user:pw@host:1')).toBe('http://host:1');
     expect(auth.maskValue('secret-ish')).toBe('***');
+  });
+});
+
+describe('--no-rewrite-loopback (accepted, ignored)', () => {
+  it('keeps env values as given and stores no rewriteLoopback; an old project.json with the field still parses', async () => {
+    const a = await buildAuth('login', [], { env: [`ANTHROPIC_BASE_URL=${CENTRAL_URL}`], rewriteLoopback: false } as Parameters<typeof buildAuth>[2]);
+    expect(a).toEqual({ method: 'login', env: { ANTHROPIC_BASE_URL: CENTRAL_URL } });
+    expect(auth.ClaudeAuthSchema.parse({ method: 'login', rewriteLoopback: false })).toMatchObject({ method: 'login' });
+    expect(auth.summarize(a, undefined, 'host').env).toEqual({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:19516/***' });
   });
 });
 
@@ -130,7 +129,6 @@ describe('presets', () => {
       command: ['central', 'proxy', 'start', '--ensure-updated', '--caller', 'agent', '--return-key'],
       env: { ANTHROPIC_BASE_URL: CENTRAL_URL },
     });
-    expect(auth.containerEnv(a)).toEqual({ ANTHROPIC_BASE_URL: 'http://host.docker.internal:19516/wire/abc123/claude-code/anthropic' });
   });
 
   it('jbcentral without a base URL fails with a `central add claude` hint; --base-url overrides', async () => {

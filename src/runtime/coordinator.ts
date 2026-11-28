@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
-import { CLAUDE_HEADLESS_TOKEN_FILE, CONTAINER, credentialStoreDir } from '../core/paths.js';
+import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import { checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
@@ -78,8 +78,6 @@ export function runtimeAuthMethod(env: NodeJS.ProcessEnv = process.env): Runtime
 /** Quotes a value for a POSIX shell command line (kept bare when it has only safe characters). */
 export const shQuote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
-/** In-container apiKeyHelper: reads the host-provisioned key from the read-only secrets mount. */
-export const API_KEY_HELPER = `cat ${CONTAINER.apiKeyFile}`;
 /** apiKeyHelper for a runtime (the host runtime reads <project>/secrets/anthropic-api-key; the path may contain spaces). */
 export const apiKeyHelperFor = (paths: Pick<RuntimePaths, 'apiKeyFile'>) => `cat ${shQuote(paths.apiKeyFile)}`;
 
@@ -415,7 +413,7 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
-    ...(auth === 'login' ? {} : { apiKeyHelper: opts.paths ? apiKeyHelperFor(opts.paths) : host ? apiKeyHelperFor(runtimePaths()) : API_KEY_HELPER }),
+    ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
     ...(sandboxed && hs ? { sandbox: withOwnerSandbox(hs.sandbox, ssh, cfg.coordinator?.allowedDomains ?? []) } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.

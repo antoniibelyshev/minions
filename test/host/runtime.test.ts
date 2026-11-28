@@ -70,7 +70,7 @@ describe('runtime path resolution', () => {
   it('host runtime env points every runtime path at <project>/host and drops tokens', async () => {
     const { id } = await hostProject();
     const project = await loadProjectJson(id);
-    const e = hostRuntimeEnv(project, { PATH: '/usr/bin:/bin', GH_TOKEN: 'x', GITHUB_TOKEN: 'y', TMUX: '/tmp/t', MINIONS_RUNTIME: 'container', HOME: '/Users/u' });
+    const e = hostRuntimeEnv(project, { PATH: '/usr/bin:/bin', GH_TOKEN: 'x', GITHUB_TOKEN: 'y', TMUX: '/tmp/t', MINIONS_RUNTIME: 'host', HOME: '/Users/u' });
     const hp = hostRuntimePaths(id);
     expect(runtimePaths(e)).toMatchObject({ state: hp.state, workspace: hp.workspace, repo: hp.repo, configJson: projectPaths(id).runtimeConfigJson,
       pluginDir: projectPaths(id).pluginDir, secretsDir: projectPaths(id).secretsDir, tmuxSocket: hp.tmuxSocket });

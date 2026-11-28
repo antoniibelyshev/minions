@@ -20,7 +20,7 @@ const project: ProjectJson = {
   gitIdentity: { name: 'Ada', email: 'ada@example.com' },
 };
 
-const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv, { inContainer: false });
+const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv);
 
 /** A fake runtime: exec runs the runtime-side state commands in-process against `root`. */
 function fakeRuntime(root: string): TransferTarget & { puts: string[]; execs: string[][] } {

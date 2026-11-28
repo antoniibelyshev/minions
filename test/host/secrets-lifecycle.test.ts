@@ -29,26 +29,11 @@ const copies = (projectId: string) => C.CREDENTIAL_KINDS.map((k) => existsSync(C
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 describe('container copy lifecycle', () => {
-  it('removes copies of every kind when compose.up fails and rethrows', async () => {
+  it('clearStaleSecrets removes the copies once and reports whether it removed any', async () => {
     await plant(ID);
-    const err = new Error('up failed');
-    await expect(C.upClearingSecretsOnFailure({ up: async () => { throw err; } }, ID)).rejects.toBe(err);
+    expect(await C.clearStaleSecrets(ID)).toBe(true);
     expect(copies(ID)).toEqual([false, false, false]);
-  });
-
-  it('keeps the copies when compose.up succeeds', async () => {
-    await plant(ID);
-    await C.upClearingSecretsOnFailure({ up: async () => undefined }, ID);
-    expect(copies(ID)).toEqual([true, true, true]);
-  });
-
-  it('clearStaleSecrets removes copies only when no container is running', async () => {
-    await plant(ID);
-    expect(await C.clearStaleSecrets(ID, true)).toBe(false);
-    expect(copies(ID)).toEqual([true, true, true]);
-    expect(await C.clearStaleSecrets(ID, false)).toBe(true);
-    expect(copies(ID)).toEqual([false, false, false]);
-    expect(await C.clearStaleSecrets(ID, false)).toBe(false);
+    expect(await C.clearStaleSecrets(ID)).toBe(false);
   });
 
 
@@ -66,13 +51,6 @@ describe('container copy lifecycle', () => {
 
 
 
-describe('upClearingSecretsOnFailure resilience', () => {
-  it('still rethrows the original error and clears when one kind cannot be removed', async () => {
-    await plant(ID);
-    const err = new Error('boom');
-    await expect(C.upClearingSecretsOnFailure({ up: async () => { throw err; } }, '../does-not-exist/../' + ID)).rejects.toBe(err);
-  });
-});
 
 
 

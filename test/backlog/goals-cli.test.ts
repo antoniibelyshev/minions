@@ -24,7 +24,7 @@ beforeAll(() => {
   for (const k of ENV) saved[k] = process.env[k];
   const config = join(state, 'config.json');
   writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
 });
 afterAll(() => {
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }

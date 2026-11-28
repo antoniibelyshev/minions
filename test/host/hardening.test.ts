@@ -83,7 +83,7 @@ describe('host runtime claude launch (H1, M8)', () => {
 
   it('container launch is unchanged (no host flags, configured permission mode)', async () => {
     Object.assign(process.env, hostEnv());
-    process.env.MINIONS_RUNTIME = 'container';
+    process.env.MINIONS_RUNTIME = 'host';
     const c = await C.buildClaudeCommand({ ...defaults(), coordinator: { permissionMode: 'acceptEdits' } }, runtimePaths());
     for (const f of ['--setting-sources=', '--strict-mcp-config', '--add-dir']) expect(c.args).not.toContain(f);
     expect(c.args[c.args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
@@ -203,7 +203,7 @@ describe('host-runtime git hardening (H2)', () => {
 
   it('the container path is unchanged: repository hooks/filters would run there (sanity check of the fixture)', async () => {
     const { repo, marker } = hostileRepo();
-    process.env.MINIONS_RUNTIME = 'container';
+    process.env.MINIONS_RUNTIME = 'host';
     await workspaceGit(repo, ['status', '--porcelain'], true);
     expect(pwned(marker)).not.toBe('');
   });

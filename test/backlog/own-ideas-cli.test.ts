@@ -25,7 +25,7 @@ beforeAll(() => {
   const cfg = defaults();
   cfg.communication.channel = 'telegram';
   writeFileSync(config, JSON.stringify(cfg));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
   db = new RuntimeDb(join(state, 'minions.db'));
 });
 afterAll(() => {

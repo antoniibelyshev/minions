@@ -31,7 +31,7 @@ beforeEach(() => {
   state = mkdtempSync(join(tmpdir(), 'minions-cr-'));
   configFile = join(state, 'config.json');
   writeConfig();
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile });
 });
 afterEach(() => rmSync(state, { recursive: true, force: true }));
 afterAll(() => {

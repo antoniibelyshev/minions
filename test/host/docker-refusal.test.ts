@@ -15,7 +15,6 @@ vi.mock('../../src/plugin/generate.js', async () => {
     },
   };
 });
-vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths, volumeNames } from '../../src/core/paths.js';
 import { DOCKER_RUNTIME_REFUSED, LAST_DOCKER_VERSION, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';

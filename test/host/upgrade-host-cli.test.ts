@@ -23,7 +23,6 @@ vi.mock('../../src/core/paths.js', async (orig) => {
   const real = await orig<typeof import('../../src/core/paths.js')>();
   return { ...real, packageRoot: (from?: string) => fake.root ?? real.packageRoot(from) };
 });
-vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
 
 const { buildProgram } = await import('../../src/program.js');
 const { hostRuntimePaths } = await import('../../src/core/paths.js');

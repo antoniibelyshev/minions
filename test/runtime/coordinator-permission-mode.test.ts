@@ -54,7 +54,7 @@ const mkTmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.pu
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 const savedEnv = { ...process.env };
-beforeEach(() => { process.env.MINIONS_RUNTIME = 'container'; });
+beforeEach(() => { process.env.MINIONS_RUNTIME = 'host'; });
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]; Object.assign(process.env, savedEnv); });
 
 function pluginPaths() {
@@ -188,7 +188,7 @@ describe('minions coordinator --print-command / --probe (stub claude on PATH)', 
     stub('claude', `case "$1" in --version) echo "2.1.292 (Claude Code)";; --help) cat "${join(root, 'help.txt')}";; *) exit 2;; esac`);
     stub('tmux', 'echo "tmux 3.4"');
     writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
-    Object.assign(process.env, env, { MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: 'container', PATH: `${bin}${delimiter}${process.env.PATH}` });
+    Object.assign(process.env, env, { MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: 'host', PATH: `${bin}${delimiter}${process.env.PATH}` });
     // Fresh modules per call: the runtime commands cache the loaded config.
     vi.resetModules();
     const { buildProgram } = await import('../../src/program.js');

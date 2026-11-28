@@ -32,9 +32,9 @@ const envName = z.string().regex(ENV_NAME, 'must be an environment variable name
 const EnvSchema = z.record(envName, z.string().max(4096));
 
 const common = {
-  /** Extra container environment (non-secret, e.g. ANTHROPIC_BASE_URL). Values are masked in output. */
+  /** Extra runtime environment (non-secret, e.g. ANTHROPIC_BASE_URL). Values are masked in output. */
   env: EnvSchema.optional(),
-  /** Rewrite 127.0.0.1/localhost/[::1] hosts in env values to host.docker.internal (default true). */
+  /** Ignored: the Docker runtime's loopback rewrite is gone; kept so an older project.json still parses. */
   rewriteLoopback: z.boolean().optional(),
   /** Preset this setting was expanded from (display only). */
   preset: z.string().min(1).optional(),
@@ -71,24 +71,11 @@ export const DEFAULT_REFRESH_MINUTES = 30;
 export const DEFAULT_HELPER_TIMEOUT_MS = 120_000;
 /** Claude Code re-runs the in-container apiKeyHelper (`cat <file>`) after this TTL. */
 export const KEY_HELPER_TTL_MS = 5 * 60_000;
-export { API_KEY_HELPER } from '../runtime/coordinator.js';
 
 export const isKeyAuth = (a: ClaudeAuth): a is KeyAuth => a.method !== 'login';
 export const authOf = (p: { claudeAuth?: ClaudeAuth }): ClaudeAuth => p.claudeAuth ?? DEFAULT_AUTH;
 
 // ---------------------------------------------------------------- env handling
-
-const LOOPBACK = /^([a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?)(127(?:\.\d{1,3}){3}|localhost|\[::1\])(?=[:/?#]|$)/i;
-
-/** Replaces a loopback host in a URL-shaped value with host.docker.internal; other values unchanged. */
-export const rewriteLoopback = (value: string): string => value.replace(LOOPBACK, '$1host.docker.internal');
-
-/** Container env from claudeAuth.env (after the loopback rewrite unless disabled). */
-export function containerEnv(a: ClaudeAuth): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(a.env ?? {})) out[k] = a.rewriteLoopback === false ? v : rewriteLoopback(v);
-  return out;
-}
 
 /** Masks an env value for display: URLs keep scheme+host:port, everything else is hidden. */
 export function maskValue(value: string): string {
@@ -207,7 +194,6 @@ export interface AuthSummary {
   command: string[] | null;
   refreshMinutes: number | null;
   env: Record<string, string>;
-  containerEnv: Record<string, string>;
   mount: string | null;
 }
 
@@ -219,7 +205,6 @@ export function summarize(a: ClaudeAuth, secretsDir?: string, runtime: 'docker' 
     command: a.method === 'helper' ? a.command : null,
     refreshMinutes: a.method === 'helper' ? a.refreshMinutes ?? DEFAULT_REFRESH_MINUTES : null,
     env: maskEnv(a.env ?? {}),
-    containerEnv: maskEnv(containerEnv(a)),
     mount: isKeyAuth(a) ? `${secretsDir ?? '<project>/secrets'} -> ${CONTAINER.secretsDir} (read-only directory)` : null,
   };
 }

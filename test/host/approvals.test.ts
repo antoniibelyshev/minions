@@ -6,7 +6,7 @@ import { generateApprovalKeyPair, signApproval, verifyApproval, verifyAnyApprova
 import { CONTAINER, credentialStoreDir, projectPaths } from '../../src/core/paths.js';
 import { approvalPublicKeyFile, approvalSigningKeyFile, approveOnHost, ensureApprovalKey, issueApproval, removeApprovalKeys } from '../../src/host/approvals.js';
 import { hostSettings } from '../../src/runtime/coordinator.js';
-import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, inMinionsContainer, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';
+import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';
 import { withHome } from './fixtures.js';
 
 const HEAD = 'a1'.repeat(20);
@@ -71,80 +71,18 @@ describe('host-held approval key', () => {
   });
 
 
-  it('inside the container the verifier key path is the literal read-only bind, whatever the env says', () => {
-    const LITERAL = '/opt/minions/config/approval-public-key.pem';
-    expect(CONTAINER_APPROVAL_PUBLIC_KEY).toBe(LITERAL);
-    const evil = [
-      {},
-      { MINIONS_CONTAINER_ROOT: '/tmp/evil' },
-      { MINIONS_CONFIG: '/tmp/evil/config.json' },
-      { MINIONS_RUNTIME: 'host' },
-      { MINIONS_RUNTIME: 'container', MINIONS_CONFIG: '/state/evil/config.json' },
-      { MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '/tmp/evil/config.json' },
-      { MINIONS_CONTAINER_ROOT: '/tmp/evil', MINIONS_CONFIG: '/tmp/evil/config.json', MINIONS_RUNTIME: 'host' },
-      { MINIONS_CONTAINER_ROOT: '/tmp/evil', MINIONS_CONFIG: '/tmp/evil/config.json', MINIONS_RUNTIME: 'container' },
-    ];
-    for (const env of evil) {
-      // Container detected from the filesystem: env never redirects the key.
-      expect(approvalPublicKeyPath(env, true), JSON.stringify(env)).toBe(LITERAL);
-      expect(runtimePaths(env, { inContainer: true }).approvalPublicKey, JSON.stringify(env)).toBe(LITERAL);
+  it('the verifier key sits next to MINIONS_CONFIG; without it the path is a literal one under /opt/minions, never env-derived', () => {
+    expect(CONTAINER_APPROVAL_PUBLIC_KEY).toBe('/opt/minions/config/approval-public-key.pem');
+    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '/p/runtime/config.json' })).toBe('/p/runtime/approval-public-key.pem');
+    for (const env of [{}, { MINIONS_CONTAINER_ROOT: '/tmp/evil' }, { MINIONS_RUNTIME: 'host', MINIONS_CONTAINER_ROOT: '/tmp/evil' }]) {
+      expect(approvalPublicKeyPath(env), JSON.stringify(env)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
+      expect(runtimePaths(env).approvalPublicKey, JSON.stringify(env)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
     }
-    // MINIONS_RUNTIME=container alone also pins it, even without the directory, and so does a missing MINIONS_CONFIG.
-    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'container', MINIONS_CONTAINER_ROOT: '/tmp/evil', MINIONS_CONFIG: '/tmp/evil/c.json' }, false)).toBe(LITERAL);
-    expect(approvalPublicKeyPath({ MINIONS_CONTAINER_ROOT: '/tmp/evil' }, false)).toBe(LITERAL);
-    // The process env is not consulted for the container root either (containerPaths() would honour it).
-    const prev = process.env.MINIONS_CONTAINER_ROOT;
-    process.env.MINIONS_CONTAINER_ROOT = '/tmp/evil';
-    try {
-      expect(runtimePaths({ ...process.env, MINIONS_RUNTIME: 'container' }).approvalPublicKey).toBe(LITERAL);
-    } finally {
-      if (prev === undefined) delete process.env.MINIONS_CONTAINER_ROOT; else process.env.MINIONS_CONTAINER_ROOT = prev;
-    }
-  });
-
-  // The real default probe (no injected inContainer). Only meaningful where the read-only bind exists,
-  // i.e. when the suite itself runs inside a minions container; skipped on a plain host.
-  const realContainer = existsSync('/opt/minions/config');
-  it.runIf(realContainer)('default probe in a real container: no env combination redirects the key (runtimePaths() reads process.env)', () => {
-    const LITERAL = '/opt/minions/config/approval-public-key.pem';
-    expect(inMinionsContainer()).toBe(true);
-    const keys = ['MINIONS_CONTAINER_ROOT', 'MINIONS_CONFIG', 'MINIONS_RUNTIME'] as const;
-    const choices: Record<(typeof keys)[number], (string | undefined)[]> = {
-      MINIONS_CONTAINER_ROOT: [undefined, '', '/tmp/evil'],
-      MINIONS_CONFIG: [undefined, '', '/tmp/evil/runtime/config.json'],
-      MINIONS_RUNTIME: [undefined, '', 'host', 'container'],
-    };
-    const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-    try {
-      for (const a of choices.MINIONS_CONTAINER_ROOT) for (const b of choices.MINIONS_CONFIG) for (const c of choices.MINIONS_RUNTIME) {
-        const combo = { MINIONS_CONTAINER_ROOT: a, MINIONS_CONFIG: b, MINIONS_RUNTIME: c };
-        for (const k of keys) { if (combo[k] === undefined) delete process.env[k]; else process.env[k] = combo[k]; }
-        expect(runtimePaths().approvalPublicKey, JSON.stringify(combo)).toBe(LITERAL);
-        expect(approvalPublicKeyPath(), JSON.stringify(combo)).toBe(LITERAL);
-        expect(runtimePaths({ ...process.env }).approvalPublicKey, JSON.stringify(combo)).toBe(LITERAL);
-      }
-    } finally {
-      for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-    }
-  });
-
-  it.runIf(realContainer)('default probe in a real container: host-side `work approve` is refused even with MINIONS_RUNTIME unset', async () => {
-    const prev = process.env.MINIONS_RUNTIME;
-    delete process.env.MINIONS_RUNTIME;
-    let delegated = false;
-    try {
-      await expect(approveOnHost('task-7', { head: HEAD, json: true }, { projectId: ID, delegate: async () => { delegated = true; return 0; } }))
-        .rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
-    } finally {
-      if (prev === undefined) delete process.env.MINIONS_RUNTIME; else process.env.MINIONS_RUNTIME = prev;
-    }
-    expect(delegated).toBe(false);
-    expect(existsSync(approvalSigningKeyFile(ID))).toBe(false);
   });
 
   it('host runtime with MINIONS_CONFIG unset fails closed: the absent container key, never an agent-chosen file', () => {
-    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host' }, false)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
-    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '' }, false)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
+    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host' })).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
+    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '' })).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
     const pair = generateApprovalKeyPair();
     const t = signApproval(pair.privateKeyPem, { taskId: 'task-1', head: HEAD }).token;
     expect(verifyApproval(t, null, { taskId: 'task-1', head: HEAD })).toMatchObject({ ok: false, reason: expect.stringMatching(/no approval public key/) });
@@ -152,24 +90,16 @@ describe('host-held approval key', () => {
 
   it('host runtime with MINIONS_CONFIG unset: the fail-closed reason names the key path it tried and the unset MINIONS_CONFIG, not a missing first approval', () => {
     for (const env of [{ MINIONS_RUNTIME: 'host' }, { MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '' }]) {
-      const file = approvalPublicKeyPath(env, false);
-      const reason = missingApprovalKeyReason(file, env, false);
+      const file = approvalPublicKeyPath(env);
+      const reason = missingApprovalKeyReason(file, env);
       expect(reason).toContain(`no approval public key at ${CONTAINER_APPROVAL_PUBLIC_KEY}`);
       expect(reason).toMatch(/host runtime but MINIONS_CONFIG is unset/);
       expect(reason).not.toMatch(/first .minions work approve/);
     }
-    // Container, or a correctly launched host runtime: the path tried plus the first-approve hint.
-    expect(missingApprovalKeyReason(CONTAINER_APPROVAL_PUBLIC_KEY, {}, true)).toBe(`no approval public key at ${CONTAINER_APPROVAL_PUBLIC_KEY} (the host writes it on the first \`minions work approve\`)`);
+    // Not the host runtime, or a correctly launched one: the path tried plus the first-approve hint.
+    expect(missingApprovalKeyReason(CONTAINER_APPROVAL_PUBLIC_KEY, {})).toBe(`no approval public key at ${CONTAINER_APPROVAL_PUBLIC_KEY} (the host writes it on the first \`minions work approve\`)`);
     const hostEnv = { MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '/home/u/p/runtime/config.json' };
-    expect(missingApprovalKeyReason(approvalPublicKeyPath(hostEnv, false), hostEnv, false)).toMatch(/^no approval public key at \/home\/u\/p\/runtime\/approval-public-key\.pem \(the host writes it/);
-  });
-
-  it('host-mode `work approve` is refused inside the container before any key is written', async () => {
-    let delegated = false;
-    await expect(approveOnHost('task-7', { head: HEAD, json: true }, { projectId: ID, inContainer: true, delegate: async () => { delegated = true; return 0; } }))
-      .rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
-    expect(delegated).toBe(false);
-    expect(existsSync(approvalSigningKeyFile(ID))).toBe(false);
+    expect(missingApprovalKeyReason(approvalPublicKeyPath(hostEnv), hostEnv)).toMatch(/^no approval public key at \/home\/u\/p\/runtime\/approval-public-key\.pem \(the host writes it/);
   });
 
   it('host runtime: sandboxed commands cannot read the signing key, may read the public key, and cannot edit it', () => {
@@ -189,7 +119,7 @@ describe('host-held approval key', () => {
   it('`work approve` on the host signs and delegates a token the runtime verifies for exactly that head', async () => {
     const calls: string[][] = [];
     const code = await approveOnHost('task-7', { head: HEAD, note: 'ok', json: true }, {
-      projectId: ID, inContainer: false, delegate: async (args) => { calls.push(args); return 0; },
+      projectId: ID, delegate: async (args) => { calls.push(args); return 0; },
     });
     expect(code).toBe(0);
     expect(calls).toHaveLength(1);
@@ -202,7 +132,7 @@ describe('host-held approval key', () => {
     expect(verifyApproval(token, pub, { taskId: 'task-7', head: 'e5'.repeat(20) }).ok).toBe(false);
     expect(token).not.toContain('PRIVATE');
 
-    await expect(approveOnHost('task-7', { head: 'a1b2c3d', json: false }, { projectId: ID, inContainer: false, delegate: async () => 0 }))
+    await expect(approveOnHost('task-7', { head: 'a1b2c3d', json: false }, { projectId: ID, delegate: async () => 0 }))
       .rejects.toMatchObject({ code: 'PRECONDITION' });
     await expect(issueApproval(ID, { taskId: 'task-7', head: 'main' })).rejects.toThrow(/full commit SHA/);
   });

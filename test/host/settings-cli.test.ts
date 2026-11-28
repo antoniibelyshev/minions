@@ -23,7 +23,6 @@ vi.mock('../../src/host/runtime.js', async (orig) => {
   return { ...real, HostRuntime };
 });
 // This suite runs the host CLI; the dev container it may run in has /opt/minions/config (the container marker).
-vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
 
 const { buildProgram } = await import('../../src/program.js');
 const { projectPaths } = await import('../../src/core/paths.js');

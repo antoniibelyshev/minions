@@ -7,7 +7,7 @@ import { parseWith } from '../core/fsutil.js';
 import { emit, redact } from '../core/output.js';
 import { CONTAINER, defaultsPath, projectPaths } from '../core/paths.js';
 import {
-  API_KEY_HELPER, ClaudeAuthSchema, PRESETS, PRESET_NAMES, authOf, checkUrl, ensureSecretsDir, isKeyAuth, loadAuthState,
+  ClaudeAuthSchema, PRESETS, PRESET_NAMES, authOf, checkUrl, ensureSecretsDir, isKeyAuth, loadAuthState,
   loadDefaults, parseEnvPairs, refreshKey, removeKeyFile, resolveOnPath, saveDefaults, secretStatus, summarize,
   type AuthState, type AuthSummary, type ClaudeAuth, type Runner, type SecretStatus,
 } from './auth.js';
@@ -30,7 +30,6 @@ export interface AuthSetFlags {
   baseUrl?: string;
   refreshMinutes?: string;
   timeoutMs?: string;
-  rewriteLoopback?: boolean;
   global?: boolean;
   yes?: boolean;
   /** login: also store a headless token (`claude setup-token`) for minions-launched headless runs (task-96). */
@@ -98,7 +97,6 @@ export async function buildAuth(method: string, argv: string[], o: AuthSetFlags,
     if (refreshMinutes !== undefined) a.refreshMinutes = refreshMinutes;
     if (timeoutMs !== undefined) a.timeoutMs = timeoutMs;
   }
-  if (o.rewriteLoopback === false) a.rewriteLoopback = false;
   return parseWith(ClaudeAuthSchema, a, 'auth set');
 }
 
@@ -116,7 +114,6 @@ export interface AuthPlan {
   projectId: string | null;
   auth: AuthSummary;
   hostReads: string;
-  containerSettings: { apiKeyHelper: string } | null;
   headlessToken: HeadlessTokenPlan | null;
   writes: string[];
   notes: string[];
@@ -142,7 +139,6 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, headless: Head
     auth: summarize(a, paths?.secretsDir),
     hostReads: a.method === 'login' ? 'nothing (no key is provisioned)'
       : `${summarize(a).source}; on every \`minions start\`, \`minions auth refresh\`${a.method === 'helper' ? ` and every ${a.refreshMinutes ?? 30} min while \`minions start\` is attached` : ''}`,
-    containerSettings: isKeyAuth(a) ? { apiKeyHelper: API_KEY_HELPER } : null,
     headlessToken,
     writes: projectId ? [paths!.projectJson, ...(isKeyAuth(a) ? [`${paths!.apiKeyFile} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
       ...(headlessToken?.action === 'store' ? ['host credential store (Keychain, Secret Service or a 0600 file)', `${headlessToken.file} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
@@ -157,9 +153,8 @@ export function formatAuthPlan(p: AuthPlan): string {
   const L = [`Claude authorization ${p.scope === 'global' ? 'default for new projects' : `for project ${p.projectId}`}: ${p.auth.method}${p.auth.preset ? ` (preset ${p.auth.preset})` : ''}`];
   L.push(`  host reads: ${p.hostReads}`);
   if (p.auth.command) L.push(`  host command (argv, no shell): ${JSON.stringify(p.auth.command)}`);
-  L.push(`  container env: ${envLines(p.auth.containerEnv)}`);
+  L.push(`  env: ${envLines(p.auth.env)}`);
   L.push(`  mount: ${p.auth.mount ?? 'none'}`);
-  if (p.containerSettings) L.push(`  Claude Code in the container: apiKeyHelper "${p.containerSettings.apiKeyHelper}"`);
   if (p.headlessToken) L.push(`  headless token (live runs): ${p.headlessToken.action === 'store' ? `store; mounted at ${p.headlessToken.containerPath}` : 'remove'}`);
   L.push(`  writes: ${p.writes.join(', ')}`);
   for (const n of p.notes) L.push(`  note: ${n}`);
@@ -282,7 +277,7 @@ export function formatAuthShow(r: AuthShowResult): string {
   const L = [`Claude authorization (${r.scope === 'global' ? 'global default for new projects' : `project ${r.projectId}`}): ${r.auth.method}${r.auth.preset ? ` (preset ${r.auth.preset})` : ''}${r.explicit ? '' : ' [default]'}`];
   L.push(`  source: ${r.auth.source}`);
   if (r.auth.refreshMinutes) L.push(`  refresh: on start, \`minions auth refresh\`, and every ${r.auth.refreshMinutes} min while attached`);
-  L.push(`  container env: ${envLines(r.auth.containerEnv)}`);
+  L.push(`  env: ${envLines(r.auth.env)}`);
   L.push(`  mount: ${r.auth.mount ?? 'none'}`);
   if (r.secret) L.push(`  secret file: ${r.secret.present ? `present (mode ${r.secret.mode}), last refreshed ${r.secret.updatedAt}` : 'missing — run `minions auth refresh` or `minions start`'}`);
   if (r.state?.lastError) L.push(`  last refresh error (${r.state.lastAttemptAt}): ${r.state.lastError}`);

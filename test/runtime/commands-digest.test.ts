@@ -17,7 +17,7 @@ beforeAll(() => {
   const cfg = defaults('independent');
   cfg.routine = { enabled: true, digestAt: ['08:00'], timezone: 'Europe/Berlin' };
   writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = join(root, 'state');
   process.env.MINIONS_CONFIG = join(root, 'config.json');
   process.env.MINIONS_WORKSPACE = join(root, 'workspace');

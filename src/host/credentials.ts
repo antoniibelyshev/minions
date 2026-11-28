@@ -100,7 +100,7 @@ export function telegramBotGuidance(): string[] {
     '  `minions telegram access pair <code>` on the host, then lock down with `minions telegram access policy allowlist`.',
     'Pair only yourself: every allowlisted sender can control the coordinator and approve tool-permission prompts.',
     '  Unpaired senders get no access; their messages are dropped before they reach the coordinator.',
-    'Residual risk: the coordinator and its tools can read the token inside the container (mount and environment).',
+    'Residual risk: the coordinator and its tools can read the token in the runtime (secrets dir and environment).',
   ];
 }
 
@@ -741,18 +741,13 @@ export async function secretCopiesExist(projectId: string): Promise<boolean> {
 }
 
 /**
- * Removes materialized copies left behind when no container is running (host crash, reboot, Docker
- * quit). Never touches the Keychain / file-store originals. Returns true when something was removed.
+ * Removes materialized copies left behind when the runtime is not running (host crash, reboot).
+ * Never touches the Keychain / file-store originals. Returns true when something was removed.
  */
-export async function clearStaleSecrets(projectId: string, containerRunning: boolean): Promise<boolean> {
-  if (containerRunning || !(await secretCopiesExist(projectId))) return false;
+export async function clearStaleSecrets(projectId: string): Promise<boolean> {
+  if (!(await secretCopiesExist(projectId))) return false;
   await clearSecrets(projectId);
   return true;
-}
-
-/** Runs `compose.up()`; if it fails, the freshly materialized plaintext copies are removed before rethrowing. */
-export async function upClearingSecretsOnFailure(compose: { up(): Promise<void> }, projectId: string): Promise<void> {
-  try { await compose.up(); } catch (e) { await clearSecrets(projectId).catch(() => undefined); throw e; }
 }
 
 // ---------------------------------------------------------------- publisher bot token (host-wide)

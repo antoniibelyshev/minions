@@ -539,7 +539,7 @@ describe('wrapper signal handling releases the lock', () => {
     const lockOf = (paths: ReturnType<typeof layout>['paths']) => { const db = new RuntimeDb(paths.db); const l = db.coordinatorLock(); db.close(); return l; };
 
     it('SIGHUP during `claude --help` releases the lock, exits 129, and never starts claude', async () => {
-      vi.stubEnv('MINIONS_RUNTIME', 'container');
+      vi.stubEnv('MINIONS_RUNTIME', 'host');
       const { paths } = layout();
       const bus = signalBus();
       const child = signalledChild();
@@ -566,7 +566,7 @@ describe('wrapper signal handling releases the lock', () => {
     });
 
     it('Ctrl-C (SIGINT) during the Telegram probe releases the lock and exits 130', async () => {
-      vi.stubEnv('MINIONS_RUNTIME', 'container');
+      vi.stubEnv('MINIONS_RUNTIME', 'host');
       const { paths } = layout();
       writeFileSync(paths.telegramTokenFile, '123456789:AAHfakefakefakefakefakefakefake_-0123\n', { mode: 0o600 });
       const cfg = defaults(); cfg.communication.channel = 'telegram';

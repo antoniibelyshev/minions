@@ -422,7 +422,7 @@ describe('a session started through buildSessionCommand', { timeout: 30_000 }, (
     mkdirSync(join(root, 'secrets'), { mode: 0o700 });
     mkdirSync(join(root, 'scratch'));
     const paths = runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: s.state, MINIONS_WORKSPACE: join(root, 'ws'),
-      MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') }, { inContainer: false });
+      MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') });
     writeFileSync(paths.apiKeyFile, 'provisioned-key-0123456789abcdef', { mode: 0o600 });
     mkdirSync(paths.repo, { recursive: true }); // the session's cwd
     const env = {
