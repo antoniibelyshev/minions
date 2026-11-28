@@ -13,7 +13,7 @@ Related: [bootstrap.md, Host runtime](autonomy.md#removed-designs) (today's deci
 [coordinator-self-update.md](coordinator-self-update.md), [telegram-channel.md](telegram-channel.md) (task-67),
 [host-manager.md](autonomy.md#removed-designs), [coordinator-sessions.md](coordinator-sessions.md),
 [cli-surface.md](cli-surface.md), [local-auto-integration.md](local-auto-integration.md) (task-82),
-guide [Running without Docker](../guide.md#running-without-docker).
+guide [The runtime](../guide.md#the-runtime).
 
 **Supersedes.** This design supersedes one sentence in
 [coordinator-self-update.md, Relation to the dropped host-runtime "dev mode"](coordinator-self-update.md#relation-to-the-dropped-host-runtime-dev-mode):
@@ -88,7 +88,7 @@ What is missing (the gaps this design closes):
    sessions, and the Edit deny on `~/.claude/**` blocks the coordinator's auto-memory writes.
 7. **Unpinned tools.** Claude Code, Backlog.md and gh are the owner's global installs and may auto-update.
 8. **Never run live.** `e2e-host.sh` uses a fake `claude` and a fake `tmux`
-   ([compatibility.md](../compatibility.md#host-runtime-no-docker)). Linux hosts were never reviewed.
+   ([compatibility.md](../compatibility.md#linux)). Linux hosts were never reviewed.
 9. **The integration gate's sandbox depends on who starts it.** Every path that spawns `minions work integrate`
    (`startIntegratorDetached` in `src/runtime/integrator.ts`) today:
    - `Scheduler.kickIntegrator` (`src/runtime/scheduler.ts`), called from `Scheduler.record` (`work record`, also
