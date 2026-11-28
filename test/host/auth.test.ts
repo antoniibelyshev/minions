@@ -111,7 +111,7 @@ describe('env handling', () => {
   });
 });
 
-describe('--no-rewrite-loopback (accepted, ignored)', () => {
+describe('loopback env values (no rewrite; the --no-rewrite-loopback option is gone)', () => {
   it('keeps env values as given and stores no rewriteLoopback; an old project.json with the field still parses', async () => {
     const a = await buildAuth('login', [], { env: [`ANTHROPIC_BASE_URL=${CENTRAL_URL}`], rewriteLoopback: false } as Parameters<typeof buildAuth>[2]);
     expect(a).toEqual({ method: 'login', env: { ANTHROPIC_BASE_URL: CENTRAL_URL } });

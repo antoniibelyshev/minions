@@ -634,7 +634,9 @@ describe('owner behaviour defaults (task-34)', () => {
     const cfg = { ...base, delivery: { merge: 'disabled' as const }, git: { ...base.git, baseBranch: 'trunk' } };
     const g = await gen(cfg);
     const coord = await g.read('coordinator.md');
-    expect(coord).toContain('Then integrate each delivered branch into the local `trunk` yourself, one at a time, in `/workspace/repo` with `trunk` checked out and a clean tree');
+    // Host runtime only (host-only-runtime.md F-4): no container paths or classes in the coordinator prompt.
+    for (const gone of ['/workspace/repo', 'container clone', 'container-recreate', 'Docker container']) expect(coord).not.toContain(gone);
+    expect(coord).toContain('Then integrate each delivered branch into the local `trunk` yourself, one at a time, in the runtime workspace (your working directory) with `trunk` checked out and a clean tree');
     expect(coord).toContain('the integrated base arrives as `minions/trunk`');
     const merge = coord.indexOf('`git merge --no-ff --no-commit agent/<slug>`');
     const verify = coord.indexOf('then run the verification commands on the merged tree');

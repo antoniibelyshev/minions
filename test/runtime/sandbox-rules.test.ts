@@ -1,7 +1,5 @@
 // task-14.3: per-role L1 rules generation and the argv/JSON contract between the runner and minions-sandbox
 // (docs/design/agent-runtimes.md D4). Pure: no helper binary needed.
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TCP_CONNECT_PORTS, SANDBOX_BIN, SANDBOX_MIN_ABI, SANDBOX_RULES_VERSION, SYSTEM_FS_RULES,
@@ -118,36 +116,11 @@ describe('buildSandboxRules: per-role rules', () => {
   });
 });
 
-/** Keys the helper accepts, read from the C source so a contract drift fails here. */
-function helperKeys(): { top: string[]; fs: string[]; selfTest: string[]; access: string[]; version: number; minAbi: number } {
-  const src = readFileSync(join(import.meta.dirname, '..', '..', 'docker', 'minions-sandbox', 'minions-sandbox.c'), 'utf8');
-  const list = (re: RegExp) => [...(re.exec(src)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
-  return {
-    top: list(/top\[\] = \{([^}]*)\}/),
-    fs: list(/keys\[\] = \{ ("path"[^}]*)\}/),
-    selfTest: list(/keys\[\] = \{ ("fixtureDir"[^}]*)\}/),
-    access: [...src.matchAll(/strcmp\(s, "(read|write|execute)"\)/g)].map((m) => m[1]!),
-    version: Number(/#define RULES_VERSION (\d+)/.exec(src)?.[1]),
-    minAbi: Number(/#define MIN_ABI (\d+)/.exec(src)?.[1]),
-  };
-}
-
-describe('rules JSON contract with docker/minions-sandbox/minions-sandbox.c', () => {
-  it('emits only keys, access names and versions the helper accepts (it refuses unknown keys)', () => {
-    const k = helperKeys();
-    expect(k.top).toEqual(['version', 'minAbi', 'label', 'fs', 'tcpConnectPorts', 'selfTest']);
-    expect(k.version).toBe(SANDBOX_RULES_VERSION);
-    expect(k.minAbi).toBe(SANDBOX_MIN_ABI);
-    expect(k.access.sort()).toEqual(['execute', 'read', 'write']);
-    const rules: SandboxRules = {
-      ...buildSandboxRules(input(ROLES[0]!)),
-      selfTest: { fixtureDir: '/f', allowWrite: `${SCRATCH}/w`, allowRead: ['/usr/bin'], denyRead: ['/state/minions.db'], denyWrite: ['/state'] },
-    };
-    const parsed = JSON.parse(serializeRules(rules)) as Record<string, unknown> & { fs: Record<string, unknown>[]; selfTest: Record<string, unknown> };
-    for (const key of Object.keys(parsed)) expect(k.top, key).toContain(key);
-    for (const r of parsed.fs) for (const key of Object.keys(r)) expect(k.fs, key).toContain(key);
-    for (const key of Object.keys(parsed.selfTest)) expect(k.selfTest, key).toContain(key);
-    expect(serializeRules(rules).endsWith('\n')).toBe(true);
+// The helper's C source (docker/minions-sandbox) went with the Docker runtime (host-only-runtime.md F-4), so the
+// rules JSON contract is no longer checked against it.
+describe('rules JSON shape', () => {
+  it('serializes the rules as one JSON line', () => {
+    expect(serializeRules(buildSandboxRules(input(ROLES[0]!))).endsWith('\n')).toBe(true);
   });
 
   it('keeps the system rules in the shape the helper validates (absolute, optional only as a boolean)', () => {
@@ -181,19 +154,4 @@ describe('sandboxArgv: the runner -> helper argv', () => {
     expect(() => sandboxArgv('rules.json', ['codex'], { scratchDir: SCRATCH, secretValues: [] })).toThrow(/absolute/);
     expect(() => sandboxArgv(RULES_FILE, [], { scratchDir: SCRATCH, secretValues: [] })).toThrow(/no command/);
   });
-});
-
-describe('docker/Dockerfile builds the helper (owner-approved infrastructure change)', () => {
-  const dockerfile = readFileSync(join(import.meta.dirname, '..', '..', 'docker', 'Dockerfile'), 'utf8');
-
-  it('compiles it statically in a digest-pinned builder stage and installs only the binary at the literal path', () => {
-    expect(dockerfile).toMatch(/^FROM gcc:\d+\.\d+\.\d+-bookworm@sha256:[0-9a-f]{64} AS sandbox$/m);
-    expect(dockerfile).toContain('COPY docker/minions-sandbox/minions-sandbox.c /src/minions-sandbox.c');
-    expect(dockerfile).toMatch(/gcc -std=gnu11 -O2 -Wall -Wextra .*-static/);
-    expect(dockerfile).toContain(`COPY --from=sandbox /out/minions-sandbox ${SANDBOX_BIN}`);
-    const helperVersion = /#define HELPER_VERSION "([^"]+)"/.exec(readFileSync(join(import.meta.dirname, '..', '..', 'docker', 'minions-sandbox', 'minions-sandbox.c'), 'utf8'))?.[1];
-    // The build fails unless the binary reports the version of the source it was built from.
-    expect(dockerfile).toContain(`/out/minions-sandbox --version | grep -q "^minions-sandbox ${helperVersion!} "`);
-  });
-
 });

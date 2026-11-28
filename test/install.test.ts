@@ -23,8 +23,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
 /** Environment without npm_* variables inherited from `npm test` / `npx` (they can change npm pack's output). */
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k)));
 
-/** Files the CLI and the runtime image build read from the installed package root. */
-const RUNTIME_ASSETS = ['package.json', 'docker/Dockerfile', 'docker/minions-sandbox/minions-sandbox.c', 'schema/config.schema.json', 'templates/plugin'];
+/** Files the CLI reads from the installed package root. */
+const RUNTIME_ASSETS = ['package.json', 'schema/config.schema.json', 'templates/plugin'];
 
 describe('package.json for git-URL installs', () => {
   it('builds on install through the prepare hook', () => {
@@ -44,12 +44,14 @@ describe('package.json for git-URL installs', () => {
   });
 
   it('ships dist and the runtime assets', () => {
-    for (const f of ['dist', 'templates', 'docker', 'schema']) expect(pkg.files).toContain(f);
+    for (const f of ['dist', 'templates', 'schema']) expect(pkg.files).toContain(f);
+    expect(pkg.files).not.toContain('docker');
+    expect(pkg.scripts.e2e).toBeUndefined();
     for (const f of RUNTIME_ASSETS) expect(existsSync(join(root, f)), f).toBe(true);
   });
 
   it('keeps runtime assets tracked by git (dist is built, not committed)', () => {
-    const tracked = spawnSync('git', ['ls-files', '--', 'templates', 'docker', 'schema'], { cwd: root, encoding: 'utf8' });
+    const tracked = spawnSync('git', ['ls-files', '--', 'templates', 'schema'], { cwd: root, encoding: 'utf8' });
     if (tracked.status !== 0) return; // not a git checkout (e.g. unpacked tarball)
     for (const f of RUNTIME_ASSETS.filter((a) => a !== 'package.json')) {
       expect(tracked.stdout.split('\n').some((l) => l === f || l.startsWith(`${f}/`)), f).toBe(true);
