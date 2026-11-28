@@ -26,7 +26,6 @@ import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { publisherPaths } from '../core/paths.js';
-import { inMinionsContainer } from '../runtime/paths.js';
 import { publishPayloadOf, quotedReason, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
@@ -563,7 +562,6 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
  * PUBLISHER_RESTART_EXIT_CODE after a CLI reinstall. Returns the exit code.
  */
 export async function runPublisher(o: RunPublisherOptions = {}): Promise<number> {
-  if (inMinionsContainer()) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'The publisher runs only on the host.');
   const log = o.log ?? ((l: string) => process.stdout.write(`${new Date().toISOString()} ${l}\n`));
   const sleep = o.sleep ?? pause;
   await ensureDir(publisherPaths().dir, 0o700);
@@ -663,7 +661,6 @@ export interface TerminalPublish { request: ChangeRequestView; plan: PublishPlan
  * (no flag skips the question). `confirm` returns null without a terminal.
  */
 export async function publishFromTerminal(project: ProjectJson, requestId: string, o: { confirm: (q: string) => Promise<boolean | null>; dryRun?: boolean; ops?: PublisherOps }): Promise<TerminalPublish> {
-  if (inMinionsContainer()) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'Publishing runs only on the host.');
   const ops = o.ops ?? realOps();
   const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch, project };
   const open = await ops.requests(p);

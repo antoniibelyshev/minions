@@ -22,9 +22,6 @@ export function listUnavailable(config: MinionsConfig): Unavailable[] {
   const out: Unavailable[] = [];
   const has = (list: readonly string[], v: string) => list.includes(v);
   if (!has(SUPPORTED.communication, config.communication.channel)) out.push({ path: 'communication.channel', value: config.communication.channel, reason: 'this communication channel is not supported in v0.1' });
-  if (config.communication.channel === 'telegram' && config.container.network === 'none') {
-    out.push({ path: 'communication.channel', value: 'telegram', reason: 'Telegram needs outbound network (api.telegram.org, and the npm registry for the plugin\'s dependencies) but container.network is none; the coordinator runs terminal-only' });
-  }
   if (config.delivery.merge === 'auto-when-eligible') {
     const why = autoMergeConfigReasons(config);
       if (why.length) out.push({ path: 'delivery.merge', value: config.delivery.merge, reason: `local integration is unavailable: ${why.join('; ')}` });
@@ -59,9 +56,8 @@ export const REMOVED_KEYS: readonly string[] = [
   'backlog',
   'intake.sources',
   'intake.scope.externalAssignee',
-  'container.required',
-  'container.mountHostRepository',
-  'container.mountDockerSocket',
+  // The whole section (the Docker runtime, docs/design/host-only-runtime.md F-3); a layer that holds it gets one warning.
+  'container',
   'execution.oneActiveStagePerTask',
   'harnesses.junie',
   // Sessions are always on (task-152.1); the routine never restarts a claude to wake it (task-152.3).
@@ -113,9 +109,17 @@ function dropPath(obj: Obj, segs: string[]): void {
   }
 }
 
+/** Warned once per process: a config layer still holds the `container` section of the removed Docker runtime. */
+export const CONTAINER_SECTION_WARNING = 'the `container` settings section belongs to the removed Docker runtime and is ignored; delete it from the config file.';
+let containerWarned = false;
+
 /** A copy of a config (or a layer of one) without REMOVED_KEYS. Anything that is not an object is returned as is. */
 export function dropRemovedKeys(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
+  if (raw.container !== undefined && !containerWarned) {
+    containerWarned = true;
+    process.stderr.write(`warning: ${CONTAINER_SECTION_WARNING}\n`);
+  }
   const out = structuredClone(raw);
   for (const key of REMOVED_KEYS) dropPath(out, key.split('.'));
   return out;

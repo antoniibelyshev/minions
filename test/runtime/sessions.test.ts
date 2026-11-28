@@ -30,7 +30,7 @@ let env: NodeJS.ProcessEnv;
 const savedRuntime = process.env.MINIONS_RUNTIME;
 
 beforeEach(() => {
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   root = mkdtempSync(join(tmpdir(), 'minions-sessions-'));
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -42,7 +42,7 @@ beforeEach(() => {
   mkdirSync(join(root, 'secrets'), { mode: 0o700 });
   mkdirSync(join(root, 'scratch'));
   paths = runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'),
-    MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') }, { inContainer: false });
+    MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') });
   // The caller (the wrapper) carries the bot token, other credentials, worker markers and the coordinator's config dir.
   env = {
     PATH: `${bin}:/usr/bin:/bin`, HOME: '/home/node', LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8', TMPDIR: '/tmp', MINIONS_STATE_DIR: paths.state,

@@ -2,42 +2,35 @@
 import { z } from 'zod';
 import { modeDefaults, toMode } from '../config/modes.js';
 import { resolve, type EffectiveConfig } from '../config/resolve.js';
-import { AptPackagesSchema, MODES } from '../config/schema.js';
+import { MODES } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { readJson, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths, repoPaths, volumeNames } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { ClaudeAuthSchema } from './auth.js';
 
-const port = z.number().int().min(1).max(65535);
+/** Fields of the removed Docker runtime that a project.json of an earlier minions holds: dropped on read, never written. */
+const DOCKER_FIELDS = ['imageTag', 'container'] as const;
+const withoutDockerFields = (v: unknown) => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return v;
+  const out = { ...(v as Record<string, unknown>) };
+  for (const k of DOCKER_FIELDS) delete out[k];
+  return out;
+};
 
-export const ProjectJsonSchema = z.object({
+export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
   version: z.literal(1),
   projectId: z.uuid(),
   repoPath: z.string().min(1),
   gitCommonDir: z.string().min(1),
   visibility: z.enum(['shared', 'private']),
   mode: z.enum(MODES),
-  imageTag: z.string().min(1),
   baseBranch: z.string().min(1),
   remoteUrl: z.string().nullable(),
   gitIdentity: z.object({ name: z.string().min(1), email: z.string().min(1) }).strict(),
-  container: z.object({
-    cpus: z.number().positive(),
-    memoryMiB: z.number().int().min(512),
-    pidsLimit: z.number().int().min(64),
-    /** Size cap of the /tmp tmpfs (RAM, counted against memoryMiB); absent = DEFAULT_TMP_SIZE_MIB (src/host/docker.ts). */
-    tmpSizeMiB: z.number().int().min(64).optional(),
-    publishPorts: z.array(z.object({ host: port, container: port }).strict()),
-    network: z.enum(['outbound-internet', 'none']),
-    /** container.aptPackages applied to the image (sorted, unique; absent = none); runtimeImageTag in docker.ts derives the tag. */
-    aptPackages: AptPackagesSchema.optional(),
-    /** GPUs passed to the container, resolved from container.gpus (absent = none; resolveGpus in docker.ts). */
-    gpus: z.literal('nvidia').optional(),
-  }).strict(),
   /**
    * Claude authorization (host-only; never in shared/repository config, which the strict
-   * MinionsConfig schema rejects). Absent = interactive login inside the container.
+   * MinionsConfig schema rejects). Absent = interactive login.
    */
   claudeAuth: ClaudeAuthSchema.optional(),
   /**
@@ -47,7 +40,7 @@ export const ProjectJsonSchema = z.object({
   runtime: z.enum(['docker', 'host']).optional(),
   /** Telegram user id allowlisted when the project's bot first starts (from `minions defaults set telegram.owner`). */
   telegramOwner: z.string().regex(/^\d{1,20}$/).optional(),
-}).strict();
+}).strict());
 export type ProjectJson = z.infer<typeof ProjectJsonSchema>;
 
 /** "docker" only for a project of the removed Docker runtime (runtime absent or "docker"); see requireHostProject. */
@@ -84,9 +77,9 @@ export const loadProjectJson = (projectId: string) => readJson(projectPaths(proj
 /** loadProjectJson, refusing a Docker project (requireHostProject). */
 export const loadHostProject = async (projectId: string) => requireHostProject(await loadProjectJson(projectId));
 
-/** Subset of project.json the container may read (mounted ro at /opt/minions/config/project.json). */
+/** Subset of project.json the runtime may read (runtime/project.json). */
 export const runtimeProjectInfo = (p: ProjectJson) => ({
-  projectId: p.projectId, visibility: p.visibility, mode: p.mode, imageTag: p.imageTag,
+  projectId: p.projectId, visibility: p.visibility, mode: p.mode,
   baseBranch: p.baseBranch, remoteUrl: p.remoteUrl, gitIdentity: p.gitIdentity,
   ...(p.telegramOwner ? { telegramOwner: p.telegramOwner } : {}),
 });

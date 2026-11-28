@@ -6,8 +6,7 @@
 //   (libsecret `secret-tool`) when available, else a 0600 file in a 0700 directory under the host
 //   data root (`<root>/credentials/<projectId>/`), outside the repository.
 // - `projects/<id>/credentials.json` holds only a reference (backend + locator), never the token.
-// - For the container, each token is materialized into `projects/<id>/secrets/<kind file>` (0600;
-//   0640 with the private primary group for a Linux host uid != 1000, see secrets-access.ts),
+// - For the container, each token is materialized into `projects/<id>/secrets/<kind file>` (0600, see secrets-access.ts),
 //   whose *directory* is bind-mounted read-only at /opt/minions/secrets. The credential store itself
 //   is never mounted. Materialized copies are removed on `minions down`.
 // - The Telegram bot token is read inside the container only by `minions coordinator run`, which
@@ -18,14 +17,14 @@ import { z } from 'zod';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { atomicWrite, ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { prepareSecretsDir, probeSecretsAccess, secretFileMode, secretGid, type SecretsAccess } from './secrets-access.js';
+import { SECRET_FILE_MODE, prepareSecretsDir } from './secrets-access.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir, credentialStoreFile, defaultsPath, projectPaths, publisherPaths } from '../core/paths.js';
 import { BOTFATHER_URL, checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { loadRegistry } from './registry.js';
 
 export { BOTFATHER_URL, checkTelegramTokenFormat };
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 
 export type Fetch = typeof fetch;
 
@@ -101,7 +100,7 @@ export function telegramBotGuidance(): string[] {
     '  `minions telegram access pair <code>` on the host, then lock down with `minions telegram access policy allowlist`.',
     'Pair only yourself: every allowlisted sender can control the coordinator and approve tool-permission prompts.',
     '  Unpaired senders get no access; their messages are dropped before they reach the coordinator.',
-    'Residual risk: the coordinator and its tools can read the token inside the container (mount and environment).',
+    'Residual risk: the coordinator and its tools can read the token in the runtime (secrets dir and environment).',
   ];
 }
 
@@ -669,13 +668,13 @@ export const secretFile = (projectId: string, kind: CredentialKind) => join(proj
 export type Materialized = Record<CredentialKind['name'], boolean>;
 
 /**
- * Ensures the mounted secrets directory exists (0700; 0750 with a private group, see secrets-access.ts)
+ * Ensures the secrets directory exists (0700, see secrets-access.ts)
  * and writes every provisioned token into it (0600; 0640) via an atomic rename, removing stale copies of kinds that are not provisioned. A store read
  * failure for one kind keeps its last materialized copy (the directory is bind-mounted into a possibly
  * running container, which must not lose the token) and is rethrown after the other kinds are handled.
  */
-export async function materializeSecrets(projectId: string, runner: Runner = run, access: SecretsAccess = probeSecretsAccess()): Promise<Materialized> {
-  await prepareSecretsDir(projectPaths(projectId).secretsDir, access);
+export async function materializeSecrets(projectId: string, runner: Runner = run): Promise<Materialized> {
+  await prepareSecretsDir(projectPaths(projectId).secretsDir);
   const out = { telegram: false, codex: false, claude: false } as Materialized;
   let failure: unknown;
   for (const kind of CREDENTIAL_KINDS) {
@@ -683,7 +682,7 @@ export async function materializeSecrets(projectId: string, runner: Runner = run
     let token: string | null;
     try { token = await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
     if (!token) { await rm(file, { force: true }); continue; }
-    await atomicWrite(file, token + '\n', { mode: secretFileMode(access), gid: secretGid(access) });
+    await atomicWrite(file, token + '\n', { mode: SECRET_FILE_MODE });
     out[kind.name] = true;
   }
   if (failure) throw failure;
@@ -742,18 +741,13 @@ export async function secretCopiesExist(projectId: string): Promise<boolean> {
 }
 
 /**
- * Removes materialized copies left behind when no container is running (host crash, reboot, Docker
- * quit). Never touches the Keychain / file-store originals. Returns true when something was removed.
+ * Removes materialized copies left behind when the runtime is not running (host crash, reboot).
+ * Never touches the Keychain / file-store originals. Returns true when something was removed.
  */
-export async function clearStaleSecrets(projectId: string, containerRunning: boolean): Promise<boolean> {
-  if (containerRunning || !(await secretCopiesExist(projectId))) return false;
+export async function clearStaleSecrets(projectId: string): Promise<boolean> {
+  if (!(await secretCopiesExist(projectId))) return false;
   await clearSecrets(projectId);
   return true;
-}
-
-/** Runs `compose.up()`; if it fails, the freshly materialized plaintext copies are removed before rethrowing. */
-export async function upClearingSecretsOnFailure(compose: { up(): Promise<void> }, projectId: string): Promise<void> {
-  try { await compose.up(); } catch (e) { await clearSecrets(projectId).catch(() => undefined); throw e; }
 }
 
 // ---------------------------------------------------------------- publisher bot token (host-wide)

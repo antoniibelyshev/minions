@@ -4,8 +4,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Secrets modes under the default (owner) access, whoever runs the suite: see pin-secrets-access.ts.
-vi.mock('../../src/host/secrets-access.js', async (orig) => (await import('./pin-secrets-access.js')).pinOwnerAccess(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { join: j } = await import('node:path');
@@ -34,7 +32,7 @@ const { redact } = await import('../../src/core/output.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { hostChannelServerProbe } = await import('../../packages/telegram-channel/src/index.js');
 const { defaults } = await import('../helpers.js');
-const { dockerDown, dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 type RunResult = import('../../src/core/exec.js').RunResult;
 type RunOptions = import('../../src/core/exec.js').RunOptions;
 
@@ -199,8 +197,6 @@ describe('config support', () => {
     expect(validateConfig(c).communication.channel).toBe('telegram');
     expect(listUnavailable(c)).toEqual([]);
     expect(DEFERRED_FEATURES as readonly string[]).not.toContain('Telegram');
-    c.container.network = 'none';
-    expect(listUnavailable(c).find((u) => u.path === 'communication.channel')?.reason).toMatch(/terminal-only/);
   });
 });
 
@@ -242,7 +238,7 @@ describe('init and doctor', () => {
   it('a token stored after init (no init prompt on the host runtime) never leaks; doctor reports ok', async () => {
     const repo = makeRepo(env.root);
     const a = answering({}, [TOKEN]);
-    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io, dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io });
     expect(r.telegram).toBeUndefined();
     expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
     expect(r.plan.communication.channel).toBe('auto');
@@ -291,7 +287,7 @@ describe('init and doctor', () => {
   it('independent, interactive init: no token prompt on the host runtime; doctor reports it missing', async () => {
     const repo = makeRepo(env.root);
     const a = answering({ 'Store the Telegram bot token': 'y' }, [TOKEN]);
-    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io, dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io });
     expect(r.telegram).toBeUndefined();
     expect(a.asked.some((q) => q.startsWith('Store the Telegram bot token') || q.startsWith('secret:'))).toBe(false);
     const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
@@ -301,7 +297,7 @@ describe('init and doctor', () => {
 
   it('non-interactive independent init without a token: terminal mode, no prompt', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     expect(r.plan.communication.channel).toBe('auto');
     expect(r.telegram).toBeUndefined();
     const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
@@ -312,7 +308,7 @@ describe('init and doctor', () => {
 
   it('supervised projects (terminal): Telegram reported as not selected, no prompt', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'supervised', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'supervised', path: repo, yes: true, visibility: 'private' });
     expect(r.plan.communication.channel).toBe('terminal');
     expect(r.telegram).toBeUndefined();
     const doc = await runDoctor({ cwd: repo, runner: recorder().runner });

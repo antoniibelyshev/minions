@@ -24,7 +24,6 @@ describe('modes', () => {
       delivery: { merge: 'auto-when-eligible' },
       communication: { channel: 'auto' },
       budgets: { dailyUsd: 20, taskUsd: 5 },
-      container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512 },
       execution: { maxActiveTasks: 3, maxEngineers: 2 },
       coordinator: { sessions: { threads: true } },
       routine: { enabled: true, digestAt: ['09:00'] },
@@ -171,8 +170,8 @@ describe('validation', () => {
   });
 
   it('rejects wrong types with dotted path', () => {
-    const e = fail(() => resolve({ defaults: defaults(), local: { container: { cpus: 'four' } } }));
-    expect(e.message).toContain('container.cpus');
+    const e = fail(() => resolve({ defaults: defaults(), local: { execution: { maxActiveTasks: 'four' } } }));
+    expect(e.message).toContain('execution.maxActiveTasks');
     expect(e.message).toContain('local configuration');
   });
 
@@ -211,13 +210,13 @@ describe('layering and provenance', () => {
     const { config, provenance } = resolve({
       defaults: defaults(),
       project: { execution: { maxActiveTasks: 3 }, verification: { commands: ['npm test'] } },
-      local: { container: { cpus: 2 } },
+      local: { communication: { progress: 'quiet' } },
       session: { execution: { maxEngineers: 1 } },
     });
     expect(config.execution).toMatchObject({ maxActiveTasks: 3, maxEngineers: 1 });
     expect(provenance['execution.maxActiveTasks']).toBe('project');
     expect(provenance['verification.commands']).toBe('project');
-    expect(provenance['container.cpus']).toBe('local');
+    expect(provenance['communication.progress']).toBe('local');
     expect(provenance['execution.maxEngineers']).toBe('session');
     expect(provenance['models.default']).toBe('default');
     expect(provenance['capabilities.base.merge']).toBe('default');
@@ -235,7 +234,6 @@ describe('layering and provenance', () => {
     expect(e.message).toContain('capabilities.base.merge');
     expect(fail(() => resolve({ defaults: defaults(), session: { execution: { maxActiveTasks: 5 } } })).code).toBe('POLICY_DENIED');
     expect(fail(() => resolve({ defaults: defaults(), session: { models: { default: 'gpt' } } })).code).toBe('POLICY_DENIED');
-    expect(fail(() => resolve({ defaults: defaults(), session: { container: { cpus: 1 } } })).code).toBe('INVALID_CONFIG');
   });
 
   it('session override can narrow, raising role rules too', () => {

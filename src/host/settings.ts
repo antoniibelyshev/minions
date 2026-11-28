@@ -9,9 +9,7 @@
 // - `prompt` settings live in the coordinator's prompt and the agent definitions (the plugin), which Claude
 //   Code reads at session start; `launch` settings are coordinator launch arguments (channel, model,
 //   effort, permission mode). Both need a coordinator restart (offered, graceful: refused while workers run);
-// - `recreate` settings are compose, image or mount settings: `minions upgrade` applies them (container recreated;
-//   its files step copies the container limits into project.json, which compose is generated from).
-// Each setting also carries its class (live / restart / recreate) and hostOwned flag, consistent with the schema
+// Each setting also carries its class (live / restart) and hostOwned flag, consistent with the schema
 // classification (src/config/setting-classes.ts).
 // Writes go to the host-only config.local.json by default; the shared .minions/config.json (a sensitive,
 // committed path) only with an explicit `shared` choice on a shared install. Values are validated with the
@@ -39,21 +37,21 @@ import { refreshDerived } from './install.js';
 import { mergeOverlay } from './control-overlay.js';
 import { loadEffectiveConfig, projectConfigPath, resolveEffective, type ProjectJson } from './project.js';
 
-export const SETTING_GROUPS = ['Delivery', 'Verification', 'Reporting', 'Models', 'Concurrency', 'Policy', 'Permissions', 'Integrations', 'Pause', 'Agents', 'Container'] as const;
+export const SETTING_GROUPS = ['Delivery', 'Verification', 'Reporting', 'Models', 'Concurrency', 'Policy', 'Permissions', 'Integrations', 'Pause', 'Agents'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
-/** live: enforced by the runtime from the regenerated config; prompt/launch: needs a coordinator restart; recreate: needs `minions upgrade`. */
-export type SettingApply = 'live' | 'prompt' | 'launch' | 'recreate';
+/** live: enforced by the runtime from the regenerated config; prompt/launch: needs a coordinator restart. */
+export type SettingApply = 'live' | 'prompt' | 'launch';
 export type { SettingClass };
 
 /** The class of an apply mode (prompt and launch both mean a coordinator restart). */
 export const applyClass = (apply: SettingApply): Exclude<SettingClass, 'fixed'> =>
-  apply === 'live' ? 'live' : apply === 'recreate' ? 'recreate' : 'restart';
+  apply === 'live' ? 'live' : 'restart';
 
-/** When a change takes effect: now (the next runtime command), after a coordinator restart, or after `minions upgrade`. */
-export type TakesEffect = 'now' | 'restart' | 'upgrade';
+/** When a change takes effect: now (the next runtime command) or after a coordinator restart. */
+export type TakesEffect = 'now' | 'restart';
 export const takesEffectOf = (cls: SettingClass): TakesEffect | null =>
-  cls === 'live' ? 'now' : cls === 'restart' ? 'restart' : cls === 'recreate' ? 'upgrade' : null;
+  cls === 'live' ? 'now' : cls === 'restart' ? 'restart' : null;
 export type SettingType = 'enum' | 'int' | 'number' | 'bool' | 'model' | 'models' | 'list' | 'text' | 'secret' | 'control';
 export type SettingLayer = 'local' | 'shared';
 
@@ -86,7 +84,6 @@ const RESTART_WHY: Record<SettingApply, string> = {
   live: 'takes effect on the next runtime command (the coordinator prompt catches up on its next restart)',
   prompt: 'the coordinator and worker definitions read it at session start: needs a coordinator restart',
   launch: 'a coordinator launch setting: needs a coordinator restart',
-  recreate: 'a container setting (compose, image or mounts): needs `minions upgrade` (the container is recreated, volumes kept)',
 };
 
 const more = (what: string) => (from: Value, to: Value) => (typeof from === 'number' && typeof to === 'number' && to > from ? `${what} (${from} -> ${to})` : null);
@@ -311,20 +308,6 @@ const DECLARED: readonly DeclaredSetting[] = [
     loosens: ontoProcessHarness('worker roles without their own harness that this version allows') },
   { key: 'secrets.codex', group: 'Agents', label: 'OpenAI API key (Codex)', type: 'secret', apply: 'live', hostOwned: true,
     description: 'OpenAI API key for Codex process workers (`minions auth codex`); the runner reads it at each `work run`' },
-  // ---- Container (resource limits: `minions upgrade` copies them into project.json and recreates the container;
-  // syncContainerLimits in src/host/install.ts). network and publishPorts are isolation (host-owned) and stay setup-only.
-  { key: 'container.cpus', group: 'Container', label: 'Container CPUs', type: 'number', apply: 'recreate',
-    description: 'CPU limit of the project container (compose cpus; fractions allowed)' },
-  { key: 'container.memoryMiB', group: 'Container', label: 'Container memory (MiB)', type: 'int', min: 512, apply: 'recreate',
-    description: 'memory limit of the project container (compose mem_limit; the /tmp tmpfs counts against it)' },
-  { key: 'container.pidsLimit', group: 'Container', label: 'Container process limit', type: 'int', min: 64, apply: 'recreate',
-    description: 'maximum number of processes in the project container (compose pids_limit)' },
-  { key: 'container.tmpSizeMiB', group: 'Container', label: 'Container /tmp size (MiB)', type: 'int', min: 64, optional: true, apply: 'recreate',
-    description: 'size cap of the /tmp tmpfs (RAM, counted against the memory limit; default 1024)' },
-  { key: 'container.gpus', group: 'Container', label: 'Container GPUs', type: 'enum', choices: ['auto', 'nvidia', 'none'], optional: true, apply: 'recreate',
-    description: 'GPUs in the project container: auto = NVIDIA GPUs when the host has the NVIDIA container toolkit (Linux); Docker on macOS cannot pass Metal (MPS) through' },
-  { key: 'container.aptPackages', group: 'Container', label: 'Extra Debian packages', type: 'list', optional: true, apply: 'recreate',
-    description: 'Debian packages added to the runtime image (Docker runtime; `minions upgrade`, or `minions start` of a stopped container, builds the derived image). The coordinator\'s `minions control set container.aptPackages` takes precedence' },
 ];
 
 export const SETTINGS: readonly SettingDef[] = DECLARED.map(withClass);
@@ -423,15 +406,13 @@ export interface SettingView {
   value: Value;
   source: SourceLabel;
   apply: SettingApply;
-  /** live / restart / recreate. */
+  /** live / restart. */
   class: SettingClass;
   /** Host-owned: the container can never propose a change. */
   hostOwned: boolean;
   needsRegenerate: boolean;
   /** A change needs a coordinator restart (class restart). */
   needsRestart: boolean;
-  /** A change needs `minions upgrade` (class recreate: the container is recreated). */
-  needsUpgrade: boolean;
   /** One-line note on how a change takes effect. */
   effect: string;
   /** Whether a change of this setting can loosen policy (a confirmation lists what it allows). */
@@ -510,7 +491,7 @@ export function viewSetting(def: SettingDef, ctx: SettingsContext): SettingView 
     key: def.key, group: def.group, label: def.label, description: def.description, type: def.type,
     ...(def.choices ? { choices: def.choices } : {}), ...(def.optional ? { optional: true } : {}), ...(def.separator ? { separator: def.separator } : {}),
     value: currentValue(def, ctx), source: sourceOf(def, ctx), apply: def.apply, class: def.class, hostOwned: def.hostOwned,
-    needsRegenerate: isConfig, needsRestart: isConfig && def.class === 'restart', needsUpgrade: isConfig && def.class === 'recreate',
+    needsRegenerate: isConfig, needsRestart: isConfig && def.class === 'restart',
     effect: isConfig ? RESTART_WHY[def.apply] : def.type === 'secret' ? `run \`minions auth ${def.key.slice('secrets.'.length)}\` to change it` : 'applied to the running runtime at once',
     canLoosen: !!def.loosens,
   };
@@ -613,8 +594,6 @@ export interface SettingChange {
   loosens: string | null;
   /** The change needs a coordinator restart (class restart). */
   needsRestart: boolean;
-  /** The change needs `minions upgrade` (class recreate). */
-  needsUpgrade: boolean;
   apply: SettingApply;
   class: SettingClass;
   hostOwned: boolean;
@@ -671,7 +650,7 @@ export async function planSetting(ctx: SettingsContext, key: string, to: Value, 
   const changed = !same(from, now);
   return {
     key, from, to, layer, file, changed, loosens: changed && def.loosens ? def.loosens(from, now) : null,
-    needsRestart: changed && def.class === 'restart', needsUpgrade: changed && def.class === 'recreate',
+    needsRestart: changed && def.class === 'restart',
     apply: def.apply, class: def.class, hostOwned: def.hostOwned, effective, revision, warnings,
   };
 }

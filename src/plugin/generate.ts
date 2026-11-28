@@ -45,9 +45,6 @@ const DEFAULT_ROLE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write'];
 
 export type PluginRuntime = 'docker' | 'host';
 
-/** Missing toolchains in the container (docs/design/autonomy.md Decision 14): coordinator and engineer guidance. */
-export const COORDINATOR_TOOLS_GUIDANCE = 'Missing toolchains (Docker runtime): workers install them without root into the persistent `/opt/tools` volume, which is on PATH for workers, the verify step and the integrator: rustup with the preset `CARGO_HOME`/`RUSTUP_HOME`, a Go tarball unpacked into `/opt/tools/goroot`, `uv`, other binaries into `/opt/tools/bin`. System packages (libraries, `pkg-config`) need `minions control set container.aptPackages \'["<pkg>",...]\' --reason <why>`; the image is rebuilt only when the owner runs `minions upgrade` (or restarts the container), so tell the owner a restart is pending.';
-export const ENGINEER_TOOLS_GUIDANCE = '- A missing toolchain (Docker runtime): install it yourself without root into `/opt/tools` (kept across restarts; on PATH for you and for the verify step): `rustup-init -y --no-modify-path` (CARGO_HOME and RUSTUP_HOME are preset), a Go tarball unpacked into `/opt/tools/goroot`, `uv`, other binaries into `/opt/tools/bin`. A missing system package (apt) you cannot install: name it in `findings`; the coordinator adds it to the image.';
 
 export interface GenerateOptions {
   /**
@@ -507,8 +504,8 @@ function sshHostsText(hosts: string[]): string {
 function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record<string, string> {
   const ssh = runtime === 'docker' ? '' : sandboxExceptionGuidance(cfg);
   return {
-    toolsGuidance: runtime === 'docker' ? `\n\n${COORDINATOR_TOOLS_GUIDANCE}` : ssh ? `\n\n${ssh}` : '',
-    engineerToolsGuidance: runtime === 'docker' ? `\n${ENGINEER_TOOLS_GUIDANCE}` : ssh ? `\n- ${ssh}` : '',
+    toolsGuidance: ssh ? `\n\n${ssh}` : '',
+    engineerToolsGuidance: ssh ? `\n- ${ssh}` : '',
     telegramGuidance: telegramGuidance(cfg),
     outboxCheck: outboxCheck(cfg),
     digestRule: digestRule(cfg),

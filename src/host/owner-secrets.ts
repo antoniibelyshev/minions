@@ -9,7 +9,7 @@ import { MIN_MASK_BYTES } from '../core/redact.js';
 import { atomicWrite, writeJson } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import { checkSecretName, listGrants, MAX_SECRET_BYTES, ownerSecretsDir, readManifest, type SecretManifest } from '../runtime/secrets.js';
-import { prepareSecretsDir, probeSecretsAccess, secretFileMode, secretGid, type SecretsAccess } from './secrets-access.js';
+import { SECRET_FILE_MODE, prepareSecretsDir } from './secrets-access.js';
 
 const ROLE = /^[a-z][a-z0-9-]{0,39}$/;
 const manifestFile = (projectId: string) => join(projectPaths(projectId).runtimeDir, 'secrets.json');
@@ -33,16 +33,15 @@ export function shortSecretWarning(name: string, bytes: number): string | undefi
 }
 
 /** Stores (or replaces) a value; `roles` adds grants. Returns names and grants, never the value. */
-export async function setOwnerSecret(projectId: string, name: string, value: string, o: { roles?: string[]; now?: Date; access?: SecretsAccess } = {}) {
+export async function setOwnerSecret(projectId: string, name: string, value: string, o: { roles?: string[]; now?: Date } = {}) {
   checkSecretName(name);
   const v = value.replace(/\r?\n$/, '');
   if (!v) throw new MinionsError('PRECONDITION', 'The secret is empty.');
   if (Buffer.byteLength(v) > MAX_SECRET_BYTES) throw new MinionsError('PRECONDITION', `The secret is larger than ${MAX_SECRET_BYTES} bytes.`);
   const roles = checkRoles(o.roles ?? []);
-  const access = o.access ?? probeSecretsAccess();
-  await prepareSecretsDir(projectPaths(projectId).secretsDir, access);
-  await prepareSecretsDir(valuesDir(projectId), access);
-  await atomicWrite(join(valuesDir(projectId), name), v, { mode: secretFileMode(access), gid: secretGid(access) });
+  await prepareSecretsDir(projectPaths(projectId).secretsDir);
+  await prepareSecretsDir(valuesDir(projectId));
+  await atomicWrite(join(valuesDir(projectId), name), v, { mode: SECRET_FILE_MODE });
   const m = readManifest(manifestFile(projectId));
   const prev = m.secrets[name];
   m.secrets[name] = { roles: [...new Set([...(prev?.roles ?? []), ...roles])].sort(), bytes: Buffer.byteLength(v), setAt: (o.now ?? new Date()).toISOString() };

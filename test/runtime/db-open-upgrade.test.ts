@@ -7,7 +7,7 @@ import { openDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { tmp } from './fixtures.js';
 
-const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 
 describe('runtime DB upgrade from an older schema', () => {
   it('migrates a schema_version 3 DB (no outbox/task_stages/leases.harness) and keeps its data', () => {

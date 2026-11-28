@@ -7,15 +7,6 @@ import { run, type RunOptions, type RunResult } from '../core/exec.js';
 
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
-export interface DockerStatus {
-  daemon: boolean;
-  serverVersion: string | null;
-  compose: boolean;
-  composeVersion: string | null;
-  error?: string;
-}
-export type DockerProbe = () => Promise<DockerStatus>;
-
 export interface Discovery {
   repoPath: string;
   git: {
@@ -31,7 +22,6 @@ export interface Discovery {
   verificationCommands: string[];
   /** Proposed verification.setupCommands from the lockfile (empty without one). */
   setupCommands: string[];
-  dockerfile: boolean;
   host: { cpus: number; memoryMiB: number; platform: string; arch: string };
 }
 
@@ -59,27 +49,6 @@ export function sanitizeRemoteUrl(url: string | null): string | null {
 async function gitOut(runner: Runner, cwd: string, args: string[]): Promise<string | null> {
   const r = await runner('git', [...HOST_GIT, ...args], { cwd, allowFailure: true, timeoutMs: 15_000 });
   return r.code === 0 ? r.stdout.trim() || null : null;
-}
-
-/** Parses `docker compose version --short` output into a major version (v2+ required). */
-export function composeMajor(version: string | null): number {
-  const m = /^v?(\d+)\./.exec(version?.trim() ?? '');
-  return m ? Number(m[1]) : 0;
-}
-
-export function dockerProbe(runner: Runner = run): DockerProbe {
-  return async () => {
-    const info = await runner('docker', ['info', '--format', '{{.ServerVersion}}'], { allowFailure: true, timeoutMs: 20_000 });
-    const daemon = info.code === 0 && !!info.stdout.trim();
-    const comp = await runner('docker', ['compose', 'version', '--short'], { allowFailure: true, timeoutMs: 20_000 });
-    const composeVersion = comp.code === 0 ? comp.stdout.trim() || null : null;
-    const status: DockerStatus = {
-      daemon, serverVersion: daemon ? info.stdout.trim() : null,
-      compose: composeMajor(composeVersion) >= 2, composeVersion,
-    };
-    if (!daemon) status.error = (info.stderr || info.stdout).trim().split('\n').slice(-1)[0] || 'docker info failed';
-    return status;
-  };
 }
 
 function lockfileManager(files: Set<string>): Discovery['packageJson']['packageManager'] {
@@ -150,7 +119,6 @@ export async function discover(repoPath: string, runner: Runner = run): Promise<
     packageJson: { present: pkgPresent, scripts, packageManager },
     verificationCommands: proposeVerification(scripts, packageManager),
     setupCommands: proposeSetup(top),
-    dockerfile: top.has('Dockerfile') || top.has('Containerfile'),
     host: { cpus: cpus().length, memoryMiB: Math.floor(totalmem() / 1048576), platform: process.platform, arch: process.arch },
   };
 }

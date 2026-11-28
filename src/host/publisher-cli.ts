@@ -6,7 +6,7 @@ import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { loadDefaults } from './auth.js';
 import { BOTFATHER_URL, backendLabel, loadPublisherCredentialRef, provisionPublisherToken, removePublisherToken, type Fetch, type PublisherProvisionResult } from './credentials.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import type { ProjectJson } from './project.js';
 import { pushAuthFacts, remoteUrlOf } from './publish.js';
 import { publishSettings } from './publisher.js';

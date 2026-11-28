@@ -36,7 +36,7 @@ vi.mock('../../src/host/project.js', async (importOriginal) => {
 const { harnessChecks, harnessSkipChecks, parseWorkProbe } = await import('../../src/host/harness-checks.js');
 const { runInit } = await import('../../src/host/install.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
-const { dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 
 const sandbox = (over: Partial<SelfTestReport> = {}): SelfTestReport => ({ state: 'ok', detail: 'ok (Landlock ABI 8, 29 checks)', abi: 8, arch: 'aarch64', helperVersion: '1.0.0', checks: [], ...over });
 const codexOk = { id: 'codex', found: true, version: '0.130.0', pinned: '0.130.0', ok: true, detail: 'codex 0.130.0 (pinned)' };
@@ -121,7 +121,7 @@ const ok = (data: WorkProbeReport): RunResult => ({ code: 0, stdout: JSON.string
 describe('runDoctor (doctor): harness.* checks', () => {
   it('Claude-only config: no harness.* checks and the probe is never run', async () => {
     const repo = makeRepo(env.root);
-    await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const calls: string[] = [];
     const r = await runDoctor({ cwd: repo, runner: container(ok(report()), calls) });
     expect(r.checks.filter((c) => c.name.startsWith('harness.'))).toEqual([]);

@@ -12,7 +12,7 @@ import { BOTFATHER_URL } from '../../packages/telegram-channel/src/index.js';
 import { formatChannel, resolveChannel, type ChannelResolution, type ChannelFacts } from '../telegram/channel.js';
 import { editProjectConfig } from './config-write.js';
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
@@ -30,15 +30,15 @@ export async function telegramTokenStored(projectId: string): Promise<boolean> {
   return !!(await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
 }
 
-/** Host-side channel facts: stored token reference, runtime, network. The plugin probe is left to the launch. */
-export async function hostChannelFacts(project: ProjectJson, config: Pick<MinionsConfig, 'container'>, opts: { token?: ChannelFacts['token']; probe?: ChannelFacts['probe'] } = {}): Promise<ChannelFacts> {
+/** Host-side channel facts: stored token reference and runtime. The plugin probe is left to the launch. */
+export async function hostChannelFacts(project: ProjectJson, opts: { token?: ChannelFacts['token']; probe?: ChannelFacts['probe'] } = {}): Promise<ChannelFacts> {
   const token = opts.token ?? ((await telegramTokenStored(project.projectId)) ? 'ok' : 'missing');
-  return { token, runtime: runtimeOf(project), network: config.container.network, ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
+  return { token, runtime: runtimeOf(project), ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
 }
 
 /** communication.channel of a registered project, resolved on the host (prediction: the launch runs the plugin probe). */
-export async function hostChannel(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>, opts: Parameters<typeof hostChannelFacts>[2] = {}): Promise<ChannelResolution> {
-  return resolveChannel(config.communication.channel, await hostChannelFacts(project, config, opts));
+export async function hostChannel(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>, opts: Parameters<typeof hostChannelFacts>[1] = {}): Promise<ChannelResolution> {
+  return resolveChannel(config.communication.channel, await hostChannelFacts(project, opts));
 }
 
 async function runtimeRunning(project: ProjectJson, runner?: Runner): Promise<boolean> {
@@ -118,7 +118,7 @@ export async function setChannel(project: ProjectJson, to: ChannelSetting, o: { 
     applied = done.written;
     revision = done.revision;
   }
-  const r = resolveChannel(plan.effective.communication.channel, await hostChannelFacts(project, plan.effective));
+  const r = resolveChannel(plan.effective.communication.channel, await hostChannelFacts(project));
   const steps = channelNextSteps({
     to, runtime: runtimeOf(project), tokenStored, shared: project.visibility === 'shared', running, changed: plan.changed && !o.dryRun,
     localOverride, localPath: projectPaths(project.projectId).configLocalJson,

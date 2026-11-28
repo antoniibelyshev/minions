@@ -21,7 +21,7 @@ export function fenceLayout(rootDir: string) {
   const paths = runtimePaths({
     MINIONS_STATE_DIR: state, MINIONS_WORKSPACE: workspace, MINIONS_SECRETS_DIR: secretsDir,
     MINIONS_CONFIG: join(projectDir, 'runtime', 'config.json'), MINIONS_PLUGIN_DIR: join(projectDir, 'plugin'),
-  }, { inContainer: false });
+  });
   const host: HostHardening = { home: join(root, 'home'), workspace, state, secretsDir, credentialsDir: join(root, 'credentials'), projectDir, hostRoot: root };
   for (const d of [state, paths.results, paths.scratch, join(secretsDir, 'env'), paths.worktrees]) mkdirSync(d, { recursive: true });
   return { root, projectDir, state, workspace, secretsDir, paths, host };

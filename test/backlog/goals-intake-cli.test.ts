@@ -26,7 +26,7 @@ beforeAll(() => {
   writeFileSync(config, JSON.stringify(cfg));
   writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n');
   delete process.env.MINIONS_ROLE;
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
 });
 afterAll(() => {
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }

@@ -15,7 +15,6 @@ vi.mock('../../src/plugin/generate.js', async () => {
     },
   };
 });
-vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths, volumeNames } from '../../src/core/paths.js';
 import { DOCKER_RUNTIME_REFUSED, LAST_DOCKER_VERSION, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
@@ -27,8 +26,7 @@ import { initFromTemplate, withHome } from './fixtures.js';
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
   version: 1, projectId: ID, repoPath: '/repos/alpha', gitCommonDir: '/repos/alpha/.git', visibility: 'private', mode: 'independent',
-  imageTag: 'minions:test', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
-  container: { cpus: 2, memoryMiB: 2048, pidsLimit: 256, publishPorts: [], network: 'outbound-internet' },
+  baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
   ...(runtime ? { runtime } : {}),
 });
 

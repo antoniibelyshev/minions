@@ -6,7 +6,7 @@
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { loadCredentialRefs, projectsUsingBot, type CredentialsJson } from './credentials.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import { hostChannel } from './channel-cli.js';
@@ -19,7 +19,7 @@ export interface BotGuardDeps {
   /** Whether that project's coordinator is running and polling Telegram. */
   coordinatorPollsBot?: (projectId: string) => Promise<boolean>;
   /** Channel resolution (wantsTelegram) of the project being started. */
-  wantsTelegram?: (project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>) => Promise<boolean>;
+  wantsTelegram?: (project: ProjectJson, config: Pick<MinionsConfig, 'communication'>) => Promise<boolean>;
   runner?: Runner;
 }
 
@@ -82,7 +82,7 @@ export const botConflictError = (c: BotConflict) => new MinionsError('CONFLICT',
  * coordinator polls the same bot. Terminal mode (channel terminal, or auto without a token) is never
  * checked and always starts.
  */
-export async function assertBotFree(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>, deps: BotGuardDeps = {}): Promise<void> {
+export async function assertBotFree(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>, deps: BotGuardDeps = {}): Promise<void> {
   const wants = await (deps.wantsTelegram ?? (async (p, c) => (await hostChannel(p, c)).wantsTelegram))(project, config);
   if (!wants) return;
   const conflict = await findBotConflict(project.projectId, deps);
@@ -105,7 +105,7 @@ export type StartBotCheck = { action: 'launch' } | { action: 'attach-existing'; 
  * coordinator is already running: attaching to it adds no second poller, so start only warns and
  * attaches (it must not relaunch or sync that coordinator). Conflict otherwise: refused (CONFLICT).
  */
-export async function startBotCheck(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>,
+export async function startBotCheck(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>,
   deps: BotGuardDeps & { ownRunning?: (projectId: string) => Promise<boolean> } = {}): Promise<StartBotCheck> {
   try {
     await assertBotFree(project, config, deps);

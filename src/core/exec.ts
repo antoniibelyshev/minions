@@ -23,6 +23,9 @@ export interface RunOptions {
   /** SIGTERM -> SIGKILL grace for the timeout, abort and output cap (default KILL_GRACE_MS); tests inject a short one. */
   killGraceMs?: number;
 }
+/** The shape of `run`, injected where tests fake subprocesses. */
+export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
+
 export interface RunResult { code: number; stdout: string; stderr: string; timedOut?: boolean; aborted?: boolean; outputLimited?: boolean }
 
 /** Grace between SIGTERM and SIGKILL (timeout and abort). */

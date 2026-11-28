@@ -34,7 +34,7 @@ const { copyRegularFileNoFollow, ensureRealDir } = await import('../../src/core/
 const Cred = await import('../../src/host/credentials.js');
 const { ClaudeAuthSchema } = await import('../../src/host/auth.js');
 const { defaults, shq } = await import('../helpers.js');
-const { dockerDown, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -49,7 +49,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 async function hostProject() {
   const repo = makeRepo(env.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
   return { repo, id: r.plan.projectId, project: await loadProjectJson(r.plan.projectId) };
 }
 
@@ -79,19 +79,6 @@ describe('host runtime claude launch (H1, M8)', () => {
     expect(c.args.slice(i + 1, i + 3)).toEqual([join(env.root, 'ws'), join(env.root, 'state')]);
     expect(c.args[i + 3]!.startsWith('--')).toBe(true); // the variadic --add-dir ends before the next flag
     expect(c.args[c.args.indexOf('--append-system-prompt') + 1]).toMatch(/CLAUDE\.md is not loaded automatically/);
-  });
-
-  it('container launch is unchanged (no host flags, configured permission mode)', async () => {
-    Object.assign(process.env, hostEnv());
-    process.env.MINIONS_RUNTIME = 'container';
-    const c = await C.buildClaudeCommand({ ...defaults(), coordinator: { permissionMode: 'acceptEdits' } }, runtimePaths());
-    for (const f of ['--setting-sources=', '--strict-mcp-config', '--add-dir']) expect(c.args).not.toContain(f);
-    expect(c.args[c.args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
-    const d = await C.buildClaudeCommand(defaults(), runtimePaths(), { permissionModes: ['acceptEdits', 'auto'] });
-    expect(d.args[d.args.indexOf('--permission-mode') + 1]).toBe('auto');
-    const s = JSON.parse(c.args[c.args.indexOf('--settings') + 1]!);
-    expect(s.permissions.allow).toContain('Bash(git *)');
-    expect(s).not.toHaveProperty('sandbox');
   });
 
   it('host: specific git subcommands only, git -c/config denied, unsafe verification commands get no allow rule', () => {
@@ -201,10 +188,9 @@ describe('host-runtime git hardening (H2)', () => {
   }
   const pwned = (marker: string) => execFileSync('sh', ['-c', `ls '${marker}'-* 2>/dev/null || true`], { encoding: 'utf8' }).trim();
 
-  it('the container path is unchanged: repository hooks/filters would run there (sanity check of the fixture)', async () => {
+  it('plain git runs the repository hooks/filters (sanity check of the fixture)', () => {
     const { repo, marker } = hostileRepo();
-    process.env.MINIONS_RUNTIME = 'container';
-    await workspaceGit(repo, ['status', '--porcelain'], true);
+    rawGit(repo, 'status', '--porcelain');
     expect(pwned(marker)).not.toBe('');
   });
 
@@ -404,7 +390,7 @@ describe('Keychain avoidance (H3)', () => {
     const items = new Map<string, string>();
     const { runner } = fakeSecurity(items);
     const other = makeRepo(env.root, 'docker-repo');
-    const r = await runInit({ mode: 'independent', path: other, yes: true, visibility: 'private', dockerProbe: async () => ({ daemon: true, serverVersion: '1', compose: true, composeVersion: '1' }) });
+    const r = await runInit({ mode: 'independent', path: other, yes: true, visibility: 'private' });
     const otherId = r.plan.projectId;
     // A project of the removed Docker runtime (no "runtime" field) that still holds a Keychain token.
     const pj = JSON.parse(readFileSync(projectPaths(otherId).projectJson, 'utf8'));

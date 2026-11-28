@@ -152,6 +152,6 @@ describe('control helpers', () => {
     expect(appliesOn('execution.maxActiveTasks').appliesOn).toBe('next-command');
     expect(appliesOn('roles.researcher.model').appliesOn).toBe('next-stage');
     expect(appliesOn('models.coordinator').appliesOn).toBe('coordinator-restart');
-    expect(appliesOn('container.cpus').appliesOn).toBe('container-recreate');
+    expect(appliesOn('git.identity').appliesOn).toBe('coordinator-restart');
   });
 });

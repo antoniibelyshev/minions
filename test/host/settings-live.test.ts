@@ -141,25 +141,12 @@ describe('live settings take effect on the next runtime command, without a resta
 });
 
 describe('takes-effect reporting for every class', () => {
-  it('maps classes to now / restart / upgrade and words each one', () => {
-    expect([S.takesEffectOf('live'), S.takesEffectOf('restart'), S.takesEffectOf('recreate'), S.takesEffectOf('fixed')]).toEqual(['now', 'restart', 'upgrade', null]);
-    expect([S.applyClass('live'), S.applyClass('prompt'), S.applyClass('launch'), S.applyClass('recreate')]).toEqual(['live', 'restart', 'restart', 'recreate']);
+  it('maps classes to now / restart and words each one', () => {
+    expect([S.takesEffectOf('live'), S.takesEffectOf('restart'), S.takesEffectOf('fixed')]).toEqual(['now', 'restart', null]);
+    expect([S.applyClass('live'), S.applyClass('prompt'), S.applyClass('launch')]).toEqual(['live', 'restart', 'restart']);
     expect(SC.effectText('now')).toMatch(/^takes effect now/);
     expect(SC.effectText('restart')).toMatch(/after a coordinator restart/);
-    expect(SC.effectText('upgrade')).toMatch(/after `minions upgrade` \(the container is recreated, volumes kept\)/);
-    expect(SC.effectText('upgrade', true)).toMatch(/^would take effect after `minions upgrade`/);
     expect(SC.effectText(null)).toBe('');
   });
 
-  it('a recreate-class result prints the upgrade line and next step, and no coordinator restart', () => {
-    const r: import('../../src/host/settings-cli.js').SetResult = {
-      key: 'container.cpus', from: 4, to: 6, layer: 'local', file: '/x/config.local.json', changed: true, written: true, dryRun: false,
-      loosens: null, needsRestart: false, needsUpgrade: true, class: 'recreate', hostOwned: false, takesEffect: 'upgrade',
-      effect: SC.effectText('upgrade'), restart: null, warnings: [], nextSteps: [SC.UPGRADE_LATER],
-    };
-    const out = SC.formatSet(r);
-    expect(out).toMatch(/takes effect after `minions upgrade`/);
-    expect(out).toMatch(/next: Run `minions upgrade`/);
-    expect(out).not.toMatch(/coordinator restart/);
-  });
 });

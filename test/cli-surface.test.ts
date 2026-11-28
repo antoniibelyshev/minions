@@ -28,7 +28,7 @@ async function run(args: string[]): Promise<{ out: string; code: number | undefi
 }
 
 /** Like run(), but with MINIONS_RUNTIME forced to `mode` (only for commands that fail closed before touching state). */
-async function runIn(mode: 'container', args: string[]): Promise<{ out: string; code: number | undefined }> {
+async function runIn(mode: 'host', args: string[]): Promise<{ out: string; code: number | undefined }> {
   const runtime = process.env.MINIONS_RUNTIME;
   process.env.MINIONS_RUNTIME = mode;
   try { return await runHost(args); } finally {
@@ -237,16 +237,16 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(JSON.parse(sub.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: 'A subcommand is required.' } });
   });
 
-  it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {
+  it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the agent runtime (no stack trace)', async () => {
     // requireMode('host') runs before any runtime state is opened, so this never touches /state.
     for (const args of [['doctor']]) {
-      const { out, code } = await runIn('container', [...args, '--json']);
+      const { out, code } = await runIn('host', [...args, '--json']);
       expect(code, args.join(' ')).toBe(6);
       const parsed = JSON.parse(out) as { ok: boolean; error: { code: string; hint?: string } };
       expect(parsed.ok).toBe(false);
       expect(parsed.error.code).toBe('INCOMPATIBLE_RUNTIME');
       expect(parsed.error.hint).toMatch(/host/);
-      const human = await runIn('container', [...args]);
+      const human = await runIn('host', [...args]);
       expect(human.code).toBe(6);
       expect(human.out).toContain('error [INCOMPATIBLE_RUNTIME]');
       expect(human.out).not.toMatch(/\n\s+at /);

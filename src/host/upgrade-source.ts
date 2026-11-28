@@ -23,7 +23,7 @@ import { run, type RunResult } from '../core/exec.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT } from './discovery.js';
 import { inTheWayList, TRACKED_STATUS, untrackedInTheWay } from './pull.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { shellQuote } from './setup.js';
 import type { ExportResult } from './transfer.js';
 

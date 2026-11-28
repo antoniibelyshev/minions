@@ -15,7 +15,7 @@ beforeAll(() => {
   mkdirSync(join(root, 'state'), { recursive: true });
   const roles = { researcher: { description: 'Researches.', promptText: 'Research.', contract: 'producer' } };
   writeFileSync(join(root, 'config.json'), JSON.stringify({ ...defaults('independent'), roles }));
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = join(root, 'state');
   process.env.MINIONS_CONFIG = join(root, 'config.json');
   process.env.MINIONS_WORKSPACE = join(root, 'workspace');

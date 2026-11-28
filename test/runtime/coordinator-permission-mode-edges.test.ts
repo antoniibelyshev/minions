@@ -23,7 +23,7 @@ const mkTmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.pu
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 const savedEnv = { ...process.env };
-beforeEach(() => { process.env.MINIONS_RUNTIME = 'container'; });
+beforeEach(() => { process.env.MINIONS_RUNTIME = 'host'; });
 afterEach(() => {
   vi.useRealTimers();
   for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
@@ -140,7 +140,7 @@ describe('launch wrapper: same decision on every path', () => {
 });
 
 describe('minions coordinator --print-command with a broken claude --help (stub on PATH)', () => {
-  async function printCommand(cfg: MinionsConfig, claudeBody: string, runtime = 'container') {
+  async function printCommand(cfg: MinionsConfig, claudeBody: string, runtime = 'host') {
     const root = mkTmp('minions-perm-cli-');
     const bin = join(root, 'bin');
     mkdirSync(bin);

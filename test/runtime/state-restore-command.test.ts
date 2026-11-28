@@ -27,7 +27,7 @@ beforeAll(() => {
   // The restart renders the coordinator prompt: a plugin dir of its own, never the container's /opt/minions/plugin.
   mkdirSync(join(root, 'plugin'), { recursive: true });
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = join(root, 'state');
   process.env.MINIONS_SECRETS_DIR = join(root, 'secrets');
   process.env.MINIONS_CONFIG = join(root, 'config.json');
@@ -82,7 +82,7 @@ describe('minions workspace state-import --force (command layer)', () => {
   it('releases the restored leases, keeps the live lock, and the documented restart then succeeds', async () => {
     // Backup of a runtime that had a worker in flight.
     const srcRoot = tmp('minions-restore-src-');
-    const src = runtimePaths({ MINIONS_STATE_DIR: join(srcRoot, 'state'), MINIONS_SECRETS_DIR: join(srcRoot, 'secrets'), MINIONS_WORKSPACE: join(srcRoot, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+    const src = runtimePaths({ MINIONS_STATE_DIR: join(srcRoot, 'state'), MINIONS_SECRETS_DIR: join(srcRoot, 'secrets'), MINIONS_WORKSPACE: join(srcRoot, 'ws') } as NodeJS.ProcessEnv);
     mkdirSync(join(src.notes), { recursive: true });
     writeFileSync(join(src.notes, 'n.md'), 'note\n');
     const sdb = openDb(src.db);

@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
-import { CLAUDE_HEADLESS_TOKEN_FILE, CONTAINER, credentialStoreDir } from '../core/paths.js';
+import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import { checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
@@ -78,8 +78,6 @@ export function runtimeAuthMethod(env: NodeJS.ProcessEnv = process.env): Runtime
 /** Quotes a value for a POSIX shell command line (kept bare when it has only safe characters). */
 export const shQuote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
-/** In-container apiKeyHelper: reads the host-provisioned key from the read-only secrets mount. */
-export const API_KEY_HELPER = `cat ${CONTAINER.apiKeyFile}`;
 /** apiKeyHelper for a runtime (the host runtime reads <project>/secrets/anthropic-api-key; the path may contain spaces). */
 export const apiKeyHelperFor = (paths: Pick<RuntimePaths, 'apiKeyFile'>) => `cat ${shQuote(paths.apiKeyFile)}`;
 
@@ -415,7 +413,7 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
-    ...(auth === 'login' ? {} : { apiKeyHelper: opts.paths ? apiKeyHelperFor(opts.paths) : host ? apiKeyHelperFor(runtimePaths()) : API_KEY_HELPER }),
+    ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
     ...(sandboxed && hs ? { sandbox: withOwnerSandbox(hs.sandbox, ssh, cfg.coordinator?.allowedDomains ?? []) } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
@@ -637,11 +635,11 @@ export interface TelegramDecision {
   server?: TelegramServer;
 }
 
-/** Channel facts inside the runtime: the mounted token, the runtime kind, the network, and the probe (when run). */
+/** Channel facts inside the runtime: the mounted token, the runtime kind and the probe (when run). */
 export function runtimeChannelFacts(cfg: MinionsConfig, token: MountedToken, probe: ChannelFacts['probe'], hostRuntime = runtimeMode() === 'host-runtime'): ChannelFacts {
   return {
     token: token.state, ...(token.state === 'invalid' ? { tokenDetail: `mounted but ${token.detail}` } : {}),
-    runtime: hostRuntime ? 'host' : 'docker', network: cfg.container.network, probe,
+    runtime: hostRuntime ? 'host' : 'docker', probe,
   };
 }
 
@@ -663,7 +661,7 @@ export function decideTelegram(cfg: MinionsConfig, token: MountedToken, probe: C
  */
 export function launchFingerprint(cfg: MinionsConfig, token: MountedToken): string {
   const tok = token.state === 'ok' ? createHash('sha256').update(token.token).digest('hex').slice(0, 16) : token.state;
-  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, network: cfg.container.network, token: tok })).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, token: tok })).digest('hex').slice(0, 16);
 }
 
 export interface LaunchRecord {

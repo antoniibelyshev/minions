@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DockerProbe } from '../../src/host/discovery.js';
 import { fromTemplate } from '../repo-template.js';
 import { writeGitRepo } from './fs-git.js';
 
@@ -28,9 +27,6 @@ function buildRepo(repo: string): void {
     '.gitignore': '.env\n',
   });
 }
-
-export const dockerUp: DockerProbe = async () => ({ daemon: true, serverVersion: '29.8.2', compose: true, composeVersion: '5.5.1' });
-export const dockerDown: DockerProbe = async () => ({ daemon: false, serverVersion: null, compose: true, composeVersion: '5.5.1', error: 'Cannot connect to the Docker daemon' });
 
 export function withHome(): { home: string; root: string; cleanup: () => void } {
   const root = tempDir('minions-test-');
@@ -65,7 +61,7 @@ export async function initFromTemplate(root: string, opts: { visibility?: 'priva
   const { runInit } = await import('../../src/host/install.js');
   const real = async () => {
     makeRepo(root, opts.name);
-    return { repo, projectId: (await runInit({ mode: 'independent', path: repo, yes: true, visibility, dockerProbe: dockerUp })).plan.projectId };
+    return { repo, projectId: (await runInit({ mode: 'independent', path: repo, yes: true, visibility })).plan.projectId };
   };
   if (!isEmptyDir(repo) || !isEmptyDir(home)) return real();
   const key = [visibility, name, ...INIT_ENV.map((v) => process.env[v] ?? '')].join('\0');
@@ -76,7 +72,7 @@ export async function initFromTemplate(root: string, opts: { visibility?: 'priva
     process.env.MINIONS_HOME = tHome;
     try {
       const tRepo = makeRepo(tRoot, name);
-      const r = await runInit({ mode: 'independent', path: tRepo, yes: true, visibility, dockerProbe: dockerUp });
+      const r = await runInit({ mode: 'independent', path: tRepo, yes: true, visibility });
       t = { repo: tRepo, home: tHome, projectId: r.plan.projectId };
     } finally { process.env.MINIONS_HOME = home; }
     initTemplates.set(key, t);

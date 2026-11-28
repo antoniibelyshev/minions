@@ -8,10 +8,10 @@ import { isMinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { VERSION } from '../core/version.js';
-import { DEFAULT_REFRESH_MINUTES, authOf, containerEnv, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
+import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
@@ -211,7 +211,7 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   const running = await host.isRunning();
   add('coordinator', running ? 'ok' : 'warn', running ? `tmux server ${host.paths.tmuxSocket} has the coordinator session` : `not running (tmux server ${host.paths.tmuxSocket})`,
     running ? undefined : 'Run `minions start`.');
-  if (!running && await clearStaleSecrets(project.projectId, false).catch(() => false)) {
+  if (!running && await clearStaleSecrets(project.projectId).catch(() => false)) {
     add('secrets.copy', 'warn', 'removed stale token copies from the secrets directory (host runtime not running)', '`minions start` writes them again.');
   }
   if (isKeyAuth(auth)) {
@@ -328,7 +328,7 @@ export async function runDoctor(opts: {
     await hostAuthChecks(project.projectId, auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.
     for (const c of await publishingChecks(project, { runner }).catch((): PublishCheck[] => [])) checks.push(c);
-    const baseUrl = containerEnv(auth).ANTHROPIC_BASE_URL;
+    const baseUrl = auth.env?.ANTHROPIC_BASE_URL;
     let config: MinionsConfig | undefined;
     let baseEff: EffectiveConfig | null = null;
     /** The coordinator's control overlay on top of the host config (the runtime applies it): setup and merge.readiness see it. */
@@ -357,7 +357,7 @@ export async function runDoctor(opts: {
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
     checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
-    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project), network: config?.container.network ?? 'outbound-internet' } as const;
+    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project) } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
     if (tgCred.sharedWith?.length) {
       add('telegram.bot', 'warn', `bot ${tgCred.botId} is also provisioned for project(s) ${tgCred.sharedWith.join(', ')}; only one coordinator can poll a bot at a time`,

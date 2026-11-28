@@ -31,10 +31,9 @@ const version = (v: string | null = '2.1.308 (Claude Code)') => ({ claudeVersion
 const autoModes = async () => ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 const terminalCfg = (): MinionsConfig => { const c = defaults(); c.communication.channel = 'terminal'; return c; };
 
-const telegramCfg = (over: Partial<MinionsConfig['container']> = {}): MinionsConfig => {
+const telegramCfg = (): MinionsConfig => {
   const c = defaults();
   c.communication.channel = 'telegram';
-  Object.assign(c.container, over);
   return c;
 };
 
@@ -80,10 +79,9 @@ function fakeSpawn() {
 
 describe('Telegram launch decision', () => {
   const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
-  it('enables Telegram only when selected, networked, provisioned and the channel server can run', () => {
+  it('enables Telegram only when selected, provisioned and the channel server can run', () => {
     expect(decideTelegram(telegramCfg(), tok, available())).toMatchObject({ enabled: true, server: 'minions' });
     expect(decideTelegram(terminalCfg(), tok, available())).toEqual({ enabled: false, reason: 'communication.channel is terminal' });
-    expect(decideTelegram(telegramCfg({ network: 'none' }), tok, available()).reason).toMatch(/network is none/);
     expect(decideTelegram(telegramCfg(), { state: 'missing' }, available()).reason).toMatch(/not provisioned; run `minions auth telegram`/);
     expect(decideTelegram(telegramCfg(), { state: 'invalid', detail: 'not a Telegram bot token' }, available()).reason).toMatch(/not a Telegram bot token/);
     expect(decideTelegram(telegramCfg(), tok, oldClaude()).enabled).toBe(false);

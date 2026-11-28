@@ -23,14 +23,14 @@ vi.mock('../../src/plugin/generate.js', async () => {
 const { runInit } = await import('../../src/host/install.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
 afterEach(() => env.cleanup());
 
 const init = (path: string, extra: Partial<Parameters<typeof runInit>[0]> = {}) =>
-  runInit({ mode: 'independent', path, yes: true, dockerProbe: dockerUp, ...extra });
+  runInit({ mode: 'independent', path, yes: true, ...extra });
 
 describe('init against real git', () => {
   it('private init leaves git status unchanged, including dirty files', async () => {

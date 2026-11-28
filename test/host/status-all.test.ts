@@ -227,8 +227,8 @@ async function cli(args: string[], runtime?: string): Promise<{ code: number; ou
 }
 
 describe('minions status --all on the command line', () => {
-  it('a runtime (container or host runtime) refuses --all with a clear message', async () => {
-    for (const rt of ['container', 'host']) {
+  it('the host runtime refuses --all with a clear message', async () => {
+    for (const rt of ['host']) {
       const r = await cli(['status', '--all', '--json'], rt);
       expect(r.code, rt).not.toBe(0);
       const env = JSON.parse(r.out.trim().split('\n').at(-1)!);

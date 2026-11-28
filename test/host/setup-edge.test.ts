@@ -30,7 +30,7 @@ const { loadRegistry } = await import('../../src/host/registry.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { register } = await import('../../src/host/commands.js');
 const { modeDefaults } = await import('../../src/config/modes.js');
-const { dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
 type SetupResult = import('../../src/host/setup.js').SetupResult;
 
@@ -111,14 +111,14 @@ describe('minions setup: idempotent reruns', () => {
   it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry, and does not re-import', async (visibility) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime, dockerProbe: dockerUp });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime });
     expect(step(first, 'init').status).toBe('done');
     if (visibility === 'shared') expect(existsSync(repoPaths(repo).configJson)).toBe(true);
     else expect(existsSync(repoPaths(repo).dir)).toBe(false);
     const before = snapshot(env.home, repo);
 
     rt.calls.length = 0;
-    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp });
+    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(again.projectId).toBe(first.projectId);
     expect(again.rerun).toBe(true);
     expect(step(again, 'init').status).toBe('kept');
@@ -136,9 +136,9 @@ describe('minions setup: idempotent reruns', () => {
   it('a --yes rerun after an interactive install with tokens keeps them and changes nothing', async () => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: TG_TOKEN }, runtime: rt.runtime, dockerProbe: dockerUp });
+    await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: TG_TOKEN }, runtime: rt.runtime });
     const before = snapshot(env.home, repo);
-    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, dockerProbe: dockerUp });
+    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(step(again, 'telegram').status).toBe('kept');
     expect(snapshot(env.home, repo)).toEqual(before);
   });
@@ -148,11 +148,11 @@ describe('minions setup: --dry-run', () => {
   it('on an existing installation writes nothing, stores no piped token, and makes no container calls', async () => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'shared', runtime: rt.runtime, dockerProbe: dockerUp });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'shared', runtime: rt.runtime });
     const before = snapshot(env.home, repo);
     rt.calls.length = 0;
     const a = scripted();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: a.io, tokens: { telegram: TG_TOKEN }, runtime: rt.runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: a.io, tokens: { telegram: TG_TOKEN }, runtime: rt.runtime });
     expect(r.dryRun).toBe(true);
     expect(r.rerun).toBe(true);
     expect(r.projectId).toBe(first.projectId);
@@ -168,7 +168,7 @@ describe('minions setup: declined integrations leave nothing behind', () => {
   it('declining Telegram writes no credential, secret, local layer, or repo file', async () => {
     const repo = repoNamed();
     const a = scripted({ 'Set up Telegram': 'n' });
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
     const paths = projectPaths(r.projectId);
     expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
     expect(existsSync(join(paths.dir, 'credentials.json'))).toBe(false);
@@ -185,7 +185,7 @@ describe('minions setup: secrets on error paths', () => {
   it('a malformed piped Telegram token fails without echoing the value', async () => {
     const repo = repoNamed();
     const badTg = 'not:a-telegram-secret-value';
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: badTg }, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: badTg }, runtime: fakeRuntime().runtime });
     expect(step(r, 'telegram').status).toBe('failed');
     expect(visible(r)).not.toContain(badTg);
     expect(existsSync(join(projectPaths(r.projectId).dir, 'credentials.json'))).toBe(false);
@@ -194,7 +194,7 @@ describe('minions setup: secrets on error paths', () => {
   it('interactive prompts never carry a token and the token is read only through io.secret', async () => {
     const repo = repoNamed();
     const a = scripted({ 'Set up Telegram': 'y' }, [TG_TOKEN]);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
     expect(a.asked.filter((q) => q.startsWith('secret:'))).toEqual(['secret:Telegram bot token (input hidden): ']);
     expect(visible(r, a)).not.toContain(TG_TOKEN);
   });
@@ -204,7 +204,7 @@ describe('plain `minions init`', () => {
   it('asks the mode first (no default); the host runtime does not offer the Telegram token', async () => {
     const repo = repoNamed();
     const a = scripted({ 'Mode': 'independent', 'Store the Telegram bot token': 'n' });
-    const r = await runInit({ path: repo, yes: false, io: a.io, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ path: repo, yes: false, io: a.io, visibility: 'private' });
     expect(a.asked[0]).toBe('Mode (independent/supervised)');
     expect(r.plan.mode).toBe('independent');
     expect(r.plan.runtime).toBe('host');
@@ -213,7 +213,7 @@ describe('plain `minions init`', () => {
 
   it('non-interactive init without --mode fails with a clear error and writes nothing', async () => {
     const repo = repoNamed();
-    await expect(runInit({ path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp }))
+    await expect(runInit({ path: repo, yes: true, visibility: 'private' }))
       .rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/Choose a mode/), hint: expect.stringMatching(/--mode independent/) });
     expect((await loadRegistry()).projects).toEqual({});
   });
@@ -290,7 +290,7 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     const repo = repoNamed();
     const cfg = await writeCfg('cfg.json');
     const a = scripted();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', configFile: cfg, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', configFile: cfg, runtime: fakeRuntime().runtime });
     expect(r.init.plan.mode).toBe('supervised');
     expect(step(r, 'init').status).toBe('done');
     for (const q of ['Installation visibility', 'Mode', 'Project configuration', 'Delivery mode', 'Set up Telegram', 'Communication channel']) {
@@ -302,7 +302,7 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     // Rerun with a changed file: applied without the keep/change question.
     const cfg2 = await writeCfg('cfg2.json', (c) => { c.execution.maxEngineers = 1; });
     const b = scripted();
-    const again = await runSetup({ mode: 'independent', path: repo, yes: false, io: b.io, configFile: cfg2, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const again = await runSetup({ mode: 'independent', path: repo, yes: false, io: b.io, configFile: cfg2, runtime: fakeRuntime().runtime });
     expect(again.rerun).toBe(true);
     expect(again.projectId).toBe(r.projectId);
     expect(step(again, 'init').status).toBe('changed');
@@ -312,23 +312,23 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
 
   it('--yes --config applies the file non-interactively', async () => {
     const repo = repoNamed();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', configFile: await writeCfg('cfg.json'), runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', configFile: await writeCfg('cfg.json'), runtime: fakeRuntime().runtime });
     expect(r.init.plan.mode).toBe('supervised');
   });
 
   it('--new-identity and --attach are forwarded to init for a copied shared identity', async () => {
     const { cpSync } = await import('node:fs');
     const a = repoNamed('a');
-    const ra = await runSetup({ mode: 'independent', path: a, yes: true, visibility: 'shared', runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const ra = await runSetup({ mode: 'independent', path: a, yes: true, visibility: 'shared', runtime: fakeRuntime().runtime });
     commitAll(a, 'minions');
     const b = join(env.root, 'b');
     cpSync(a, b, { recursive: true });
-    await expect(runSetup({ mode: 'independent', path: b, yes: true, runtime: fakeRuntime().runtime, dockerProbe: dockerUp })).rejects.toMatchObject({ code: 'CONFLICT' });
-    const rb = await runSetup({ mode: 'independent', path: b, yes: true, newIdentity: true, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    await expect(runSetup({ mode: 'independent', path: b, yes: true, runtime: fakeRuntime().runtime })).rejects.toMatchObject({ code: 'CONFLICT' });
+    const rb = await runSetup({ mode: 'independent', path: b, yes: true, newIdentity: true, runtime: fakeRuntime().runtime });
     expect(rb.projectId).not.toBe(ra.projectId);
     const c = join(env.root, 'c');
     cpSync(a, c, { recursive: true });
-    const rc = await runSetup({ mode: 'independent', path: c, yes: true, attach: true, runtime: fakeRuntime().runtime, dockerProbe: dockerUp });
+    const rc = await runSetup({ mode: 'independent', path: c, yes: true, attach: true, runtime: fakeRuntime().runtime });
     expect(rc.projectId).toBe(ra.projectId);
     expect((await loadRegistry()).projects[ra.projectId]!.repoPath).toBe(c);
   });
@@ -351,7 +351,7 @@ describe('minions setup: empty piped tokens', () => {
   ])('%j fails before anything is written and does not echo the input', async (tokens, message, hint) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const e = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens, runtime: rt.runtime, dockerProbe: dockerUp }).then(() => null, (x: unknown) => x as { code: string; message: string; hint?: string });
+    const e = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens, runtime: rt.runtime }).then(() => null, (x: unknown) => x as { code: string; message: string; hint?: string });
     expect(e).toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(message), hint: expect.stringMatching(hint) });
     expect(JSON.stringify(e)).not.toContain(TG_TOKEN);
     expect(rt.calls).toEqual([]);

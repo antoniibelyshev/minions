@@ -11,7 +11,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup, parseStateBackup, readTar, restoreStateBackup, writeTar } from '../../src/runtime/state-backup.js';
 import { tmp } from './fixtures.js';
 
-const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 const LEASE = "INSERT INTO leases (id, task_id, role, attempt, config_revision, started_at, status) VALUES ('lease-a', 'task-1', 'engineer', 1, 3, '2026-10-23T00:00:00Z', 'active')";
 
 /** A genuine v6 database: current schema minus leases.harness, version 6, one active lease. */
