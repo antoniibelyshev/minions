@@ -1,6 +1,6 @@
 # Host runtime only: drop the Docker runtime (package F1)
 
-Status: **design, nothing removed** (task-144.5). The owner approved package F1 of
+Status: **done** (design task-144.5; removed by F-1 to F-4, see [Removals](#removals)). The owner approved package F1 of
 [smaller-minions.md](smaller-minions.md#f-one-runtime-docker-or-host) on 2026-11-16 (poll on task-144, option 3): keep
 only the host runtime and drop the Docker runtime. This document is the decision record and the removal plan. The
 [implementation packages](#implementation-packages) remove the code, one task each.
@@ -417,4 +417,28 @@ Baseline (smaller-minions.md), measured at the head of the branch against a buil
 - Command 1: 40,641 -> 39,832 non-test lines under `src/` (151 -> 150 files).
 - Command 3: `help --all` and `help --all --json` identical to the base build.
 - Command 6: 113 -> **104** settings keys (9 fewer), 26 -> 25 sections.
+- Command 8: unit tier 157 files passed; 2,411 tests passed, 1 skipped (`npm run test:unit`).
+
+### F-4 (task-144.10)
+
+Measured on the branch against base `b88b8a86`.
+
+| Item | Status | Lines |
+|---|---|---|
+| `docker/` (Dockerfile, .dockerignore, `minions-sandbox.c`), `scripts/e2e.sh`, the `e2e` npm script, `docker` in `files` and `FINGERPRINT_DIRS` | deleted | -2,152 with install.sh |
+| `test/docker/**` in test/tiers.ts | already gone with F-1; the `MINIONS_DOCKER_TESTS` exclude in vitest.config.ts goes too (the env keep-list stays) | |
+| install.sh: the Docker checks; Linux (and any non-macOS host) stops with "minions runs on macOS only for now" and a link to compatibility.md (test: cli-surface.test.ts) | done | |
+| scripts/verify-git-install.sh: no `docker/Dockerfile` asset; test/e2e-scripts.test.ts guards only e2e-host.sh | done | |
+| templates/plugin/coordinator.md lines 3, 15, 18 (the container, `/workspace/repo`, `/state`, `container-recreate`) and generate.ts (`/workspace/repo`, "container clone"): "the runtime workspace (your working directory)"; the plugin snapshot follows | done | |
+| `auth set --no-rewrite-loopback` (accepted and ignored since F-3) removed with its help line; `--env`/`--base-url` help say "runtime" | done | src -1 net |
+| Tests that read the deleted files: sandbox-rules (the C-source key contract, the Dockerfile build), sandbox-probe (the Codex image pin), install (runtime assets), host-hardening-29 (the `docker/` scan) | removed or follow the deletion | |
+| Docs: cli.md rows (`start`, `status`, `settings`, `upgrade`, `down`, `init`, `doctor`, `import`, `work`, `work probe`, `backlog`, `hook`, `coordinator live-run/supervise`, `workspace`; `runtime` and `tools reset` rows gone), guide.md (install, requirements, Security model with the trade-offs in owner words, "Running without Docker" is now "The runtime", authorization, upgrades), compatibility.md (image pins and Linux preview removed), troubleshooting.md ("Docker is not running" is now "The runtime does not start"), spec.md (runtime note, 3A and the boundary scenarios restated), README.md | done | -167 net (docs and README) |
+| autonomy.md "Removed designs": the container parts of host-runtime.md and agent-runtimes.md (each has a pointer at the top) | done | |
+| CLAUDE.md lines 13 and 32 (`docker/**`, "restart the container"); line 21 keeps `upgrade --from-container` (the option keeps its name) | own commit, needs the owner's host-signed approval | |
+
+Baseline (smaller-minions.md), measured at the head of the branch against a build of base `b88b8a86`:
+- Command 1: 39,832 -> 39,831 non-test lines under `src/` (150 files, unchanged).
+- Command 3: `help --all` and `help --all --json` identical to the base build. Per-command help: `auth set` loses
+  `--no-rewrite-loopback`, and `--env`/`--base-url` say "runtime" instead of "container".
+- Command 5: 0 aliases (unchanged). Command 6: 104 settings keys, 25 sections (unchanged).
 - Command 8: unit tier 157 files passed; 2,411 tests passed, 1 skipped (`npm run test:unit`).
