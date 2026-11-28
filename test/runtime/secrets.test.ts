@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { validateConfig } from '../../src/config/resolve.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { changeGrant, ownerSecrets, removeOwnerSecret, setOwnerSecret, strayValues } from '../../src/host/owner-secrets.js';
+import { changeGrant, ownerSecrets, removeOwnerSecret, setOwnerSecret, shortSecretWarning, strayValues } from '../../src/host/owner-secrets.js';
 import { hostSettings, ownerSecretDenies } from '../../src/runtime/coordinator.js';
 import { readManifest, secretEnv, secretManifestPath } from '../../src/runtime/secrets.js';
 import { defaults } from '../helpers.js';
@@ -42,6 +42,17 @@ describe('owner secrets', () => {
     expect(await removeOwnerSecret(PID, 'NPM_TOKEN')).toEqual({ name: 'NPM_TOKEN', removed: true });
     expect(ownerSecrets(PID)).toEqual([]);
     expect(await strayValues(PID)).toEqual([]);
+  });
+
+  it('a value under 8 bytes is stored anyway, with a warning that names the secret but never the value (task-206)', async () => {
+    const r = await setOwnerSecret(PID, 'PIN', 'pa55wd\n', { roles: ['engineer'], ...owner });
+    expect(r).toMatchObject({ name: 'PIN', bytes: 6 });
+    expect(secretEnv(pp().secretsDir, manifest(), 'engineer')).toEqual({ PIN: 'pa55wd' });
+    const w = shortSecretWarning(r.name, r.bytes);
+    expect(w).toMatch(/PIN is 6 bytes, under 8: .*cannot mask/);
+    expect(w).not.toContain('pa55wd');
+    expect(shortSecretWarning('NPM_TOKEN', Buffer.byteLength('ü234567'))).toBeUndefined(); // 8 UTF-8 bytes, 7 chars
+    expect(shortSecretWarning('X', 7)).toBeDefined();
   });
 
   it('a granted secret without its value refuses the launch', async () => {

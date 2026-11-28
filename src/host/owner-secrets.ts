@@ -5,6 +5,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SECRET_NAME } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
+import { MIN_MASK_BYTES } from '../core/redact.js';
 import { atomicWrite, writeJson } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import { checkSecretName, listGrants, MAX_SECRET_BYTES, ownerSecretsDir, readManifest, type SecretManifest } from '../runtime/secrets.js';
@@ -24,6 +25,12 @@ async function save(projectId: string, m: SecretManifest): Promise<void> {
 }
 
 export function ownerSecrets(projectId: string) { return listGrants(readManifest(manifestFile(projectId))); }
+
+/** The `secrets set` warning for a value too short to be masked in results (names the secret, never the value). */
+export function shortSecretWarning(name: string, bytes: number): string | undefined {
+  if (bytes >= MIN_MASK_BYTES) return undefined;
+  return `warning: ${name} is ${bytes} bytes, under ${MIN_MASK_BYTES}: results and messages cannot mask a value this short. Stored anyway; prefer a longer value.`;
+}
 
 /** Stores (or replaces) a value; `roles` adds grants. Returns names and grants, never the value. */
 export async function setOwnerSecret(projectId: string, name: string, value: string, o: { roles?: string[]; now?: Date; access?: SecretsAccess } = {}) {
