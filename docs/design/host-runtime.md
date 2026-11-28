@@ -1,5 +1,7 @@
 # First-class host runtime (Telegram, auto mode, self-update): design
 
+> **Docker removed (2026-11-29):** the container parts of this design are gone; see [autonomy.md, Removed designs](autonomy.md#removed-designs).
+
 Status: **proposed** (task-103, design only, against main @ 072a1b4, 2026-10-29). Nothing here is built. The owner
 approves before any build task starts.
 
