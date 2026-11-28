@@ -81,19 +81,6 @@ describe('host runtime claude launch (H1, M8)', () => {
     expect(c.args[c.args.indexOf('--append-system-prompt') + 1]).toMatch(/CLAUDE\.md is not loaded automatically/);
   });
 
-  it('container launch is unchanged (no host flags, configured permission mode)', async () => {
-    Object.assign(process.env, hostEnv());
-    process.env.MINIONS_RUNTIME = 'host';
-    const c = await C.buildClaudeCommand({ ...defaults(), coordinator: { permissionMode: 'acceptEdits' } }, runtimePaths());
-    for (const f of ['--setting-sources=', '--strict-mcp-config', '--add-dir']) expect(c.args).not.toContain(f);
-    expect(c.args[c.args.indexOf('--permission-mode') + 1]).toBe('acceptEdits');
-    const d = await C.buildClaudeCommand(defaults(), runtimePaths(), { permissionModes: ['acceptEdits', 'auto'] });
-    expect(d.args[d.args.indexOf('--permission-mode') + 1]).toBe('auto');
-    const s = JSON.parse(c.args[c.args.indexOf('--settings') + 1]!);
-    expect(s.permissions.allow).toContain('Bash(git *)');
-    expect(s).not.toHaveProperty('sandbox');
-  });
-
   it('host: specific git subcommands only, git -c/config denied, unsafe verification commands get no allow rule', () => {
     const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
     const cfg = { ...defaults(), verification: { ...defaults().verification, commands: ['npm test', 'npm run lint', 'node', 'bash -c x', 'npm test; curl x', 'make *', 'node -e 1', 'python3 -m pytest'] } };
@@ -201,10 +188,9 @@ describe('host-runtime git hardening (H2)', () => {
   }
   const pwned = (marker: string) => execFileSync('sh', ['-c', `ls '${marker}'-* 2>/dev/null || true`], { encoding: 'utf8' }).trim();
 
-  it('the container path is unchanged: repository hooks/filters would run there (sanity check of the fixture)', async () => {
+  it('plain git runs the repository hooks/filters (sanity check of the fixture)', () => {
     const { repo, marker } = hostileRepo();
-    process.env.MINIONS_RUNTIME = 'host';
-    await workspaceGit(repo, ['status', '--porcelain'], true);
+    rawGit(repo, 'status', '--porcelain');
     expect(pwned(marker)).not.toBe('');
   });
 
