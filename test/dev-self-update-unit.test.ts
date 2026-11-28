@@ -893,8 +893,9 @@ describe('self-update trigger (phase 4)', () => {
     expect(claudeMd).toMatch(/After an `integrated` notice/); // task-82.5: the trigger is the local integrator's landing
     expect(claudeMd).toMatch(/git diff --name-only <main before>\.\.main/); // task-82.5: the check for meaningful changes
     expect(claudeMd).toMatch(/without waiting to be asked/);
-    for (const p of ['src/**', 'templates/**', 'docker/**', 'package.json']) expect(claudeMd).toContain(`\`${p}\``);
+    for (const p of ['src/**', 'templates/**', 'package.json']) expect(claudeMd).toContain(`\`${p}\``);
     expect(claudeMd).toMatch(/Not meaningful on its own: `docs\/\*\*`, `test\/\*\*`/);
+    expect(claudeMd).not.toMatch(/restart the container/); // host-only runtime (host-only-runtime.md F-4)
     expect(claudeMd).toMatch(/`proposed` `upgrade`\s+already\s+covers these commits/);
     expect(claudeMd).toMatch(/draining/);
   });
