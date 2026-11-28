@@ -10,7 +10,7 @@ After an `integrated` notice (the local integrator landed a task on `main` and t
 Check with `git diff --name-only <main before>..main`. While local integration is off here and you
 merge by hand, apply the same rule after your merge.
 
-- Meaningful: `src/**`, `templates/**` (plugin, coordinator and assistant prompts), `docker/**`, `schema/**`,
+- Meaningful: `src/**`, `templates/**` (plugin, coordinator and assistant prompts), `schema/**`,
   `package.json`, `package-lock.json`, `esbuild.config.mjs`, and `scripts/**` other than `scripts/dev/**`.
 - Not meaningful on its own: `docs/**`, `test/**`, `README.md`, the backlog, `scripts/dev/**` (the host script loads
   its code once; the owner restarts it), and this file. A range of only these needs no update.
@@ -29,4 +29,4 @@ minions upgrade --from-container --reason "self-update: <first sha>..<last sha>,
   and the integrator does not hold its lock.
 - The request only records a proposal. The owner's host-side `scripts/dev/self-update.mjs` applies it (or the owner
   does, on the host); tell the owner the request id, never that the update is done.
-- Never run `minions upgrade` in any other form, and never restart the container or yourself for this.
+- Never run `minions upgrade` in any other form, and never restart the runtime or yourself for this.
