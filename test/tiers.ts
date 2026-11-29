@@ -4,7 +4,6 @@
 // fail; a new file that spawns fails `npm run test:unit` until it is listed here. test/tiers.test.ts keeps this
 // list free of stale or duplicate entries. Entries are repo-relative paths, or a directory as `dir/**`.
 export const INTEGRATION_TESTS: readonly string[] = [
-  'test/docker/**',
   'test/backlog/backlogmd.test.ts',
   'test/backlog/taskfile.test.ts',
   'test/claude-guard.test.ts',
@@ -48,6 +47,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/headless.test.ts',
   'test/runtime/hook-commands-fail-closed.test.ts',
   'test/runtime/integrator.test.ts',
+  'test/runtime/lease-isolation.test.ts',
   'test/runtime/local-integration.test.ts',
   'test/runtime/run-signals.test.ts',
   'test/runtime/runner-adversarial.test.ts',
@@ -64,7 +64,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/supervisor.test.ts',
   'test/runtime/task-sessions.test.ts',
   'test/runtime/workspace.test.ts',
-  'test/telegram/channel-lock-processes.test.ts',
   'test/telegram/launch.test.ts',
   'test/telegram/wrapper-signals.test.ts',
+  'packages/telegram-channel/test/channel-lock-processes.test.ts',
 ];

@@ -15,7 +15,7 @@ import {
 } from '../../src/runtime/process-facts.js';
 import { groupMembers, hostIdentity, isAlive, procIdentity, procStat, sameHost } from '../../src/runtime/runner/record.js';
 import { lockViewFor, supervisorAlive, systemLockView } from '../../src/runtime/supervisor.js';
-import { claudeOwner } from '../../src/telegram/isolation.js';
+import { claudeOwner } from '../../packages/telegram-channel/src/index.js';
 
 interface FakeProc { pid: number; ppid: number; pgid?: number; stat?: string; start: number; cmd: string }
 

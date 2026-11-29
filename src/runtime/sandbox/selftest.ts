@@ -225,5 +225,5 @@ export async function cachedSandboxSelfTest(opts: {
 export function requireSandbox(r: SelfTestReport): void {
   if (r.state === 'ok') return;
   throw new MinionsError('PRECONDITION', `process isolation unavailable: ${summarizeSandbox(r)}`,
-    'Run `minions status --check` for the failing canary; process harnesses stay refused until the self-test passes.');
+    'Run `minions doctor` for the failing canary; process harnesses stay refused until the self-test passes.');
 }

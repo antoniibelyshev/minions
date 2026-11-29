@@ -1,5 +1,5 @@
 // Credential-free capability probe for process harnesses (docs/design/agent-runtimes.md D7), run inside
-// the container by `minions work probe` and reported by `minions status --check` / `doctor` as `harness.*`.
+// the container by `minions work probe` and reported by `minions doctor` as `harness.*`.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { run } from '../../core/exec.js';
@@ -11,7 +11,6 @@ import { cachedSandboxSelfTest, probeIdentity, runSandboxSelfTest, type Exec, ty
 export interface HarnessBinarySpec { id: string; bin: string; pinEnv: string }
 export const PROCESS_HARNESSES: Readonly<Record<string, HarnessBinarySpec>> = {
   codex: { id: 'codex', bin: 'codex', pinEnv: 'MINIONS_CODEX_VERSION' },
-  junie: { id: 'junie', bin: 'junie', pinEnv: 'MINIONS_JUNIE_VERSION' },
 };
 
 export interface HarnessBinaryReport {

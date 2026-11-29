@@ -23,7 +23,7 @@ import { run, type RunResult } from '../core/exec.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT } from './discovery.js';
 import { inTheWayList, TRACKED_STATUS, untrackedInTheWay } from './pull.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { shellQuote } from './setup.js';
 import type { ExportResult } from './transfer.js';
 
@@ -157,7 +157,7 @@ export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> 
   const exported = opts.dryRun ? null : (await opts.exportRepo()).changes;
   const r = await fastForwardHost(git, {
     repo: opts.repo, branch, target, label: '--from-container', reflog: 'minions upgrade --from-container: fast-forward', rerun: 'minions upgrade --from-container', dryRun: !!opts.dryRun,
-    missingHint: opts.dryRun ? 'Run `minions export` first to preview against the container state.' : `The container has no ${opts.baseBranch} branch to take.`,
+    missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the container state.' : `The container has no ${opts.baseBranch} branch to take.`,
   });
   return { source: 'container', ...r, exported };
 }
@@ -485,28 +485,4 @@ export async function runSourcePhase<C>(opts: SourcePhaseOptions): Promise<Sourc
 export function upgradeSourceMode(o: { fromContainer: boolean; checkout: string | null }): 'container' | 'checkout' | 'none' {
   if (o.fromContainer) return 'container';
   return o.checkout ? 'checkout' : 'none';
-}
-
-// ---------------------------------------------------------------- sync only
-
-export interface SyncOnlyResult { ok: boolean; steps: SourceStep[]; sync: SyncResult | null; stopped: null }
-
-/**
- * `minions upgrade --sync-only` (scripts/dev/self-update.mjs): only the source sync, no CLI and no container
- * steps: export the container branches and strictly fast-forward the host base. Never forces, resets, stashes or checks out:
- * a dirty tree or a divergence refuses with the reason. A dry run reports a refusal as a failed step (ok false).
- */
-export async function runSyncOnly(o: { sync: SyncOptions; dryRun?: boolean; runner?: Runner }): Promise<SyncOnlyResult> {
-  const dryRun = !!o.dryRun;
-  try {
-    const sync = await syncFromContainer({ ...o.sync, dryRun, runner: o.sync.runner ?? o.runner });
-    return { ok: true, steps: [syncStep(sync, dryRun)], sync, stopped: null };
-  } catch (e) {
-    if (!dryRun || !(e instanceof MinionsError)) throw e;
-    return { ok: false, steps: [{ id: 'sync', status: 'failed', detail: `would refuse: ${e.message}` }], sync: null, stopped: null };
-  }
-}
-
-export function formatSyncOnly(r: SyncOnlyResult): string {
-  return [...r.steps.map((s) => `${s.id}: ${s.status} - ${s.detail}`), r.ok ? 'Only the source was synced; run `minions upgrade` for the container.' : 'Nothing was changed.'].join('\n');
 }

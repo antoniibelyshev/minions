@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Command } from 'commander';
 
 const report = vi.hoisted(() => ({ value: { healthy: true, projectId: null, checks: [] as unknown[] } }));
-vi.mock('../src/host/doctor.js', async (orig) => ({ ...(await orig<typeof import('../src/host/doctor.js')>()), runDoctor: async () => report.value }));
+const fleet = vi.hoisted(() => ({ value: { healthy: true, host: [] as unknown[], projects: [] as unknown[] } }));
+vi.mock('../src/host/doctor.js', async (orig) => ({ ...(await orig<typeof import('../src/host/doctor.js')>()), runDoctor: async () => report.value, runFleetDoctor: async () => fleet.value }));
 
 const { buildProgram } = await import('../src/program.js');
 
@@ -33,15 +34,26 @@ describe('doctor exit code', () => {
   it('exits 0 when healthy (warnings do not block)', async () => {
     report.value = { healthy: true, projectId: null, checks: [{ name: 'x', status: 'warn', detail: 'd' }] };
     expect((await run(['doctor'])).code).toBe(0);
-    expect((await run(['status', '--check'])).code).toBe(0);
   });
 
-  it('exits non-zero on a blocking FAIL for doctor and status --check, still printing the report', async () => {
+  it('exits non-zero on a blocking FAIL, still printing the report', async () => {
     report.value = { healthy: false, projectId: null, checks: [{ name: 'x', status: 'fail', detail: 'd' }] };
-    for (const args of [['doctor'], ['status', '--check']]) {
+    for (const args of [['doctor']]) {
       const r = await run([...args, '--json']);
       expect(r.code, args.join(' ')).toBe(1);
       expect(JSON.parse(r.out).data.healthy).toBe(false);
     }
+  });
+
+  it('doctor --all: --json is { host, projects } and the exit code is the worst project', async () => {
+    const project = { projectId: 'p1', name: 'alpha', checks: [{ name: 'container', status: 'fail', detail: 'down' }] };
+    fleet.value = { healthy: false, host: [{ name: 'node', status: 'ok', detail: 'v22' }], projects: [project, { ...project, projectId: 'p2', name: 'beta', checks: [] }] };
+    const r = await run(['doctor', '--all', '--json']);
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.out).data).toEqual({ host: fleet.value.host, projects: fleet.value.projects });
+    fleet.value = { healthy: true, host: [], projects: [{ ...project, checks: [] }] };
+    const h = await run(['doctor', '--all']);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain('alpha (p1): ok');
   });
 });

@@ -10,8 +10,8 @@ Owner decisions so far:
 - TG 461 (2026-10-29): **fully automatic**, sensitive-path ranges included, but **only for the minions project
   developing itself**. It is not a feature of installable minions.
 
-Related: [host-manager.md](host-manager.md) (change requests, journal, Q3 `/rebuild_cli`),
-[bootstrap.md, Upgrade from the container](bootstrap.md#upgrade-from-the-container) ("no self-continuation", trust of
+Related: [host-manager.md](autonomy.md#removed-designs) (change requests, journal, Q3 `/rebuild_cli`),
+[bootstrap.md, Upgrade from the container](autonomy.md#removed-designs) ("no self-continuation", trust of
 `--rebuild-cli`), [cli-surface.md](cli-surface.md) (small CLI surface).
 
 ## Summary (for Telegram)

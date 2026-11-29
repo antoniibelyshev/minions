@@ -1,0 +1,379 @@
+# A smaller minions: size baseline and removal inventory
+
+Status: **inventory, nothing removed** (task-144). Goal (owner, `.minions/goals.md` "A smaller minions"): at least 20%
+fewer source lines under `src/` than the 2026-11-14 baseline, fewer CLI commands and settings keys, the same flows
+tested, and every removal listed in a decision record. A removal that changes the CLI surface or a settings key is
+proposed to the owner first (the [poll](#poll-for-the-owner) at the end); one that changes neither the coordinator can
+file directly. Each removal task writes its own decision record; this document only measures and proposes.
+
+## Baseline (2026-11-14)
+
+Measured on `main` at `dfd4aff3` (the last merge of 2026-11-14), from the repository root, after `npm ci` and
+`npm run build`. Re-run the same commands to measure progress.
+
+| Measure | Value | Command (below) |
+|---|---|---|
+| Non-test TypeScript lines under `src/` | **40,848** (153 files) | 1 |
+| of which comment lines (`//`, `*`, `/**` at line start) | 7,457 (18%) | 2 |
+| Top-level CLI commands | **33**: 8 primary (7 + `help`), 16 advanced, 9 internal | 3 |
+| Command paths (top-level except `help`, and every subcommand, hidden ones included) | **139**, of which 116 leaves | 4 (walk script) |
+| Aliases | 1 (`down` = `stop`) | 5 |
+| Settings keys (leaf keys of the config schema) | **124** (28 top-level sections) | 6 (schema count) |
+| Test files | **201**: 138 unit, 63 integration (`test/tiers.ts`, `test/docker/**` included) | 7 |
+| Unit tests | **2,303** (2,300 passed, 3 skipped) | 8 |
+
+```sh
+# 1
+find src -name '*.ts' ! -name '*.test.ts' | xargs wc -l | tail -1
+find src -name '*.ts' ! -name '*.test.ts' | wc -l
+# 2
+find src -name '*.ts' ! -name '*.test.ts' | xargs grep -hcE '^\s*(//|\*|/\*\*)' | paste -sd+ - | bc
+# 3 (needs `npm run build`)
+MINIONS_STATE_DIR="$TMPDIR/state" node dist/cli.js help --all --json
+# 5
+grep -rn "\.alias(" src
+# 7
+find test -name '*.test.ts' | wc -l
+# 8 (the summary line "Tests ... passed | ... skipped"; test files: "Test Files ... passed")
+npm run test:unit
+```
+
+`src/` is not counted with `dist/`, `templates/`, `docker/`, `scripts/` or `docs/`. Per directory (same `find`, per
+dir): `src/runtime` 21,070 (of which `runner/` 1,857, `sandbox/` 575), `src/host` 12,576, `src/config` 2,193,
+`src/telegram` 1,784, `src/backlog` 1,398, `src/core` 860, `src/plugin` 816, `src/*.ts` 151. 1% of the baseline is
+about 408 lines; the goal is about 8,170 lines.
+
+4: command walk (counts every path through `minions help <path> --json`, which lists hidden subcommands too):
+
+```sh
+cat > "$TMPDIR/walk.mjs" <<'EOF'
+import { execFileSync } from 'node:child_process';
+const cli = process.argv[2];
+const help = (p) => JSON.parse(execFileSync('node', [cli, 'help', ...p, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })).data;
+const tiers = help(['--all']);
+const paths = [];
+const walk = (p) => { paths.push(p.join(' ')); for (const c of help(p).commands ?? []) walk([...p, c.name]); };
+for (const t of Object.values(tiers)) for (const n of t) walk([n]);
+const leaves = paths.filter((p) => !paths.some((q) => q.startsWith(p + ' ')));
+console.log(`top-level ${Object.values(tiers).flat().length} (+ help), command paths ${paths.length}, leaf commands ${leaves.length}`);
+EOF
+MINIONS_STATE_DIR="$TMPDIR/state" node "$TMPDIR/walk.mjs" dist/cli.js
+```
+
+6: settings keys (leaf properties of the generated `schema/config.schema.json`; a record or `$ref` value such as
+`workflows`, `env` or `roles.tester` counts as one key):
+
+```sh
+node -e 'const s=require("./schema/config.schema.json");const l=[];const w=(n,p)=>{if(n&&n.properties){for(const[k,v]of Object.entries(n.properties))w(v,p?p+"."+k:k)}else l.push(p)};w(s,"");console.log(Object.keys(s.properties).length,"sections",l.length,"keys")'
+```
+
+## How the candidates were found
+
+- **Unimported modules:** a script over every relative `import`/`export from` of `src/` and `test/`: no module under
+  `src/` is imported only by tests. The only modules nothing imports are the entry points `src/cli.ts` and
+  `src/config/schema-gen.ts` (the build runs it). The reversed features named in the brief are live code under their
+  old names, not dead modules: `src/runtime/router.ts` is the deterministic routing the gateway calls (Decision 7),
+  `src/runtime/gateway.ts` is the `telegram gateway` loop, and `src/runtime/change-requests.ts` holds the upgrade and
+  publish requests (Decisions 9 and 17). The host manager code is gone from `src/host/` (only the `manager/` dir name of
+  `cli-backup.ts` and a comment in `publisher-service.ts` remain).
+- **Unused exports:** a script listing each `export` whose name appears in no other `src/` file: 36 symbols, most of
+  them types or one-line constants that tests pin; the ones with weight are in candidate A1.
+- **Settings keys never read:** `grep -rn "<key>" src` outside `src/config/schema.ts`, `setting-classes.ts` and
+  `modes.ts` (where every key is declared, classified and defaulted).
+- **Duplicates:** the command walk above, `docs/design/autonomy.md` Decisions 7 to 17 and "Reversed decisions", and
+  grep for the helper and lock kinds (`HelperKind`, `ProcessLockKey`) and the request kinds (`CHANGE_REQUEST_KINDS`).
+
+Line estimates below are from `wc -l` of the files or the line ranges named, rounded; "covering tests" are the test
+files that exercise the flow (they shrink or move with the removal, and must stay green for what is kept).
+
+## Inventory
+
+Legend for the last column: **owner** = changes the CLI surface or a settings key (needs the owner's approval);
+**coordinator** = neither (the coordinator can file it).
+
+### A. Dead code and internal duplicates (no CLI or settings change)
+
+| # | What | Why it is dead or duplicated | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| A1 | Exports used only by tests or nowhere: `findCycle` (backlog/ready.ts), `matchControl` (runtime/controls.ts), `senderCanControl` (telegram/access.ts), `nativeEffort`/`harnessInfo` (config/harnesses.ts), `runCommand` (config/launch.ts), `neutralizeComments` (backlog/backlogmd.ts), `imageExists`/`ensureRuntimeImage` (host/docker.ts), `readTelegramToken`/`readCodexKey` (host/credentials.ts), `isAgentRuntime`, `taskSessionKey`, `TASK_SESSION_SOURCE`, `LEASE_ROLES`, `UPGRADE_STEPS`, `SANDBOX_EXIT` and ~15 unused types | No caller in `src/` (exports script, then `grep -rn <name> src`); the test-only ones are tested for their own sake | ~100 | backlog/ready, runtime/controls, outbox-edge, telegram/access, harnesses, codex-credential, credentials | coordinator |
+| A2 | `delegateToContainer` (host/delegate.ts:31-32) | `@deprecated` alias of `delegateToRuntime`, no caller | 2 | none | coordinator |
+| A3 | The test-only `fakeAdapter` in `src/runtime/runner/adapter.ts` | Production never registers it (adapters.ts); it belongs in `test/` | ~80 (moves to test/) | runner, runner-adversarial, runner-recovery | coordinator |
+| A4 | The `router` session scope: `ROUTER_SESSION`, the `'router'` kind (session-scope.ts:21-32), `ROUTER_CONTEXT_TOKENS` (context-reset.ts:263, 287), the `'router'` checks in runtime/commands.ts:168, 1304 | The router claude was removed by Decision 7; nothing starts a `router` session | ~15 | session-scope, context-reset, sessions | coordinator |
+| A5 | Leftovers of removed features: `CREATE TABLE role_proposals` (db.ts:149-152) for new DBs, `LEGACY_SECRET_FILES = ['github-token']` cleanup (credentials.ts:182, 685, 702), `MINIONS_GIT_CREDENTIAL_HELPER` in the session env list (sessions.ts:108) | Decisions 8 and 9 removed role proposals, the GitHub token and the credential helper; old DBs keep their table without the CREATE | ~15 | db-open-upgrade, credentials, secrets-lifecycle | coordinator |
+| A6 | Helper kind vs lock kind: the `supervisor`/`dispatcher` -> `supervisor_lock`/`dispatcher_lock` mapping and the matching liveness check are written four times (host/helper-orphans.ts:21-25, host/upgrade-host.ts:59-61, host/upgrade.ts:79-90, runtime/state-backup.ts:358-364) | One table in runtime/db.ts next to `ProcessLockKey` (kind, lock key, liveness, command) serves all four | ~40 | helper-orphans, upgrade-host, upgrade, state-backup, state-restore-command | coordinator |
+| A7 | Two fast-forward implementations: `fastForwardHost` (host/upgrade-source.ts:78-150, `upgrade --from-container`) and `fastForwardBase` (host/pull.ts:92-117, `minions pull`) | Same job (fast-forward the base on a clean tree to the agents' base) | ~60 | upgrade-source, pull, pull-git | coordinator |
+
+Total A: ~310 lines (0.8%).
+
+### B. Settings keys with no effect and old-config shims
+
+| # | What | Why | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| B1 | `models.router` (schema, `routerModel`/`DEFAULT_ROUTER_MODEL` in sessions.ts:39-49, the check in resolve.ts:44, control.ts:143, setting-classes) | The router model is gone (Decision 7); `routerModel` has no caller | ~12 | sessions, config, setting-classes, control | owner (key) |
+| B2 | `routine.autoPromote` | Removed by task-130; accepted and ignored (schema.ts:498) | ~3 | config, setting-classes | owner (key) |
+| B3 | `backlog.backend`, `backlog.ownership` | One backend; `ownership` is written by modes.ts and never read | ~10 | config, host/modes | owner (keys) |
+| B4 | `intake.sources`, `intake.scope.externalAssignee` | Written by modes.ts, never read (`grep` finds no reader) | ~6 | config, host/modes | owner (keys) |
+| B5 | `container.required`, `container.mountHostRepository`, `container.mountDockerSocket`, `execution.oneActiveStagePerTask` | Constants: `required` is never read, the two mounts must be `false` (resolve.ts:45-46), the stage rule is fixed (resolve.ts:249) | ~15 | config, setting-classes, host/settings | owner (keys) |
+| B6 | `harnesses.junie` and the Junie choice in setup (harnesses.ts:22-25, 67-75, harness-setup.ts:16, 40, 145-150, sandbox/probe.ts:14, `MINIONS_JUNIE_VERSION`) | No adapter was ever built (adapters.ts registers Codex only); setup answers "not supported yet" | ~30 | harnesses, host/setup-harness, host/settings-harness, sandbox-probe | owner (key, setup answer) |
+| B7 | Old-config shims: `stripLegacyKeys`/`LEGACY_KEYS` (resolve.ts:61-115), the legacy profiles (`--profile`, `legacyProfile` in host/commands.ts:315, 339, 370, `LEGACY_PROFILES` in modes.ts:12-17), the legacy top-level `permissionMode` (schema.ts:525-529, coordinator.ts:405-476 branches) | Configs from before Decisions 8, 10 and 11 still load; every live project has been migrated since | ~120 | config, host/modes, workflows-compat, coordinator-permission-mode(-edges) | owner (keys, `--profile` flag; an old config would stop loading) |
+
+Total B: ~200 lines (0.5%) and 12 settings keys (124 -> 112), plus 1 hidden flag.
+
+### C. Duplicate commands, aliases and options
+
+| # | What | Why | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| C1 | `minions config` (`list`, `set`, `show`; host/commands.ts:823-840) | "Alias of `minions settings`" by its own description; only `config show --explain` has no `settings` twin (fold it into `settings --json --explain`) | ~25 | cli-surface, config, host/settings-cli | owner (top-level command) |
+| C2 | Bare `minions export` (host/commands.ts:687-697) | "Same as `minions pull --no-ff-main`"; keep `export --state` (state backup) or rename it with `import --state` | ~10 | host/pull, pull-git, state-transfer | owner (command) |
+| C3 | `stop` alias of `down` (host/commands.ts:586) | Two names for one command | 1 | cli-surface (asserts `stop` resolves) | owner (alias) |
+| C4 | `minions status --check` (runtime/commands.ts:1522-1523) | "Same as `minions doctor`" | ~10 | doctor-exit, cli-surface | owner (option) |
+| C5 | `minions upgrade --sync-only` (`upgradeSyncOnly`, host/commands.ts:562-584; `runSyncOnly`/`formatSyncOnly`, upgrade-source.ts:492-512) | Exports the agents' branches and fast-forwards the base: what `minions pull` does | ~45 | upgrade-source, upgrade-host-cli, pull | owner (option) |
+| C6 | `mode show`, `channel show`, `runtime show` | Each prints one value `minions settings` already lists; `set` stays (it does more than one key) | ~30 | host/modes, host/channel, host/runtime | owner (subcommands) |
+| C7 | `minions session` (`new`, `attach`, `list`), `coordinator interactive`, runtime/interactive.ts | Extra interactive coordinators in tmux; the owner already talks to several coordinator sessions through Telegram threads (Decision 6) and attaches with `minions start` | ~250 | runtime/interactive, session-scope, cli-surface | owner (top-level command) |
+
+Total C: ~370 lines (0.9%), 2 top-level commands (33 -> 31) and about 12 command paths (139 -> ~127).
+
+### D. One request kind for upgrade and publish
+
+| # | What | Why | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| D1 | Two ways to record a runtime request: `minions upgrade --reason [--from-container]` in the runtime (host/commands.ts:488-497) and `minions settings requests publish --summary` (settings-cli.ts:276-293, `recordPublishFromRuntime`); two record functions (`recordUpgradeRequest`, `recordPublishRequest`, change-requests.ts:120-205) | Same table, same lifecycle (`proposed` -> `confirmed`/`applied`/`failed`/`expired`, `settings requests mark`); only the payload differs. Proposal: one runtime verb (`minions settings requests add upgrade\|publish ...`) and one record function with a per-kind payload check | ~100 | change-requests, publish-requests, publish-edge, host/upgrade, dev-self-update-unit | owner (CLI) |
+| D2 | Two host approval paths: upgrade requests are applied by the owner on the host (`minions upgrade`, or the dev self-update script), publish requests by a Telegram tap through the publisher (host/publisher.ts:203, 420) | One path: the publisher shows every open request with the same approve/reject poll and runs the kind's action; the terminal path (`settings requests publish <id>`) becomes `settings requests apply <id>` for both | ~150 | host/publisher, host/publisher-service, dev-self-update(-unit) | owner (CLI, approval flow) |
+
+Total D: ~250 lines (0.6%), 1 command path and 2 runtime options fewer.
+
+### E. One agent harness: drop the process harnesses (Codex)
+
+| # | What | Why | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| E1 | The process runner (`src/runtime/runner/`: run, record, repo, supervise, escapees, adapter, codex), `minions work run`, the Codex credential (`auth codex`, credentials.ts Codex parts), harness setup and checks (host/harness-setup.ts, harness-checks.ts), the `harnesses.*` and `roles.*.harness` keys, the harness branches in the dispatcher, scheduler, roles and sandbox probe | A second agent runtime next to Claude Code; every stage must work through both (agent-runtimes.md). Only worth it if the owner no longer wants Codex workers | ~2,600 | codex-adapter, codex-runner, codex-live, runner*, harness-*, host/codex-credential, host/harness-checks, host/setup-harness, host/settings-harness, plugin/process-harness-guidance, harnesses | owner (commands, keys, feature) |
+
+Total E: ~2,600 lines (6.4%), 2 command paths, about 6 settings keys.
+
+### F. One runtime: Docker or host
+
+| # | What | Why | Est. lines | Covering tests | Approval |
+|---|---|---|---|---|---|
+| F1 | Keep only the host runtime: drop Docker (host/docker.ts, restart-required.ts, linux-host.ts, tools.ts, delegate.ts, the compose and image steps of install/upgrade/setup/doctor, `minions tools`, `coordinator sync`, the `container.*` keys) | Two runtimes double every lifecycle command (start, down, upgrade, import/export, doctor) | ~3,000 | docker/runtime, host/restart-required*, host/tools, host/linux-host, host/hardening, host/host-hardening-29*, host/upgrade | owner (commands, 12 keys; drops the hardened container) |
+| F2 | Or keep only Docker: drop the host runtime (host/runtime.ts, upgrade-host.ts, runtime-cli.ts, runtime-kind.ts, `src/runtime/sandbox/`, the host branches of start/down/upgrade/import/export, `minions runtime`, the host-sandbox keys `coordinator.sandbox`/`allowedDomains`/`unsandboxedCommands`) | Same duplication, the other way round | ~2,300 | host/runtime*, upgrade-host*, sandbox-*, host/worktrees-dir, telegram/host-channel-launch | owner (commands, keys; minions itself is developed on the host runtime) |
+
+Total F: ~2,300 to ~3,000 lines (5.6% to 7.3%).
+
+### Stale docs (no `src/` lines; filed with the package whose feature they describe)
+
+`docs/design/host-manager.md` (720 lines) and `host-manager-assistant.md` (249) describe the host manager removed by
+Decision 9; `bootstrap.md` (1,438) and `unattended-delivery.md` (464) describe GitHub delivery, CI gates and PR scans
+removed by Decision 8; `telegram-decisions.md` (240) is superseded by `telegram-channel.md`. They can go with package 1
+(a short "Removed designs" pointer in `autonomy.md` keeps the history; git keeps the text). `docs/cli.md` has no entry
+for a removed command today; it changes with each CLI package, not before (out of scope here).
+
+## Gap to the goal
+
+Packages 1 to 4 (dead code, dead keys, duplicate commands, one request kind) save about 1,130 lines (2.8%): they remove
+what is unused or twice, but they do not reach 20%. The rest has to come from features: package 5 or 6 adds 6% to 7%
+each, both together about 13%, which still leaves the goal short (about 16% in all). The remaining levers, not proposed
+as packages here: comment density (7,457 comment lines, 18% of `src/`; trimming long design comments that duplicate
+`docs/design/` counts toward the goal but does not make the product smaller), and the coordinator's two context
+mechanisms (single coordinator with context resets, `context-reset.ts` + `handoff.ts`, ~790 lines, next to headless
+sessions with the supervisor, ~1,900 lines with gateway and router), which needs its own design task.
+
+The coordinator's context mechanisms are designed in [one-coordinator-context.md](one-coordinator-context.md)
+(task-152): keeping headless sessions only saves about 470 lines (1.1%), keeping the single coordinator only about
+2,150 (5.1%); the owner picks in its poll.
+
+## Poll for the owner
+
+1. **Dead code and internal duplicates** (inventory A plus the stale design docs) - ~310 lines (0.8%), no CLI or
+   settings change. **Recommended first:** no behaviour change, the coordinator can file it without a poll.
+2. **Settings keys with no effect and old-config shims** (B) - ~200 lines (0.5%), 12 of 124 settings keys; configs
+   from before Decisions 8 to 11 stop loading.
+3. **Duplicate commands and aliases** (C: `config`, bare `export`, `stop`, `status --check`, `upgrade --sync-only`, the
+   `show` subcommands, `minions session`) - ~370 lines (0.9%), 2 of 33 top-level commands, ~12 of 139 command paths.
+4. **One request kind for upgrade and publish** (D) - ~250 lines (0.6%), one runtime verb and one approval path
+   instead of two.
+5. **Drop the Codex process harness** (E) - ~2,600 lines (6.4%), Claude Code becomes the only agent runtime.
+6. **One runtime** (F: host only, ~3,000 lines, 7.3%; or Docker only, ~2,300 lines, 5.6%) - the largest single cut;
+   the owner picks which runtime stays.
+
+## Removals (package 1)
+
+Decision record of package 1 (task-144.1): inventory A plus the stale design docs, no CLI or settings change. One
+commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of the commit).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| A1 | Deleted `findCycle`, `matchControl` (and its private matcher), `senderCanControl`, `nativeEffort`, `harnessInfo`, `runCommand`, `neutralizeComments`, `imageExists`, `ensureRuntimeImage`, `isAgentRuntime`, `taskSessionKey`, `TASK_SESSION_SOURCE`, `LEASE_ROLES`, `UPGRADE_STEPS`, `SANDBOX_EXIT` and 8 unused types (`ProjectPaths`, `HostRuntimePaths`, `TelegramCredentialRef`, `CodexCredentialRef`, `BuiltinRole`, `HarnessesConfig`, `KeySource`, `ResultStatus`); the tests that only exercised them | backlog/ready.ts, backlog/backlogmd.ts, runtime/controls.ts, telegram/access.ts, config/harnesses.ts, config/launch.ts, config/schema.ts, host/docker.ts, host/credentials.ts, host/auth.ts, host/upgrade.ts, core/cli-helpers.ts, core/paths.ts, runtime/task-sessions.ts, runtime/scheduler.ts, runtime/results.ts, runtime/sandbox/rules.ts | -119 |
+| A2 | Deleted the deprecated `delegateToContainer` alias | host/delegate.ts | -3 |
+| A3 | Moved `fakeAdapter` to `test/runtime/fake-adapter.ts`; production still registers only Codex (runner/adapters.ts) | runtime/runner/adapter.ts, runtime/runner/adapters.ts | -38 (+40 in test/) |
+| A4 | Deleted `ROUTER_SESSION`, the `router` scope kind, `ROUTER_CONTEXT_TOKENS` and the `router` checks; `MINIONS_SESSION=router` is now refused like any other non-session key, and the hint of that error no longer offers `router` | runtime/session-scope.ts, runtime/context-reset.ts, runtime/commands.ts | -9 |
+| A5 | Migration 6 no longer creates `role_proposals` (it is a no-op; old databases keep their table, no DROP; db-open-upgrade covers an old DB with the table and a row); deleted the `github-token` cleanup (`LEGACY_SECRET_FILES`) and `MINIONS_GIT_CREDENTIAL_HELPER` from the session env allow list | runtime/db.ts, host/credentials.ts, runtime/sessions.ts | -10 |
+| A6 | One `HELPER_LOCKS` table (kind, lock key, command) and `helperLock()` next to `ProcessLockKey` in runtime/db.ts; one liveness check, `helperAlive` in runtime/state-backup.ts, used by the host upgrade too. `HelperKind` is defined once (upgrade.ts re-exports it) | runtime/db.ts, host/helper-orphans.ts, host/upgrade-host.ts, host/upgrade.ts, runtime/state-backup.ts | 0 (34 lines replaced) |
+| A7 | Kept (see below) | - | 0 |
+| Docs | Deleted host-manager.md, host-manager-assistant.md, bootstrap.md, unattended-delivery.md, telegram-decisions.md (3,111 lines); "Removed designs" in autonomy.md; links in docs/ point there | docs/design/ | 0 in src/ |
+
+Total: **-179** non-test lines under `src/`.
+
+**Kept:**
+
+- `readTelegramToken` and `readCodexKey` (host/credentials.ts, A1): no production caller, but 14 assertions in 6 test
+  files (setup, setup-harness, telegram, codex-credential, credentials, hardening) read back the stored credential
+  through them; they are test fixtures of the storage, not tested for their own sake.
+- A6 liveness in db.ts: `supervisorAlive` and `dispatcherAlive` live in runtime/supervisor.ts and dispatcher.ts, which
+  import db.ts, so the table in db.ts cannot hold them without an import cycle. The one liveness check is
+  `helperAlive` in state-backup.ts instead. The human labels (`HELPER_LABEL`/`HELPER_WATCH` in upgrade.ts, `helperName`
+  in state-backup.ts) are user-visible messages and stay as they are.
+- A7 (`fastForwardHost` in host/upgrade-source.ts and `fastForwardBase` in host/pull.ts): not merged. They share the
+  helpers that are actually common (`HOST_GIT`, `TRACKED_STATUS`, `untrackedInTheWay`), but the rest differs in
+  behaviour, not just in form: `fastForwardHost` throws PRECONDITION/CONFLICT errors, moves a branch that is not
+  checked out with `update-ref`, and checks the clean tree of whichever worktree has the branch; `fastForwardBase`
+  never throws, only moves the branch checked out in `repo` (`merge --ff-only`) and returns an `ffDecision` with the
+  skip reasons `minions pull` prints. One implementation would need a shared fact-gathering core plus two
+  message layers, about as long as today and a change to the upgrade flow, which the brief says to skip.
+- `docs/cli.md` still links to bootstrap.md and unattended-delivery.md (lines 68 and 85): out of scope here; it
+  changes with the CLI packages.
+
+**Re-measured** on the branch of task-144.1 (base `8c39b293`, whose own count is 41,139 lines in 154 files; the
+40,848 above is from `dfd4aff3`): command 1 gives **40,960** non-test lines in 154 files (-179, -0.4%). Command 5
+still finds one alias (`down` = `stop`), the settings key count (command 6) is still 124, and `minions help --all`
+and `help --all --json` are byte-identical to the base build.
+
+## One coordinator context, package 1: sessions always on (task-152.1)
+
+Decision record of package 1 of option 1 in one-coordinator-context.md. "Lines" is the net change of non-test lines
+under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Key | Removed `coordinator.sessions.enabled` from the schema (and schema/config.schema.json), its setting class, its `minions control`/settings entry and the independent mode default; `stripLegacyKeys` drops an old value on load (project, local and control layers), so an old config still loads | config/schema.ts, config/resolve.ts, config/setting-classes.ts, config/modes.ts, host/settings.ts, host/upgrade.ts | -3 |
+| Branches | Kept the "on" path, deleted the "off" path: `sessionsOn` is gone and `isGatewayLaunch` takes only the Telegram decision; the supervisor has no `disabled` exit and its watch always starts; `send`, the task-session pass and `notifyHold` no longer check the key; leases of sessions never block a restart; the routine never collects wake reasons while the router runs (the wake code itself stays for package 3); the single coordinator's Stop hook always allows (its hold guard was the off path; `NO_PROGRESS_LIMIT` stays for package 4) | runtime/coordinator.ts, supervisor.ts, router.ts, routine.ts, commands.ts, task-sessions.ts, sessions.ts, hooks.ts | -35 |
+
+Total: **-38** non-test lines under `src/`. `minions status` never reported the key, and the settings editor no
+longer offers it. An old control overlay that still sets it loads; `control show` prints its effective value as
+unset.
+
+## One coordinator context, package 2: the terminal session (task-152.2)
+
+Decision record of package 2 of option 1 in one-coordinator-context.md (inventory C7). "Lines" is the net change of
+non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Terminal | The wrapper's child is always one interactive claude with `MINIONS_SESSION=session:terminal` (`buildTerminalCommand`, `terminalEnv`): no Telegram tools or channel env, the Stop guard is off for the scope, and `sessionResetCheck` never makes a `session:<name>` reset due (the owner uses `/clear`; `coordinator handoff` stays). The lock stays the wrapper's (`coordinator`); `minions start` runs the same `tmux new-session -A -s coordinator ... minions coordinator run`. `--recover`/`--wake` still pass their startup prompt (the restart of the host upgrade is unchanged; package 3 removes the wake) | runtime/coordinator.ts, context-reset.ts, session-scope.ts | +40 |
+| Gateway | With a bot token the gateway is still the wrapper's direct child (its channel server accepts only that parent), in its own process group, output to `logs/telegram-gateway.out` (truncated per launch, appended on respawns); window 1 of the `coordinator` tmux session follows that file (`Ctrl-b n`) and ends with the wrapper. The wrapper supervises it: an exit while claude runs is logged and the gateway respawned after 5 s, doubling up to 5 min (its exit no longer ends the wrapper, so the crash-start would not see it); never after claude exits or a forwarded signal. The wrapper forwards SIGHUP/SIGTERM to it and stops it when claude exits | runtime/coordinator.ts | +61 |
+| Notices | Without Telegram the launch settings add a UserPromptSubmit hook, `minions hook prompt`: the due outbox items (`notify pending` after the digest hold-back, at most 20) are shown to the owner (`systemMessage`) and to claude, then acked via `terminal` | runtime/hooks.ts, coordinator.ts, commands.ts | +28 |
+| C7 | Removed `minions session new|attach|list`, the hidden `coordinator interactive` and runtime/interactive.ts (`session` dropped from the advanced tier and MINIONS_COMMANDS); `coordinator --print-command` prints the terminal session's claude | runtime/interactive.ts, commands.ts, surface.ts, hooks.ts | -128 |
+
+Total: **+1** non-test line under `src/` (+160, -159). Not done here: the routine still composes no digest while
+the wrapper runs without Telegram (package 3), and the unscoped reset code stays (package 4).
+
+## One coordinator context, package 3: no routine restarts (task-152.3)
+
+Decision record of package 3 of option 1 in one-coordinator-context.md: no claude is ever restarted to wake it.
+"Lines" is the net change of non-test lines under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Wake decision | `decideWake` keeps only the plan wake to the general session (budget, plan cap and gap, starts, leases, drain, owner and idle checks); the crash branch, `endedByCrash`, the wake gap and daily cap, the `dispatch-decision` and `digest` reasons, `collectWakeReasons`, `CRASH_START_EVENT`, `MAX_CRASH_STARTS_PER_DAY` and the `wake`/`crashStart`/`digestDue` deps are gone. A coordinator that is not running is never started by the routine; the digest stays the router's (`coordinator wait`) | runtime/routine.ts, commands.ts | -95 |
+| Restart | `scheduleCrashStart`, `WAKE_PROMPT` and the wake path through `scheduleDetachedRestart`, `restartCoordinator`, `syncCoordinator` and `buildCoordinatorCommand` removed, with the hidden `coordinator restart --wake` and `coordinator run --wake`; plain `restart` (host upgrade), `--recover`, `--force` and `--detach` stay. `CoordinatorView` lost `staleLock` and `lastRestartAt` (only the crash start read them) | runtime/coordinator.ts, commands.ts | -45 |
+| Keys | `routine.minWakeGapMinutes` and `routine.maxWakesPerDay` removed from the schema and the settings editor; `stripLegacyKeys` drops an old value on load | config/schema.ts, config/resolve.ts, host/settings.ts, config/setting-classes.ts | -10 (incl. the routine.enabled texts) |
+
+Total: **-140** non-test lines under `src/` (+60/-200), 2 keys, 1 option. Left for package 4: the wake detection in
+coordinator-usage (old transcripts and restart records still carry `/minions:orchestrate wake`), and the
+orchestrate skill's wake step in plugin/generate.ts. docs/cli.md never listed the hidden `--wake`, so it is unchanged.
+
+## One coordinator context, package 4: no unscoped reset (task-152.4)
+
+Decision record of package 4 of option 1 in one-coordinator-context.md. "Lines" is the net change of non-test lines
+under `src/` (`git diff --numstat`).
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| Stop guard | No global guard: `stopHook` without MINIONS_SESSION records the transcript and usage and allows (`no coordinator session`); the guard row is no longer written or shown (`setGuard`, `guard()`, `NO_PROGRESS_LIMIT`, status `guard` and its `stop guard:` line removed; the table stays, no migration). A session's `sessionStopGuard` is unchanged | runtime/hooks.ts, session-stop.ts, db.ts, commands.ts | -16 |
+| Reset check | `contextResetCheck` without a session returns the sessions' overview (never due), so the lock-scoped branch, `sessionStartEventId` and status's `gatewayLaunch` switch are gone; `work record|release` carry `contextReset` only in a session. The scoped check, handoff (also `coordinator handoff` in the terminal session), `restart --recover` and `coordinator.contextReset.*` stay. `restart --detach` records its reset request under the session's key, so the baseline counts scoped resets by trigger | runtime/context-reset.ts, commands.ts, session-scope.ts | -68 |
+| Guidance | The generator no longer emits the coordinator's restart guidance (`contextResetGuidance`); coordinator.md and the orchestrate skill drop their pointers to it (a session's due notice carries its steps) | plugin/generate.ts, templates | -30 |
+| Usage | coordinator-usage no longer detects the single coordinator's recovery or wake prompt (`recovered`, `overhead`, `isRecoverTurn`, `isWakeTurn`) nor ends a session by `coordinator_restart` (`restart`, `wake`): a session ends by its own reset request or `exit`. The baseline drops `resetOverhead` and `wakes`; `woken` stays as a read-only field of older states for the digest's wake tokens (package 3) | runtime/coordinator-usage.ts, spend.ts | -60 |
+
+Total: **-174** non-test lines under `src/` (+56, -230).
+
+## Removals (package 2)
+
+Decision record of package 2 (task-144.2): inventory B, approved by the owner on 2026-11-16 (poll on task-144,
+option 3). One commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of
+the commit).
+
+| Item | What was done | Removed keys | Files | Lines |
+|---|---|---|---|---|
+| B1 | Deleted `models.router`, `routerModel`, `DEFAULT_ROUTER_MODEL`, its `models.allowed` check, its `COORDINATOR_KEYS` entry and setting class | `models.router` | config/schema.ts, config/resolve.ts, config/setting-classes.ts, runtime/sessions.ts, runtime/control.ts | -12 |
+| B2 | Deleted `routine.autoPromote` (accepted and ignored since task-130) | `routine.autoPromote` | config/schema.ts, config/resolve.ts | -1 |
+| B3 | Deleted the `backlog` section (its only keys), `SUPPORTED.backlog` with its check and `listUnavailable` entry, and the mode-defaults writer | `backlog.backend`, `backlog.ownership` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -6 |
+| B4 | Deleted both keys and their writers in the mode defaults and `MODE_KEYS` | `intake.sources`, `intake.scope.externalAssignee` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -1 |
+| B5 | Deleted the four constants, the two mount checks and the session-override exception; the one-active-stage rule stays as code | `container.required`, `container.mountHostRepository`, `container.mountDockerSocket`, `execution.oneActiveStagePerTask` | config/schema.ts, config/resolve.ts, config/modes.ts, config/setting-classes.ts | -2 |
+| B6 | Deleted `junie` from the harness registry (`HARNESS_IDS`, `PROCESS_HARNESS_IDS`, `HARNESSES`), the binary probe (`MINIONS_JUNIE_VERSION`), the session env list and the setup question, which now offers claude, codex or later | `harnesses.junie` | config/harnesses.ts, config/schema.ts, config/resolve.ts, config/roles.ts, host/harness-setup.ts, runtime/sandbox/probe.ts, runtime/sessions.ts, runtime/runner/adapter(s).ts | -10 |
+| B7 | Deleted `stripLegacyKeys`/`LEGACY_KEYS` (and with them the profile -> mode, `delivery.merge` "manual", `backlog.backend` "github", `{ when: "qa" }` stage and barrier-token rewrites), the legacy profiles (`--profile` on `init`/`setup`, `LEGACY_PROFILES`, the `profile` of project.json and of project configs) and the legacy top-level `permissionMode` with its strict-mode mapping (`default`/`manual`, `strictPermissionModeArg`); `REMOVED_KEYS` replaces `LEGACY_KEYS` (below) | `permissionMode` (top level; `coordinator.permissionMode` is the live setting and stays) | config/resolve.ts, config/modes.ts, config/schema.ts, config/setting-classes.ts, host/commands.ts, host/install.ts, host/project.ts, runtime/control.ts, runtime/coordinator.ts, runtime/permission-modes.ts, runtime/sessions.ts | -114 |
+
+Total: **-146** non-test lines under `src/`, 12 settings keys and the hidden `--profile` flag.
+
+**Decision: removed keys are dropped on load, refused on write.** The schema parse is strict, so a removed key left in
+an existing config (written by `modes.ts` before this change, or by an earlier minions) would make the project fail to
+load after the upgrade. `REMOVED_KEYS` in src/config/resolve.ts is a short list of the dotted paths this package
+removed (`backlog` stands for its two keys, the only ones of the section), plus the three keys that main had added to
+the old shim in the meantime (`coordinator.sessions.enabled`, task-152.1; `routine.minWakeGapMinutes` and
+`routine.maxWakesPerDay`, task-152.3); `dropRemovedKeys` deletes them from every layer (project, local, control overlay, the runtime config.json) before the parse, with no renaming or remapping. A
+write is refused as an unknown key: `settings set` has no catalog entry for them (`Unknown setting`), and `control
+set`/`control apply` refuse them as `unknown field` (`control unset` may still clear one from an old overlay). Keys
+removed before this package (`LEGACY_KEYS`: the GitHub delivery keys, `dispatch.mode`, the QA stages, `profile`) are not
+in the list: a config that still holds one fails to load with `unknown field` and must be edited.
+
+**This repository's own config** (`.minions/config.json`) still used `profile` and the GitHub delivery keys, so it was
+rewritten in the current shape in its own commit (`mode: independent`, the `LEGACY_KEYS` and the top-level
+`permissionMode` removed). Its effective config is unchanged: `delivery.merge` stays `disabled`, and the legacy
+`permissionMode: "acceptEdits"` was already ignored (auto).
+
+**Kept:** nothing of B1-B7. Junie values elsewhere (`harnesses.default: "junie"`, `roles.<r>.harness: "junie"`) are not
+keys and are not dropped: they now fail validation like any unknown harness id (setup never offered Junie).
+
+**Re-measured** on the branch of task-144.2 merged with main `8b55c660` (main's own counts are 41,504 lines in 153 files
+and 122 keys in 28 sections): command 1 gives **41,355** non-test lines in 153 files (-149, -0.4%). Command 5 still
+finds one alias (`down` = `stop`). Command 6 gives **113** keys in 26 sections: the 12 removed keys, minus 3 because
+`harnesses.codex` is now written inline instead of as a shared `$ref` (it was shared with `harnesses.junie`), so its 4
+leaves count instead of 1; `backlog` and the top-level `permissionMode` were the 2 sections.
+
+## Removals (package 3)
+
+Decision record of package 3 (task-144.4): inventory C, approved by the owner on 2026-11-16 (poll on task-144,
+option 3). One commit per item. "Lines" is the net change of non-test lines under `src/` (from `git diff --numstat` of
+the commit). A removed command or alias fails with commander's `unknown command`, a removed option with `unknown
+option`; nothing is kept hidden.
+
+| Item | What was done | Removed command paths | Files | Lines |
+|---|---|---|---|---|
+| C1 | Deleted `minions config` (`list`, `set`, `show`) and `addListCommand`. `config show --explain` had no settings twin: it is now the `--explain` option of `minions settings` (the raw effective config with the source of every value; `--json` gives `config`, `provenance`, `sources`). scripts/dev/self-update.mjs reads the delivery mode and sensitive paths from `settings --explain --json` (`data.config`), scripts/e2e.sh checks `settings --explain` | `config`, `config list`, `config set`, `config show` | host/commands.ts, host/settings-cli.ts, surface.ts | -19 |
+| C2 | A bare `minions export` (it was `pull --no-ff-main`) is refused (PRECONDITION) with a one-line hint naming `minions pull`; `export --state` is unchanged. Messages and the generated coordinator prompt that told the owner to fetch with `minions export` say `minions pull` (the status skill too) | none (`export` stays for `--state`) | host/commands.ts, host/runtime-cli.ts, host/upgrade-source.ts, plugin/generate.ts, runtime/scheduler.ts, runtime/git-hardening.ts | 0 |
+| C3 | Deleted the `stop` alias of `down` | `stop` (alias) | host/commands.ts | 0 |
+| C4 | Deleted `minions status --check` (and its `--all`/`--check` refusal); hints that named it (the harness probe, the sandbox self-test) say `minions doctor` | option `status --check` | runtime/commands.ts, host/harness-checks.ts, runtime/sandbox/selftest.ts (+ comments) | -10 |
+| C5 | Deleted `minions upgrade --sync-only` (`upgradeSyncOnly`, `runSyncOnly`, `formatSyncOnly`, `SyncOnlyResult`, its entry in `refuseFleetFlags` and in the runtime's host-only flag list). scripts/dev/self-update.mjs syncs with `minions --json pull` and refuses the apply unless pull fast-forwarded the base or found it up to date (a skipped fast-forward refuses with pull's reason). `fastForwardHost` keeps its caller, `upgrade --from-container` (`syncFromContainer`); the helpers are not merged (A7 still holds) | option `upgrade --sync-only` | host/commands.ts, host/upgrade-source.ts, host/upgrade.ts | -51 |
+| C6 | Deleted `mode show` (the mode is in `minions status`) and `channel show` with `runChannelShow`/`formatChannelShow` (configured vs effective channel and the reason are in `minions status`, the configured value in `minions settings`). `set` stays | `mode show`, `channel show` | host/mode-cli.ts, host/channel-cli.ts | -46 |
+| C7 | `minions session new|attach|list`, `coordinator interactive` and runtime/interactive.ts were already removed by task-152.2 (above). What was left for extra sessions: the session scope accepted any `session:<name>`; it now accepts only `session:terminal` (`TERMINAL_SESSION` moved to session-scope.ts, re-exported by coordinator.ts) | none left | runtime/session-scope.ts, runtime/coordinator.ts | -1 |
+| Docs | docs/cli.md, guide.md and troubleshooting.md no longer name a removed path; the two stale links in docs/cli.md (bootstrap.md, unattended-delivery.md) point to [autonomy.md#removed-designs](autonomy.md#removed-designs) | - | docs/ | 0 in src/ |
+
+Total: **-127** non-test lines under `src/` (+62, -189), 1 top-level command, 6 command paths, 1 alias, 2 options.
+
+**`minions start` still attaches the main coordinator:** host/commands.ts runs `minions coordinator` in the runtime
+(`tmux new-session -A -s coordinator ... minions coordinator run`, buildCoordinatorCommand); the wrapper's claude is the
+terminal session `session:terminal`. test/runtime/interactive.test.ts (the terminal session launch, "`minions start`
+attaches with the same tmux command") and test/runtime/session-scope.test.ts cover it.
+
+**Kept:**
+
+- `runtime show` (C6): neither `minions settings` nor `minions status` reports a project's runtime (it is in
+  project.json, not a settings key), its host paths or the host-runtime warning; only `defaults show` has the global
+  default. Removing it would leave no command for the value. Package F (one runtime) decides the `runtime` command.
+- `export --state` (C2): the state backup, the counterpart of `import --state`.
+
+**Re-measured** on this branch against its base `cf9dc3a2` (main after task-144.2), both built with `npm run build`:
+command 1 gives **41,228** non-test lines in 153 files (base 41,355; -127, -0.3%), command 2 gives 7,501 comment lines
+(base 7,511). Command 3: **30** top-level commands plus `help` (base 31: `config` removed): 7 primary, 14 advanced, 9
+internal. Command 4: **141** command paths, 119 leaves (base 147 and 124); the removed paths are `config`, `config
+list`, `config set`, `config show`, `mode show` and `channel show`. Command 5 finds no alias (base: `down` = `stop`).
+`minions help --all` differs from the base only in those rows, the `status` description (no `--check`), `down` (no
+`|stop`) and the `export` description.

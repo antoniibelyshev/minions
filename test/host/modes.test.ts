@@ -12,8 +12,8 @@ const { runModeSet } = await import('../../src/host/mode-cli.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { loadDefaults } = await import('../../src/host/auth.js');
 const { runInit } = await import('../../src/host/install.js');
-const { seedOwnerAccess } = await import('../../src/telegram/channel/access-cli.js');
-const { dockerUp, initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
+const { seedOwnerAccess } = await import('../../packages/telegram-channel/src/index.js');
+const { initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
@@ -47,7 +47,6 @@ describe('minions mode set', () => {
     expect(readJson(local)).toEqual({ execution: { maxActiveTasks: 3 } });
     const eff = (await loadEffectiveConfig(await loadProjectJson(projectId))).config;
     expect(eff.execution.maxActiveTasks).toBe(3); // the local override wins over the mode's 2
-    expect(r.notes.join(' ')).toMatch(/runtime stays docker .*minions runtime set host/);
 
     expect((await runModeSet('supervised', {}, { cwd: repo })).changes).toEqual([]);
   });
@@ -82,20 +81,10 @@ describe('minions defaults', () => {
     await runDefaultsSet('git.email', 'bot@example.com');
     await runDefaultsSet('telegram.owner', '42');
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const project = await loadProjectJson(r.plan.projectId);
     expect(project).toMatchObject({ gitIdentity: { name: 'Minion Bot', email: 'bot@example.com' }, telegramOwner: '42' });
     expect(readJson(join(projectPaths(project.projectId).runtimeDir, 'project.json')).telegramOwner).toBe('42');
-  });
-});
-
-describe('project.json from before the modes', () => {
-  it('reads profile as the mode it maps to', async () => {
-    const { projectId } = await initFromTemplate(env.root);
-    const file = projectPaths(projectId).projectJson;
-    const { mode: _m, ...rest } = readJson(file);
-    writeFileSync(file, JSON.stringify({ ...rest, profile: 'personal-work' }));
-    expect((await loadProjectJson(projectId)).mode).toBe('supervised');
   });
 });
 

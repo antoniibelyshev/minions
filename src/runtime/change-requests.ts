@@ -9,6 +9,9 @@
  * proposes pushing the base branch at one exact SHA. The row is a claim, never an authorization: the host publisher
  * (src/host/publisher.ts) recomputes what it shows from git, asks the owner through its own bot, and pushes only the
  * SHA it showed. A newer publish request supersedes (expires) an older open one.
+ *
+ * Observation requests (docs/design/multi-project.md part 5): `/observe` in the chat stores the owner's text and an
+ * evidence bundle (src/runtime/observation.ts); the host files it into the intake project. They never supersede.
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -78,6 +81,11 @@ export function requestSummary(payload: Record<string, unknown>, kind: ChangeReq
     const tasks = p.tasks.length ? ` (${p.tasks.length} task${p.tasks.length === 1 ? '' : 's'}: ${p.tasks.slice(0, 8).join(', ')}${p.tasks.length > 8 ? ', …' : ''})` : '';
     return displayText(`publish ${p.base} at ${p.sha.slice(0, 12)}${tasks}`);
   }
+  if (kind === 'observation') {
+    const t = typeof payload.taskId === 'string' && TASK_ID_PATTERN.test(payload.taskId) ? ` on ${payload.taskId}` : '';
+    const size = typeof payload.bundle === 'string' ? ` (${Math.ceil(Buffer.byteLength(payload.bundle) / 1024)} KB bundle)` : ' (no bundle)';
+    return displayText(`observation${t}${size}`);
+  }
   const fc = payload.fromContainer;
   return displayText(`upgrade${fc === true ? ' --from-container' : typeof fc === 'string' ? ` --from-container ${fc}` : ''}`);
 }
@@ -137,7 +145,7 @@ export function recordUpgradeRequest(db: RuntimeDb, o: { fromContainer?: string 
   };
 }
 
-/** Upgrade and publish requests: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
+/** Upgrade, publish and observation requests: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
 export const listChangeRequests = (db: RuntimeDb, o: { all?: boolean } = {}): ChangeRequestView[] =>
   db.changeRequests(o).filter((r) => (CHANGE_REQUEST_KINDS as readonly string[]).includes(r.kind)).map(requestView);
 

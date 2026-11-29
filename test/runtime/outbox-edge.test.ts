@@ -9,7 +9,7 @@ import {
   ack, BACKOFF_BASE_MS, counts, enqueue, fail, flush, pending, redactError,
   type NotificationTransport, type OutboxItem,
 } from '../../src/runtime/outbox.js';
-import { cancelWork, formatCancel, matchControl } from '../../src/runtime/controls.js';
+import { cancelWork, formatCancel } from '../../src/runtime/controls.js';
 import { makeUnitEnv, tmp } from './fixtures.js';
 
 const dbPath = () => join(tmp('minions-outbox-edge-'), 'state', 'minions.db');
@@ -131,27 +131,6 @@ describe('outbox backoff and ordering', () => {
     const db = new RuntimeDb(dbPath());
     enqueue(db, { key: 'k', kind: 'other', text: 'x' });
     expect(fail(db, 'k', '   ').lastError).toBe('send failed');
-  });
-});
-
-describe('controls do not fire on ordinary sentences', () => {
-  it.each([
-    'resume work on the login page',
-    'what is the status of task-7',
-    'status of the deploy?',
-    'can you sync the docs with the code',
-    'pause intake please',
-    'stop',
-    'cancel everything',
-    'cancel task-',
-    'cancel task-2.3 now',
-    'stop the build',
-  ])('"%s" is not a control', (text) => {
-    expect(matchControl(text)).toBeNull();
-  });
-
-  it('task ids are normalized to lowercase and keep sub-task dots', () => {
-    expect(matchControl('STOP TASK-2.3.1!')?.argv).toEqual(['work', 'cancel', 'task-2.3.1', '--reason', 'owner cancelled']);
   });
 });
 

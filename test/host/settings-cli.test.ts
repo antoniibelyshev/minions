@@ -1,5 +1,5 @@
 // `minions settings --list --json` and `minions settings set <key> <value>` through the real program
-// (commander wiring, --json envelopes, --yes, the `config list|set` aliases). Docker is faked as not running.
+// (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). The runtime is faked as not running.
 import { existsSync, readFileSync } from 'node:fs';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,13 +16,13 @@ vi.mock('../../src/plugin/generate.js', async () => {
     },
   };
 });
-vi.mock('../../src/host/docker.js', async (orig) => {
-  const real = await orig<typeof import('../../src/host/docker.js')>();
-  class Compose extends real.Compose { override async isRunning() { return false; } }
-  return { ...real, Compose };
+// The projects are host projects: fake the runtime as not running (no tmux probe in the unit tier).
+vi.mock('../../src/host/runtime.js', async (orig) => {
+  const real = await orig<typeof import('../../src/host/runtime.js')>();
+  class HostRuntime extends real.HostRuntime { override async isRunning() { return false; } }
+  return { ...real, HostRuntime };
 });
 // This suite runs the host CLI; the dev container it may run in has /opt/minions/config (the container marker).
-vi.mock('../../src/runtime/paths.js', async (orig) => ({ ...await orig<typeof import('../../src/runtime/paths.js')>(), inMinionsContainer: () => false }));
 
 const { buildProgram } = await import('../../src/program.js');
 const { projectPaths } = await import('../../src/core/paths.js');
@@ -83,7 +83,7 @@ describe('minions settings (CLI)', () => {
     expect(d.settings.find((s) => s.key === 'secrets.telegram')).toMatchObject({ value: 'provisioned' });
   });
 
-  it('set --json: a loosening change is refused without --yes, applied with it; the config set alias works too', async () => {
+  it('set --json: a loosening change is refused without --yes, applied with it; settings --explain shows the raw config', async () => {
     const { repo, local } = await install();
     const refused = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--json']);
     expect(refused.code).not.toBe(0);
@@ -91,14 +91,25 @@ describe('minions settings (CLI)', () => {
     const ok = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--yes', '--json']);
     expect(ok.code).toBe(0);
     expect(envelope(ok.out).data).toMatchObject({ key: 'execution.maxActiveTasks', from: 3, to: 4, layer: 'local', written: true });
-    const alias = await cli(repo, ['config', 'set', 'execution.maxEngineers', '4', '--yes']);
-    expect(alias.code).toBe(0);
-    expect(alias.out).toContain('execution.maxEngineers: 2 -> 4');
+    const human = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes']);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain('execution.maxEngineers: 2 -> 4');
     expect(JSON.parse(readFileSync(local, 'utf8'))).toEqual({ execution: { maxActiveTasks: 4, maxEngineers: 4 } });
-    const list = await cli(repo, ['config', 'list']);
-    expect(list.out).toContain('execution.maxEngineers = 4  (local override)');
-    const show = await cli(repo, ['config', 'show', '--json']);
-    expect(envelope(show.out).data.execution.maxEngineers).toBe(4);
+    const explain = await cli(repo, ['settings', '--explain', '--json']);
+    expect(explain.code).toBe(0);
+    const d = envelope(explain.out).data as { config: { execution: { maxEngineers: number } }; provenance: Record<string, string> };
+    expect(d.config.execution.maxEngineers).toBe(4);
+    expect(d.provenance['execution.maxEngineers']).toBe('local');
+    expect((await cli(repo, ['settings', '--explain'])).out).toMatch(/^execution\.maxEngineers = 4  \(local\)$/m);
+  });
+
+  it('the removed `minions config` alias is an unknown command', async () => {
+    const { repo } = await install();
+    for (const args of [['config', 'list'], ['config', 'set', 'execution.maxEngineers', '4'], ['config', 'show']]) {
+      const r = await cli(repo, args);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toMatch(/unknown command 'config'/);
+    }
   });
 
   it('set: a restart-needing change with the runtime down reports not-running; --shared is refused on a private install', async () => {
@@ -123,7 +134,7 @@ describe('minions settings (CLI)', () => {
     const outs = [
       await cli(repo, ['settings', '--list']),
       await cli(repo, ['settings', '--list', '--json']),
-      await cli(repo, ['config', 'list']),
+      await cli(repo, ['settings', '--explain', '--json']),
       await cli(repo, ['settings', 'set', 'secrets.telegram', TOKEN]),
       await cli(repo, ['settings', 'set', 'secrets.telegram', TOKEN, '--json']),
     ];
@@ -171,11 +182,11 @@ describe('settings set: what took effect now vs needs a restart or an upgrade (t
     const live = envelope((await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--yes', '--json'])).out);
     expect(live.ok).toBe(true);
     expect(live.data).toMatchObject({ key: 'execution.maxActiveTasks', class: 'live', hostOwned: false, takesEffect: 'now',
-      needsRestart: false, needsUpgrade: false, restart: null, written: true });
+      needsRestart: false, restart: null, written: true });
     expect(live.data.effect).toMatch(/^takes effect now: the runtime reads the regenerated config on its next command/);
 
     const restart = envelope((await cli(repo, ['settings', 'set', 'communication.progress', 'quiet', '--no-restart', '--json'])).out);
-    expect(restart.data).toMatchObject({ class: 'restart', hostOwned: false, takesEffect: 'restart', needsRestart: true, needsUpgrade: false,
+    expect(restart.data).toMatchObject({ class: 'restart', hostOwned: false, takesEffect: 'restart', needsRestart: true,
       restart: { action: 'offered' } });
     expect(restart.data.effect).toMatch(/after a coordinator restart/);
 
@@ -188,10 +199,10 @@ describe('settings set: what took effect now vs needs a restart or an upgrade (t
 
     const list = envelope((await cli(repo, ['settings', '--list', '--json'])).out).data as { settings: Record<string, unknown>[] };
     const row = (k: string) => list.settings.find((s) => s.key === k)!;
-    expect(row('execution.maxActiveTasks')).toMatchObject({ apply: 'live', class: 'live', hostOwned: false, needsRestart: false, needsUpgrade: false });
-    expect(row('delivery.merge')).toMatchObject({ apply: 'prompt', class: 'restart', hostOwned: true, needsRestart: true, needsUpgrade: false });
+    expect(row('execution.maxActiveTasks')).toMatchObject({ apply: 'live', class: 'live', hostOwned: false, needsRestart: false });
+    expect(row('delivery.merge')).toMatchObject({ apply: 'prompt', class: 'restart', hostOwned: true, needsRestart: true });
     expect(row('models.coordinator')).toMatchObject({ apply: 'launch', class: 'restart', hostOwned: false, needsRestart: true });
-    for (const s of list.settings) expect(Object.keys(s), String(s.key)).toEqual(expect.arrayContaining(['class', 'hostOwned', 'needsUpgrade', 'apply', 'needsRestart']));
+    for (const s of list.settings) expect(Object.keys(s), String(s.key)).toEqual(expect.arrayContaining(['class', 'hostOwned', 'apply', 'needsRestart']));
   });
 
   it('human output says when the change takes effect; --dry-run says it would', async () => {

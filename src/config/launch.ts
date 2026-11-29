@@ -10,7 +10,6 @@ import type { MinionsConfig } from './schema.js';
 
 /** The runner command after claim; `<leaseId>` is the lease the claim returned. */
 export const RUN_COMMAND_TEMPLATE = 'minions work run <leaseId> --json';
-export const runCommand = (leaseId: string): string => RUN_COMMAND_TEMPLATE.replace('<leaseId>', leaseId);
 
 export type Launch =
   | {

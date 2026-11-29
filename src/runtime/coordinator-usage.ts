@@ -13,8 +13,9 @@ import { hookScope, scopedMetaKey, type SessionScope, type SessionScopeKind } fr
  * writes one line per content block, each with the message's usage); a truncated last line is left for
  * the next read. The cumulative session figure is stored with `recordSessionUsage` keyed
  * `session:<claude session_id>`, so a reset never overwrites the previous session. A session killed
- * before its last Stop is completed at the next coordinator start (`completeOpenSessions`) from the
- * transcript path in its meta state, and marked ended with the trigger that ended it.
+ * before its last Stop is completed when the next session of its key starts (`completeOpenSessions`) from the
+ * transcript path in its meta state, and marked ended with the trigger that ended it (its own context reset, else
+ * `exit`; task-152.4 removed the single coordinator's restart, wake and recovery detection).
  *
  * Best-effort throughout: nothing here throws to the caller, the read is bounded in bytes and time, and
  * the Stop decision never depends on it. No schema change: meta rows and `usage` events only.
@@ -33,8 +34,8 @@ export const MAX_READ_BYTES = 4 * 1024 * 1024;
 const RECENT_IDS = 500;
 
 export interface UsageComponents { input: number; cacheRead: number; cacheWrite: number; output: number }
-/** wake: the routine pass restarted it with a fresh wake session (`coordinator restart --wake`, task-68.2). */
-export type SessionEndTrigger = 'context-reset' | 'restart' | 'wake' | 'exit';
+/** States written before task-152.4 may also carry `restart` or `wake`. */
+export type SessionEndTrigger = 'context-reset' | 'exit';
 /** `coordinator`: the single coordinator (MINIONS_SESSION unset); else the session kind. */
 export type CoordinatorRole = 'coordinator' | SessionScopeKind;
 /**
@@ -66,13 +67,8 @@ export interface CoordinatorSessionState {
    * (the plugin) or `<channel source="telegram"` (the task-67 server).
    */
   ownerMessages: number;
-  /** Whether the session started with the recovery prompt (null until its first user message is read). */
-  recovered: boolean | null;
-  /** Whether the session started with the routine wake prompt (task-68.2; absent in older states). */
+  /** Set by states written before task-152.4 (the single coordinator's routine wake); nothing sets it now. */
   woken?: boolean;
-  /** Tokens a recovered session spent before its first claim or Telegram reply. */
-  overhead: number;
-  overheadDone: boolean;
   recentIds: string[];
   ended?: { at: string; trigger: SessionEndTrigger; detail?: string };
 }
@@ -82,7 +78,7 @@ const zero = (): UsageComponents => ({ input: 0, cacheRead: 0, cacheWrite: 0, ou
 
 export function newSessionState(sessionId: string, path: string, now: Date, model: string | null = null, scope: SessionScope | null = null): CoordinatorSessionState {
   const at = now.toISOString();
-  return { version: 1, sessionId, path, offset: 0, firstAt: at, lastAt: at, role: scope ? scope.kind : 'coordinator', ...(scope ? { sessionKey: scope.key } : {}), model, components: zero(), turns: 0, contextSum: 0, maxContext: 0, ownerMessages: 0, recovered: null, overhead: 0, overheadDone: false, recentIds: [] };
+  return { version: 1, sessionId, path, offset: 0, firstAt: at, lastAt: at, role: scope ? scope.kind : 'coordinator', ...(scope ? { sessionKey: scope.key } : {}), model, components: zero(), turns: 0, contextSum: 0, maxContext: 0, ownerMessages: 0, recentIds: [] };
 }
 
 // ---------------------------------------------------------------- parsing
@@ -92,36 +88,8 @@ const num = (u: Record<string, unknown>, k: string) => (typeof u[k] === 'number'
 
 /** Anchored at the start of the turn, so text that merely mentions a channel tag is not an owner message. */
 const OWNER_TAG = /^\s*<channel\s+source="(?:plugin:telegram:)?telegram"/;
-const RECOVER_PREFIX = /^\s*\/minions:recover\b/;
-const WAKE_PREFIX = /^\s*\/minions:orchestrate\s+wake\s*$/;
-/**
- * Claude Code writes a typed slash command expanded: `<command-message>minions:recover</command-message>`,
- * `<command-name>/minions:recover</command-name>` and `<command-args>...</command-args>`, in any order. The turn
- * must start with one of these tags (anchored, like the raw form); the tag values are read wherever they are.
- */
-const COMMAND_START = /^\s*<command-(?:message|name|args)>/;
-const COMMAND_NAME = /<command-name>([\s\S]*?)<\/command-name>/;
-const COMMAND_ARGS = /<command-args>([\s\S]*?)<\/command-args>/;
-function expandedCommand(text: string): { name: string; args: string } | null {
-  if (!COMMAND_START.test(text)) return null;
-  const name = COMMAND_NAME.exec(text);
-  return name ? { name: (name[1] ?? '').trim(), args: (COMMAND_ARGS.exec(text)?.[1] ?? '').trim() } : null;
-}
-/** The session's first user turn is the recovery prompt: `/minions:recover ...`, raw or expanded. */
-export function isRecoverTurn(text: string): boolean {
-  return RECOVER_PREFIX.test(text) || expandedCommand(text)?.name === '/minions:recover';
-}
-/** The session's first user turn is the routine wake prompt: exactly `/minions:orchestrate wake`, raw or expanded. */
-export function isWakeTurn(text: string): boolean {
-  if (WAKE_PREFIX.test(text)) return true;
-  const c = expandedCommand(text);
-  return c !== null && c.name === '/minions:orchestrate' && c.args === 'wake';
-}
 /** A Telegram owner message: `<channel source="plugin:telegram:telegram"` (the plugin) or `source="telegram"` (task-67). */
 export const isOwnerTurn = (text: string): boolean => OWNER_TAG.test(text);
-/** A claim or a Telegram reply ends a recovered session's reset overhead. */
-const CLAIM_CMD = /\bminions\s+work\s+claim\b/;
-const isReplyTool = (name: string) => /telegram/i.test(name) && /__reply$/.test(name);
 
 /** Text of a user message: the string content, or its text blocks (tool results are not user turns). */
 function userText(content: unknown): string | null {
@@ -132,14 +100,7 @@ function userText(content: unknown): string | null {
   return t.length ? t.join('\n') : null;
 }
 
-function hasAction(content: unknown): boolean {
-  if (!Array.isArray(content)) return false;
-  return content.some((b) => isObj(b) && b.type === 'tool_use' && (
-    (typeof b.name === 'string' && isReplyTool(b.name)) ||
-    (b.name === 'Bash' && isObj(b.input) && typeof b.input.command === 'string' && CLAIM_CMD.test(b.input.command))));
-}
-
-type Item = { kind: 'user'; text: string } | { kind: 'assistant'; id: string | null; usage: UsageComponents; model: string | null; action: boolean };
+type Item = { kind: 'user'; text: string } | { kind: 'assistant'; id: string | null; usage: UsageComponents; model: string | null };
 
 /**
  * Folds complete transcript lines into the session state (mutates and returns it). Lines that do not
@@ -166,23 +127,20 @@ export function foldTranscriptLines(state: CoordinatorSessionState, text: string
     const usage = { input: num(u, 'input_tokens'), cacheRead: num(u, 'cache_read_input_tokens'), cacheWrite: num(u, 'cache_creation_input_tokens'), output: num(u, 'output_tokens') };
     const id = typeof msg.id === 'string' && msg.id ? msg.id : null;
     const model = typeof msg.model === 'string' && msg.model && !msg.model.startsWith('<') ? msg.model : null;
-    const action = hasAction(msg.content);
     const prev = id ? byId.get(id) : undefined;
     if (prev) {
       // Same message, another content block: the usage repeats (output may grow); keep the largest of each.
       for (const k of Object.keys(usage) as (keyof UsageComponents)[]) prev.usage[k] = Math.max(prev.usage[k], usage[k]);
-      prev.action ||= action;
       prev.model ??= model;
       continue;
     }
-    const item = { kind: 'assistant' as const, id, usage, model, action };
+    const item = { kind: 'assistant' as const, id, usage, model };
     if (id) byId.set(id, item);
     items.push(item);
   }
   const seen = new Set(state.recentIds);
   for (const it of items) {
     if (it.kind === 'user') {
-      if (state.recovered === null) { state.recovered = isRecoverTurn(it.text); state.woken = isWakeTurn(it.text); }
       if (isOwnerTurn(it.text)) state.ownerMessages++;
       continue;
     }
@@ -197,10 +155,6 @@ export function foldTranscriptLines(state: CoordinatorSessionState, text: string
     state.contextSum += ctx;
     state.maxContext = Math.max(state.maxContext, ctx);
     if (it.model) state.model = it.model;
-    if (state.recovered && !state.overheadDone) {
-      if (it.action) state.overheadDone = true;
-      else state.overhead += total;
-    }
   }
   if (state.recentIds.length > RECENT_IDS) state.recentIds = state.recentIds.slice(-RECENT_IDS);
   return state;
@@ -320,20 +274,15 @@ export function trackCoordinatorUsage(deps: TrackDeps, input: Record<string, unk
   }
 }
 
-interface RestartInfo { at?: string; reason?: string; wake?: boolean }
 const parse = <T>(v: string | undefined): T | null => { try { return v ? JSON.parse(v) as T : null; } catch { return null; } };
 
 /**
- * Why a session ended: the self-reset request, else a recorded restart, else it just exited (crash, stop, quit). A
- * keyed session reads only its own reset request (`coordinator_reset_request:<key>`); coordinator restarts are the
- * router's and never end it.
+ * Why a session ended: its own reset request (`coordinator_reset_request:<key>`, unkeyed without a key), else it just
+ * exited (crash, stop, quit, a coordinator restart).
  */
 function endTrigger(db: UsageDb, s: CoordinatorSessionState): { trigger: SessionEndTrigger; detail?: string } {
   const req = parse<{ at?: string; triggers?: string[] }>(db.getMeta(s.sessionKey ? `${RESET_REQUEST_META}:${s.sessionKey}` : RESET_REQUEST_META));
   if (req?.at && req.at >= s.firstAt) return { trigger: 'context-reset', detail: req.triggers?.length ? req.triggers.join(',') : 'requested' };
-  if (s.sessionKey) return { trigger: 'exit' };
-  const restart = parse<RestartInfo>(db.getMeta('coordinator_restart'));
-  if (restart?.at && restart.at >= s.firstAt) return { trigger: restart.wake ? 'wake' : 'restart', ...(restart.reason ? { detail: restart.reason.slice(0, 200) } : {}) };
   return { trigger: 'exit' };
 }
 

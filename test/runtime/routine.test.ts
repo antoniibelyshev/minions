@@ -1,17 +1,18 @@
 // The unattended routine pass (task-68.2, docs/design/unattended-delivery.md phase 1): the pure wake decision, the
-// pass with its lock, interval, events and wake/crash-start actions, and the wrapper clock. Everything runs with
-// fakes: a fake clock, a fake restart spawn. No tmux, claude or network.
+// pass with its lock, interval, events and its plan wake to the general session, and the wrapper clock. Everything
+// runs with fakes: a fake clock, a fake restart spawn. No tmux, claude or network. No claude is ever restarted to wake
+// it (task-152.3).
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RoutineLock } from '../../src/runtime/db.js';
-import { scheduleCrashStart, scheduleDetachedRestart, WAKE_PROMPT, buildCoordinatorCommand, type DetachedSpawn } from '../../src/runtime/coordinator.js';
+import { scheduleDetachedRestart, buildCoordinatorCommand, type DetachedSpawn } from '../../src/runtime/coordinator.js';
 import { LAST_OWNER_MESSAGE_META } from '../../src/runtime/coordinator-usage.js';
 import { TRANSCRIPT_META } from '../../src/runtime/context-reset.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
 import {
-  collectWakeReasons, coordinatorIdleSince, CRASH_START_EVENT, decideWake, endedByCrash, humanRoutine, humanRoutineReport, MAX_CRASH_STARTS_PER_DAY,
+  coordinatorIdleSince, decideWake, humanRoutine, humanRoutineReport, PLAN_WAKE_EVENT,
   ROUTINE_EVENT, routineLast, routineSettings, runRoutinePass, startRoutineClock, WAKE_EVENT,
   type CoordinatorView, type RoutinePassDeps, type RoutineSettings, type WakeInputs, type WakeReason,
 } from '../../src/runtime/routine.js';
@@ -20,22 +21,21 @@ import { recordOwnerMessageViaStop } from './transcript-shapes.js';
 
 const T0 = new Date('2026-10-27T12:00:00.000Z');
 const ago = (min: number, from = T0) => new Date(from.getTime() - min * 60_000).toISOString();
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120 };
-const running = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: true, lockAcquiredAt: ago(120), staleLock: false, exit: null, lastRestartAt: null, ...over });
-const down = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: false, lockAcquiredAt: null, staleLock: false, exit: null, lastRestartAt: null, ...over });
-const runnable: WakeReason = { kind: 'dispatch-decision', taskId: 'task-1', detail: 'task-1 needs a decision (blocked)' };
-const digest: WakeReason = { kind: 'digest', detail: 'digest 08:00 due' };
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+const running = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: true, lockAcquiredAt: ago(120), exit: null, ...over });
+const down = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: false, lockAcquiredAt: null, exit: null, ...over });
+const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
 
 const inputs = (over: Partial<WakeInputs> = {}): WakeInputs => ({
   now: T0, settings: ON, coordinator: running(), activeLeases: [], drain: null, startsPaused: false, budgetExhausted: false,
-  reasons: [runnable], idleSince: ago(20), lastOwnerMessageAt: ago(90), wakesToday: 0, lastWakeAt: null, crashStartsToday: 0, ...over,
+  reasons: [plan], idleSince: ago(20), lastOwnerMessageAt: ago(90), ...over,
 });
 
 describe('routine settings', () => {
   it('unset = off with the defaults; set fields win', () => {
-    const plan = { planWhenIdle: false, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120 };
-    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
-    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, minWakeGapMinutes: 30, maxWakesPerDay: 8, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
+    const plan = { planWhenIdle: false, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
+    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
     expect(routineSettings({ routine: { digestAt: ['18:00', '08:00', '18:00'], timezone: 'America/New_York' } })).toMatchObject({ digestAt: ['08:00', '18:00'], timezone: 'America/New_York' });
   });
 
@@ -48,61 +48,33 @@ describe('routine settings', () => {
 });
 
 describe('decideWake (pure)', () => {
-  it('wakes an idle running coordinator for a held decision within every limit', () => {
-    expect(decideWake(inputs())).toMatchObject({ action: 'wake', digest: false });
+  it('wakes an idle running coordinator to plan within every limit', () => {
+    expect(decideWake(inputs())).toEqual({ action: 'wake', why: expect.stringMatching(/1 reason\(s\): the queue is empty/) });
   });
 
   it.each<[string, Partial<WakeInputs>, RegExp]>([
     ['routine off', { settings: { ...ON, enabled: false } }, /routine.enabled is off/],
     ['nothing needs a model', { reasons: [] }, /nothing needs a model/],
-    ['an active lease (never restart under a worker)', { activeLeases: ['lease-1'] }, /1 active worker lease/],
+    ['an active lease', { activeLeases: ['lease-1'] }, /1 active worker lease/],
     ['a drain', { drain: { reason: 'upgrade' } }, /drain is in progress/],
     ['starts paused', { startsPaused: true }, /starts are paused/],
     ['an owner message 10 min ago', { lastOwnerMessageAt: ago(10) }, /owner wrote 10 min ago/],
     ['transcript active 3 min ago', { idleSince: ago(3) }, /active 3 min ago/],
-    ['the wake gap', { lastWakeAt: ago(20) }, /minWakeGapMinutes 30/],
-    ['the daily cap', { wakesToday: 8 }, /wake limit reached \(8\/8/],
-    ['the budget used up', { budgetExhausted: true }, /only the digest wakes/],
+    ['the budget used up', { budgetExhausted: true }, /budget is used up/],
   ])('no wake: %s', (_n, over, why) => {
     const d = decideWake(inputs(over));
     expect(d.action).toBe('none');
     expect(d.why).toMatch(why);
   });
 
-  it('the digest wake passes the budget, the gap and the daily cap, but never an active lease or a live conversation', () => {
-    expect(decideWake(inputs({ reasons: [runnable, digest], budgetExhausted: true, wakesToday: 8, lastWakeAt: ago(5) }))).toMatchObject({ action: 'wake', digest: true });
-    expect(decideWake(inputs({ reasons: [digest], activeLeases: ['l'] })).action).toBe('none');
-    expect(decideWake(inputs({ reasons: [digest], lastOwnerMessageAt: ago(1) })).action).toBe('none');
-    expect(decideWake(inputs({ reasons: [digest], startsPaused: true })).action).toBe('wake');
-  });
-
   it('an idle-since of null (no session state) is idle; an owner message never recorded is no conversation', () => {
     expect(decideWake(inputs({ idleSince: null, lastOwnerMessageAt: null })).action).toBe('wake');
   });
 
-  it('a coordinator that is not running starts only after a crash', () => {
-    expect(decideWake(inputs({ coordinator: down({ exit: { at: ago(5), code: 0 } }) }))).toMatchObject({ action: 'none', why: expect.stringMatching(/stopped \(exit code 0/) });
-    expect(decideWake(inputs({ coordinator: down({ exit: { at: ago(5), code: 130 } }) })).action).toBe('none'); // Ctrl-C
-    expect(decideWake(inputs({ coordinator: down({ exit: { at: ago(5), code: 129 } }) })).action).toBe('none'); // tmux kill-session
-    expect(decideWake(inputs({ coordinator: down({ exit: { at: ago(5), code: 143, error: 'stopped by SIGTERM before claude started' } }) })).action).toBe('none');
-    expect(decideWake(inputs({ coordinator: down() })).why).toMatch(/no crash is recorded/);
-    expect(decideWake(inputs({ coordinator: down({ exit: { at: ago(5), code: 1 } }) }))).toMatchObject({ action: 'crash-start', why: expect.stringMatching(/crashed \(exit code 1.*1\/2 today/) });
-    expect(decideWake(inputs({ coordinator: down({ staleLock: true }) })).action).toBe('crash-start');
-  });
-
-  it('a crash start refuses during a drain or upgrade, a restart in progress, at 100% budget, and after 2 a day', () => {
-    const crashed = down({ exit: { at: ago(5), code: 137 } });
-    expect(decideWake(inputs({ coordinator: crashed, drain: { reason: 'upgrade in progress: change request cr_1' } })).why).toMatch(/drain is in progress/);
-    expect(decideWake(inputs({ coordinator: { ...crashed, lastRestartAt: ago(2) } })).why).toMatch(/restart is in progress/);
-    expect(decideWake(inputs({ coordinator: crashed, budgetExhausted: true })).why).toMatch(/budget is used up/);
-    expect(decideWake(inputs({ coordinator: crashed, crashStartsToday: MAX_CRASH_STARTS_PER_DAY })).why).toMatch(/limit reached \(2\/2/);
-    // Leases left by the crashed session do not block the crash start: nothing runs that it could kill.
-    expect(decideWake(inputs({ coordinator: crashed, activeLeases: ['l1'] })).action).toBe('crash-start');
-  });
-
-  it('endedByCrash: stop codes and stopped-before-start are not crashes', () => {
-    expect(endedByCrash({ exit: { at: 'x', code: 143 }, staleLock: false }).crash).toBe(false);
-    expect(endedByCrash({ exit: { at: 'x', code: 2, error: 'boom' }, staleLock: false })).toMatchObject({ crash: true, why: expect.stringMatching(/boom/) });
+  it('a coordinator that is not running is never started or restarted, whatever its exit (no crash start)', () => {
+    for (const exit of [null, { at: ago(5), code: 0 }, { at: ago(5), code: 1 }, { at: ago(5), code: 137, error: 'boom' }]) {
+      expect(decideWake(inputs({ coordinator: down({ exit }) }))).toEqual({ action: 'none', why: expect.stringMatching(/not running: the routine never starts it/) });
+    }
   });
 });
 
@@ -110,19 +82,16 @@ describe('decideWake (pure)', () => {
 function passEnv(over: Partial<RoutinePassDeps> = {}) {
   const env = makeUnitEnv((c) => { c.routine = { enabled: true }; });
   let now = T0;
-  const calls = { wake: 0, crash: 0 };
   let coordinator = running();
   const deps: RoutinePassDeps = {
     db: env.db, config: env.config, now: () => now, pid: 1111, procStart: () => 's1', lockAlive: () => true,
     coordinator: async () => coordinator,
     activeLeases: async () => [],
     budgetExhausted: () => false,
-    wake: async () => { calls.wake++; return 'wake scheduled'; },
-    crashStart: async () => { calls.crash++; return 'start scheduled'; },
     ...over,
   };
   return {
-    env, deps, calls,
+    env, deps,
     setNow: (d: Date) => { now = d; },
     setCoordinator: (c: CoordinatorView) => { coordinator = c; },
   };
@@ -133,6 +102,17 @@ function heldEnv(over: Partial<RoutinePassDeps> = {}) {
   const t = passEnv(over);
   writeHolds(t.env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: ago(60), status: 'blocked' } });
   return t;
+}
+
+/** passEnv with open goals and an empty queue: a plan is due (it goes to the general session). */
+function planningEnv(over: Partial<RoutinePassDeps> = {}) {
+  const calls = { session: 0 };
+  const t = passEnv({
+    planFacts: async () => ({ goals: { present: true, counts: { open: 1, done: 0, paused: 0 }, exhausted: null }, queued: 0, ideas: 0, intakePaused: false, sessionBusy: null }),
+    planSession: async () => { calls.session++; return 'queued for the general session'; },
+    ...over,
+  });
+  return { ...t, planCalls: calls };
 }
 
 describe('runRoutinePass', () => {
@@ -150,13 +130,13 @@ describe('runRoutinePass', () => {
   });
 
   it('routine off: clock and watchdog do nothing; a manual pass runs but never wakes', async () => {
-    const t = heldEnv();
+    const t = planningEnv();
     t.env.config.routine = undefined;
     expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ ran: false, skipped: 'disabled', nextAt: null });
     expect(await runRoutinePass(t.deps, { trigger: 'watchdog' })).toMatchObject({ ran: false, skipped: 'disabled' });
     const m = await runRoutinePass(t.deps, { trigger: 'manual' });
     expect(m).toMatchObject({ ran: true, decision: { action: 'none', why: 'routine.enabled is off' } });
-    expect(t.calls).toMatchObject({ wake: 0 });
+    expect(t.planCalls.session).toBe(0);
   });
 
   it('interval: at most once per half tick unless --force; the watchdog only after 2 ticks', async () => {
@@ -186,57 +166,46 @@ describe('runRoutinePass', () => {
     expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ ran: true });
   });
 
-  it('sessions on: a held decision goes to its task session, no wake; sessions off: it wakes the coordinator', async () => {
+  it('a held decision goes to its task session, no wake', async () => {
     const on = heldEnv();
-    on.env.config.coordinator = { ...on.env.config.coordinator, sessions: { enabled: true } };
     const r = await runRoutinePass(on.deps, { trigger: 'clock' });
     expect(r).toMatchObject({ decision: { action: 'none', why: 'nothing needs a model' }, reasons: [] });
-    expect(on.calls.wake).toBe(0);
-
-    const off = heldEnv();
-    const r2 = await runRoutinePass(off.deps, { trigger: 'clock' });
-    expect(r2).toMatchObject({ decision: { action: 'wake' }, reasons: [{ kind: 'dispatch-decision', taskId: 'task-1' }] });
-    expect(off.calls.wake).toBe(1);
   });
 
-  it('sessions on and the router running: a due digest does not restart it (its coordinator wait sends it); sessions off: it wakes', async () => {
-    const digestDue = () => 'digest 08:00 due';
-    const on = passEnv({ digestDue });
-    on.env.config.coordinator = { ...on.env.config.coordinator, sessions: { enabled: true } };
-    const r = await runRoutinePass(on.deps, { trigger: 'clock' });
-    expect(r.reasons).toEqual([]);
-    expect(r.decision!.action).toBe('none');
-    expect(on.calls.wake).toBe(0);
-
-    const off = passEnv({ digestDue });
-    const r2 = await runRoutinePass(off.deps, { trigger: 'clock' });
-    expect(r2).toMatchObject({ decision: { action: 'wake', digest: true }, reasons: [{ kind: 'digest' }] });
-    expect(off.calls.wake).toBe(1);
+  it('a due digest is the router\'s (its coordinator wait sends it): no reason, no wake, also with the coordinator down', async () => {
+    const t = planningEnv();
+    for (const c of [running(), down({ exit: { at: ago(30), code: 1 } })]) {
+      t.setCoordinator(c);
+      const r = await runRoutinePass(t.deps, { trigger: 'manual', force: true });
+      expect(r.reasons!.some((x) => (x.kind as string) === 'digest')).toBe(false);
+    }
   });
 
-  it('wakes through the fake restart, records routine-wake, then the gap and the daily cap hold', async () => {
-    const t = heldEnv();
+  it('the plan wake goes to the general session and is recorded as a wake and a plan wake', async () => {
+    const t = planningEnv({ mtime: () => Date.parse(ago(40)) });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r).toMatchObject({ decision: { action: 'wake' }, outcome: { ok: true, detail: 'wake scheduled' }, reasons: [{ kind: 'dispatch-decision', taskId: 'task-1' }] });
-    expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(1);
-    expect(routineLast(t.env.db, t.env.config, T0)).toMatchObject({ wakesToday: 1, last: { reasons: [{ kind: 'dispatch-decision' }] } });
-    t.setNow(new Date(T0.getTime() + 15 * 60_000));
-    expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/last wake 15 min ago/) } });
-    expect(t.calls.wake).toBe(1);
-    t.env.config.routine = { enabled: true, maxWakesPerDay: 1 };
-    t.setNow(new Date(T0.getTime() + 60 * 60_000));
-    expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/wake limit reached \(1\/1/) } });
+    expect(r).toMatchObject({ decision: { action: 'wake' }, outcome: { ok: true, detail: 'queued for the general session' } });
+    expect(t.planCalls.session).toBe(1);
+    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toMatchObject({ digest: false, reasons: ['plan'] });
+    expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
   });
 
-  it('a refused wake (a lease appeared) is reported and not counted', async () => {
-    const t = heldEnv({ wake: async () => { throw new Error('Coordinator restart refused: 1 active worker lease(s) (l1).'); } });
+  it('a plan due without a session to plan in is refused, never a restart', async () => {
+    const t = planningEnv({ planSession: undefined });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/refused/) });
+    expect(r.outcome).toEqual({ ok: false, detail: 'no session to plan in' });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
   });
 
-  it('owner activity and transcript activity block the wake (recorded owner message time, transcript mtime)', async () => {
-    const t = heldEnv({ mtime: () => Date.parse(ago(2)) });
+  it('a failed plan message is reported and not counted', async () => {
+    const t = planningEnv({ planSession: async () => { throw new Error('the general session is gone'); } });
+    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
+    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/gone/) });
+    expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
+  });
+
+  it('owner activity and transcript activity block the plan (recorded owner message time, transcript mtime)', async () => {
+    const t = planningEnv({ mtime: () => Date.parse(ago(2)) });
     t.env.db.setMeta(TRANSCRIPT_META, JSON.stringify({ path: '/x/t.jsonl', at: ago(30) }));
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision!.why).toMatch(/active 2 min ago/);
     t.deps.mtime = () => Date.parse(ago(40));
@@ -244,25 +213,22 @@ describe('runRoutinePass', () => {
     expect((await runRoutinePass(t.deps, { trigger: 'manual', force: true })).decision!.why).toMatch(/owner wrote 12 min ago/);
     t.env.db.setMeta(LAST_OWNER_MESSAGE_META, ago(45));
     expect((await runRoutinePass(t.deps, { trigger: 'manual', force: true })).decision!.action).toBe('wake');
+    expect(t.planCalls.session).toBe(1);
   });
 
-  it('a real plugin owner message (source="plugin:telegram:telegram") counted by the Stop hook blocks the wake', async () => {
-    const t = heldEnv({ mtime: () => Date.parse(ago(40)) });
+  it('a real plugin owner message (source="plugin:telegram:telegram") counted by the Stop hook blocks the plan', async () => {
+    const t = planningEnv({ mtime: () => Date.parse(ago(40)) });
     expect(recordOwnerMessageViaStop(t.env.db, new Date(ago(10)))).toMatchObject({ recorded: true });
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/owner wrote 10 min ago/) });
   });
 
-  it('crash start: separate path, recorded, at most 2 a day', async () => {
-    const t = passEnv();
+  it('a crashed coordinator is not started again: no crash start, nothing scheduled', async () => {
+    const t = planningEnv();
     t.setCoordinator(down({ exit: { at: ago(30), code: 1 } }));
-    for (let i = 0; i < 3; i++) {
-      t.setNow(new Date(T0.getTime() + i * 20 * 60_000));
-      await runRoutinePass(t.deps, { trigger: 'watchdog', force: true });
-      t.env.db.exec(`UPDATE events SET at = ? WHERE kind = 'routine'`, ago(60, new Date(T0.getTime() + i * 20 * 60_000)));
-    }
-    expect(t.calls).toMatchObject({ crash: 2, wake: 0 });
-    expect(t.env.db.eventsOfKindSince(CRASH_START_EVENT, ago(600))).toHaveLength(2);
-    expect(routineLast(t.env.db, t.env.config, T0).last!.decision).toMatchObject({ action: 'none', why: expect.stringMatching(/limit reached \(2\/2/) });
+    const r = await runRoutinePass(t.deps, { trigger: 'watchdog', force: true });
+    expect(r).toMatchObject({ decision: { action: 'none' } });
+    expect(r.outcome).toBeUndefined();
+    expect(t.planCalls.session).toBe(0);
   });
 
   it('a watchdog report carries the coordinator state for "not running since"', async () => {
@@ -274,24 +240,13 @@ describe('runRoutinePass', () => {
   });
 
   it('an upgrade in progress is treated like a drain', async () => {
-    const t = passEnv({ upgradeInProgress: () => 'change request cr_12345678' });
-    t.setCoordinator(down({ staleLock: true }));
+    const t = planningEnv({ upgradeInProgress: () => 'change request cr_12345678', mtime: () => Date.parse(ago(40)) });
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision!.why).toMatch(/upgrade in progress: change request cr_12345678/);
-    expect(t.calls.crash).toBe(0);
+    expect(t.planCalls.session).toBe(0);
   });
 });
 
-describe('wake reasons', () => {
-  it('only the dispatcher\'s holds: runnable stages and unvalidated results are the dispatcher\'s', () => {
-    const t = passEnv();
-    const db = t.env.db;
-    db.exec('INSERT INTO leases (id, task_id, role, attempt, config_revision, started_at, ended_at, status, result_json) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?)',
-      'l-unv', 'task-2', 'engineer', ago(200), ago(5), 'unvalidated', '{}');
-    expect(collectWakeReasons(db)).toEqual([]);
-    writeHolds(db, { 'task-3': { taskId: 'task-3', kind: 'needs-split', message: 'split it', leaseId: 'l3', at: ago(4), status: 'implementing' } });
-    expect(collectWakeReasons(db)).toEqual([{ kind: 'dispatch-decision', taskId: 'task-3', detail: 'task-3 needs a decision (needs-split): split it' }]);
-  });
-
+describe('idle since', () => {
   it('idle since: the transcript of this session, else the lock time', () => {
     const t = passEnv();
     const c = running({ lockAcquiredAt: ago(60) });
@@ -313,34 +268,17 @@ describe('restart paths (fake spawn)', () => {
   // A real log file: the restart closes the fd it opened (fd 0 here would close the worker's stdin and abort node).
   const base = { log: join(tmp('minions-restart-log-'), 'restart.log'), cwd: '/' };
 
-  it('the wake is `coordinator restart --wake`, never --force, and refuses with an active lease or a drain', () => {
+  it('a detached restart has no wake path: --recover and --force only', async () => {
     const s = spawnRec();
-    scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [], drain: () => null }, { wake: true });
-    expect(s.calls).toEqual([['coordinator', 'restart', '--wake']]);
-    expect(() => scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [{ id: 'l1' }], drain: () => null }, { wake: true })).toThrow(/active worker lease/);
-    expect(() => scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [], drain: () => ({ reason: 'upgrade' }) }, { wake: true })).toThrow(/drain/);
-    expect(() => scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [], drain: () => null }, { wake: true, recover: true })).toThrow(/not both/);
-    expect(s.calls).toHaveLength(1);
-  });
-
-  it('the crash start is `coordinator restart --recover` (no --force) and refuses during a drain or an upgrade', () => {
-    const s = spawnRec();
-    scheduleCrashStart({ ...base, spawn: s.spawn, drain: () => null });
-    expect(s.calls).toEqual([['coordinator', 'restart', '--recover']]);
-    expect(() => scheduleCrashStart({ ...base, spawn: s.spawn, drain: () => ({ reason: 'upgrade' }) })).toThrow(/drain/);
-    expect(() => scheduleCrashStart({ ...base, spawn: s.spawn, drain: () => null, upgrade: () => 'cr_1' })).toThrow(/upgrade is in progress/);
-    expect(s.calls).toHaveLength(1);
-  });
-
-  it('a woken session runs `coordinator run --wake`, whose first message is the constant wake prompt', async () => {
-    const root = tmp('minions-wake-');
+    scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [], drain: () => null }, {});
+    scheduleDetachedRestart({ ...base, spawn: s.spawn, activeLeases: () => [], drain: () => null }, { recover: true });
+    expect(s.calls).toEqual([['coordinator', 'restart'], ['coordinator', 'restart', '--recover']]);
+    const root = tmp('minions-run-');
     for (const d of ['plugin', 'secrets', 'state']) mkdirSync(join(root, d), { recursive: true });
     writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
     const paths = { ...runtimePaths({ MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') }), pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md') };
-    const cfg = makeUnitEnv().config;
-    const c = await buildCoordinatorCommand(cfg, paths, { detached: true, wake: true });
-    expect(c.args.slice(-4)).toEqual(['minions', 'coordinator', 'run', '--wake']);
-    expect(WAKE_PROMPT).toBe('/minions:orchestrate wake');
+    const c = await buildCoordinatorCommand(makeUnitEnv().config, paths, { detached: true });
+    expect(c.args.slice(-3)).toEqual(['minions', 'coordinator', 'run']);
   });
 });
 

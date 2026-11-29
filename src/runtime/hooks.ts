@@ -10,8 +10,10 @@ import type { BuiltinLeaseRole, DrainNoticeVia, LeaseRole, RuntimeDb } from './d
 import { TELEGRAM_TOOL_PREFIXES } from './coordinator.js';
 import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
+import { reholdExpired } from './digest.js';
+import { ack, pending } from './outbox.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
-import { readHolds, type DispatchHold } from './dispatch-state.js';
+import type { DispatchHold } from './dispatch-state.js';
 import { hookScope } from './session-scope.js';
 import { sessionStopGuard } from './session-stop.js';
 import { scanShell, ShellParseError, type ShellScan } from './shell-scan.js';
@@ -27,7 +29,6 @@ export type DrainDeps = Pick<HookDeps, 'db'> & { config?: MinionsConfig };
 export interface HookOutput { stdout?: string; reason: string }
 
 export const MAX_LOG_BYTES = 1024 * 1024;
-export const NO_PROGRESS_LIMIT = 2;
 
 /** Control characters (incl. ESC, CR, LF) are escaped so a logged string cannot forge lines or terminal sequences. */
 const sanitizeLogLine = (s: string) => redact(s).slice(0, 2000).replace(/[\u0000-\u001f\u007f\u0080-\u009f]/g, (c) => (c === '\n' ? '\\n' : `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`));
@@ -55,8 +56,6 @@ export function hookLog(line: string, path = runtimePaths().hooksLog): void {
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const block = (reason: string): HookOutput => ({ stdout: JSON.stringify({ decision: 'block', reason }), reason });
-
 /** The Stop guard's progress fingerprint of held decisions: a hold resolved, added or re-held changes it. */
 export const holdsFingerprint = (holds: DispatchHold[]): string => sha256(JSON.stringify({ holds: holds.map((h) => `${h.taskId}:${h.kind}:${h.at}`).sort() }));
 
@@ -65,10 +64,9 @@ export const holdsReason = (holds: DispatchHold[]): string =>
   `minions: the dispatcher holds ${holds.length} task(s) for your decision: ${holds.slice(0, 5).map((h) => `${h.taskId} (${h.kind})`).join(', ')}. See \`minions work autopilot status --json\`; handle each, then \`minions work autopilot resume <taskId>\` if its status did not change. If you cannot decide, ask the owner and stop.`;
 
 /**
- * Stop guard (docs/design/autonomy.md Decision 10): the autopilot dispatcher runs every stage, so only its held
- * decisions keep the coordinator going, until NO_PROGRESS_LIMIT continuations passed with the holds unchanged. Any
- * internal failure allows stopping. In a coordinator session (MINIONS_SESSION, phase 6) the transcript and usage are
- * recorded for that session and the decision is sessionStopGuard's; a malformed value allows the stop and records nothing.
+ * Stop hook: records the transcript and usage of the coordinator session (MINIONS_SESSION, phase 6) and asks its
+ * sessionStopGuard. There is no global guard (task-152.4): a held decision goes to its task session, so a process
+ * without a session always stops; a malformed value allows the stop and records nothing.
  */
 export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.ProcessEnv = process.env): Promise<HookOutput> {
   // A headless worker ends when its stage is done; the dispatcher records it.
@@ -79,31 +77,34 @@ export async function stopHook(input: unknown, load: HookLoader, env: NodeJS.Pro
   let deps: HookDeps;
   try { deps = await load(); } catch (e) { return { reason: `allow: state unavailable (${(e as Error).message})` }; }
   const { db, config } = deps;
-  // Context-reset trigger input (task-45): the main session's transcript, for its latest usage. Never affects the decision.
+  // Context-reset trigger input (task-45): the session's transcript, for its latest usage. Never affects the decision.
   try { noteTranscript(db, inp, new Date(), session.scope); } catch { /* best-effort */ }
   // Coordinator token tracking (task-57.1): this turn's main-session usage from the transcript. Bounded, never throws, never affects the decision.
   try { trackCoordinatorUsage({ db, config, env }, inp); } catch { /* best-effort */ }
   if (session.scope) return sessionStopGuard(deps, session.scope);
-  const allow = (reason: string, detail = reason): HookOutput => {
-    try { db.setGuard({ fingerprint: null, count: 0, last_reason: reason }); } catch { /* ignore */ }
-    return { reason: `allow: ${detail}` };
+  return { reason: 'allow: no coordinator session (holds go to their task sessions)' };
+}
+
+export type NoticesLoader = () => Promise<{ db: RuntimeDb; config: MinionsConfig }>;
+/** At most this many notifications per prompt (the rest show at the next one). */
+export const PROMPT_NOTICES_MAX = 20;
+
+/**
+ * UserPromptSubmit hook of the terminal session without Telegram (`minions hook prompt`): shows the due outbox items
+ * (the `notify pending` list, after the digest hold-back) to the owner and to claude, then acks them as delivered
+ * via `terminal`. Nothing due: no output.
+ */
+export async function promptNoticesHook(load: NoticesLoader, now: () => Date = () => new Date()): Promise<HookOutput> {
+  const { db, config } = await load();
+  try { reholdExpired(db, config, now()); } catch { /* listing never fails on the hold-back */ }
+  const items = pending(db, { limit: PROMPT_NOTICES_MAX }, now);
+  if (!items.length) return { reason: 'allow: no due notifications' };
+  const text = `minions notifications (${items.length}):\n${items.map((i) => `- [${i.kind}${i.taskId ? ` ${i.taskId}` : ''}] ${i.text}`).join('\n')}`;
+  for (const i of items) ack(db, i.key, 'terminal', now);
+  return {
+    stdout: JSON.stringify({ systemMessage: text, hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `Shown to the owner at this prompt:\n${text}` } }),
+    reason: `context: ${items.length} notification(s) shown (${items.map((i) => i.key).join(', ')})`,
   };
-  try {
-    // Coordinator sessions on: a hold goes to its task session, so the single coordinator is never kept running for it.
-    if (config.coordinator?.sessions?.enabled === true) return allow('sessions-on', 'coordinator sessions are on: holds go to their task sessions');
-    const holds = Object.values(readHolds(db));
-    if (!holds.length) return allow('no-holds', 'the autopilot dispatcher runs the stages; no decision waits');
-    const fp = holdsFingerprint(holds);
-    const g = db.guard();
-    if (g.fingerprint === fp && g.count >= NO_PROGRESS_LIMIT) {
-      db.setGuard({ fingerprint: fp, count: g.count, last_reason: 'no-progress' });
-      return { reason: 'allow: no-progress (the held decisions are unchanged after repeated continuation)' };
-    }
-    db.setGuard({ fingerprint: fp, count: g.fingerprint === fp ? g.count + 1 : 1, last_reason: 'dispatch-decisions' });
-    return block(holdsReason(holds));
-  } catch (e) {
-    return { reason: `allow: internal error (${(e as Error).message})` };
-  }
 }
 
 /** Shape of a worker agent type: `minions:<name>` with a role-name-like name (`<role>-deep` included). */
@@ -169,8 +170,11 @@ export function preTelegramHook(input: unknown): HookOutput {
  */
 export const PRE_BASH_HOOK_COMMAND = `i=$(cat) || exit 2; case "$i\${MINIONS_WORKER_LEASE:+\\"agent_id\\"}" in *'"agent_id"'*) if [ -z "$MINIONS_WORKER_LEASE" ]; then printf '%s' "$i" | grep -Eq 'minions[^:]|cli\\.[cm]?js|/state|/secrets|MINIONS_STATE_DIR|MINIONS_SECRETS_DIR'; m=$?; [ "$m" = 1 ] && exit 0; [ "$m" = 0 ] || exit 2; fi; printf '%s' "$i" | ${hangGuarded('minions hook pre-bash')} || exit 2;; esac`;
 
-/** The verbs a Claude subagent must never run: they start, claim or end worker leases, or run the local integrator (coordinator-only). */
-export const COORDINATOR_ONLY_WORK_VERBS = ['run', 'claim', 'release', 'integrate'] as const;
+/**
+ * The verbs a Claude subagent must never run: they start, claim or end worker leases, run the local integrator, or
+ * queue, cancel or run a long-running job (coordinator-only; docs/design/autonomy.md Decision 18.1).
+ */
+export const COORDINATOR_ONLY_WORK_VERBS = ['run', 'claim', 'release', 'integrate', 'job'] as const;
 
 /** A program word that runs the minions CLI: `minions` (any path) or its entry script (`…/dist/cli.js`). */
 const MINIONS_ENTRY = /^(minions|cli\.[cm]?js)$/;
@@ -325,7 +329,7 @@ export function coordinatorOnlyWorkCommand(command: string): string | null {
  */
 export const MINIONS_COMMANDS: readonly string[] = [
   'auth', 'backlog', 'channel', 'config', 'control', 'coordinator', 'defaults', 'doctor', 'down', 'export', 'help', 'hook',
-  'import', 'init', 'mode', 'notify', 'pause', 'pull', 'resume', 'runtime', 'secrets', 'session', 'settings', 'setup', 'start',
+  'import', 'init', 'mode', 'notify', 'pause', 'pull', 'resume', 'runtime', 'secrets', 'settings', 'setup', 'start',
   'status', 'stop', 'sync', 'telegram', 'tools', 'uninstall', 'upgrade', 'work', 'workspace',
 ];
 
@@ -908,7 +912,7 @@ async function readStdin(timeoutMs = 5000): Promise<string> {
   });
 }
 
-export type HookKind = 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain';
+export type HookKind = 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain' | 'prompt';
 
 /** Set by the dispatcher in a headless worker's environment (docs/design/autonomy.md Decision 1). */
 export const WORKER_LEASE_ENV = 'MINIONS_WORKER_LEASE';
@@ -927,10 +931,10 @@ export function asWorkerInput(input: unknown, env: NodeJS.ProcessEnv = process.e
 }
 
 /** Hooks that allow on unreadable input or an internal error (the others fail closed). */
-const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh';
+const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt';
 
 /** Entry point for `minions hook stop|pre-agent|pre-telegram|drain`: reads stdin, prints the decision, never throws, exits 0. */
-export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader, stdinText?: string): Promise<HookOutput> {
+export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader, stdinText?: string): Promise<HookOutput> {
   let out: HookOutput;
   try {
     const text = stdinText ?? (await readStdin());
@@ -941,7 +945,7 @@ export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | S
       out = failsOpen(kind) ? { reason: `allow: unreadable hook input (${parseError})` } : deny(`minions could not parse the hook input (${parseError}).`);
     } else {
       if (kind !== 'stop') input = asWorkerInput(input);
-      out = kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
+      out = kind === 'prompt' ? await promptNoticesHook(load as NoticesLoader) : kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
         : kind === 'pre-ssh' ? preSshHook(input, (await (load as SshLoader)()).sshHosts)
         : kind === 'stop' ? await stopHook(input, load as HookLoader) : preAgentHook(input);
     }

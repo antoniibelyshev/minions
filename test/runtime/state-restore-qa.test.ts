@@ -23,7 +23,7 @@ beforeAll(() => {
   mkdirSync(join(root, 'state'), { recursive: true });
   mkdirSync(join(root, 'secrets'), { recursive: true });
   writeFileSync(join(root, 'config.json'), JSON.stringify(defaults('independent')));
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = join(root, 'state');
   process.env.MINIONS_SECRETS_DIR = join(root, 'secrets');
   process.env.MINIONS_CONFIG = join(root, 'config.json');
@@ -51,7 +51,7 @@ const insertLease = (d: RuntimeDb, id: string, task: string) =>
 
 async function makeBackup(withLease: boolean, extra?: (notes: string) => void): Promise<string> {
   const srcRoot = tmp('minions-restore-qa-src-');
-  const src = runtimePaths({ MINIONS_STATE_DIR: join(srcRoot, 'state'), MINIONS_SECRETS_DIR: join(srcRoot, 'secrets'), MINIONS_WORKSPACE: join(srcRoot, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+  const src = runtimePaths({ MINIONS_STATE_DIR: join(srcRoot, 'state'), MINIONS_SECRETS_DIR: join(srcRoot, 'secrets'), MINIONS_WORKSPACE: join(srcRoot, 'ws') } as NodeJS.ProcessEnv);
   mkdirSync(src.notes, { recursive: true });
   writeFileSync(join(src.notes, 'n.md'), 'note\n');
   extra?.(src.notes);

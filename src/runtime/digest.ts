@@ -19,6 +19,8 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { sessionStates, totalOf, lastOwnerMessageAt } from './coordinator-usage.js';
 import type { RuntimeDb } from './db.js';
+import type { GoalsView } from './goals.js';
+import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from './outcomes.js';
 import { isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type NotificationKind, type OutboxItem } from './outbox.js';
 import { OWNER_ACTIVE_MINUTES, routineSettings, WAKE_EVENT, type RoutineSettings } from './routine.js';
 import { spendSince, type SpendReport } from './spend.js';
@@ -115,7 +117,8 @@ export function reholdExpired(db: RuntimeDb, cfg: Pick<MinionsConfig, 'routine'>
   if (!s.enabled) {
     return db.exec("UPDATE outbox SET next_attempt_at = NULL WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND kind != 'digest'").changes;
   }
-  return db.exec("UPDATE outbox SET next_attempt_at = ? WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND next_attempt_at <= ? AND kind != 'digest'",
+  // An item with files is never folded into the digest: it waits for its digest time, then goes out on its own.
+  return db.exec("UPDATE outbox SET next_attempt_at = ? WHERE delivered_at IS NULL AND attempts = 0 AND next_attempt_at IS NOT NULL AND next_attempt_at <= ? AND kind != 'digest' AND files_json IS NULL",
     nextDigestAt(now, s), t).changes;
 }
 
@@ -190,12 +193,32 @@ export interface DigestInput {
    */
   spend: { window: SpendWindow; tokens: number; usd?: number; budget: { percent: number; text: string; exhausted: boolean } | null; wakes: number; wakeTokens: number } | null;
   runnable: { taskId: string; role: string }[];
+  /**
+   * Goals blocked by planning (Decision 18.2): compute ones get the "Blocked on compute" section (the job, its size
+   * and where the owner's poll stands), owner and other ones a line under "Waiting for you". Absent: none.
+   */
+  goalBlocks?: DigestGoalBlock[];
+  /** Task outcome records since `since` (Decision 19): one line when at least one task landed. Absent: none. */
+  outcomes?: OutcomeAggregate;
+  /**
+   * The sender posts each question with 2+ options as a native poll after the text (the Telegram gateway): the text
+   * lists it as one pointer line, without numbered options or the answer footer. Absent: numbered options in the text.
+   */
+  polls?: boolean;
+}
+
+export interface DigestGoalBlock {
+  goalId: string; title: string; reason: 'compute' | 'owner' | 'other'; detail: string;
+  job?: { title: string; wallMinutes: number; exclusive: boolean };
+  /** compute: asked | approved (run now) | scheduled | skipped. */
+  state?: 'asked' | 'approved' | 'scheduled' | 'skipped';
+  notBefore?: string; taskId?: string;
 }
 
 export type SpendWindow = 'last-digest' | 'week' | 'day';
 const SPEND_TITLE: Record<SpendWindow, string> = { 'last-digest': 'Spend since last digest', week: 'Spend, last 7 days', day: 'Spend, last 24h' };
 
-export interface DigestQuestion { n: number; key: string; taskId: string | null; question: string; options: string[] }
+export interface DigestQuestion { n: number; key: string; taskId: string | null; question: string; options: string[]; multiple?: boolean }
 export interface DigestSection { title: string; lines: string[] }
 
 export interface Digest {
@@ -227,10 +250,44 @@ export function parsePoll(text: string): { question: string; options: string[] }
   return { question: oneLine(q.join(' '), 600), options: kept.length ? [...kept, 'Other'] : [] };
 }
 
+/**
+ * A question item as a poll: its structured options (`notify enqueue --option`) when it has them, else parsePoll on
+ * the text. Structured options are numbered 1..n with "Other" after them, except the compute poll (key `compute:`):
+ * its answer is one of its three choices (choiceOfVote: `Q1 1` Run now, `Q1 2` Schedule overnight, `Q1 3` Skip).
+ */
+function pollOf(x: Pick<OutboxItem, 'key' | 'text' | 'options' | 'multiple'>): { question: string; options: string[]; multiple?: boolean } {
+  if (!x.options?.length) return parsePoll(x.text);
+  const options = x.options.map((o) => oneLine(o, 200));
+  const multiple = x.multiple ? { multiple: true } : {};
+  if (x.key.startsWith('compute:')) return { question: oneLine(x.text, 600), options, ...multiple };
+  const kept = options.filter((o) => !/^other\b/i.test(o));
+  return { question: oneLine(x.text, 600), options: [...kept, 'Other'], ...multiple };
+}
+
+/** Telegram's poll limits (sendPoll): question length, option count and option length. */
+export const POLL_LIMITS = { question: 300, minOptions: 2, maxOptions: 10, option: 100 } as const;
+
+/**
+ * A poll clipped to Telegram's limits: the question to 300 chars, each option to 100, at most 10 options (a trailing
+ * "Other" stays the last one); `multiple` (several answers allowed) is kept. Null when fewer than 2 options remain
+ * (Telegram refuses it: send text instead).
+ */
+export function fitPoll(p: { question: string; options: readonly string[]; multiple?: boolean }): { question: string; options: string[]; multiple?: boolean } | null {
+  const options = p.options.map((o) => oneLine(o, POLL_LIMITS.option));
+  const other = options.length > POLL_LIMITS.maxOptions && /^other$/i.test(options.at(-1) ?? '');
+  const capped = other ? [...options.slice(0, POLL_LIMITS.maxOptions - 1), options.at(-1)!] : options.slice(0, POLL_LIMITS.maxOptions);
+  if (capped.length < POLL_LIMITS.minOptions) return null;
+  return { question: oneLine(p.question, POLL_LIMITS.question), options: capped, ...(p.multiple ? { multiple: true } : {}) };
+}
+
+/** A question item as a Telegram poll (pollOf within the limits), or null when it has fewer than 2 options. */
+export const questionPoll = (x: Pick<OutboxItem, 'key' | 'text' | 'options' | 'multiple'>) => fitPoll(pollOf(x));
+
 const kTok = (n: number) => (n >= 1_000_000 ? `${Math.round(n / 100_000) / 10}M` : n >= 10_000 ? `${Math.round(n / 1000)}k` : String(n));
 
 /**
- * The digest text, deterministic for the same input: sections in a fixed order (waiting for you, blockers, merged,
+ * The digest text, deterministic for the same input: sections in a fixed order (waiting for you, blockers, blocked on
+ * compute, merged,
  * delivered, updates, spend, next up, questions), lines sorted, empty sections left out, questions
  * numbered Q1.. as polls. The whole text is at most MAX_TEXT_LENGTH. When everything does not fit, approvals and
  * blockers are kept first, then questions, then the rest; lines are never cut in half, and every line left out is
@@ -242,7 +299,7 @@ export function composeDigest(i: DigestInput): Digest {
   const items = [...i.items].filter((x) => x.kind !== 'digest').sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : byId(a.key, b.key)));
   const ofKind = (...k: string[]) => items.filter((x) => k.includes(x.kind));
   const heldDelivered = new Set(ofKind('delivered').map((x) => x.taskId).filter(Boolean));
-  const questions = ofKind('question').map((x, n): DigestQuestion => ({ n: n + 1, key: x.key, taskId: x.taskId, ...parsePoll(x.text) }));
+  const questions = ofKind('question').map((x, n): DigestQuestion => ({ n: n + 1, key: x.key, taskId: x.taskId, ...pollOf(x) }));
   const qOf = new Map(questions.filter((q) => q.taskId).map((q) => [q.taskId!, q.n]));
 
   // Each line carries the outbox key it covers (null: from state, no ack needed).
@@ -250,6 +307,7 @@ export function composeDigest(i: DigestInput): Digest {
   const sections: { title: string; lines: Line[] }[] = [];
   const add = (t: string, lines: Line[]) => { if (lines.length) sections.push({ title: t, lines }); };
   const all = [...tasks.values()].sort((a, b) => byId(a.id, b.id));
+  const blocks = [...(i.goalBlocks ?? [])].sort((a, b) => byId(a.goalId, b.goalId));
 
   const merged = [...new Map([...i.merged].sort((a, b) => (a.at < b.at ? -1 : 1)).map((m) => [m.taskId, m])).values()].sort((a, b) => byId(a.taskId, b.taskId));
   const approvals = [...i.approvals].sort((a, b) => byId(a.taskId, b.taskId));
@@ -259,17 +317,21 @@ export function composeDigest(i: DigestInput): Digest {
     ...approvals.map((a) => ({ text: `- ${title(a.taskId)}: merge approval, on the host: minions work approve ${a.taskId} --head ${a.head}`, key: null })),
     ...all.filter((t) => t.status === 'awaiting-human').map((t) => ({ text: `- ${title(t.id)}: needs your answer${qOf.has(t.id) ? ` (Q${qOf.get(t.id)})` : ''}`, key: null })),
     ...ofKind('approval').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })),
+    ...blocks.filter((b) => b.reason !== 'compute').map((b) => ({ text: `- goal ${oneLine(b.title, 80)}: ${b.reason === 'owner' ? 'blocked until you decide' : 'blocked'} - ${oneLine(b.detail, 200)}`, key: null })),
   ]);
   add('Blockers', [
     ...all.filter((t) => t.status === 'blocked').map((t) => ({ text: `- ${title(t.id)} (blocked)`, key: null })),
     ...ofKind('blocker').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })),
   ]);
+  add('Blocked on compute', blocks.filter((b) => b.reason === 'compute' && b.job).map((b) => ({ text: `- goal ${oneLine(b.title, 80)}: ${oneLine(b.job!.title, 120)}, ~${hours(b.job!.wallMinutes)} h${b.job!.exclusive ? ', exclusive' : ''} - ${computeState(b, i.timezone)}`, key: null })));
   add('Merged', merged.map((m) => ({ text: `- ${title(m.taskId)}`, key: null })));
   add('Delivered, waiting for a merge', all.filter((t) => ['delivered', 'awaiting-ci', 'merging'].includes(t.status) && !heldDelivered.has(t.id))
     .map((t) => ({ text: `- ${title(t.id)}${t.status !== 'delivered' ? ` (${t.status})` : ''}`, key: null })));
   const integ = [...new Map([...(i.integration ?? [])].sort((a, b) => (a.at < b.at ? -1 : 1)).map((x) => [`${x.taskId}:${x.outcome === 'flaky' ? 'flaky' : 'fail'}`, x])).values()]
     .sort((a, b) => byId(a.taskId, b.taskId) || a.outcome.localeCompare(b.outcome));
   add('Integration', integ.map((x) => ({ text: `- ${title(x.taskId)}: ${x.outcome === 'flaky' ? 'merged, but a test passed only on its rerun (flaky; follow-up)' : x.outcome === 'transient' ? 'integration failed twice (transient), blocked' : `integration ${x.outcome}, sent back for a repair`}${x.detail ? ` - ${oneLine(x.detail, 160)}` : ''}`, key: null })));
+  const outcomes = i.outcomes?.byOutcome.landed ? outcomeLine(i.outcomes) : null;
+  if (outcomes) add('Task outcomes', [{ text: `- ${outcomes}`, key: null }]);
   add('Updates', ofKind('delivered', 'feature', 'status', 'goal-ack', 'other').map((x) => ({ text: `- ${oneLine(x.text)}`, key: x.key })));
   if (i.spend) {
     const s = i.spend;
@@ -282,7 +344,11 @@ export function composeDigest(i: DigestInput): Digest {
     ? [...i.runnable].map((r) => `- ${title(r.taskId)} (${r.role})`)
     : all.filter((t) => t.status === 'ready').sort((a, b) => prio(a) - prio(b) || byId(a.id, b.id)).map((t) => `- ${title(t.id)}`);
   add('Next up', next.slice(0, 5).map((text) => ({ text, key: null })));
-  const qBlocks = questions.map((q) => ({ q, lines: [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question}`, ...(q.options.length ? q.options.map((o, k) => `  ${k + 1}. ${o}`) : ['  reply \`Q' + q.n + ' <answer>\`'])] }));
+  const asPoll = (q: DigestQuestion) => !!i.polls && q.options.length >= POLL_LIMITS.minOptions;
+  const several = (q: DigestQuestion) => (q.multiple ? ' (several allowed)' : '');
+  const qBlocks = questions.map((q) => ({ q, lines: asPoll(q)
+    ? [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question}${several(q)} (answer in the poll below)`]
+    : [`Q${q.n}${q.taskId ? ` (${q.taskId})` : ''} ${q.question}${several(q)}`, ...(q.options.length ? q.options.map((o, k) => `  ${k + 1}. ${o}`) : ['  reply \`Q' + q.n + ' <answer>\`'])] }));
 
   // Units: one per line (a question: its whole block), chosen in priority order (approvals and blockers, then the
   // questions, then the rest in display order) while the FINAL text, with the header, the "more" line and the
@@ -293,7 +359,7 @@ export function composeDigest(i: DigestInput): Digest {
   sections.forEach((s, k) => { for (const l of s.lines) units.push({ section: k, lines: [l.text], key: l.key }); });
   const QSECTION = sections.length;
   for (const b of qBlocks) units.push({ section: QSECTION, lines: b.lines, key: b.q.key, q: b.q });
-  const actionable = new Set(['Waiting for you', 'Blockers']);
+  const actionable = new Set(['Waiting for you', 'Blockers', 'Blocked on compute']);
   const rank = (u: Unit) => (u.section < QSECTION && actionable.has(sections[u.section]!.title) ? 0 : u.section === QSECTION ? 1 : 2);
   const order = units.map((u, k) => k).sort((a, b) => rank(units[a]!) - rank(units[b]!) || a - b);
 
@@ -309,7 +375,7 @@ export function composeDigest(i: DigestInput): Digest {
     });
     if (out.length === 1) out.push('', dropped ? 'Too much to list here.' : 'Nothing new.');
     if (dropped) out.push('', `${dropped} more item(s): send /status`);
-    if (units.some((u, k) => chosen.has(k) && u.q)) out.push('', footerQ);
+    if (units.some((u, k) => chosen.has(k) && u.q && !i.polls)) out.push('', footerQ);
     out.push('', 'ref: #digest');
     return out.join('\n');
   };
@@ -333,6 +399,28 @@ export function composeDigest(i: DigestInput): Digest {
   return { key: i.key, text, keys: [i.key, ...covered], left, omitted, questions: shownQ, sections: kept };
 }
 
+const hours = (min: number) => { const h = Math.round((min / 60) * 10) / 10; return Number.isInteger(h) ? String(h) : h.toFixed(1); };
+function computeState(b: DigestGoalBlock, tz: string): string {
+  if (b.state === 'skipped') return 'skipped by you';
+  if (b.state === 'scheduled') return `scheduled for ${b.notBefore ? localLabel(new Date(b.notBefore), tz) : 'tonight'}${b.taskId ? ` (${b.taskId})` : ''}`;
+  if (b.state === 'approved') return `approved to run now${b.taskId ? ` (${b.taskId})` : ''}`;
+  return 'asked: Run now / Schedule overnight / Skip';
+}
+
+/** The digest's goal-block lines from the goals view (blocked, and compute steps the owner skipped). */
+export function digestGoalBlocks(v: Pick<GoalsView, 'blocked' | 'skipped'> | null | undefined): DigestGoalBlock[] {
+  if (!v) return [];
+  return [...v.blocked, ...v.skipped].map((b) => {
+    const choice = b.poll?.choice;
+    const state = choice === 'skip' || v.skipped.includes(b) ? 'skipped' : choice === 'overnight' ? 'scheduled' : choice === 'run-now' ? 'approved' : 'asked';
+    return {
+      goalId: b.goalId, title: b.title, reason: b.reason, detail: b.detail,
+      ...(b.job ? { job: { title: b.job.title, wallMinutes: b.job.wallMinutes, exclusive: b.job.exclusive }, state } : {}),
+      ...(b.poll?.notBefore ? { notBefore: b.poll.notBefore } : {}), ...(b.taskId ? { taskId: b.taskId } : {}),
+    } satisfies DigestGoalBlock;
+  });
+}
+
 const prio = (t: DigestTask) => (t.priority === 'high' ? 0 : t.priority === 'medium' ? 1 : t.priority === 'low' ? 2 : 3);
 
 // ---------------------------------------------------------------- inputs from the runtime state
@@ -344,6 +432,10 @@ export interface DigestSources {
   tasks: DigestTask[] | null;
   runnable: { taskId: string; role: string }[];
   spend: SpendReport | null;
+  /** The goals view (blocked goals); absent or null: no goal lines. */
+  goals?: Pick<GoalsView, 'blocked' | 'skipped'> | null;
+  /** The sender posts questions as polls (DigestInput.polls). */
+  polls?: boolean;
 }
 
 /** The key of the digest to compose now: the latest time's, or (already delivered: an extra digest) now's. */
@@ -363,7 +455,8 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
   const dayAgo = new Date(now.getTime() - 24 * 3600_000).toISOString();
   const weekAgo = new Date(now.getTime() - 7 * 24 * 3600_000).toISOString();
   const since = prev && prev > weekAgo ? prev : prev ? weekAgo : dayAgo;
-  const items = pending(db, { includeWaiting: true }, () => now).filter((x) => x.kind !== 'digest');
+  // The digest never carries files: an item with files is sent on its own (reholdExpired releases it at its time).
+  const items = pending(db, { includeWaiting: true }, () => now).filter((x) => x.kind !== 'digest' && !x.files?.length);
 
   const merged: DigestInput['merged'] = [];
   // Local integration (task-82.4): a landing on the local base is a merge; failures and flaky landings get a line.
@@ -399,7 +492,11 @@ export function digestInput(db: RuntimeDb, cfg: DigestConfig, src: DigestSources
       wakes, wakeTokens,
     };
   }
-  return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable, ...(integration.length ? { integration } : {}) };
+  const goalBlocks = digestGoalBlocks(src.goals);
+  let outcomes: OutcomeAggregate | null = null;
+  try { outcomes = outcomeAggregate(db, since); } catch { /* an older DB without task_outcomes: no line */ }
+  return { now, timezone: s.timezone, key: currentKey(db, st, now), since, items, tasks: src.tasks, merged, approvals, spend, runnable: src.runnable,
+    ...(integration.length ? { integration } : {}), ...(goalBlocks.length ? { goalBlocks } : {}), ...(outcomes?.byOutcome.landed ? { outcomes } : {}), ...(src.polls ? { polls: true } : {}) };
 }
 
 /** Meta prefix of a digest's question numbers (`digest_questions:<digest key>` = [{n, key}]). */

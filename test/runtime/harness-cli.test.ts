@@ -42,7 +42,7 @@ beforeAll(async () => {
   mkdirSync(join(workspace, 'repo'), { recursive: true });
   initRepo(join(workspace, 'repo'));
   Object.assign(process.env, {
-    MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: workspace, MINIONS_SCRATCH_DIR: join(state, 'scratch'),
+    MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: workspace, MINIONS_SCRATCH_DIR: join(state, 'scratch'),
   });
 });
 afterAll(() => {
@@ -165,7 +165,6 @@ describe.runIf(onPath)('work next / claim through the CLI with a real config fil
     ['harness on a project producer', { roles: { writer: { description: 'w', promptText: 'w', contract: 'producer', edits: 'any', harness: 'codex' } } }, /roles\.writer\.harness: .*project producer role writer must stay on claude/],
     ['harness on a project verifier', { roles: { checker: { description: 'c', promptText: 'c', contract: 'verifier', harness: 'codex' } } }, /roles\.checker\.harness: .*project verifier role checker must stay on claude/],
     ['harness on the coordinator', { roles: { coordinator: gate({ harness: 'codex' }) } }, /roles\.coordinator\.harness: the coordinator always runs on Claude Code/],
-    ['harness without its block', { harnesses: { codex: CODEX }, roles: { judge: gate({ harness: 'junie' }) } }, /roles\.judge\.harness: harness "junie" has no harnesses\.junie block/],
     ['no harnesses block at all', { harnesses: undefined }, /roles\.codex-reviewer\.harness: harness "codex" has no harnesses\.codex block/],
     ['Claude alias on a codex role', { roles: { 'codex-reviewer': { ...PILOT, model: 'sonnet' } } }, /roles\.codex-reviewer\.model: "sonnet" is not in harnesses\.codex\.models\.allowed/],
     ['Codex model on a Claude role', { roles: { 'codex-reviewer': PILOT, reviewer: { model: 'gpt-6.1-sol' } } }, /roles\.reviewer\.model: "gpt-6.1-sol" is not in models\.allowed/],

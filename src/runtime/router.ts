@@ -10,13 +10,13 @@
 //   session is the outbox item's `session` (set by `notify enqueue`, by default from MINIONS_SESSION); none is
 //   `general`.
 // - `send` reopens a closed or failed session for an owner message and leaves opening `general` to the supervisor (it
-//   opens it on its first message). It refuses while sessions are off.
+//   opens it on its first message).
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import type { RuntimeDb } from './db.js';
 import { DIGEST_QUESTIONS_META } from './digest.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
-import { parseSessionKey, sessionConfigDir, sessionsSettings } from './sessions.js';
+import { parseSessionKey, sessionConfigDir } from './sessions.js';
 import { taskKickoff } from './task-sessions.js';
 
 export type RouteRule = 'reply' | 'session' | 'ref' | 'task' | 'question' | 'thread' | 'general' | 'ambiguous';
@@ -178,9 +178,6 @@ export interface SendResult { key: string; inboxId: number; reopened: boolean; a
  * owner wrote to it); `general` is opened by the supervisor on its first message. `answers` marks that question answered.
  */
 export function sendToSession(db: RuntimeDb, cfg: Pick<MinionsConfig, 'coordinator' | 'execution' | 'models'>, o: { key: string; text: string; state: string; meta?: unknown; answers?: string | null; messageId?: number | null; reply?: ReplyContext | null; now?: Date }): SendResult {
-  if (!sessionsSettings(cfg).enabled) {
-    throw new MinionsError('PRECONDITION', 'Coordinator sessions are off (coordinator.sessions.enabled), so there is no session to send to.', 'Handle the message yourself.');
-  }
   const key = sessionKeyOf(o.key);
   if (!key) throw new MinionsError('PRECONDITION', `Not a session key: ${JSON.stringify(o.key.slice(0, 120))}.`, 'Use `general` or `task:<task id>`.');
   const text = o.text.trim();

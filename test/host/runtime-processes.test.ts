@@ -28,15 +28,14 @@ const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
 const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_WARNING, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
-const { runRuntimeSet, runRuntimeShow } = await import('../../src/host/runtime-cli.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
 const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
-const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -52,7 +51,7 @@ const no: RunResult = { code: 127, stdout: '', stderr: 'not found' };
 
 async function hostProject(extra: Parameters<typeof runInit>[0] extends infer T ? Partial<T> : never = {}) {
   const repo = makeRepo(env.root);
-  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', runtime: 'host', dockerProbe: dockerDown, ...extra });
+  const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', ...extra });
   return { repo, r, id: r.plan.projectId };
 }
 
@@ -73,19 +72,15 @@ describe('host runtime processes', () => {
     expect(minionsShim(project, { node: '/a b/node', cli: "/c'd/cli.js" })).toContain(`exec '/a b/node' '/c'\\''d/cli.js' "$@"`);
   });
 
-  it('delegation: host runtime runs the shim directly; docker runtime needs a running container', async () => {
+  it('delegation: host runtime runs the shim directly; a Docker project is refused', async () => {
     const { repo, id } = await hostProject();
     const project = await loadProjectJson(id);
     await expect(delegateToRuntime(['status'], { json: true, cwd: repo })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/host runtime has not been started/) });
     await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/nonexistent' } });
-    // a real shim run (re-prepared with the package CLI) would start the CLI; check the docker branch instead:
-    const other = makeRepo(env.root, 'docker-repo');
-    await runInit({ mode: 'independent', path: other, yes: true, visibility: 'private', dockerProbe: dockerUp });
-    const only = join(env.root, 'only-git');
-    mkdirSync(only);
-    symlinkSync(execFileSync('which', ['git'], { encoding: 'utf8' }).trim(), join(only, 'git'));
-    process.env.PATH = only; // no docker CLI: the container is not running
-    await expect(delegateToRuntime(['status'], { json: true, cwd: other })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/container is not running/) });
+    // a real shim run (re-prepared with the package CLI) would start the CLI; check the Docker refusal instead:
+    const { runtime: _, ...docker } = project;
+    writeFileSync(projectPaths(id).projectJson, JSON.stringify(docker));
+    await expect(delegateToRuntime(['status'], { json: true, cwd: repo })).rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
   });
 
   it('doctor in host mode reports .git/worktrees: missing is created outside the sandbox, then ok (task-3)', async () => {
@@ -95,7 +90,7 @@ describe('host runtime processes', () => {
     git(wsRepo, 'init', '-q');
     expect(existsSync(join(wsRepo, '.git', 'worktrees'))).toBe(false);
     const runner = async () => no;
-    const by = async (n: string) => (await runDoctor({ cwd: repo, runner, probe: async () => { throw new Error('no docker'); } })).checks.find((c) => c.name === n);
+    const by = async (n: string) => (await runDoctor({ cwd: repo, runner })).checks.find((c) => c.name === n);
     expect(await by('workspace.worktrees')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/was missing .*created it/) });
     expect(existsSync(join(wsRepo, '.git', 'worktrees'))).toBe(true);
     expect(await by('workspace.worktrees')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/\.git\/worktrees exists/) });
@@ -116,7 +111,7 @@ describe('host runtime processes', () => {
     expect(kept.hostData).toEqual({ path: hostRuntimePaths(id).root, deleted: false });
     expect(existsSync(hostRuntimePaths(id).state)).toBe(true);
     expect(existsSync(hostRuntimePaths(id).bin)).toBe(false);
-    const again = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', runtime: 'host', dockerProbe: dockerDown });
+    const again = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const id2 = again.plan.projectId;
     await prepareHostRuntime(await loadProjectJson(id2), { target: { node: process.execPath, cli: '/x' } });
     const del = await runUninstall({ cwd: repo, yes: true, deleteData: true, runner });

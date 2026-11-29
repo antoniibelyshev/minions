@@ -1,12 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveWorkflow } from '../../src/config/workflows.js';
 import {
   appliesOn, changedKeys, controlApply, controlSet, controlShow, controlUndo, controlUnset, journalPath, mergeObj, overlayPath, parseValue,
   readJournal, readOverlay, unsetPath, withControl,
 } from '../../src/runtime/control.js';
+import { REMOVED_KEYS } from '../../src/config/resolve.js';
 import type { MinionsError } from '../../src/core/errors.js';
 import { defaults } from '../helpers.js';
 
@@ -59,6 +60,20 @@ describe('control overlay', () => {
     await expect(controlSet(deps(), 'execution.maxActiveTasks', 1, '  ')).rejects.toMatchObject({ code: 'PRECONDITION' });
   });
 
+  it('refuses to set a removed key (REMOVED_KEYS) as an unknown field; unset may clear one', async () => {
+    for (const key of REMOVED_KEYS) {
+      await expect(controlSet(deps(), key, 'x', 'old key')).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(`${key}: unknown field`) });
+    }
+    await expect(controlApply(deps(), { permissionMode: 'default' }, 'old key')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+    expect(readOverlay(state).revision).toBe(0);
+    // An overlay written before the upgrade still loads, and unset clears the key.
+    mkdirSync(dirname(overlayPath(state)), { recursive: true });
+    writeFileSync(overlayPath(state), JSON.stringify({ revision: 1, updatedAt: null, config: { permissionMode: 'default' } }));
+    expect(withControl(defaults(), state)).not.toHaveProperty('permissionMode');
+    await controlUnset(deps(), 'permissionMode', 'clean up');
+    expect(readOverlay(state).config).toEqual({});
+  });
+
   it('may lift a project deny (full control), unlike the local layer', async () => {
     const base = defaults();
     expect(base.capabilities['base.merge']).toBeDefined();
@@ -106,7 +121,7 @@ describe('control overlay', () => {
   });
 
   it('a malformed overlay is an error, never silently ignored', () => {
-    mkdirSync(join(state, 'control'), { recursive: true });
+    mkdirSync(dirname(overlayPath(state)), { recursive: true });
     writeFileSync(overlayPath(state), '{not json');
     expect(() => readOverlay(state)).toThrow(/not valid JSON/);
     writeFileSync(overlayPath(state), JSON.stringify({ revision: 'x', config: {} }));
@@ -137,6 +152,6 @@ describe('control helpers', () => {
     expect(appliesOn('execution.maxActiveTasks').appliesOn).toBe('next-command');
     expect(appliesOn('roles.researcher.model').appliesOn).toBe('next-stage');
     expect(appliesOn('models.coordinator').appliesOn).toBe('coordinator-restart');
-    expect(appliesOn('container.cpus').appliesOn).toBe('container-recreate');
+    expect(appliesOn('git.identity').appliesOn).toBe('coordinator-restart');
   });
 });

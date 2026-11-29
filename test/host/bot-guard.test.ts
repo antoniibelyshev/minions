@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertBotFree, dockerCoordinatorPollsBot, findBotConflict, ownCoordinatorRunning, startBotCheck } from '../../src/host/bot-guard.js';
+import { assertBotFree, findBotConflict, ownCoordinatorRunning, startBotCheck } from '../../src/host/bot-guard.js';
 import { provisionTelegramToken } from '../../src/host/credentials.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { saveRegistry } from '../../src/host/registry.js';
@@ -22,8 +22,7 @@ const SECRET = TOKEN.split(':')[1]!;
 
 const project = (projectId: string, over: Partial<ProjectJson> = {}): ProjectJson => ({
   version: 1, projectId, repoPath: `/r/${projectId}`, gitCommonDir: `/r/${projectId}/.git`, visibility: 'private', mode: 'independent',
-  imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-  container: { cpus: 2, memoryMiB: 4096, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' }, ...over,
+  baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'Ada', email: 'ada@example.com' }, ...over,
 });
 const cfg = (channel: 'auto' | 'telegram' | 'terminal') => { const c = defaults(); c.communication.channel = channel; return c; };
 
@@ -92,48 +91,6 @@ describe('one bot, one coordinator', () => {
   });
 });
 
-describe('dockerCoordinatorPollsBot (fake docker)', () => {
-  type Call = { args: string[]; opts?: RunOptions };
-  function docker(s: { running: boolean; session: boolean; status?: string }) {
-    const calls: Call[] = [];
-    const runner = async (_cmd: string, args: string[], opts?: RunOptions): Promise<RunResult> => {
-      calls.push({ args, opts });
-      if (args.includes('ps')) return { code: 0, stdout: s.running ? 'abc123\n' : '', stderr: '' };
-      if (args.includes('has-session')) return { code: s.session ? 0 : 1, stdout: '', stderr: '' };
-      if (args.includes('telegram')) return { code: 0, stdout: s.status ?? '', stderr: '' };
-      return { code: 1, stdout: '', stderr: 'unexpected' };
-    };
-    return { calls, runner };
-  }
-  const status = (enabled: boolean) => JSON.stringify({ ok: true, data: { access: { state: 'ok' }, coordinator: { telegram: { enabled, reason: 'x' } } } });
-  const writeProject = (p: ProjectJson) => {
-    const file = projectPaths(p.projectId).projectJson;
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, JSON.stringify(p));
-  };
-
-  it('true only for a running Docker coordinator session launched with Telegram', async () => {
-    writeProject(project(B));
-    expect(await dockerCoordinatorPollsBot(B, docker({ running: true, session: true, status: status(true) }).runner)).toBe(true);
-    expect(await dockerCoordinatorPollsBot(B, docker({ running: true, session: true, status: status(false) }).runner)).toBe(false);
-    expect(await dockerCoordinatorPollsBot(B, docker({ running: true, session: false, status: status(true) }).runner)).toBe(false);
-    expect(await dockerCoordinatorPollsBot(B, docker({ running: false, session: true, status: status(true) }).runner)).toBe(false);
-    // Running session with an unreadable launch record: assume it polls (fail safe).
-    expect(await dockerCoordinatorPollsBot(B, docker({ running: true, session: true, status: 'garbage' }).runner)).toBe(true);
-    const d = docker({ running: true, session: true, status: status(true) });
-    await dockerCoordinatorPollsBot(B, d.runner);
-    expect(d.calls.find((c) => c.args.includes('has-session'))!.args.slice(-4)).toEqual(['tmux', 'has-session', '-t', 'coordinator']);
-  });
-
-  it('host-runtime and unknown projects never poll (no Telegram there)', async () => {
-    writeProject(project(B, { runtime: 'host' }));
-    const d = docker({ running: true, session: true, status: status(true) });
-    expect(await dockerCoordinatorPollsBot(B, d.runner)).toBe(false);
-    expect(await dockerCoordinatorPollsBot(C, d.runner)).toBe(false);
-    expect(d.calls).toEqual([]);
-  });
-});
-
 describe('minions start during a bot conflict', () => {
   it("attaches with a warning when this project's own coordinator is already running (no new launch)", async () => {
     await threeProjectsSharingABot();
@@ -160,17 +117,6 @@ describe('minions start during a bot conflict', () => {
     expect(await startBotCheck(project(A), cfg('telegram'), { coordinatorPollsBot: async () => false, ownRunning })).toEqual({ action: 'launch' });
     expect(await startBotCheck(project(A), cfg('terminal'), { coordinatorPollsBot: async () => true, ownRunning })).toEqual({ action: 'launch' });
     expect(asked).toBe(false);
-  });
-
-  it('ownCoordinatorRunning: container up and tmux session present (fake docker)', async () => {
-    const runner = (running: boolean, session: boolean) => async (_cmd: string, args: string[]): Promise<RunResult> => {
-      if (args.includes('ps')) return { code: 0, stdout: running ? 'abc123\n' : '', stderr: '' };
-      if (args.includes('has-session')) return { code: session ? 0 : 1, stdout: '', stderr: '' };
-      return { code: 1, stdout: '', stderr: 'unexpected' };
-    };
-    expect(await ownCoordinatorRunning(A, runner(true, true))).toBe(true);
-    expect(await ownCoordinatorRunning(A, runner(true, false))).toBe(false);
-    expect(await ownCoordinatorRunning(A, runner(false, true))).toBe(false);
   });
 });
 

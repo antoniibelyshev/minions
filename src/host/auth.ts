@@ -3,9 +3,7 @@
 // Methods: `login` (interactive /login inside the container, state in the claude volume), `api-key`
 // (the host reads a key from a file, the Keychain or an environment variable) and `helper` (the host
 // runs a fixed argv command that prints a key). For the key methods the trusted host CLI writes the
-// key to projects/<id>/secrets/anthropic-api-key (dir 0700, file 0600, atomic replace; Linux host uid != 1000
-// with a private primary group: 0750/0640 with that group, see secrets-access.ts); the secrets
-// DIRECTORY is bind-mounted read-only so refreshed files (new inodes) are visible in the container.
+// key to projects/<id>/secrets/anthropic-api-key (dir 0700, file 0600, atomic replace; see secrets-access.ts).
 // This setting lives only in host-side files: a repository can never make the host run a command.
 import { constants } from 'node:fs';
 import { access, appendFile, readFile, rm, stat, truncate } from 'node:fs/promises';
@@ -15,10 +13,9 @@ import { z } from 'zod';
 import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { atomicWrite, ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { prepareSecretsDir, probeSecretsAccess, secretFileMode, secretGid, type SecretsAccess } from './secrets-access.js';
+import { SECRET_FILE_MODE, prepareSecretsDir } from './secrets-access.js';
 import { redact } from '../core/output.js';
 import { CONTAINER, defaultsPath, projectPaths } from '../core/paths.js';
-import { RuntimeKindSchema } from './runtime-kind.js';
 
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
@@ -35,9 +32,9 @@ const envName = z.string().regex(ENV_NAME, 'must be an environment variable name
 const EnvSchema = z.record(envName, z.string().max(4096));
 
 const common = {
-  /** Extra container environment (non-secret, e.g. ANTHROPIC_BASE_URL). Values are masked in output. */
+  /** Extra runtime environment (non-secret, e.g. ANTHROPIC_BASE_URL). Values are masked in output. */
   env: EnvSchema.optional(),
-  /** Rewrite 127.0.0.1/localhost/[::1] hosts in env values to host.docker.internal (default true). */
+  /** Ignored: the Docker runtime's loopback rewrite is gone; kept so an older project.json still parses. */
   rewriteLoopback: z.boolean().optional(),
   /** Preset this setting was expanded from (display only). */
   preset: z.string().min(1).optional(),
@@ -48,7 +45,6 @@ export const KeySourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('keychain'), service: z.string().min(1), account: z.string().min(1) }).strict(),
   z.object({ type: z.literal('env'), name: envName }).strict(),
 ]);
-export type KeySource = z.infer<typeof KeySourceSchema>;
 
 export const ClaudeAuthSchema = z.discriminatedUnion('method', [
   z.object({ method: z.literal('login'), ...common }).strict(),
@@ -75,24 +71,11 @@ export const DEFAULT_REFRESH_MINUTES = 30;
 export const DEFAULT_HELPER_TIMEOUT_MS = 120_000;
 /** Claude Code re-runs the in-container apiKeyHelper (`cat <file>`) after this TTL. */
 export const KEY_HELPER_TTL_MS = 5 * 60_000;
-export { API_KEY_HELPER } from '../runtime/coordinator.js';
 
 export const isKeyAuth = (a: ClaudeAuth): a is KeyAuth => a.method !== 'login';
 export const authOf = (p: { claudeAuth?: ClaudeAuth }): ClaudeAuth => p.claudeAuth ?? DEFAULT_AUTH;
 
 // ---------------------------------------------------------------- env handling
-
-const LOOPBACK = /^([a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?)(127(?:\.\d{1,3}){3}|localhost|\[::1\])(?=[:/?#]|$)/i;
-
-/** Replaces a loopback host in a URL-shaped value with host.docker.internal; other values unchanged. */
-export const rewriteLoopback = (value: string): string => value.replace(LOOPBACK, '$1host.docker.internal');
-
-/** Container env from claudeAuth.env (after the loopback rewrite unless disabled). */
-export function containerEnv(a: ClaudeAuth): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(a.env ?? {})) out[k] = a.rewriteLoopback === false ? v : rewriteLoopback(v);
-  return out;
-}
 
 /** Masks an env value for display: URLs keep scheme+host:port, everything else is hidden. */
 export function maskValue(value: string): string {
@@ -175,7 +158,8 @@ export async function resolveOnPath(cmd: string, pathEnv: string | undefined = p
 /** Host-wide defaults for new projects (`minions defaults`). `runtime` (docker|host) is host-only, like claudeAuth. */
 export const DefaultsSchema = z.object({
   claudeAuth: ClaudeAuthSchema.optional(),
-  runtime: RuntimeKindSchema.optional(),
+  /** Ignored on read (host-only-runtime.md H2: the host runtime is the only one); kept so older files still parse. */
+  runtime: z.enum(['docker', 'host']).optional(),
   /** Author of agent commits; wins over the repository's git config at init. */
   git: z.object({ name: z.string().min(1).optional(), email: z.string().min(1).optional() }).strict().optional(),
   /** Telegram user id that a new project's bot allowlists on its first start (no pairing). */
@@ -210,19 +194,17 @@ export interface AuthSummary {
   command: string[] | null;
   refreshMinutes: number | null;
   env: Record<string, string>;
-  containerEnv: Record<string, string>;
   mount: string | null;
 }
 
-export function summarize(a: ClaudeAuth, secretsDir?: string): AuthSummary {
+export function summarize(a: ClaudeAuth, secretsDir?: string, runtime: 'docker' | 'host' = 'docker'): AuthSummary {
   return {
     method: a.method,
     preset: a.preset ?? null,
-    source: describeSource(a),
+    source: describeSource(a, runtime),
     command: a.method === 'helper' ? a.command : null,
     refreshMinutes: a.method === 'helper' ? a.refreshMinutes ?? DEFAULT_REFRESH_MINUTES : null,
     env: maskEnv(a.env ?? {}),
-    containerEnv: maskEnv(containerEnv(a)),
     mount: isKeyAuth(a) ? `${secretsDir ?? '<project>/secrets'} -> ${CONTAINER.secretsDir} (read-only directory)` : null,
   };
 }
@@ -290,16 +272,16 @@ export type AuthState = z.infer<typeof AuthStateSchema>;
 export const loadAuthState = async (projectId: string): Promise<AuthState> =>
   (await readJsonIfExists(projectPaths(projectId).authStateJson, AuthStateSchema).catch(() => undefined)) ?? {};
 
-/** Creates projects/<id>/secrets (0700, or 0750 with the private group; the compose bind source must exist). */
-export async function ensureSecretsDir(projectId: string, access: SecretsAccess = probeSecretsAccess()): Promise<string> {
+/** Creates projects/<id>/secrets (0700). */
+export async function ensureSecretsDir(projectId: string): Promise<string> {
   const dir = projectPaths(projectId).secretsDir;
-  await prepareSecretsDir(dir, access);
+  await prepareSecretsDir(dir);
   return dir;
 }
 
-export async function writeKeyFile(projectId: string, key: string, access: SecretsAccess = probeSecretsAccess()): Promise<void> {
-  await ensureSecretsDir(projectId, access);
-  await atomicWrite(projectPaths(projectId).apiKeyFile, key, { mode: secretFileMode(access), gid: secretGid(access) });
+export async function writeKeyFile(projectId: string, key: string): Promise<void> {
+  await ensureSecretsDir(projectId);
+  await atomicWrite(projectPaths(projectId).apiKeyFile, key, { mode: SECRET_FILE_MODE });
 }
 
 export async function removeKeyFile(projectId: string): Promise<boolean> {

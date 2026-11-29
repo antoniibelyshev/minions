@@ -13,6 +13,9 @@ import {
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 
+// Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
+const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
+
 // `claude --help` excerpts. 2.1.292 is the installed version the auto default was verified against.
 const HELP_AUTO = `Usage: claude [options] [command] [prompt]
 
@@ -41,8 +44,8 @@ const stubRunner = (help: string): Runner => async (cmd, args) => {
   if (cmd === 'tmux') return ok('tmux 3.4\n');
   return { code: 127, stdout: '', stderr: `unexpected ${cmd}` };
 };
-const withCoord = (permissionMode?: 'auto' | 'acceptEdits', legacy?: MinionsConfig['permissionMode']): MinionsConfig => ({
-  ...defaults(), ...(permissionMode ? { coordinator: { permissionMode } } : {}), ...(legacy ? { permissionMode: legacy } : {}),
+const withCoord = (permissionMode?: 'auto' | 'acceptEdits'): MinionsConfig => ({
+  ...defaults(), ...(permissionMode ? { coordinator: { permissionMode } } : {}),
 });
 const modeOf = (args: string[]) => args[args.indexOf('--permission-mode') + 1];
 
@@ -51,7 +54,7 @@ const mkTmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.pu
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 const savedEnv = { ...process.env };
-beforeEach(() => { process.env.MINIONS_RUNTIME = 'container'; });
+beforeEach(() => { process.env.MINIONS_RUNTIME = 'host'; });
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]; Object.assign(process.env, savedEnv); });
 
 function pluginPaths() {
@@ -72,21 +75,12 @@ describe('coordinator permission mode: config', () => {
     expect(() => validateConfig({ ...defaults(), coordinator: { other: 1 } })).toThrow();
   });
 
-  it('legacy top-level permissionMode: "default" stays (stricter); "acceptEdits" (the old profile default) means auto', () => {
-    expect(configuredPermissionMode(withCoord(undefined, 'default'))).toBe('default');
-    expect(configuredPermissionMode(withCoord(undefined, 'acceptEdits'))).toBe('auto');
-    expect(configuredPermissionMode(withCoord('acceptEdits', 'auto'))).toBe('acceptEdits');
-    expect(validateConfig(withCoord(undefined, 'acceptEdits')).permissionMode).toBe('acceptEdits'); // existing configs stay valid
-  });
-
-  it('legacy top-level permissionMode "acceptEdits" is reported as ignored by --probe/doctor (decision reason)', () => {
-    const note = /legacy permissionMode "acceptEdits" is ignored; set coordinator\.permissionMode "acceptEdits" to opt out/;
-    const legacy = withCoord(undefined, 'acceptEdits');
-    expect(decidePermissionMode(legacy, { modes: ['acceptEdits', 'auto'] })).toMatchObject({ mode: 'auto', reason: expect.stringMatching(note) });
-    expect(decidePermissionMode(legacy, { modes: ['acceptEdits'] })).toMatchObject({ mode: 'acceptEdits', fallback: true, reason: expect.stringMatching(note) });
-    expect(decidePermissionMode(withCoord('acceptEdits', 'acceptEdits'), {}).reason).not.toMatch(note);
-    expect(decidePermissionMode(withCoord(undefined, 'default'), {}).reason).not.toMatch(note);
-    expect(decidePermissionMode(defaults(), {}).reason).not.toMatch(note);
+  it('a removed top-level permissionMode in a loaded config is dropped and selects nothing', () => {
+    for (const legacy of ['default', 'acceptEdits', 'auto']) {
+      const c = validateConfig({ ...defaults(), permissionMode: legacy });
+      expect(c).not.toHaveProperty('permissionMode');
+      expect(configuredPermissionMode(c)).toBe('auto');
+    }
   });
 
   it('bypassPermissions is a valid owner choice; only config.local.json may select it', () => {
@@ -117,8 +111,6 @@ describe('coordinator permission mode: Claude Code support', () => {
     expect(decidePermissionMode(defaults(), { modes: null })).toMatchObject({ mode: 'acceptEdits', fallback: true, reason: expect.stringMatching(/could not read/) });
     // An explicit acceptEdits opt-out is not a fallback.
     expect(decidePermissionMode(withCoord('acceptEdits'), { modes: null })).toMatchObject({ mode: 'acceptEdits', fallback: false });
-    // Legacy "default" with neither name listed: fail closed, never auto or acceptEdits.
-    expect(() => decidePermissionMode(withCoord(undefined, 'default'), { modes: ['auto'] })).toThrow(/neither --permission-mode default nor manual/);
   });
 
   it('--probe reports auto when supported and falls back to acceptEdits (not an error) when not', async () => {
@@ -169,7 +161,7 @@ describe('coordinator permission mode: launch argv and settings', () => {
         return { on: (e: string, f: (...a: unknown[]) => void) => { listeners[e] = f; }, kill: () => true };
       }) as never;
       cfg.communication.channel = 'terminal';
-      await runCoordinator(cfg, { paths, spawn, env: {}, log: (l) => logs.push(l), permissionModes: modes });
+      await runCoordinator(cfg, { paths, spawn, env: {}, log: (l) => { if (!SINGLE_COORDINATOR_LOG.test(l)) logs.push(l); }, permissionModes: modes });
       return { args: calls[0]!, logs };
     };
     const yes = await launch(defaults(), async () => ['acceptEdits', 'auto']);
@@ -196,7 +188,7 @@ describe('minions coordinator --print-command / --probe (stub claude on PATH)', 
     stub('claude', `case "$1" in --version) echo "2.1.292 (Claude Code)";; --help) cat "${join(root, 'help.txt')}";; *) exit 2;; esac`);
     stub('tmux', 'echo "tmux 3.4"');
     writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
-    Object.assign(process.env, env, { MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: 'container', PATH: `${bin}${delimiter}${process.env.PATH}` });
+    Object.assign(process.env, env, { MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: 'host', PATH: `${bin}${delimiter}${process.env.PATH}` });
     // Fresh modules per call: the runtime commands cache the loaded config.
     vi.resetModules();
     const { buildProgram } = await import('../../src/program.js');

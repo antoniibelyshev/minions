@@ -4,8 +4,6 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Secrets modes under the default (owner) access, whoever runs the suite: see pin-secrets-access.ts.
-vi.mock('../../src/host/secrets-access.js', async (orig) => (await import('./pin-secrets-access.js')).pinOwnerAccess(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
   const { join: j } = await import('node:path');
@@ -24,15 +22,17 @@ const { projectPaths, CONTAINER } = await import('../../src/core/paths.js');
 const { runInit, formatInit } = await import('../../src/host/install.js');
 const { runDoctor, formatDoctor } = await import('../../src/host/doctor.js');
 const { runUninstall } = await import('../../src/host/uninstall.js');
+const { prepareHostRuntime } = await import('../../src/host/runtime.js');
+const { loadProjectJson } = await import('../../src/host/project.js');
 const { runWizard } = await import('../../src/host/wizard.js');
 const { discover } = await import('../../src/host/discovery.js');
 const { saveRegistry } = await import('../../src/host/registry.js');
 const { DEFERRED_FEATURES, listUnavailable, validateConfig } = await import('../../src/config/resolve.js');
 const { redact } = await import('../../src/core/output.js');
 const { MinionsError } = await import('../../src/core/errors.js');
-const { hostChannelServerProbe } = await import('../../src/telegram/channel/launch.js');
+const { hostChannelServerProbe } = await import('../../packages/telegram-channel/src/index.js');
 const { defaults } = await import('../helpers.js');
-const { dockerDown, dockerUp, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 type RunResult = import('../../src/core/exec.js').RunResult;
 type RunOptions = import('../../src/core/exec.js').RunOptions;
 
@@ -197,8 +197,6 @@ describe('config support', () => {
     expect(validateConfig(c).communication.channel).toBe('telegram');
     expect(listUnavailable(c)).toEqual([]);
     expect(DEFERRED_FEATURES as readonly string[]).not.toContain('Telegram');
-    c.container.network = 'none';
-    expect(listUnavailable(c).find((u) => u.path === 'communication.channel')?.reason).toMatch(/terminal-only/);
   });
 });
 
@@ -216,13 +214,15 @@ function answering(answers: Record<string, string>, secrets: string[] = []) {
   };
 }
 
+// init writes the host runtime (the only one): it offers no bot token; `minions auth telegram` stores it.
 describe('init and doctor', () => {
+  // The host runtime's commands: tmux (coordinator session), claude on the host, and the runtime's `minions` shim.
   const container = (opts: { probe: 'available' | 'old-claude'; access?: string; poller?: string }) => recorder((c) => {
     const a = c.args.join(' ');
-    if (c.cmd !== 'docker') return undefined;
-    if (a.startsWith('image inspect')) return { code: 0, stdout: 'x\n', stderr: '' };
-    if (a.includes(' ps --status running')) return { code: 0, stdout: 'abc\n', stderr: '' };
-    if (a.endsWith('claude auth status') || a.endsWith('backlog --version') || a.endsWith('coordinator --probe --json')) return { code: 0, stdout: '1.54.0\n', stderr: '' };
+    if (c.cmd === 'tmux' && a.includes('has-session')) return { code: 0, stdout: '', stderr: '' };
+    if (c.cmd === 'claude' && a === 'auth status') return { code: 0, stdout: 'ok\n', stderr: '' };
+    if (!c.cmd.endsWith('/minions')) return undefined;
+    if (a.endsWith('coordinator --probe --json')) return { code: 0, stdout: '1.54.0\n', stderr: '' };
     if (a.endsWith('telegram probe --json')) {
       const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
       const report = hostChannelServerProbe({ claudeVersion: opts.probe === 'available' ? '2.1.308 (Claude Code)' : '2.0.1 (Claude Code)', token: 'ok', command: true });
@@ -235,42 +235,44 @@ describe('init and doctor', () => {
     return undefined;
   });
 
-  it('interactive init with Telegram stores the token via the hidden prompt; doctor reports ok', async () => {
+  it('a token stored after init (no init prompt on the host runtime) never leaks; doctor reports ok', async () => {
     const repo = makeRepo(env.root);
-    const a = answering({ 'Communication channel': 'telegram', 'Store the Telegram bot token': 'y', 'Check the token with Telegram': 'n' }, [TOKEN]);
-    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io, dockerProbe: dockerUp });
-    expect(r.telegram).toMatchObject({ status: 'stored', provisioned: { backend: 'file', botId: '123456789' } });
-    expect(a.asked).toContain('secret:Telegram bot token (input hidden): ');
+    const a = answering({}, [TOKEN]);
+    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io });
+    expect(r.telegram).toBeUndefined();
+    expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
     expect(r.plan.communication.channel).toBe('auto');
-    expect(r.plan.externalSetup.join('\n')).toContain('/opt/minions/secrets/telegram-bot-token');
-    expect(r.nextSteps.join('\n')).toContain('minions telegram access pair <code>');
+    const stored = await C.provisionTelegramToken({ projectId: r.plan.projectId, token: TOKEN, repoPath: repo });
+    expect(stored).toMatchObject({ backend: 'file', botId: '123456789' });
     expect(await C.readTelegramToken(r.plan.projectId)).toBe(TOKEN);
-    expect(JSON.stringify(r) + formatInit(r)).not.toContain(TOKEN);
+    expect(JSON.stringify(r) + formatInit(r) + JSON.stringify(stored)).not.toContain(TOKEN);
     const p = projectPaths(r.plan.projectId);
-    for (const f of [...allFiles(repo), ...allFiles(p.pluginDir), ...allFiles(p.runtimeDir), p.composeYaml, p.projectJson, p.configJson, p.credentialsJson]) {
+    for (const f of [...allFiles(repo), ...allFiles(p.pluginDir), ...allFiles(p.runtimeDir), p.projectJson, p.configJson, p.credentialsJson]) {
       expect(readFileSync(f, 'utf8'), f).not.toContain(TOKEN);
     }
+    await prepareHostRuntime(await loadProjectJson(r.plan.projectId), { target: { node: process.execPath, cli: '/x' }, runner: recorder().runner });
 
-    const ok = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'available' }).runner });
+    const ok = await runDoctor({ cwd: repo, runner: container({ probe: 'available' }).runner });
     const by = (n: string) => ok.checks.find((c) => c.name === n);
     expect(by('telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^ok: bot 123456789/) });
     expect(by('telegram.server')?.status).toBe('ok');
     expect(by('telegram.access')?.status).toBe('ok');
     expect(by('telegram')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^ok:/) });
     expect(by('features')!.detail).not.toContain('Telegram');
-    expect(ok.healthy).toBe(true);
+    // Host tools are not faked here, so only the Telegram checks decide this test.
+    expect(ok.checks.filter((c) => c.name.startsWith('telegram') && c.status !== 'ok')).toEqual([]);
     expect(JSON.stringify(ok) + formatDoctor(ok)).not.toContain(TOKEN);
 
     // No live channel server for a running Telegram coordinator: telegram.poller warns, readiness follows the probe.
     for (const poller of ['missing', 'dead']) {
-      const w = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'available', poller }).runner });
+      const w = await runDoctor({ cwd: repo, runner: container({ probe: 'available', poller }).runner });
       expect(w.checks.find((c) => c.name === 'telegram.poller')?.status, poller).toBe('warn');
       expect(w.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok' });
       expect(w.checks.some((c) => c.name.startsWith('telegram') && c.status === 'fail')).toBe(false);
     }
 
     // Channel server unavailable (a Claude Code without development channels): unavailable, never fail.
-    const un = await runDoctor({ cwd: repo, probe: dockerUp, runner: container({ probe: 'old-claude', access: 'unpaired' }).runner });
+    const un = await runDoctor({ cwd: repo, runner: container({ probe: 'old-claude', access: 'unpaired' }).runner });
     expect(un.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/^unavailable: .*terminal-only/) });
     expect(un.checks.find((c) => c.name === 'telegram.access')?.status).toBe('warn');
     expect(un.checks.filter((c) => c.name.startsWith('telegram')).some((c) => c.status === 'fail')).toBe(false);
@@ -282,36 +284,34 @@ describe('init and doctor', () => {
     expect(existsSync(p.telegramTokenFile)).toBe(false);
   });
 
-  it('independent, token declined: init says terminal-only until stored; doctor reports it missing', async () => {
+  it('independent, interactive init: no token prompt on the host runtime; doctor reports it missing', async () => {
     const repo = makeRepo(env.root);
-    const a = answering({ 'Store the Telegram bot token': 'n' });
-    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io, dockerProbe: dockerUp });
-    expect(r.telegram).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/terminal-only until a bot token is stored with `minions auth telegram`/) });
-    expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
-    expect(r.nextSteps.join('\n')).toContain('minions auth telegram');
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
+    const a = answering({ 'Store the Telegram bot token': 'y' }, [TOKEN]);
+    const r = await runInit({ mode: 'independent', path: repo, yes: false, visibility: 'private', io: a.io });
+    expect(r.telegram).toBeUndefined();
+    expect(a.asked.some((q) => q.startsWith('Store the Telegram bot token') || q.startsWith('secret:'))).toBe(false);
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
     expect(doc.checks.find((c) => c.name === 'telegram.credential')?.detail).toMatch(/^missing:/);
     expect(doc.checks.find((c) => c.name === 'telegram')?.detail).toMatch(/terminal mode/);
   });
 
-  it('non-interactive independent init without a token: terminal mode until stored, no prompt', async () => {
+  it('non-interactive independent init without a token: terminal mode, no prompt', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     expect(r.plan.communication.channel).toBe('auto');
-    expect(r.telegram).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/^non-interactive init; .*terminal-only/) });
-    expect(r.nextSteps.join('\n')).toContain('Run `minions auth telegram`');
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
-    expect(doc.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^auto: terminal mode \(auto: no Telegram bot token is stored/) });
-    expect(doc.checks.find((c) => c.name === 'telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^missing: optional/) });
+    expect(r.telegram).toBeUndefined();
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
+    expect(doc.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^auto: terminal mode \(auto: .*no Telegram bot token is stored/) });
+    expect(doc.checks.find((c) => c.name === 'telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^missing: not needed \(host runtime/) });
     expect(doc.checks.find((c) => c.name === 'communication.channel')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^configured auto, effective terminal/) });
   });
 
   it('supervised projects (terminal): Telegram reported as not selected, no prompt', async () => {
     const repo = makeRepo(env.root);
-    const r = await runInit({ mode: 'supervised', runtime: 'docker', path: repo, yes: true, visibility: 'private', dockerProbe: dockerUp });
+    const r = await runInit({ mode: 'supervised', path: repo, yes: true, visibility: 'private' });
     expect(r.plan.communication.channel).toBe('terminal');
     expect(r.telegram).toBeUndefined();
-    const doc = await runDoctor({ cwd: repo, probe: dockerDown, runner: recorder().runner });
+    const doc = await runDoctor({ cwd: repo, runner: recorder().runner });
     expect(doc.checks.find((c) => c.name === 'telegram')).toMatchObject({ status: 'ok', detail: 'terminal mode (Telegram not selected)' });
     expect(doc.checks.find((c) => c.name === 'telegram.credential')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/^missing: not needed/) });
   });

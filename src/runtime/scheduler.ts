@@ -24,11 +24,10 @@ import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
 import { assertBudgetAllowsStart, billingOf, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type Billing, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
 import { gateGit } from './git-hardening.js';
+import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
-
-export const LEASE_ROLES: readonly BuiltinLeaseRole[] = ['engineer', 'tester', 'reviewer'];
 
 /** Backlog statuses a role may be claimed from. */
 export const ROLE_STATUSES: Record<BuiltinLeaseRole, TaskStatus[]> = {
@@ -183,10 +182,13 @@ export const scopeOf = (cfg: MinionsConfig): ScopeFilter => ({
   milestone: cfg.intake.scope.milestone, requiredLabels: [...cfg.intake.scope.requiredLabels], allowedPaths: [...cfg.intake.scope.allowedPaths],
 });
 
-/** Active tasks = tasks with an active lease ∪ tasks in an in-flight status. */
+/**
+ * Active tasks = tasks with an active lease ∪ tasks in an in-flight status. A running job task (docs/design/autonomy.md
+ * Decision 18.1) is no worker task: dispatch.maxJobs counts it, not execution.maxActiveTasks.
+ */
 export function capacityOf(config: MinionsConfig, leases: Lease[], tasks: Task[]): Capacity {
   const ids = new Set(leases.map((l) => l.task_id));
-  for (const t of tasks) if (IN_FLIGHT.includes(t.status)) ids.add(t.id);
+  for (const t of tasks) if (IN_FLIGHT.includes(t.status) && !isJobTask(t)) ids.add(t.id);
   const { maxActiveTasks } = config.execution;
   const byRole: Record<string, RoleCapacity> = {};
   for (const role of workerRoleNames(config)) {
@@ -353,7 +355,7 @@ export class Scheduler {
   }
 
   /** Branch for a task: recorded branch, else an earlier lease's branch, else agent/<slug>. */
-  private branchForTask(task: Task): { slug: string; branch: string } {
+  branchForTask(task: Task): { slug: string; branch: string } {
     // Only agent/ branches: a QA sweep's tester lease records the base branch, which must never be reused.
     const prior = this.db.leases({ taskId: task.id, all: true }).find((l) => l.branch?.startsWith(BRANCH_PREFIX))?.branch;
     const branch = (task.branch && task.branch.startsWith(BRANCH_PREFIX) ? task.branch : null) ?? prior ?? branchFor(taskSlug(task.id, task.title));
@@ -542,11 +544,12 @@ export class Scheduler {
    * (stagePlan, with a changed workflow's reset previewed), in dispatch order: tasks already under way first,
    * then priority. Capacity is applied greedily in that order (`runnable` fits together; the rest is
    * `waiting` with the limit). Pauses, a drain and the owner budget move everything to `waiting`. Tasks in a
-   * stage status that no stage can be claimed from are `stuck` (recover them). Read-only.
+   * stage status that no stage can be claimed from are `stuck` (recover them). Read-only. `listed`: the backlog's tasks, when the caller listed them already.
    */
-  async next(): Promise<NextReport> {
+  async next(listed?: Task[]): Promise<NextReport> {
     const cfg = this.config;
-    const tasks = await this.backlog.listTasks();
+    // A caller that already listed the backlog (the dispatcher's pass) passes its list.
+    const tasks = listed ?? await this.backlog.listTasks();
     const leases = this.db.activeLeases();
     const leased = new Set(leases.map((l) => l.task_id));
     const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -557,6 +560,11 @@ export class Scheduler {
     const STAGE_STATUSES: TaskStatus[] = ['ready', 'changes-requested', 'implementing', 'testing', 'reviewing'];
     for (const task of tasks) {
       if (leased.has(task.id) || !STAGE_STATUSES.includes(task.status)) continue;
+      // A job task never goes to a worker: the dispatcher runs its command (`work job start` queues it; jobs.ts).
+      if (isJobTask(task)) {
+        if (task.job === null) stuck.push({ taskId: task.id, status: task.status, reason: 'job task with an invalid job spec in its meta block; fix or cancel it' });
+        continue;
+      }
       if (task.status === 'ready' && notReadyReason(task, readyCtx) !== null) continue;
       if (isQaSweep(task)) {
         // A QA sweep has no stage plan: a tester checks the base branch, claimed from ready only.
@@ -610,6 +618,10 @@ export class Scheduler {
     try { this.assertStartsAllowed(); } catch (e) {
       const err = e as MinionsError;
       startsBlocked = { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) };
+    }
+    if (!startsBlocked) {
+      const ex = exclusiveJobBlock(this.db, tasks, cfg, this.now());
+      if (ex) startsBlocked = { ...ex, hint: 'Running workers finish; new stages start once the exclusive job ended (`minions work job status`).' };
     }
     const runnable: NextStage[] = [];
     const active = new Set(cap.activeTaskIds);
@@ -758,6 +770,11 @@ export class Scheduler {
     if (startEffect === 'deny') throw new MinionsError('POLICY_DENIED', `task.start is denied for role ${role} by configuration.`);
 
     const current = await this.backlog.getTask(taskId);
+    if (isJobTask(current)) {
+      throw new MinionsError('PRECONDITION', `Task ${current.id} is a job task: the runtime runs its command, no worker claims it.`, `Queue it with \`minions work job start ${current.id}\`.`);
+    }
+    const exclusive = activeJobs(this.db).length ? exclusiveJobBlock(this.db, await this.backlog.listTasks(), cfg, this.now()) : null;
+    if (exclusive) throw new MinionsError('POLICY_DENIED', `Starts wait for an exclusive job: ${exclusive.message}.`, 'Claim again once it ended (`minions work job status`).', { code: exclusive.code });
     if (scope && current.id !== scope.taskId) {
       throw new MinionsError('POLICY_DENIED', `Session ${scope.key} cannot claim ${current.id}: a task session claims only its own task's stages.`, `Claim ${scope.taskId} only; other tasks have their own sessions.`);
     }
@@ -1246,7 +1263,7 @@ export class Scheduler {
           message = `Approved at ${head}; queued for local integration into ${cfg.git.baseBranch} (the runtime merges, verifies and lands it; the task becomes done when it lands).`;
         } else {
           to = 'delivered'; approved = true;
-          message = `Approved at ${head}; delivered locally (export with minions export)${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
+          message = `Approved at ${head}; delivered locally (fetch with minions pull)${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
         }
         break;
       }
@@ -1318,7 +1335,7 @@ export class Scheduler {
         'An integration is queued when a reviewer approval is recorded with delivery.merge "auto-when-eligible".');
     }
     if (!localIntegrationEnabled(this.config)) {
-      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'Export branches with `minions export` on the host.');
+      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'Fetch branches with `minions pull` on the host.');
     }
     return this.requeueIntegration(taskId);
   }

@@ -15,12 +15,15 @@ import {
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
 
+// Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
+const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
+
 const dirs: string[] = [];
 const mkTmp = (p: string) => { const d = mkdtempSync(join(tmpdir(), p)); dirs.push(d); return d; };
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 
 const savedEnv = { ...process.env };
-beforeEach(() => { process.env.MINIONS_RUNTIME = 'container'; });
+beforeEach(() => { process.env.MINIONS_RUNTIME = 'host'; });
 afterEach(() => {
   vi.useRealTimers();
   for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
@@ -127,15 +130,6 @@ describe('launch wrapper: same decision on every path', () => {
     expect(modeOf(calls2[0]!)).toBe('auto');
   });
 
-  it('legacy permissionMode "default" launches in default when the choices cannot be read', async () => {
-    const paths = pluginPaths();
-    const calls: string[][] = []; const logs: string[] = [];
-    const cfg = terminal(validateConfig({ ...defaults(), permissionMode: 'default' }));
-    await runCoordinator(cfg, { paths, spawn: fakeSpawn(calls), env: {}, log: (l) => logs.push(l), permissionModes: async () => { throw new Error('must not check'); } });
-    expect(modeOf(calls[0]!)).toBe('default');
-    expect(logs).toEqual([]);
-  });
-
   it('waits for a slow permission-mode check and uses its answer', async () => {
     const paths = pluginPaths();
     const calls: string[][] = [];
@@ -146,7 +140,7 @@ describe('launch wrapper: same decision on every path', () => {
 });
 
 describe('minions coordinator --print-command with a broken claude --help (stub on PATH)', () => {
-  async function printCommand(cfg: MinionsConfig, claudeBody: string, runtime = 'container') {
+  async function printCommand(cfg: MinionsConfig, claudeBody: string, runtime = 'host') {
     const root = mkTmp('minions-perm-cli-');
     const bin = join(root, 'bin');
     mkdirSync(bin);

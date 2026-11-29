@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 19;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -55,8 +55,11 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
  */
 export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'failed', 'rejected', 'expired'] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
-/** `upgrade` (`minions upgrade` in the runtime) and `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17). */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish'] as const;
+/**
+ * `upgrade` (`minions upgrade` in the runtime), `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17)
+ * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ */
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -82,7 +85,6 @@ export interface SessionRow {
 /** A message waiting for a session (router `coordinator send`, supervisor notices); delivered_at is set once handed over. */
 export interface SessionInboxRow { id: number; session_key: string; source: string; text: string; meta_json: string | null; created_at: string; delivered_at: string | null }
 
-export interface GuardRow { fingerprint: string | null; count: number; last_reason: string | null; updated_at: string | null }
 /** The last `controls` event that set one pause flag: its event id, time and the value it set. */
 export interface PauseChange { id: number; at: string; value: boolean }
 
@@ -144,13 +146,8 @@ const MIGRATIONS: Record<number, Migration> = {
       task_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, stages_json TEXT NOT NULL,
       position INTEGER NOT NULL, updated_at TEXT NOT NULL);
   `,
-  // Role proposals (D2; removed, the table stays in old databases).
-  6: `
-    CREATE TABLE IF NOT EXISTS role_proposals (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL,
-      state TEXT NOT NULL, updated_at TEXT NOT NULL, applied_revision INTEGER);
-    CREATE INDEX IF NOT EXISTS role_proposals_name ON role_proposals(name, state);
-  `,
+  // Role proposals (D2; removed by Decision 8): new databases no longer create the table; old ones keep it.
+  6: '',
   // The harness a lease was claimed on (docs/design/agent-runtimes.md D9): the phase 1 process-producer cap counts
   // leases by it, not by the current config. Older rows stay NULL and count as claude.
   7: `
@@ -214,6 +211,48 @@ const MIGRATIONS: Record<number, Migration> = {
   `,
   // Polls (docs/design/autonomy.md Decision 5): a question's choices; the router sends it as a native Telegram poll.
   13: (sql) => { addColumn(sql, 'outbox', 'options_json', 'TEXT'); },
+  // Idle with open goals (docs/design/autonomy.md Decision 18.3, src/runtime/idle.ts): one row per interval, written
+  // by the dispatcher pass on change; ended_at NULL while it lasts.
+  14: `
+    CREATE TABLE IF NOT EXISTS idle_intervals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL, ended_at TEXT, reason TEXT NOT NULL,
+      detail_json TEXT, open_goals INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS idle_intervals_ended ON idle_intervals(ended_at);
+  `,
+  // Task outcome records (docs/design/autonomy.md Decision 19, src/runtime/outcomes.ts): one row per task that reached
+  // a terminal status, written once by the dispatcher pass; aggregates are computed on read.
+  15: `
+    CREATE TABLE IF NOT EXISTS task_outcomes (
+      task_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, recorded_at TEXT NOT NULL, started_at TEXT, ended_at TEXT NOT NULL,
+      wall_ms INTEGER NOT NULL, tokens INTEGER NOT NULL, attempts INTEGER NOT NULL, repair_cycles INTEGER NOT NULL,
+      holds INTEGER NOT NULL, questions INTEGER NOT NULL, integration_retries INTEGER NOT NULL, model TEXT, data_json TEXT);
+    CREATE INDEX IF NOT EXISTS task_outcomes_recorded ON task_outcomes(recorded_at);
+  `,
+  // Jobs (docs/design/autonomy.md Decision 18.1, src/runtime/jobs.ts): one row per queued run of a job task's
+  // command. pid/proc_start/boot_id identify the detached job shim, so a restarted dispatcher adopts it. At most one
+  // active row per task.
+  16: `
+    CREATE TABLE IF NOT EXISTS jobs (
+      id TEXT PRIMARY KEY, task_id TEXT NOT NULL, spec_json TEXT NOT NULL, sha TEXT, state TEXT NOT NULL,
+      pid INTEGER, proc_start TEXT, boot_id TEXT, not_before TEXT, queued_at TEXT NOT NULL, started_at TEXT, ended_at TEXT,
+      exit_code INTEGER, signal TEXT, stop_reason TEXT, log_tail TEXT, result TEXT, attempt INTEGER NOT NULL DEFAULT 1, close_on_cancel INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS jobs_task ON jobs(task_id, queued_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_active_per_task ON jobs(task_id)
+      WHERE state IN ('queued', 'starting', 'running', 'collecting');
+  `,
+  // Owner poll votes (docs/design/autonomy.md Decision 20, src/runtime/goal-intake.ts): one row per poll_answer whose
+  // sender passed isOwner, inserted only by the Telegram gateway. message_id is the poll message (a tg_messages row);
+  // option_ids the chosen indexes, comma-separated (empty: the vote was retracted).
+  17: `
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id TEXT NOT NULL, message_id INTEGER NOT NULL, user_id TEXT NOT NULL,
+      option_ids TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS poll_votes_message ON poll_votes(message_id, id);
+  `,
+  // Multi-choice polls (task-175): 1 when a question's poll allows several answers; options_json stays a string array.
+  18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
+  // Files sent after a notification's text (task-177, `notify enqueue --file`): a JSON array of checked absolute paths.
+  19: (sql) => { addColumn(sql, 'outbox', 'files_json', 'TEXT'); },
 };
 
 let warningFilterInstalled = false;
@@ -272,6 +311,17 @@ export const DISPATCH_HOLDER = 'dispatcher';
 
 /** Meta rows of the deterministic background processes' locks (same liveness rules): the session supervisor and the dispatcher. */
 export type ProcessLockKey = 'supervisor_lock' | 'dispatcher_lock';
+/**
+ * The detached runtime helpers: their lock row and the `minions` command that runs them (doctor's orphan check, the
+ * host upgrade and state restore use this one table). Their liveness check is state-backup.ts helperAlive.
+ */
+export type HelperKind = 'supervisor' | 'dispatcher';
+export interface HelperLock { kind: HelperKind; key: ProcessLockKey; command: string }
+export const HELPER_LOCKS: readonly HelperLock[] = [
+  { kind: 'supervisor', key: 'supervisor_lock', command: 'coordinator supervise' },
+  { kind: 'dispatcher', key: 'dispatcher_lock', command: 'work dispatch' },
+];
+export const helperLock = (kind: HelperKind): HelperLock => HELPER_LOCKS.find((h) => h.kind === kind)!;
 /** The routine pass lock: holder pid, its process start time (null when unreadable) and when it was taken. */
 export interface RoutineLock { pid: number; start: string | null; at: string }
 
@@ -632,11 +682,14 @@ export class RuntimeDb {
       ? this.all<ChangeRequestRow>('SELECT * FROM change_requests ORDER BY created_at, id')
       : this.all<ChangeRequestRow>("SELECT * FROM change_requests WHERE status IN ('proposed', 'confirmed', 'failed') ORDER BY created_at, id");
   }
-  /** Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer one replaces them. */
+  /**
+   * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
+   * one replaces them. Observations are independent: they never supersede each other.
+   */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);
@@ -692,13 +745,6 @@ export class RuntimeDb {
   }
   approval(taskId: string, scope: string, headSha: string): ApprovalRow | undefined {
     return this.get<ApprovalRow>('SELECT * FROM approvals WHERE task_id = ? AND scope = ? AND head_sha = ? ORDER BY id DESC LIMIT 1', taskId, scope, headSha);
-  }
-
-  // Stop guard
-  guard(): GuardRow { return this.get<GuardRow>('SELECT fingerprint, count, last_reason, updated_at FROM guard WHERE id = 1') ?? { fingerprint: null, count: 0, last_reason: null, updated_at: null }; }
-  setGuard(g: { fingerprint: string | null; count: number; last_reason: string | null }): void {
-    this.exec('INSERT INTO guard (id, fingerprint, count, last_reason, updated_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET fingerprint = excluded.fingerprint, count = excluded.count, last_reason = excluded.last_reason, updated_at = excluded.updated_at',
-      g.fingerprint, g.count, g.last_reason, nowIso());
   }
 
   /** IdempotencyStore backed by the `idempotency` table (for the backlog adapter). */

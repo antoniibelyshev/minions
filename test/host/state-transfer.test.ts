@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectPaths } from '../../src/core/paths.js';
 import { MinionsError } from '../../src/core/errors.js';
 import type { ProjectJson } from '../../src/host/project.js';
-import { Compose, type Runner } from '../../src/host/docker.js';
-import { composeTarget, exportState, importState, type TransferTarget } from '../../src/host/transfer.js';
+import type { Runner } from '../../src/core/exec.js';
+import { exportState, importRepo, importState, type TransferTarget } from '../../src/host/transfer.js';
 import { buildProgram } from '../../src/program.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -16,12 +16,11 @@ import { withHome } from './fixtures.js';
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const project: ProjectJson = {
   version: 1, projectId: ID, repoPath: '/Users/x/repo', gitCommonDir: '/Users/x/repo/.git', visibility: 'private',
-  mode: 'supervised', imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null,
+  mode: 'supervised', baseBranch: 'main', remoteUrl: null,
   gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-  container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' },
 };
 
-const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv, { inContainer: false });
+const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv);
 
 /** A fake runtime: exec runs the runtime-side state commands in-process against `root`. */
 function fakeRuntime(root: string): TransferTarget & { puts: string[]; execs: string[][] } {
@@ -89,33 +88,6 @@ describe('minions export --state / import --state (host side)', () => {
     const d = openDb(p.db);
     expect(d.all<{ id: string }>('SELECT id FROM leases').map((l) => l.id)).toEqual(['l1']);
     d.close();
-  });
-
-  it('works through a compose/Runner fake (container paths are never lstat-ed on the host)', async () => {
-    const src = fakeRuntime(join(env.root, 'src'));
-    seedRuntime(join(env.root, 'src'));
-    const dstRoot = join(env.root, 'dst');
-    const dst = fakeRuntime(dstRoot);
-    openDb(rtPaths(dstRoot).db).close();
-    // Container paths do not exist on the host: map them onto the fake runtime dirs.
-    const calls: string[][] = [];
-    const mk = (t: TransferTarget): Runner => async (_cmd, args) => {
-      calls.push(args);
-      const mapPath = (x: string) => x.replace(/^[^:/]*:/, '').replace('/state/exports', t.dirs.exports).replace('/state/import', t.dirs.import);
-      if (args.includes('exec')) return t.exec(args.slice(args.indexOf('minions')).map(mapPath));
-      if (args.includes('cp')) {
-        const [a, b] = args.slice(-2) as [string, string];
-        await copyFile(mapPath(a), mapPath(b));
-        return { code: 0, stdout: '', stderr: '' };
-      }
-      throw new Error('unexpected ' + args.join(' '));
-    };
-    const out = await exportState(project, { target: composeTarget(new Compose(ID, mk(src))) });
-    expect(existsSync(out.archive)).toBe(true);
-    expect(calls.some((a) => a.includes('cp'))).toBe(true);
-    const r = await importState(project, out.archive, { target: composeTarget(new Compose(ID, mk(dst))) });
-    expect(r.files).toBe(out.files);
-    expect(readFileSync(join(rtPaths(dstRoot).notes, 'n.md'), 'utf8')).toBe('note\n');
   });
 
   it('host runtime (hostFs) refuses a non-regular backup before copying it', async () => {
@@ -221,5 +193,50 @@ describe('docs/troubleshooting.md', () => {
       expect(cmd, c).toBeDefined();
       if (sub && /^[a-z]/.test(sub) && cmd!.commands.length) expect(cmd!.commands.map((x) => x.name()), c).toContain(sub);
     }
+  });
+});
+
+describe('importRepo runtime errors', () => {
+  it('a runtime that exits non-zero without JSON reports the exit code and the stderr tail, saying runtime', async () => {
+    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' }, hostFs: true,
+      exec: async () => ({ code: 3, stdout: '', stderr: 'Error: database is locked\n' }),
+      putFile: async () => undefined, getFile: async () => undefined,
+    };
+    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MinionsError);
+    expect((err as Error).message).toBe('workspace import: unexpected output from the runtime (exit 3: Error: database is locked).');
+    expect((err as MinionsError).details).toMatchObject({ code: 3, stderr: 'Error: database is locked\n' });
+  });
+
+  it('a shallow clone is refused up front with a clear message, before any bundle is built', async () => {
+    const calls: string[][] = [];
+    const runner: Runner = async (_cmd, args) => {
+      calls.push(args);
+      return { code: 0, stderr: '', stdout: args.includes('--is-shallow-repository') ? 'true\n' : `${'a'.repeat(40)}\n` };
+    };
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' },
+      exec: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' })),
+      putFile: vi.fn(async () => undefined), getFile: async () => undefined,
+    };
+    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(MinionsError);
+    expect((err as MinionsError).code).toBe('PRECONDITION');
+    expect((err as Error).message).toContain('this clone is shallow; run `git fetch --unshallow` and retry');
+    expect(calls.some((a) => a.includes('bundle'))).toBe(false);
+    expect(target.putFile).not.toHaveBeenCalled();
+    expect(target.exec).not.toHaveBeenCalled();
+  });
+
+  it('an error envelope says it failed in the runtime', async () => {
+    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
+    const target: TransferTarget = {
+      dirs: { import: '/x/import', exports: '/x/exports' },
+      exec: async () => ({ code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'busy' } }), stderr: '' }),
+      putFile: async () => undefined, getFile: async () => undefined,
+    };
+    await expect(importRepo(project, { runner, repoPath: '/repo', target })).rejects.toThrow('workspace import failed in the runtime: busy');
   });
 });

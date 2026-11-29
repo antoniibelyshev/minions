@@ -10,10 +10,10 @@
 import { closeSync, openSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { applyControl } from '../config/resolve.js';
+import { applyControl, isRemovedKey } from '../config/resolve.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { classifyKey } from '../config/setting-classes.js';
-import { MinionsError } from '../core/errors.js';
+import { MinionsError, invalidConfig } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 
 type Obj = Record<string, unknown>;
@@ -31,7 +31,7 @@ export interface JournalEntry {
   undid?: number;
 }
 /** When a changed key takes effect (from its setting class). */
-export type AppliesOn = 'next-command' | 'next-stage' | 'coordinator-restart' | 'container-recreate' | 'setup';
+export type AppliesOn = 'next-command' | 'next-stage' | 'coordinator-restart' | 'setup';
 export interface ControlChange {
   revision: number; op: ControlOp; keys: { key: string; appliesOn: AppliesOn; hostOwned: boolean }[];
   /** One line for the coordinator. */
@@ -140,18 +140,17 @@ export function changedKeys(a: Obj, b: Obj, prefix: string[] = []): string[] {
   return out;
 }
 
-const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'models.router', 'communication', 'permissionMode'];
+const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'communication', 'git.identity'];
 
 /**
  * When a key takes effect. Worker-facing restart-class settings (roles, workflows, models, turns, policy) apply to
  * the next stage: the dispatcher generates each worker's plugin from the current config. Coordinator launch and
- * prompt settings wait for its restart; compose settings for a container recreate.
+ * prompt settings and git.identity (workspace setup, run by the owner's `settings restart`) wait for its restart.
  */
 export function appliesOn(key: string): { appliesOn: AppliesOn; hostOwned: boolean } {
   const c = classifyKey(key);
   const hostOwned = c?.hostOwned ?? false;
   if (!c || c.class === 'live') return { appliesOn: 'next-command', hostOwned };
-  if (c.class === 'recreate') return { appliesOn: 'container-recreate', hostOwned };
   if (c.class === 'fixed') return { appliesOn: 'setup', hostOwned };
   const coord = COORDINATOR_KEYS.some((k) => key === k || key.startsWith(k + '.'));
   return { appliesOn: coord ? 'coordinator-restart' : 'next-stage', hostOwned };
@@ -210,6 +209,9 @@ async function commit(d: ControlDeps, op: ControlOp, reason: string, change: (cu
     if (!keys.length) return { revision: cur.revision, op, keys: [], message: `No change (control revision ${cur.revision}).` };
     const owned = d.owner ? [] : keys.filter(ownerOnlyKey);
     if (owned.length) throw new MinionsError('POLICY_DENIED', `Only the owner changes ${owned.join(', ')}.`, 'The owner sets these on the host with `minions settings set` (the spend caps also with /budget in Telegram); leave them out of the change.');
+    // A removed key (REMOVED_KEYS) is dropped when a config loads; setting one is an unknown field (unset and undo may clear it).
+    const removed = op === 'set' || op === 'apply' ? keys.filter(isRemovedKey) : [];
+    if (removed.length) throw invalidConfig(removed.map((path) => ({ path, message: 'unknown field' })), `control ${op}`);
     // Validate against the real base: an invalid overlay is never written.
     applyControl(d.base, next, `control ${op} (${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', ...' : ''})`);
     const at = (d.now ?? (() => new Date()))().toISOString();

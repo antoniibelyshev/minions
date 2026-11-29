@@ -24,9 +24,19 @@
 //   The dispatcher runs it through deps.verify (./verify-step.ts) instead of claiming, one run at a time, and records it
 //   with Scheduler.settleVerification. With the slot free it runs verification.periodic on the base head when due.
 //   Without deps.verify (tests of other paths) nothing is verified.
+// - Jobs (Decision 18.1, ./jobs.ts): with deps.jobs each pass watches the started jobs (collect, backstop, lost) and
+//   starts the due queued ones; no lease, no model. An exclusive job starts only on an idle machine (no lease, no
+//   verification, no integration) and, from its due time, Scheduler.next blocks new starts (EXCLUSIVE_JOB); verification
+//   waits too. recover() reattaches to the jobs a previous dispatcher started (their rows are the record).
+// - Idle metrics (Decision 18.3): after each pass the dispatcher records whether the team idles with open goals and
+//   why (./idle.ts), from deps.idleFacts plus what it knows itself (leases, verification, start blocks). It writes only
+//   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
+// - Outcome records (Decision 19): after each pass the dispatcher records one row per task it first sees in a terminal
+//   status (./outcomes.ts), from deps.terminalTasks; a row is never rewritten.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
+import type { Task } from '../backlog/types.js';
 import type { StaleConfigGuard } from './helper-staleness.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureDir } from '../core/fsutil.js';
@@ -41,9 +51,12 @@ import type { NextReport, NextStage, RecordResponse, Scheduler } from './schedul
 import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
+import { JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
+import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
+import { recordOutcomes } from './outcomes.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -111,6 +124,11 @@ export interface DispatcherDeps {
   taskStatus(sched: Scheduler, taskId: string): Promise<string | null>;
   /** Hands a hold to the coordinator (task session inbox, wake reason, ...). Never throws into the dispatcher. */
   notify(hold: DispatchHold, cfg: MinionsConfig): Promise<void> | void;
+  /**
+   * Every known secret value (production: secrets.ts knownSecretValues): a submission is re-masked with them before it
+   * is recorded, so the DB never holds one. Omitted: no value masking.
+   */
+  secretValues?(): Promise<readonly string[]>;
   /** Whether the worker of a run record still runs (same pid and start time). Default: never (nothing adopted). */
   workerAlive?(r: DispatchRunRecord): Promise<boolean>;
   /** Stops an adopted worker's process group (identity checked by the caller), e.g. past its wall-clock limit. */
@@ -119,6 +137,12 @@ export interface DispatcherDeps {
   procStart?(pid: number): Promise<string | null>;
   /** Runs verification commands on a commit (production: verify-step.ts worktreeVerifier). Omitted: no verify step. */
   verify?: Verifier;
+  /** Process and git effects of jobs (production: jobs.ts systemJobHost). Omitted: no job runs. */
+  jobs?: JobHost;
+  /** The goals and the queue for the idle metrics (Decision 18.3), from the pass's task list. Omitted: no idle intervals are recorded. */
+  idleFacts?(tasks: readonly Task[]): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
+  /** The terminal tasks with their status from the pass's task list, for the outcome records (Decision 19). Omitted: no records. */
+  terminalTasks?(tasks: readonly Task[]): Promise<{ id: string; status: string }[]>;
   now?(): Date;
   log?(line: string): void;
 }
@@ -127,6 +151,8 @@ export interface PassReport {
   started: { taskId: string; role: string; leaseId: string }[];
   /** The verification started this pass: a task id, or `periodic` for the base head. */
   verifying: string | null;
+  /** Jobs started, collected and lost this pass (deps.jobs). */
+  jobs?: JobPass;
   held: string[];
   cleared: string[];
   blocked: string | null;
@@ -145,7 +171,15 @@ export class Dispatcher {
   private readonly recording = new Set<string>();
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
-  constructor(private readonly d: DispatcherDeps) {}
+  private readonly jobs: JobRunner | null;
+  /** Whether this dispatcher has evaluated idleness yet (the first evaluation closes a leftover interval). */
+  private idleSeen = false;
+  constructor(private readonly d: DispatcherDeps) {
+    this.jobs = d.jobs ? new JobRunner({
+      db: d.db, state: d.paths.state, host: d.jobs, now: () => this.now(), log: (l) => this.log(l),
+      finished: (cfg, sched, taskId, message) => this.hold(cfg, sched, { taskId, kind: 'job-finished', message: `${message} Then \`minions work autopilot resume ${taskId}\`.`, leaseId: null }),
+    }) : null;
+  }
 
   private now = () => (this.d.now ?? (() => new Date()))();
   private log = (line: string) => { try { this.d.log?.(line); } catch { /* logging never stops the loop */ } };
@@ -192,9 +226,14 @@ export class Dispatcher {
    * otherwise a submitted result is recorded as usual and a lease without one is released (worktree and branch kept:
    * the next attempt continues from the branch).
    */
-  async recover(): Promise<{ recorded: string[]; released: string[]; adopted: string[] }> {
+  async recover(): Promise<{ recorded: string[]; released: string[]; adopted: string[]; jobs?: JobPass }> {
     const records = new Map((await readRunRecords(this.d.paths.state)).map((r) => [r.leaseId, r]));
-    const out = { recorded: [] as string[], released: [] as string[], adopted: [] as string[] };
+    const out: { recorded: string[]; released: string[]; adopted: string[]; jobs?: JobPass } = { recorded: [], released: [], adopted: [] };
+    if (this.jobs) {
+      // Jobs a previous dispatcher started: a live shim is watched on, one that ended is collected, one gone is lost.
+      const cfg = await this.d.config();
+      out.jobs = await this.jobs.watch(cfg, await this.d.scheduler(cfg));
+    }
     for (const l of this.d.db.activeLeases().filter((x) => x.holder === DISPATCH_HOLDER && !this.running.has(x.id))) {
       const rec = records.get(l.id);
       if (rec && await (this.d.workerAlive?.(rec) ?? Promise.resolve(false)).catch(() => false)) {
@@ -215,7 +254,7 @@ export class Dispatcher {
     const sched = await this.d.scheduler(cfg);
     let outcome: 'recorded' | 'released';
     try {
-      const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0 });
+      const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0, ...await this.masking() });
       outcome = 'recorded';
       await this.afterRecord(cfg, sched, l, r, rec?.corrections ?? 1, rec?.sessionId ?? null);
     } catch {
@@ -246,23 +285,64 @@ export class Dispatcher {
     }
   }
 
-  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits. */
+  /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
+    // The backlog is listed once per pass (fresh each tick): the scheduler, the idle metrics and the outcomes share it.
+    const { report, tasks } = await this.runPass();
+    await this.observeIdle(report, tasks);
+    await this.observeOutcomes(tasks);
+    return report;
+  }
+
+  /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
+  private async observeOutcomes(tasks: readonly Task[]): Promise<void> {
+    if (!this.d.terminalTasks) return;
+    try {
+      const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(tasks), this.now());
+      if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
+    } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
+  }
+
+  /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
+  private async observeIdle(report: PassReport, tasks: readonly Task[]): Promise<void> {
+    if (!this.d.idleFacts) return;
+    try {
+      if (!this.idleSeen) { closeStaleIdle(this.d.db); this.idleSeen = true; }
+      const f = await this.d.idleFacts(tasks);
+      const intake = this.d.db.paused().intake;
+      const cur = idleNow({
+        ...f, activeLeases: this.d.db.activeLeases().length, verifying: this.verifying !== null || this.recording.size > 0,
+        paused: report.blocked ?? (intake ? 'intake paused' : null),
+      });
+      recordIdle(this.d.db, cur, this.now());
+    } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
+  }
+
+  private async runPass(): Promise<{ report: PassReport; tasks: Task[] }> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);
     const sched = await this.d.scheduler(cfg);
     report.cleared = await this.clearResolved(sched);
-    const next = await sched.next();
+    const tasks = await sched.backlog.listTasks();
+    const next = await sched.next(tasks);
     report.cleared.push(...await this.capNotices(cfg, sched, next));
     const holds = readHolds(this.d.db);
     report.held = Object.keys(holds);
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
+    if (this.jobs) {
+      // Jobs spend no tokens: budget caps never stop them; pause and drain stop new starts (startDue checks).
+      report.jobs = await this.jobs.watch(cfg, sched);
+      const machineBusy = this.d.db.activeLeases().length > 0 || this.active().length > 0 || this.recording.size > 0 || this.verifying !== null;
+      report.jobs.started = await this.jobs.startDue(cfg, sched, machineBusy);
+    }
+    const exclusiveJob = next.startsBlocked?.code === 'EXCLUSIVE_JOB';
     if (next.startsBlocked) {
-      // Verification spends no tokens: a stage held only by the daily cap is still verified (not while paused or draining).
-      if (next.caps.day.exhausted && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
+      // Verification spends no tokens: a stage held only by the daily cap is still verified (not while paused or draining,
+      // nor while an exclusive job waits for or uses the machine).
+      if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
       report.blocked = next.startsBlocked.message;
-      return report;
+      return { report, tasks };
     }
     for (const stage of next.runnable) {
       if (holds[stage.taskId] || busy.has(stage.taskId)) continue;
@@ -303,7 +383,7 @@ export class Dispatcher {
     }
     report.verifying ??= await this.verifyCapped(cfg, sched, next.waiting.filter((w) => w.waitingOn === 'budget'), holds, busy);
     if (this.d.verify && !this.verifying && await this.startPeriodicIfDue(cfg, sched)) report.verifying = 'periodic';
-    return report;
+    return { report, tasks };
   }
 
   /** Verifies the first stage among `stages` (held back by a spend cap, a cap hold included) whose head needs it, if the slot is free. */
@@ -457,7 +537,7 @@ export class Dispatcher {
     const usage = exit.tokens !== null ? { tokens: exit.tokens, model: exit.model } : undefined;
     let r: RecordResponse;
     try {
-      r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}) });
+      r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}), ...await this.masking() });
     } catch (e) {
       // Someone else ended the lease meanwhile (a release, a cancel): theirs is the decision.
       if (this.d.db.lease(run.leaseId)?.status !== 'active') return;
@@ -474,6 +554,12 @@ export class Dispatcher {
       return;
     }
     await this.afterRecord(cfg, sched, lease, r, run.corrections, exit.sessionId ?? run.handle.sessionId(), run.stage);
+  }
+
+  /** The known secret values for recordSubmitted; an unreadable set masks nothing by value (the pattern scrub still runs). */
+  private async masking(): Promise<{ secretValues?: readonly string[] }> {
+    if (!this.d.secretValues) return {};
+    return { secretValues: await this.d.secretValues().catch(() => [] as string[]) };
   }
 
   private async afterRecord(cfg: MinionsConfig, sched: Scheduler, lease: Lease, r: RecordResponse, corrections: number, sessionId: string | null, stage?: NextStage): Promise<void> {

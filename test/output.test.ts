@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireMode, runtimeMode } from '../src/core/cli-helpers.js';
 import { MinionsError } from '../src/core/errors.js';
 import { emit, reportError } from '../src/core/output.js';
+import { ChannelError } from '../packages/telegram-channel/src/index.js';
 
 const capture = (stream: 'stdout' | 'stderr') => {
   const chunks: string[] = [];
@@ -31,8 +32,26 @@ describe('output', () => {
 
   it('requireMode throws INCOMPATIBLE_RUNTIME', () => {
     expect(runtimeMode()).toBe('host');
-    expect(() => requireMode('container')).toThrow(expect.objectContaining({ code: 'INCOMPATIBLE_RUNTIME' }));
+    expect(() => requireMode('runtime')).toThrow(expect.objectContaining({ code: 'INCOMPATIBLE_RUNTIME' }));
+    // The Docker runtime's `container` value is gone: it is the host CLI now, not an agent runtime.
     process.env.MINIONS_RUNTIME = 'container';
+    expect(runtimeMode()).toBe('host');
+    expect(() => requireMode('runtime')).toThrow(MinionsError);
+    process.env.MINIONS_RUNTIME = 'host';
+    expect(runtimeMode()).toBe('host-runtime');
     expect(() => requireMode('host')).toThrow(MinionsError);
+    requireMode('runtime');
+  });
+});
+
+describe('ChannelError of the telegram-channel package (task-181)', () => {
+  it('counts as a MinionsError, so callers and the CLI report it as before the move', () => {
+    const e = new ChannelError('CONFLICT', 'another poller', 'stop it');
+    expect(e).toBeInstanceOf(MinionsError);
+    expect(new MinionsError('INTERNAL', 'x')).toBeInstanceOf(MinionsError);
+    expect(new Error('x')).not.toBeInstanceOf(MinionsError);
+    const err = capture('stderr');
+    expect(reportError(e, { json: false })).toBe(4);
+    expect(err.join('')).toBe('error [CONFLICT]: another poller\nhint: stop it\n');
   });
 });

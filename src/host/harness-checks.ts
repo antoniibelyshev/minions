@@ -1,4 +1,4 @@
-// `harness.*` checks of `minions status --check` / `doctor` (docs/design/agent-runtimes.md D7). One
+// `harness.*` checks of `minions doctor` (docs/design/agent-runtimes.md D7). One
 // `harness.<id>` check per configured process harness (binary, pinned version, L1 self-test) and one
 // `harness.network` warning per loopback listener on an allowed TCP connect port. Nothing is reported
 // when no process harness is configured, so Claude-only projects see no change.
@@ -8,7 +8,7 @@ import type { HarnessView, WorkProbeReport } from '../runtime/sandbox/probe.js';
 import { summarizeSandbox } from '../runtime/sandbox/selftest.js';
 import type { Check } from './doctor.js';
 
-const PROBE_HINT = 'Run `minions start` to rebuild the image (it builds minions-sandbox), then `minions status --check` again.';
+const PROBE_HINT = 'Run `minions start` to rebuild the image (it builds minions-sandbox), then `minions doctor` again.';
 
 /** `minions work probe --json` output from the container; an error string when it is unusable (e.g. an older image). */
 export function parseWorkProbe(r: RunResult): WorkProbeReport | { error: string } {

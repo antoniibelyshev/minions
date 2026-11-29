@@ -39,7 +39,7 @@ beforeAll(async () => {
   mkdirSync(join(workspace, 'repo'), { recursive: true });
   initRepo(join(workspace, 'repo'));
   Object.assign(process.env, {
-    MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: workspace, MINIONS_SCRATCH_DIR: join(state, 'scratch'),
+    MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: workspace, MINIONS_SCRATCH_DIR: join(state, 'scratch'),
   });
 });
 afterAll(() => {

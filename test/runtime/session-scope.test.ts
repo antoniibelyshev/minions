@@ -58,13 +58,14 @@ async function submitFor(env: Env, brief: TaskBrief, over: Record<string, unknow
 }
 
 describe('session keys (MINIONS_SESSION)', () => {
-  it('unset or empty is the single coordinator; router, general and task:<id> parse; anything else is refused', () => {
+  it('unset or empty is the single coordinator; general and task:<id> parse; anything else is refused', () => {
     expect(sessionScope({})).toBeNull();
     expect(sessionScope({ MINIONS_SESSION: '' })).toBeNull();
-    expect(parseScope('router')).toEqual({ key: 'router', kind: 'router', taskId: null });
     expect(parseScope('general')).toEqual({ key: 'general', kind: 'general', taskId: null });
     expect(parseScope('task:task-57.10')).toEqual({ key: 'task:task-57.10', kind: 'task', taskId: 'task-57.10' });
-    for (const bad of ['task:', 'task:../x', 'Task:1', 'general ', 'task:a/b']) {
+    expect(parseScope('session:terminal')).toEqual({ key: 'session:terminal', kind: 'interactive', taskId: null });
+    // Only the terminal session is interactive: the extra interactive sessions (`minions session new`) are gone.
+    for (const bad of ['router', 'task:', 'task:../x', 'Task:1', 'general ', 'task:a/b', 'session:alice', 'session:']) {
       expect(() => sessionScope({ MINIONS_SESSION: bad })).toThrow(/not a session key/);
       expect(hookScope({ MINIONS_SESSION: bad })).toEqual({ scope: null, invalid: true });
     }
@@ -95,7 +96,6 @@ describe('two sessions on one DB', () => {
     expect(decision(taskStop)?.decision).toBe('block');
     expect(decision(taskStop)?.reason).toMatch(/holds 1 task\(s\) for your decision: task-1 \(blocked\)/);
     expect(decision(taskStop)?.reason).not.toMatch(/task-2/);
-    expect(env.db.guard().fingerprint).toBeNull(); // the single coordinator's guard row is untouched
 
     // A claim in the task session: the holder is the session key; the task session may not claim another task.
     const e1 = await inSession('task:task-1', () => claimWithBrief(env.sched, paths(env), 'task-1', 'engineer'));
@@ -156,28 +156,15 @@ describe('two sessions on one DB', () => {
   });
 });
 
-describe('the router (phase 8)', () => {
-  it('resets at 25k, below contextTokens, and a task session\'s active lease does not block it', async () => {
-    const env = scopeEnv();
-    await inSession('task:task-1', () => claimWithBrief(env.sched, paths(env), 'task-1', 'engineer'));
-    const r1 = transcript('router-a', 30_000);
-    await stopHook(stopInput('claude-r1', r1), loader(env), sessionEnv('router'));
-    expect(contextResetCheck({ db: env.db, config: env.config, session: parseScope('router') })).toMatchObject({ due: true, triggers: ['context'], blockers: [] });
-    // The general session at the same context is below its threshold (contextTokens, default 60k).
-    await stopHook(stopInput('claude-g1', transcript('general-a', 30_000)), loader(env), sessionEnv('general'));
-    expect(contextResetCheck({ db: env.db, config: env.config, session: parseScope('general') })).toMatchObject({ due: false, triggers: [] });
-  });
-});
-
 describe('MINIONS_SESSION unset: nothing changes', () => {
   it('the Stop hook, usage states, reset check, handoff path, holder and baseline are the single coordinator\'s', async () => {
     const env = scopeEnv();
     writeHolds(env.db, { 'task-2': hold('task-2') });
     const t = transcript('single', 60_000);
     const unset = await stopHook(stopInput('claude-s', t), loader(env), {});
-    // The single coordinator's guard: every hold, the guard row, the unkeyed transcript record.
-    expect(decision(unset)?.reason).toMatch(/^minions: the dispatcher holds 1 task\(s\) for your decision: task-2 \(blocked\)/);
-    expect(env.db.guard()).toMatchObject({ count: 1, last_reason: 'dispatch-decisions' });
+    // No Stop guard without a session (holds go to their task sessions); the unkeyed transcript record.
+    expect(decision(unset)).toBeNull();
+    expect(unset.reason).toBe('allow: no coordinator session (holds go to their task sessions)');
     expect(JSON.parse(env.db.getMeta(TRANSCRIPT_META)!)).toMatchObject({ path: t, sessionId: 'claude-s' });
     expect(env.db.all<{ key: string }>("SELECT key FROM meta WHERE key LIKE '%:task:%' OR key LIKE '%:general' OR key LIKE 'stop_guard%'")).toEqual([]);
     const s = readSessionState(env.db, 'claude-s')!;
@@ -191,9 +178,10 @@ describe('MINIONS_SESSION unset: nothing changes', () => {
     writeHolds(twin.db, { 'task-2': hold('task-2') });
     expect(await stopHook(stopInput('claude-s', t), loader(twin), { MINIONS_SESSION: '' })).toEqual(unset);
 
-    // contextResetCheck reads MINIONS_SESSION when no session is given: unset = the single coordinator's check.
+    // contextResetCheck reads MINIONS_SESSION when no session is given: unset = the sessions' overview, never due
+    // (task-152.4: no unscoped reset, even with the unkeyed transcript over the context threshold).
     expect(contextResetCheck({ db: env.db, config: env.config })).toEqual(contextResetCheck({ db: env.db, config: env.config, session: null }));
-    expect(contextResetCheck({ db: env.db, config: env.config }).session.contextTokens).toBe(60_010);
+    expect(contextResetCheck({ db: env.db, config: env.config })).toMatchObject({ due: false, triggers: [], managedBy: 'sessions', session: { contextTokens: null } });
     const e = await claimWithBrief(env.sched, paths(env), 'task-1', 'engineer');
     expect(env.db.lease(e.leaseId)!.holder).toBe(`pid:${process.pid}`);
     expect(handoffPathFor(join(env.root, 'state'), sessionScope())).toBe(join(env.root, 'state', 'coordinator-handoff.json'));

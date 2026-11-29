@@ -14,11 +14,12 @@ import { runtimeMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { VERSION } from '../core/version.js';
 import { coordinatorPidAlive, type LockAlive } from './coordinator.js';
-import type { CoordinatorLock, ProcessLockKey, RuntimeDb, SupervisorLock } from './db.js';
-import { openDb, SCHEMA_VERSION } from './db.js';
+import type { CoordinatorLock, HelperKind, ProcessLockKey, RuntimeDb, SupervisorLock } from './db.js';
+import { HELPER_LOCKS, openDb, SCHEMA_VERSION } from './db.js';
 import { dispatcherAlive } from './dispatcher.js';
 import { supervisorAlive } from './supervisor.js';
 import type { RuntimePaths } from './paths.js';
+import { knownSecretValues } from './secrets.js';
 
 export const STATE_BACKUP_FORMAT = 'minions-state-backup';
 export const STATE_BACKUP_VERSION = 1;
@@ -175,20 +176,6 @@ export function allowedArchivePath(p: string, type: 'file' | 'dir'): boolean {
   return (STATE_BACKUP_DIRS as readonly string[]).includes(segs[0]!);
 }
 
-/** Secret values mounted for this runtime (files in the secrets dir); archived content must not contain any. */
-async function secretValues(secretsDir: string): Promise<string[]> {
-  const names = await readdir(secretsDir).catch(() => [] as string[]);
-  const out: string[] = [];
-  for (const n of names) {
-    const f = join(secretsDir, n);
-    const st = await lstat(f).catch(() => null);
-    if (!st?.isFile() || st.size > 64 * 1024) continue;
-    const v = (await readFile(f, 'utf8').catch(() => '')).trim();
-    if (v.length >= 8) out.push(v);
-  }
-  return out;
-}
-
 export interface StateExportResult {
   path: string; bytes: number; sha256: string; createdAt: string; schemaVersion: number;
   files: number; skipped: StateManifest['skipped']; activeLeases: number;
@@ -200,7 +187,8 @@ export interface StateExportResult {
  */
 export async function createStateBackup(paths: Pick<RuntimePaths, 'state' | 'db' | 'secretsDir'>, outFile: string, opts: { now?: Date } = {}): Promise<StateExportResult> {
   const createdAt = (opts.now ?? new Date()).toISOString();
-  const secrets = await secretValues(paths.secretsDir);
+  // Secret values of this runtime (secrets dir and owner secrets); archived content must not contain any.
+  const secrets = await knownSecretValues({ secretsDir: paths.secretsDir });
   const holdsSecret = (b: Buffer) => secrets.some((s) => b.includes(s));
   const skipped: StateManifest['skipped'] = [];
   const entries: TarEntry[] = [];
@@ -327,7 +315,7 @@ export interface StateImportResult {
    * The session supervisor and dispatcher that ran when the restore started (forced restore): stopped by identity
    * before the swap; one still running had its lock row carried into the restored DB (absent from older runtimes).
    */
-  helpers?: { helper: RestoreHelper; pid: number; stopped: boolean }[];
+  helpers?: { helper: HelperKind; pid: number; stopped: boolean }[];
   /** Open upgrade requests of the backup closed by the restore (closeRestoredRequests; absent: none). */
   closedRequests?: { id: string; status: 'rejected' | 'expired'; detail: string }[];
 }
@@ -354,18 +342,16 @@ export function closeRestoredRequests(db: RuntimeDb, manifest: Pick<StateManifes
   }));
 }
 
-export type RestoreHelper = 'supervisor' | 'dispatcher';
-const HELPER_LOCKS: [RestoreHelper, ProcessLockKey][] = [['supervisor', 'supervisor_lock'], ['dispatcher', 'dispatcher_lock']];
-const helperName = (h: RestoreHelper) => (h === 'supervisor' ? 'the session supervisor' : 'the autopilot dispatcher');
+const helperName = (h: HelperKind) => (h === 'supervisor' ? 'the session supervisor' : 'the autopilot dispatcher');
 /** How long a forced restore waits for a SIGTERM'd supervisor or dispatcher to exit. */
 export const HELPER_STOP_TIMEOUT_MS = 20_000;
 
 /** Identity check of a helper lock holder: pid, start time, boot and command line (supervisorAlive / dispatcherAlive). */
-const defaultHelperAlive = (key: ProcessLockKey, l: SupervisorLock): boolean => (key === 'dispatcher_lock' ? dispatcherAlive(l) : supervisorAlive(l));
+export const helperAlive = (key: ProcessLockKey, l: SupervisorLock): boolean => (key === 'dispatcher_lock' ? dispatcherAlive(l) : supervisorAlive(l));
 
 /** SIGTERM to the holder (only while its identity still matches), then wait for it to exit; true once it is gone. */
 export async function stopHelperProcess(key: ProcessLockKey, l: SupervisorLock, o: { alive?: (key: ProcessLockKey, l: SupervisorLock) => boolean; kill?: (pid: number, sig: NodeJS.Signals) => void; timeoutMs?: number; pollMs?: number } = {}): Promise<boolean> {
-  const alive = o.alive ?? defaultHelperAlive;
+  const alive = o.alive ?? helperAlive;
   if (!alive(key, l)) return true;
   try { (o.kill ?? ((pid, sig) => { process.kill(pid, sig); }))(l.pid, 'SIGTERM'); } catch { return !alive(key, l); }
   const deadline = Date.now() + (o.timeoutMs ?? HELPER_STOP_TIMEOUT_MS);
@@ -416,11 +402,11 @@ export async function restoreStateBackup(paths: Pick<RuntimePaths, 'state' | 'db
   const parsed = parseStateBackup(await readFile(archive));
   const warnings: string[] = [];
   let liveLock: CoordinatorLock | null = null;
-  const helperAlive = opts.helperAlive ?? defaultHelperAlive;
+  const isAlive = opts.helperAlive ?? helperAlive;
   /** Live supervisor/dispatcher lock holders of the current DB (they keep its inode across the swap). */
-  const liveHelpers = (db: RuntimeDb): { helper: RestoreHelper; key: ProcessLockKey; lock: SupervisorLock }[] => HELPER_LOCKS.flatMap(([helper, key]) => {
+  const liveHelpers = (db: RuntimeDb): { helper: HelperKind; key: ProcessLockKey; lock: SupervisorLock }[] => HELPER_LOCKS.flatMap(({ kind: helper, key }) => {
     const l = db.supervisorLock(key);
-    return l && helperAlive(key, l) ? [{ helper, key, lock: l }] : [];
+    return l && isAlive(key, l) ? [{ helper, key, lock: l }] : [];
   });
   let helpersAtStart: ReturnType<typeof liveHelpers> = [];
 
@@ -474,7 +460,7 @@ export async function restoreStateBackup(paths: Pick<RuntimePaths, 'state' | 'db
     // a holder still running then (did not exit in time, or the wrapper started a new one) keeps its row in the
     // restored DB, so a later takeover signals the real process (and it exits once it sees the DB file replaced).
     const helpers: NonNullable<StateImportResult['helpers']> = [];
-    const stop = opts.stopHelper ?? ((key: ProcessLockKey, l: SupervisorLock) => stopHelperProcess(key, l, { alive: helperAlive }));
+    const stop = opts.stopHelper ?? ((key: ProcessLockKey, l: SupervisorLock) => stopHelperProcess(key, l, { alive: isAlive }));
     helpersRun = helpers;
     for (const h of helpersAtStart) helpers.push({ helper: h.helper, pid: h.lock.pid, stopped: await stop(h.key, h.lock).catch(() => false) });
     let carried: ReturnType<typeof liveHelpers> = [];
@@ -491,7 +477,7 @@ export async function restoreStateBackup(paths: Pick<RuntimePaths, 'state' | 'db
       if (ok?.integrity_check !== 'ok') throw invalid(`the database snapshot fails its integrity check (${ok?.integrity_check ?? 'no result'})`);
       if (liveLock) sdb.setMeta('coordinator_lock', JSON.stringify(liveLock));
       else sdb.deleteMeta('coordinator_lock');
-      for (const [, key] of HELPER_LOCKS) {
+      for (const { key } of HELPER_LOCKS) {
         const c = carried.find((h) => h.key === key);
         if (c) sdb.setMeta(key, JSON.stringify(c.lock)); else sdb.deleteMeta(key);
       }

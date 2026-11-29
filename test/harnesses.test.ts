@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  CURRENT_PHASE, HARNESSES, HARNESS_IDS, PHASE1_PROCESS_PRODUCER_CAP, PHASE_RULES, harnessModels, isProcessHarness, nativeEffort, phaseAllows,
+  CURRENT_PHASE, HARNESSES, HARNESS_IDS, PHASE1_PROCESS_PRODUCER_CAP, PHASE_RULES, harnessModels, isProcessHarness, phaseAllows,
 } from '../src/config/harnesses.js';
-import { launchFor, runCommand } from '../src/config/launch.js';
+import { launchFor } from '../src/config/launch.js';
 import { suggestModel } from '../src/config/models.js';
 import { resolve, validateConfig } from '../src/config/resolve.js';
 import { harnessConfigIssues, harnessRoleEffort, roleRegistry, workerRole } from '../src/config/roles.js';
@@ -14,7 +14,6 @@ import { MinionsError } from '../src/core/errors.js';
 import { defaults } from './helpers.js';
 
 const CODEX = { models: { default: 'gpt-6.1-sol', allowed: ['gpt-6.1-sol', 'gpt-6.1-mini'] } };
-const JUNIE = { models: { default: 'sonnet', allowed: ['sonnet', 'opus', 'gpt'] } };
 const gate = (over: Record<string, unknown> = {}) => ({ description: 'Second-opinion review.', promptText: 'Review the head.', contract: 'gate', ...over });
 const PILOT = { 'codex-reviewer': gate({ harness: 'codex' }) };
 
@@ -68,7 +67,7 @@ describe('back-compat: no harnesses block', () => {
 describe('harnesses schema', () => {
   it('accepts the D8 shape (phase 1 option b pilot)', () => {
     const cfg = valid({
-      harnesses: { default: 'claude', codex: { ...CODEX, effort: 'high', timeoutMinutes: 60 }, junie: JUNIE, network: { tcpConnectPorts: [443] } },
+      harnesses: { default: 'claude', codex: { ...CODEX, effort: 'high', timeoutMinutes: 60 }, network: { tcpConnectPorts: [443] } },
       roles: PILOT,
     });
     expect(workerRole(cfg, 'codex-reviewer')).toMatchObject({ harness: 'codex', contract: 'gate', builtin: false });
@@ -99,7 +98,7 @@ describe('harnesses schema', () => {
     const file = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'schema', 'config.schema.json'), 'utf8')) as unknown;
     expect(file).toEqual(JSON.parse(JSON.stringify(configJsonSchema())));
     const props = (configJsonSchema() as { properties: Record<string, { properties?: Record<string, unknown> }> }).properties;
-    expect(Object.keys(props.harnesses!.properties!)).toEqual(['default', 'codex', 'junie', 'network']);
+    expect(Object.keys(props.harnesses!.properties!)).toEqual(['default', 'codex', 'network']);
   });
 });
 
@@ -107,9 +106,8 @@ describe('cross-field harness checks (validateConfig)', () => {
   it('a referenced process harness needs its block', () => {
     expect(issues({ harnesses: { default: 'codex' } })).toEqual([{ path: 'harnesses.default', message: expect.stringMatching(/no harnesses\.codex block/) }]);
     expect(paths({ roles: PILOT })).toEqual(['roles.codex-reviewer.harness']);
-    expect(paths({ roles: { judge: gate({ harness: 'junie' }) }, harnesses: { codex: CODEX } })).toEqual(['roles.judge.harness']);
     // claude never needs a block; an unused block is fine.
-    expect(paths({ harnesses: { default: 'claude', junie: JUNIE }, roles: { engineer: { harness: 'claude' } } })).toEqual([]);
+    expect(paths({ harnesses: { default: 'claude', codex: CODEX }, roles: { engineer: { harness: 'claude' } } })).toEqual([]);
   });
 
   it('the coordinator cannot be assigned a harness', () => {
@@ -188,30 +186,23 @@ describe('phase rules (D9)', () => {
 
 describe('harness registry', () => {
   it('is a static list with capability flags', () => {
-    expect(HARNESS_IDS).toEqual(['claude', 'codex', 'junie']);
-    expect(HARNESS_IDS.map((id) => HARNESSES[id].capabilities.launch)).toEqual(['in-session', 'process', 'process']);
-    expect(HARNESS_IDS.filter(isProcessHarness)).toEqual(['codex', 'junie']);
+    expect(HARNESS_IDS).toEqual(['claude', 'codex']);
+    expect(HARNESS_IDS.map((id) => HARNESSES[id].capabilities.launch)).toEqual(['in-session', 'process']);
+    expect(HARNESS_IDS.filter(isProcessHarness)).toEqual(['codex']);
     expect(HARNESSES.codex.capabilities).toMatchObject({ structuredFinalOutput: true, usageEvents: 'jsonl', maxSteps: false, effort: true });
-    expect(HARNESSES.junie.capabilities).toMatchObject({ maxSteps: true, effort: true });
   });
 
   it('harnessModels: top-level models for claude, the harness block otherwise', () => {
     const cfg = valid({ harnesses: { codex: CODEX } });
     expect(harnessModels(cfg, 'claude')).toEqual({ default: 'sonnet', allowed: ['sonnet', 'opus', 'haiku'] });
     expect(harnessModels(cfg, 'codex')).toEqual(CODEX.models);
-    expect(harnessModels(cfg, 'junie')).toBeUndefined();
+    expect(harnessModels(valid({}), 'codex')).toBeUndefined();
   });
 });
 
 describe('-deep effort mapping onto the harness (D8)', () => {
-  it('maps the minions scale onto each harness, clamped to its strongest level', () => {
-    expect(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => nativeEffort('codex', e as 'low'))).toEqual(['low', 'medium', 'high', 'xhigh', 'xhigh']);
-    expect(['low', 'medium', 'high', 'xhigh', 'max'].map((e) => nativeEffort('junie', e as 'low'))).toEqual(['low', 'medium', 'high', 'high', 'high']);
-    expect(nativeEffort('claude', 'max')).toBe('max');
-  });
-
   it('engineer-deep on a process harness: same harness and model, engineerDeepEffort mapped (option a)', () => {
-    const cfg = raw({ harnesses: { codex: { ...CODEX, effort: 'medium' }, junie: JUNIE }, roles: { engineer: { harness: 'codex' } } });
+    const cfg = raw({ harnesses: { codex: { ...CODEX, effort: 'medium' } }, roles: { engineer: { harness: 'codex' } } });
     const eng = workerRole(cfg, 'engineer')!;
     expect(eng.harness).toBe('codex');
     // base: harnesses.codex.effort (no role or effortByRole effort); deep: one level above.
@@ -220,9 +211,6 @@ describe('-deep effort mapping onto the harness (D8)', () => {
     // roles.engineer.deepEffort > effortByRole.engineerDeep, then clamped onto Codex's scale.
     const max = raw({ harnesses: { codex: CODEX }, roles: { engineer: { harness: 'codex', deepEffort: 'max' } }, models: { ...defaults().models, effortByRole: { engineerDeep: 'low' } } });
     expect(harnessRoleEffort(max, workerRole(max, 'engineer')!, true)).toEqual({ effort: 'max', native: 'xhigh', deepApplied: true });
-    // Junie clamps at high.
-    const j = raw({ harnesses: { junie: JUNIE }, roles: { engineer: { harness: 'junie', effort: 'high' } } });
-    expect(harnessRoleEffort(j, workerRole(j, 'engineer')!, true)).toEqual({ effort: 'xhigh', native: 'high', deepApplied: true });
   });
 
   it('project roles with deepVariant; role effort wins over the harness effort; no effort set = harness default', () => {
@@ -264,6 +252,5 @@ describe('model suggestion and launch per harness', () => {
     expect(launchFor(cfg, codex, { model: 'gpt-6.1-sol', agentModel: null, deep: false, rule: 'default' }))
       .toEqual({ kind: 'run', command: 'minions work run <leaseId> --json', harness: 'codex', model: 'gpt-6.1-sol', effort: 'medium', deep: false });
     expect(launchFor(cfg, codex, { model: 'gpt-6.1-sol', agentModel: null, deep: true, rule: 'risk-high' })).toMatchObject({ kind: 'run', effort: 'high', deep: true });
-    expect(runCommand('lease-0123456789ab')).toBe('minions work run lease-0123456789ab --json');
   });
 });

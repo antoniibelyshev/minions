@@ -5,9 +5,8 @@
 //             coordinator's prompt text catches up at its next restart, which is mentioned, not forced);
 // - restart:  baked into the generated prompt, the plugin or the coordinator launch arguments, so the graceful
 //             coordinator restart (`minions settings restart`) applies it;
-// - recreate: compose, the image or mounts, so `minions upgrade` applies it (container recreated, volumes kept);
 // - fixed:    identity, literals or derived values; changed by `minions setup`, not by `settings set`.
-// hostOwned keys are policy, permissions and isolation: the container can never propose them (task-53.3 adds
+// hostOwned keys are policy, permissions and isolation: the coordinator can never propose them (task-53.3 adds
 // the refusals; here the flag is metadata and display).
 //
 // An entry covers its key and everything below it (`capabilities` covers `capabilities.git.commit`); the most
@@ -16,7 +15,7 @@
 import { z } from 'zod';
 import { MinionsConfigSchema } from './schema.js';
 
-export const SETTING_CLASSES = ['live', 'restart', 'recreate', 'fixed'] as const;
+export const SETTING_CLASSES = ['live', 'restart', 'fixed'] as const;
 export type SettingClass = (typeof SETTING_CLASSES)[number];
 
 export interface KeyClass {
@@ -38,9 +37,10 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['coordinator.contextReset'], 'live', false, 'read by context-reset.ts on each check'),
   ...entries(['verification.commands', 'verification.setupCommands', 'verification.periodic', 'delivery.integrationTimeoutMinutes'], 'live', false,
     'the dispatcher and the local integrator read them per verification'),
-  ...entries(['intake.scope', 'intake.sources'], 'live', false, 'backlog readiness filter per call'),
+  ...entries(['intake.scope'], 'live', false, 'backlog readiness filter per call'),
   ...entries(['routine'], 'live', false, 'read by each routine pass (`minions sync --routine`) and the wrapper clock'),
-  ...entries(['routine.enabled'], 'live', true, 'lets the runtime start coordinator sessions on its own (wakes, crash starts: model spend)'),
+  ...entries(['routine.enabled'], 'live', true, 'lets the runtime start coordinator sessions on its own (planning: model spend)'),
+  ...entries(['routine.overnight'], 'live', true, 'when compute jobs the owner scheduled overnight may start (machine time while they sleep)'),
   ...entries(['routine.planWhenIdle'], 'live', true, 'lets the runtime wake the coordinator to plan new work toward the goals on its own (model spend)'),
   ...entries(['publish'], 'live', true, 'read by the host publisher at each publish (docs/design/autonomy.md Decision 17); owner-only, the control overlay refuses it'),
   ...entries(['budgets'], 'live', true, 'spend caps the scheduler checks per claim; only the owner changes them (/budget in Telegram, or the host config), never the coordinator'),
@@ -55,27 +55,19 @@ export const KEY_CLASSES: readonly KeyClass[] = [
     'models.effortByRole.tester', 'models.effortByRole.reviewer'], 'restart', false, 'agent definitions and prompt'),
   ...entries(['models.coordinator', 'models.effort', 'models.effortByRole.coordinator'], 'restart', false, 'coordinator --model / --effort'),
   ...entries(['coordinator.toolSearch'], 'restart', false, 'coordinator --settings env'),
-  ...entries(['models.router'], 'restart', false, 'router --model (sessions on)'),
   // ---- restart, host-owned
   ...entries(['communication.channel'], 'restart', true, 'coordinator --channels: decides who can steer the coordinator'),
   ...entries(['capabilities', 'sensitivePaths', 'architecture', 'intake.startReady'], 'restart', true,
     'policy and approvals (prompt plus runtime gates)'),
   ...entries(['delivery', 'verification.reviewerRequired'], 'restart', true,
     'what reaches the base branch through the local integrator, and with which checks'),
-  ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills', 'permissionMode'], 'restart', true,
+  ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills'], 'restart', true,
     'coordinator permissions'),
-  ...entries(['coordinator.sessions.enabled'], 'restart', true, 'the wrapper starts the session supervisor, which starts headless coordinator sessions on its own (model spend)'),
   ...entries(['roles', 'workflows', 'harnesses'], 'restart', true, 'tools, edit scopes and process harnesses'),
-  // ---- recreate
-  ...entries(['git.identity'], 'recreate', false, 'applied only by workspace setup (install, upgrade or start)'),
-  ...entries(['container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB', 'container.gpus'], 'recreate', false, 'compose resource limits'),
-  ...entries(['container.aptPackages'], 'recreate', false,
-    'a derived image built by `minions upgrade` or the `minions start` of a stopped container (the container is the boundary: packages add no power)'),
-  ...entries(['container.network', 'container.publishPorts', 'container.mountHostRepository', 'container.mountDockerSocket'], 'recreate', true,
-    'isolation of the container'),
+  ...entries(['git.identity'], 'restart', false, 'applied by workspace setup, which `minions settings restart`, start and upgrade run'),
   // ---- fixed
-  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'backlog', 'git.baseBranch',
-    'container.required', 'container.workspace', 'execution.oneActiveStagePerTask'], 'fixed', false, 'identity, literals or derived: a re-setup'),
+  ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch'],
+    'fixed', false, 'identity, literals or derived: a re-setup'),
 ];
 
 const covers = (entry: string, path: string) => path === entry || path.startsWith(entry + '.');

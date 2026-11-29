@@ -27,40 +27,6 @@ export const CONTROLS: readonly Control[] = [
   { id: 'cancel-all', phrases: ['cancel all', 'stop all workers'], argv: ['work', 'cancel', '--all', '--reason', 'owner cancelled'], description: 'release every worker lease (best effort; worktrees kept) and mark those tasks blocked' },
 ];
 
-/** Task ids as minions/Backlog.md write them (`task-7`, `task-2.3`, `TASK-2.3`). */
-const TASK_ID = /^task-\d+(?:\.\d+)*$/i;
-
-const normalize = (text: string) => text.toLowerCase().replace(/^\s*\/+/, '').replace(/[!?.,;]+\s*$/, '').replace(/\s+/g, ' ').trim();
-
-export interface ControlMatch { control: Control; argv: string[]; command: string }
-
-/**
- * Deterministic match of a short owner message to a control; null when the message is anything else
- * (then it is an ordinary request for the coordinator to handle). Only exact phrases match, so
- * "please pause intake for the weekend" is left to the coordinator's judgment.
- */
-export function matchControl(text: string): ControlMatch | null {
-  const msg = normalize(text);
-  for (const control of CONTROLS) {
-    for (const phrase of control.phrases) {
-      if (!phrase.includes('<task>')) {
-        if (msg === phrase) return build(control);
-        continue;
-      }
-      const [before, after] = phrase.split('<task>') as [string, string];
-      if (!msg.startsWith(before) || !msg.endsWith(after)) continue;
-      const task = msg.slice(before.length, msg.length - after.length).trim();
-      if (TASK_ID.test(task)) return build(control, task);
-    }
-  }
-  return null;
-}
-
-function build(control: Control, task?: string): ControlMatch {
-  const argv = control.argv.map((a) => (a === '<task>' ? task ?? a : a));
-  return { control, argv, command: `minions ${argv.map(shellWord).join(' ')}` };
-}
-
 const shellWord = (w: string) => (/^[A-Za-z0-9._:/@=+-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
 
 /** The terminal command of a control, as shown in docs and the prompt. */

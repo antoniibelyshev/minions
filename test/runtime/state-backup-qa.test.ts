@@ -12,7 +12,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup, parseStateBackup, readTar, restoreStateBackup, writeTar, type StateManifest, type TarEntry } from '../../src/runtime/state-backup.js';
 import { tmp } from './fixtures.js';
 
-const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
 function put(file: string, content: string): void {

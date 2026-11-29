@@ -4,8 +4,10 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { exists, sha256 } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
+import { scrubCredentials } from '../core/redact.js';
 import { AUTHORIZED_LABEL, cycleIfAdded, filterReady } from './ready.js';
 import { fastPathVersionOk, matchesSummary, type ParsedTaskFile, parseTaskFile } from './taskfile.js';
+import { jobSpecOf } from './job-spec.js';
 import type { BacklogAdapter, CreateTaskInput, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 
 export interface BacklogMdOptions {
@@ -72,14 +74,6 @@ function lastMeta(text: string): { index: number; length: number; json: string }
 
 /** Neutralises meta markers in user content (`<!-- minions:meta` -> `&lt;!-- minions:meta`). */
 const neutralizeMetaMarkers = (text: string) => text.replace(/<!--(\s*)minions:meta/gi, '&lt;!--$1minions:meta');
-
-/**
- * Neutralises every HTML comment opener in untrusted text (`<!--` -> `&lt;!--`; renders the same in
- * Markdown), so imported content can never carry a minions meta block or hide text in a comment.
- */
-export function neutralizeComments(text: string): string {
-  return text.replace(/<!--/g, '&lt;!--');
-}
 
 /** Splits a Backlog.md description into user content and the (last) minions meta block. */
 export function parseDescription(raw: string | null | undefined): { user: string; meta: MinionsMeta; hasMeta: boolean } {
@@ -206,6 +200,7 @@ export function toTask(raw: RawTask, opts: { startReady?: boolean; notes?: boole
     version: taskVersion(raw),
     milestone: raw.milestone ?? null,
     ...(typeof meta.workflow === 'string' && meta.workflow ? { workflow: meta.workflow } : {}),
+    ...(meta.job !== undefined ? { job: jobSpecOf(meta.job) } : {}),
     ...(opts.notes ? { notes: boundNotes(raw.implementationNotes) } : {}),
   };
 }
@@ -213,6 +208,13 @@ export function toTask(raw: RawTask, opts: { startReady?: boolean; notes?: boole
 // ---------------------------------------------------------------- adapter
 
 type Patch = Parameters<BacklogAdapter['updateTask']>[2];
+
+/**
+ * Credential-shaped text is masked here, at the one place every writer passes through (task-195): the CLI commands
+ * and the runtime's own notes (scheduler, controls, jobs, which embed worker summaries) alike, so a token never
+ * reaches a task file. Same rules as the /observe scrub (src/core/redact.ts).
+ */
+const scrub = (t: string): string => scrubCredentials(t).text;
 
 export class BacklogMdAdapter implements BacklogAdapter {
   readonly root: string;
@@ -286,7 +288,11 @@ export class BacklogMdAdapter implements BacklogAdapter {
   }
 
   private async viewRaw(id: string): Promise<RawTask> {
-    const r = await this.cliJson<{ task?: RawTask }>(['task', 'view', backendId(id), '--json']);
+    // A missing task: the usual NOT_FOUND message, not the CLI's own text (it points at `backlog browser`).
+    const r = await this.cliJson<{ task?: RawTask }>(['task', 'view', backendId(id), '--json']).catch((e: unknown) => {
+      if (e instanceof MinionsError && e.code === 'NOT_FOUND' && /^Task \S+ not found/i.test(e.message)) throw new MinionsError('NOT_FOUND', `Task ${id} not found.`, 'List tasks with `minions backlog list`.');
+      throw e;
+    });
     if (!r.task || typeof r.task.id !== 'string') throw new MinionsError('INTERNAL', `backlog task view ${id}: unexpected output`);
     return r.task;
   }
@@ -382,15 +388,16 @@ export class BacklogMdAdapter implements BacklogAdapter {
         if (!(e instanceof MinionsError && e.code === 'NOT_FOUND')) throw e;
       }
     }
-    const title = input.title?.trim();
+    const title = scrub(input.title ?? '').trim();
     if (!title || /[\r\n]/.test(title)) throw new MinionsError('PRECONDITION', 'Task title must be a non-empty single line');
     const labels = input.labels ?? [];
     checkLabels(labels);
     const meta: MinionsMeta = { provenance: input.provenance ?? DEFAULT_PROVENANCE };
     if (input.externalLinks?.length) meta.externalLinks = [...input.externalLinks];
     if (input.workflow) meta.workflow = input.workflow;
-    const args = ['task', 'create', `--description=${composeDescription(input.description ?? '', meta)}`];
-    for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${ac}`);
+    if (input.job) meta.job = input.job;
+    const args = ['task', 'create', `--description=${composeDescription(scrub(input.description ?? ''), meta)}`];
+    for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${scrub(ac)}`);
     if (input.priority) args.push(`--priority=${input.priority}`);
     if (labels.length) args.push(`--labels=${labels.join(',')}`);
     if (input.dependencies?.length) args.push(`--dep=${input.dependencies.map(backendId).join(',')}`);
@@ -405,7 +412,10 @@ export class BacklogMdAdapter implements BacklogAdapter {
     return { task: await this.getTask(id), created: true };
   }
 
-  async updateTask(id: string, expectedVersion: string, patch: Patch): Promise<Task> {
+  async updateTask(id: string, expectedVersion: string, input: Patch): Promise<Task> {
+    const patch: Patch = { ...input };
+    if (patch.title !== undefined) patch.title = scrub(patch.title);
+    if (patch.description !== undefined) patch.description = scrub(patch.description);
     const raw = await this.viewRaw(id);
     const cur = this.task(raw);
     if (cur.version !== expectedVersion) {
@@ -469,7 +479,7 @@ export class BacklogMdAdapter implements BacklogAdapter {
 
   async addNote(id: string, text: string): Promise<void> {
     if (!text.trim()) throw new MinionsError('PRECONDITION', 'Note text is empty');
-    await this.cli(['task', 'edit', backendId(id), `--append-notes=${text}`]);
+    await this.cli(['task', 'edit', backendId(id), `--append-notes=${scrub(text)}`]);
   }
 
   async closeTask(id: string, status: 'done' | 'delivered' | 'cancelled'): Promise<Task> {

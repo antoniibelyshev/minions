@@ -1,40 +1,37 @@
 // scripts/dev/self-update.mjs (docs/design/coordinator-self-update.md), unit tier (task-137.2.1): the script's main()
-// runs in-process with its command seam (setSeams) pointed at an in-memory fake of `git`, `minions`, `docker`, `npm`
-// and the host runtime's minions shim, and a scratch MINIONS_HOME on disk. Phase 1: start refusals, the lock, polling,
-// idle detection and --dry-run. Phase 2: the apply (sync, host gate in a throwaway worktree, previous-image tag,
-// upgrade --rebuild-cli, outcome and notice). Phase 3: the health check and the rollback. Task-7: the host runtime.
+// runs in-process with its command seam (setSeams) pointed at an in-memory fake of `git`, `minions`, `npm` and the
+// host runtime's minions shim, and a scratch MINIONS_HOME on disk. Phase 1: start refusals, the lock, polling, idle
+// detection and --dry-run. Phase 2: the apply (sync, host gate in a throwaway worktree, upgrade --rebuild-cli, outcome
+// and notice). Phase 3: the health check and the rollback. The host runtime is the only runtime (host-only-runtime.md).
 // The few end-to-end runs of the real script (real subprocesses, signals and git) are in test/dev-self-update.test.ts.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cliBackups, globToRegExp, main, matchesAny, NOTICE_MAX, noticeText, paths, pickRequest, prevImageTag, procStart, setSeams, type RunOpts, type RunResult } from '../scripts/dev/self-update.mjs';
+import { cliBackups, globToRegExp, main, matchesAny, NOTICE_MAX, noticeText, paths, pickRequest, procStart, setSeams, type RunOpts, type RunResult } from '../scripts/dev/self-update.mjs';
 
 const root = join(import.meta.dirname, '..');
 const SCRIPT = join(root, 'scripts', 'dev', 'self-update.mjs');
 const PROJECT_ID = '0123abcd-0000-4000-8000-000000000001';
-const COMPOSE = 'minions-0123abcd';
-const TAG = 'minions-runtime:0.1.0';
-const PREV = 'minions-runtime:0.1.0-prev';
 
 interface Call { cmd: string; args: string[]; cwd?: string; env?: NodeJS.ProcessEnv; input?: string }
 interface Commit { sha: string; msg: string; files: string[] }
 
-/** The fake world the commands see: the checkout's history, the runtime, the images, and switches per test. */
+/** The fake world the commands see: the checkout's history, the runtime, the installed build, and switches per test. */
 interface World {
   base: string; repo: string; home: string; globalRoot: string; shim: string;
   calls: Call[];
   commits: Commit[]; branch: string; dirty: string[]; worktrees: Map<string, string>;
-  /** What `minions upgrade --sync-only` does in the checkout (default: one commit touching the CI workflow). */
+  /** What `minions pull` does in the checkout (default: one commit touching the CI workflow). */
   sync: () => void; syncRefuse: boolean; worktreeAddFail: boolean;
   config: unknown; requests: unknown; status: Record<string, unknown>;
-  running: boolean; img: Record<string, string>; container: string | null;
-  newImage: string | null; upgradeStopsRuntime: boolean; upgradeFail: boolean;
-  /** On this image the coordinator does not run / its lock changes hands on every probe. */
-  brokenImage: string | null; flapImage: string | null; flaps: number;
+  /** The installed CLI build: `old`; the upgrade installs `new`, a rollback's CLI reinstall brings `old` back. */
+  build: string; upgradeStopsRuntime: boolean; upgradeFail: boolean;
+  /** On this build the coordinator does not run / its lock changes hands on every probe. */
+  brokenBuild: string | null; flapBuild: string | null; flaps: number;
   /** The coordinator has Telegram; the value is the poller state. */
-  telegram: string | null; doctorFailImage: string | null;
+  telegram: string | null; doctorFailBuild: string | null;
   npmInstallFail: boolean; gateFail: string | null; markFail: boolean;
   notice: string | null; coordinatorRestarts: number;
   /** Runs first for a host `minions` call; a result replaces the fake's own answer. */
@@ -55,7 +52,6 @@ const commit = (msg: string, files: string[] = []) => {
   w.commits.push({ sha: createHash('sha1').update(`${shaN++}:${msg}`).digest('hex'), msg, files });
 };
 const head = () => w.commits.at(-1)!.sha;
-const isHostMode = () => (JSON.parse(readFileSync(projectJson(), 'utf8')) as { runtime?: string }).runtime === 'host';
 const projectJson = () => join(w.home, 'projects', PROJECT_ID, 'project.json');
 const editProject = (over: Record<string, unknown>) => json(projectJson(), { ...JSON.parse(readFileSync(projectJson(), 'utf8')), ...over });
 
@@ -86,16 +82,12 @@ function fakeGit(args: string[], cwd?: string): RunResult {
   return res('', 1, `unexpected fake git call: ${a}`);
 }
 
+/** The host `minions --json status` the health check reads. */
 function hostStatus(): RunResult {
-  if (isHostMode()) {
-    return res(okEnv({ activeLeases: [], draining: null, restartRequired: { state: 'not-applicable' }, coordinatorLaunch: { state: w.hostBroken ? 'not-running' : 'current', reason: 'x' },
-      coordinatorLock: { pid: 100, session: 'coordinator', acquiredAt: '2026-10-29T10:00:00.000Z' }, channel: { effective: 'terminal' }, telegramPoller: { state: 'not-applicable' } }));
-  }
-  const img = w.container ?? '';
-  const launch = w.brokenImage && img === w.brokenImage ? 'not-running' : 'current';
+  const launch = w.hostBroken || (w.brokenBuild && w.build === w.brokenBuild) ? 'not-running' : 'current';
   let pid = 100;
-  if (w.flapImage && img === w.flapImage) pid = 200 + ++w.flaps;
-  return res(okEnv({ activeLeases: [], draining: null, restartRequired: { state: 'current', required: false, reasons: [] }, coordinatorLaunch: { state: launch, reason: 'x' },
+  if (w.flapBuild && w.build === w.flapBuild) pid = 200 + ++w.flaps;
+  return res(okEnv({ activeLeases: [], draining: null, coordinatorLaunch: { state: launch, reason: 'x' },
     coordinatorLock: { pid, session: 'coordinator', acquiredAt: '2026-10-29T10:00:00.000Z' }, channel: { effective: w.telegram ? 'telegram' : 'terminal' },
     telegramPoller: { state: w.telegram ?? 'not-applicable' } }));
 }
@@ -105,67 +97,52 @@ function fakeMinions(args: string[], input?: string): RunResult {
   const hooked = w.minionsHook?.(a, input);
   if (hooked) return hooked;
   switch (a) {
-    case '--json config show': return res(envl(w.config));
+    case '--json settings --explain': return res(envl(w.config));
     case '--json settings requests': return res(envl(w.requests), (w.requests as { ok: boolean }).ok ? 0 : 1);
-    case '--json upgrade --sync-only':
-      if (w.syncRefuse) return res(envl({ ok: false, error: { code: 'PRECONDITION', message: 'main has diverged from minions/main; nothing is forced' } }), 1);
+    case '--json pull':
+      if (w.syncRefuse) return res(okEnv({ changes: [], tasks: [], ff: { action: 'skipped', reason: 'main and minions/main have diverged: merge it yourself (git merge minions/main)', applied: false } }));
       w.sync();
-      return res(okEnv({ ok: true, steps: [{ id: 'sync', status: 'done', detail: 'fast-forward' }], sync: { action: 'fast-forward' }, stopped: null }));
+      return res(okEnv({ changes: [], tasks: [], ff: { action: 'fast-forward', reason: 'main a -> b', applied: true } }));
     case '--json upgrade --rebuild-cli': {
-      // As applyCli: back up the installed CLI before replacing it; then the image and the recreate.
+      // As applyCli: back up the installed CLI before replacing it, then install the new build.
       const d = join(w.home, 'manager', 'cli-backup');
       mkdirSync(d, { recursive: true });
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '');
       writeFileSync(join(d, `minions-0.1.0-${stamp}${String(readdirSync(d).length).padStart(3, '0')}Z.tgz`), 'old-cli');
-      if (w.newImage) w.img[TAG] = w.newImage;
-      w.container = w.img[TAG] ?? null;
-      if (w.upgradeStopsRuntime) w.running = false;
-      if (w.upgradeFail) return res(okEnv({ ok: false, steps: [{ id: 'image', status: 'failed', detail: 'docker build failed' }], stopped: null }), 1);
+      w.build = 'new';
+      if (w.upgradeStopsRuntime) setRunning(false);
+      if (w.upgradeFail) return res(okEnv({ ok: false, steps: [{ id: 'shim', status: 'failed', detail: 'workspace setup failed' }], stopped: null }), 1);
       return res(okEnv({ ok: true, steps: [{ id: 'cli', status: 'done', detail: 'reinstalled' }], stopped: null }));
     }
     case '--version': return res('0.1.0\n');
     case '--json status': return hostStatus();
     case '--json doctor': {
-      const st = w.doctorFailImage && w.container === w.doctorFailImage ? 'fail' : 'ok';
+      const st = w.doctorFailBuild && w.build === w.doctorFailBuild ? 'fail' : 'ok';
       return res(okEnv({ healthy: false, checks: [{ name: 'telegram.plugin', status: st, detail: `plugin ${st}` }] }));
     }
-    case '--json down': w.container = null; w.running = false; return res(okEnv());
-    case '--json start --no-attach': w.container = w.img[TAG] ?? null; w.running = true; return res(okEnv({ running: true }));
+    case '--json down': return res(okEnv());
+    case '--json start --no-attach': setRunning(true); return res(okEnv({ running: true }));
     default: return res(envl({ ok: false, error: { code: 'INTERNAL', message: 'unexpected fake call' } }), 1);
   }
-}
-
-function fakeDocker(args: string[], input?: string): RunResult {
-  const a = args.join(' ');
-  if (a.includes(' ps --status running -q app')) return res(w.running ? 'c0ffee\n' : '');
-  if (a.endsWith(' ps -q app')) return res(w.container ? 'c0ffee\n' : '');
-  if (a === 'inspect --format {{.Image}} c0ffee') return w.container ? res(`${w.container}\n`) : res('', 1, 'Error: No such object: c0ffee');
-  if (a.endsWith('exec -T app minions coordinator restart --recover --json')) { w.coordinatorRestarts++; return res(okEnv({ action: 'restarted' })); }
-  if (a.includes('exec -T app minions status --json')) return res(envl(w.status));
-  if (a.includes('exec -T app minions settings requests mark')) {
-    // markFail: the runtime refuses every mark except --status confirmed (an error that is not "not running").
-    if (!a.includes(' --status confirmed ') && w.markFail) return res(envl({ ok: false, error: { code: 'INTERNAL', message: 'state store is locked' } }), 1);
-    return res(okEnv());
-  }
-  if (a.includes('exec -T app minions notify enqueue')) { w.notice = input ?? ''; return res(okEnv({ created: true })); }
-  if (args[0] === 'image' && args[1] === 'inspect') { const t = args[4]!; return t in w.img ? res(`${w.img[t]}\n`) : res('', 1, `Error: No such image: ${t}`); }
-  if (args[0] === 'tag') { const [, from, to] = args; if (!(from! in w.img)) return res('', 1, `Error: No such image: ${from}`); w.img[to!] = w.img[from!]!; return res(); }
-  return res('', 1, 'unexpected fake docker call');
 }
 
 function fakeShim(args: string[], input?: string): RunResult {
   const a = args.join(' ');
   if (a === 'status --json') return res(envl(w.status));
-  if (a.startsWith('settings requests mark')) return res(okEnv());
+  if (a.startsWith('settings requests mark')) {
+    // markFail: the runtime refuses every mark except --status confirmed (an error that is not "not running").
+    if (!a.includes(' --status confirmed ') && w.markFail) return res(envl({ ok: false, error: { code: 'INTERNAL', message: 'state store is locked' } }), 1);
+    return res(okEnv());
+  }
   if (a.startsWith('notify enqueue')) { w.notice = input ?? ''; return res(okEnv({ created: true })); }
-  if (a === 'coordinator restart --recover --json') { w.hostBroken = false; return res(okEnv({ action: 'restarted' })); }
+  if (a === 'coordinator restart --recover --json') { w.coordinatorRestarts++; w.hostBroken = false; return res(okEnv({ action: 'restarted' })); }
   return res(envl({ ok: false, error: { code: 'INTERNAL', message: 'unexpected shim call' } }), 1);
 }
 
 function fakeNpm(c: Call): RunResult {
   const a = c.args.join(' ');
   if (a === 'root -g') return res(`${w.globalRoot}\n`);
-  if (c.args[0] === 'install' && c.args[1] === '-g') return w.npmInstallFail ? res('', 1, 'npm ERR! EACCES') : res();
+  if (c.args[0] === 'install' && c.args[1] === '-g') { if (w.npmInstallFail) return res('', 1, 'npm ERR! EACCES'); w.build = 'old'; return res(); }
   if (!['ci', 'run typecheck', 'test'].includes(a)) return res('', 1, 'unexpected fake npm call');
   const hooked = w.gateHook?.(c);
   if (hooked) return hooked;
@@ -177,7 +154,6 @@ async function fakeRun(cmd: string, args: string[], opts: RunOpts = {}): Promise
   w.calls.push(c);
   if (cmd === 'git') return fakeGit(args, opts.cwd);
   if (cmd === 'minions') return fakeMinions(args, opts.input);
-  if (cmd === 'docker') return fakeDocker(args, opts.input);
   if (cmd === 'npm') return fakeNpm(c);
   if (cmd === w.shim) return fakeShim(args, opts.input);
   return res('', 127, `spawn ${cmd} ENOENT`);
@@ -190,19 +166,21 @@ function setup(): World {
   json(join(repo, 'package.json'), { name: 'minions', version: '0.1.0' });
   writeFileSync(join(repo, 'src', 'cli.ts'), '');
   json(join(home, 'registry.json'), { version: 1, projects: { [PROJECT_ID]: { gitCommonDir: join(repo, '.git'), repoPath: repo, visibility: 'shared' } } });
-  json(join(home, 'projects', PROJECT_ID, 'project.json'), { version: 1, projectId: PROJECT_ID, repoPath: repo, baseBranch: 'main', imageTag: TAG });
+  json(join(home, 'projects', PROJECT_ID, 'project.json'), { version: 1, projectId: PROJECT_ID, repoPath: repo, baseBranch: 'main', runtime: 'host' });
+  // `minions start` prepared the host runtime: its shim is a regular file, run in its workspace.
+  for (const d of [join(home, 'projects', PROJECT_ID, 'host', 'bin'), join(home, 'projects', PROJECT_ID, 'host', 'workspace')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(home, 'projects', PROJECT_ID, 'host', 'bin', 'minions'), '#!/bin/sh\n');
   json(join(globalRoot, 'minions', 'package.json'), { name: 'minions', version: '0.1.0' });
   json(join(globalRoot, 'minions', 'dist', 'build.json'), { kind: 'packed', source: 'abc' });
   return {
     base, repo, home, globalRoot, shim: join(home, 'projects', PROJECT_ID, 'host', 'bin', 'minions'),
     calls: [], commits: [], branch: 'main', dirty: [], worktrees: new Map(),
     sync: () => commit('change the CI workflow', ['.github/workflows/ci.yml']), syncRefuse: false, worktreeAddFail: false,
-    config: { ok: true, data: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } },
+    config: { ok: true, data: { config: { delivery: { mode: 'local' }, sensitivePaths: ['.github/workflows/**', 'CLAUDE.md'] } } },
     requests: { ok: true, data: { projectId: PROJECT_ID, requests: [] } },
     status: { ok: true, data: { activeLeases: [], draining: null } },
-    running: true, img: { [TAG]: 'sha256:0ldimage' }, container: 'sha256:0ldimage',
-    newImage: null, upgradeStopsRuntime: false, upgradeFail: false,
-    brokenImage: null, flapImage: null, flaps: 0, telegram: null, doctorFailImage: null,
+    build: 'old', upgradeStopsRuntime: false, upgradeFail: false,
+    brokenBuild: null, flapBuild: null, flaps: 0, telegram: null, doctorFailBuild: null,
     npmInstallFail: false, gateFail: null, markFail: false,
     notice: null, coordinatorRestarts: 0,
     minionsHook: null, gateHook: null, hostBroken: false,
@@ -215,6 +193,9 @@ const request = (id: string, over: Record<string, unknown> = {}) => ({
 });
 const setRequests = (requests: unknown[]) => { w.requests = { ok: true, data: { projectId: PROJECT_ID, requests } }; };
 const setStatus = (data: Record<string, unknown>) => { w.status = { ok: true, data: { activeLeases: [], draining: null, ...data } }; };
+/** The host runtime is prepared (its shim exists) or not (never started). */
+const setRunning = (on: boolean) => { if (on) writeFileSync(w.shim, '#!/bin/sh\n'); else rmSync(w.shim, { force: true }); };
+const hostDir = () => join(w.home, 'projects', PROJECT_ID, 'host');
 const log = (cmd: string) => w.calls.filter((c) => c.cmd === cmd).map((c) => c.args.join(' ')).join('\n');
 const dockerLog = () => log('docker');
 const minionsLog = () => `${log('minions')}\n`;
@@ -222,9 +203,9 @@ const shimLog = () => w.calls.filter((c) => c.cmd === w.shim).map((c) => `${c.ar
 const gateCalls = () => w.calls.filter((c) => c.cmd === 'npm' && ['ci', 'run typecheck', 'test'].includes(c.args.join(' ')));
 const installCalls = () => w.calls.filter((c) => c.cmd === 'npm' && c.args[0] === 'install');
 const stateDir = () => join(w.home, 'dev-self-update');
-const readState = () => JSON.parse(readFileSync(join(stateDir(), 'state.json'), 'utf8')) as { current: unknown; badShas: string[]; lastApplied: string | null; prevPin?: unknown };
+const readState = () => JSON.parse(readFileSync(join(stateDir(), 'state.json'), 'utf8')) as { current: unknown; badShas: string[]; lastApplied: string | null };
 const events = () => readFileSync(join(stateDir(), 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown> & { event: string });
-const marks = () => (isHostMode() ? shimLog() : dockerLog()).split('\n').filter((l) => l.includes('requests mark cr_'));
+const marks = () => shimLog().split('\n').filter((l) => l.includes('requests mark cr_'));
 const statuses = () => marks().map((l) => / --status (\w+)/.exec(l)?.[1]);
 const steps = (e: Record<string, unknown> | undefined) => (e?.steps as { id: string; status: string }[]).map((s) => `${s.id}:${s.status}`);
 const applyEvent = () => events().find((e) => e.event === 'apply');
@@ -271,9 +252,7 @@ describe('self-update helpers', () => {
     expect(pickRequest([], 'main')).toBeNull();
   });
 
-  it('the previous-image tag, the sensitive-path globs and the CLI backups', () => {
-    expect(prevImageTag('minions-runtime:0.1.0')).toBe('minions-runtime:0.1.0-prev');
-    expect(prevImageTag('registry:5000/minions')).toBe('registry:5000/minions:latest-prev');
+  it('the sensitive-path globs and the CLI backups', () => {
     expect(matchesAny('.github/workflows/ci.yml', ['.github/workflows/**'])).toBe(true);
     expect(matchesAny('./CLAUDE.md', ['CLAUDE.md'])).toBe(true);
     expect(matchesAny('docs/CLAUDE.md', ['CLAUDE.md'])).toBe(false);
@@ -310,8 +289,9 @@ describe('self-update start refusals', () => {
     ['the installed CLI has no packed build stamp', () => { rmSync(join(w.globalRoot, 'minions', 'dist', 'build.json')); }, /not a packed install \(unknown/],
     ['the installed CLI came from a git URL', () => { json(join(w.globalRoot, 'minions', 'package.json'), { name: 'minions', _resolved: 'git+https://example.com/minions.git' }); }, /not a packed install \(git/],
     ['no project is registered for the checkout', () => { json(join(w.home, 'registry.json'), { version: 1, projects: {} }); }, /no minions project is registered for/],
-    ['delivery is not local', () => { w.config = { ok: true, data: { delivery: { mode: 'pull-request' } } }; }, /delivery mode is "pull-request", not local/],
-    ['the runtime is neither Docker nor host', () => { editProject({ runtime: 'k8s' }); }, /runtime is "k8s", not docker or host/],
+    ['delivery is not local', () => { w.config = { ok: true, data: { config: { delivery: { mode: 'pull-request' } } } }; }, /delivery mode is "pull-request", not local/],
+    ['the project uses the removed Docker runtime', () => { editProject({ runtime: 'docker' }); }, /runtime is "docker", not host \(the Docker runtime was removed/],
+    ['the project has no runtime (a Docker project set up before the field)', () => { editProject({ runtime: undefined }); }, /runtime is "docker", not host/],
     ['the checkout is dirty', () => { w.dirty = [' M README.md']; }, /uncommitted changes to tracked files/],
     ['the checkout is not on the base branch', () => { w.branch = 'feature'; }, /on branch feature, not the base branch main/],
   ];
@@ -322,7 +302,7 @@ describe('self-update start refusals', () => {
     expect(r.code).toBe(2);
     expect(r.err).toMatch(/refusing to start/);
     expect(r.err).toMatch(message);
-    expect(dockerLog()).not.toMatch(/requests mark/);
+    expect(marks()).toEqual([]);
     expect(existsSync(stateDir())).toBe(false);
   });
 
@@ -350,7 +330,7 @@ describe('self-update start refusals', () => {
 });
 
 describe('self-update polling', () => {
-  it('takes the oldest proposed upgrade --from-container request through its own docker exec', async () => {
+  it('takes the oldest proposed upgrade --from-container request through the host runtime shim', async () => {
     setRequests([
       request('cr_cccccccc', { createdAt: '2026-10-29T12:00:00.000Z' }),
       request('cr_aaaaaaaa', { payload: { fromContainer: 'main' }, createdAt: '2026-10-29T11:00:00.000Z' }),
@@ -358,10 +338,11 @@ describe('self-update polling', () => {
     ]);
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
-    const l = dockerLog();
-    expect(l).toContain(`compose -p ${COMPOSE} -f ${join(w.home, 'projects', PROJECT_ID, 'compose.yaml')} exec -T app minions settings requests mark cr_aaaaaaaa --status confirmed`);
+    const l = shimLog();
+    expect(l).toMatch(new RegExp(`settings requests mark cr_aaaaaaaa --status confirmed .* \\| cwd=${join(hostDir(), 'workspace').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
     expect(l).not.toMatch(/mark cr_(cccccccc|22222222)/);
-    expect(l.indexOf('minions status --json')).toBeLessThan(l.indexOf('--status confirmed'));
+    expect(l.indexOf('status --json')).toBeLessThan(l.indexOf('--status confirmed'));
+    expect(dockerLog()).toBe('');
     expect(r.out).toContain('took request cr_aaaaaaaa');
 
     expect(readState().current).toBeNull();
@@ -375,7 +356,7 @@ describe('self-update polling', () => {
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain('no open upgrade --from-container request');
-    expect(dockerLog()).not.toMatch(/requests mark/);
+    expect(marks()).toEqual([]);
   });
 
   it('does not take a request while a worker lease is active or a drain runs', async () => {
@@ -390,7 +371,7 @@ describe('self-update polling', () => {
     w.status = { ok: true, data: { draining: null } };
     r = await runScript('--once');
     expect(r.out).toMatch(/cannot tell whether the runtime is idle \(the runtime status has no activeLeases\)/);
-    expect(dockerLog()).not.toMatch(/requests mark/);
+    expect(marks()).toEqual([]);
   });
 
   it('waits while the local integrator holds the integration lock, and proceeds on a free lock (task-82.5)', async () => {
@@ -403,17 +384,17 @@ describe('self-update polling', () => {
     let r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/waiting for idle: the integrator holds the integration lock \(pid 4242, task-7 verifying\); not taken/);
-    expect(dockerLog()).not.toMatch(/requests mark/);
+    expect(marks()).toEqual([]);
     // A present block with an unreadable lock is not idle either.
     setStatus({ integration: { enabled: true } });
     r = await runScript('--once');
     expect(r.out).toMatch(/cannot tell whether the runtime is idle \(the runtime status has an integration block without a readable lock state\)/);
-    expect(dockerLog()).not.toMatch(/requests mark/);
+    expect(marks()).toEqual([]);
     setStatus({ integration: integration('none', null) });
     r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).not.toMatch(/waiting for idle/);
-    expect(dockerLog()).toMatch(/requests mark cr_aaaaaaaa --status confirmed/);
+    expect(shimLog()).toMatch(/requests mark cr_aaaaaaaa --status confirmed/);
   });
 
   it('a stale integration lock (dead holder) is idle (task-82.5)', async () => {
@@ -422,21 +403,21 @@ describe('self-update polling', () => {
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).not.toMatch(/waiting for idle|cannot tell/);
-    expect(dockerLog()).toMatch(/requests mark cr_aaaaaaaa --status confirmed/);
+    expect(shimLog()).toMatch(/requests mark cr_aaaaaaaa --status confirmed/);
   });
 
   it('treats a stopped runtime as retry later, not as a failure', async () => {
-    w.running = false;
+    setRunning(false);
     w.requests = { ok: false, error: { code: 'PRECONDITION', message: 'The runtime is not running, so change requests cannot be reached.' } };
     let r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/runtime not running: retry later/);
-    // The listing still answers (e.g. the container stops between the two calls): nothing is marked either.
+    // The listing still answers (e.g. the runtime stops between the two calls): nothing is marked either.
     setRequests([request('cr_aaaaaaaa')]);
     r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/cr_aaaaaaaa .*runtime not running: retry later/);
-    expect(dockerLog()).not.toMatch(/exec/);
+    expect(shimLog()).toBe('');
   });
 
   it('marks a request left confirmed by an interrupted run as failed, without running it again', async () => {
@@ -444,7 +425,7 @@ describe('self-update polling', () => {
     json(join(stateDir(), 'state.json'), { version: 1, lastApplied: null, badShas: [], current: { id: 'cr_bbbbbbbb', takenAt: '2026-10-29T09:00:00.000Z', runId: 'old' } });
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
-    expect(dockerLog()).toMatch(/requests mark cr_bbbbbbbb --status failed --detail self-update: the script stopped/);
+    expect(shimLog()).toMatch(/requests mark cr_bbbbbbbb --status failed --detail self-update: the script stopped/);
     expect(readState().current).toBeNull();
     expect(events().find((e) => e.event === 'interrupted')).toMatchObject({ request: 'cr_bbbbbbbb', marked: true });
     expect(minionsLog()).not.toMatch(/upgrade/);
@@ -458,12 +439,12 @@ describe('self-update polling', () => {
     expect(r.out).toContain('installed CLI: packed');
     expect(r.out).toContain('delivery: local');
     expect(r.out).toContain('would take request cr_aaaaaaaa');
-    expect(r.out).toContain(`docker compose -p ${COMPOSE}`);
-    expect(r.out).toContain('minions --json upgrade --sync-only');
+    expect(r.out).toContain(`${w.shim} settings requests mark cr_aaaaaaaa --status confirmed`);
+    expect(r.out).toContain('minions --json pull');
     expect(r.out).toContain('npm ci && npm run typecheck && npm test');
-    expect(r.out).toContain(`docker tag ${TAG} ${PREV}`);
     expect(r.out).toContain('minions --json upgrade --rebuild-cli');
-    expect(dockerLog()).not.toMatch(/requests mark|notify|tag /);
+    expect(r.out).not.toMatch(/docker|image/);
+    expect(shimLog()).not.toMatch(/requests mark|notify/);
     expect(minionsLog()).not.toMatch(/upgrade/);
     expect(gateCalls()).toEqual([]);
     expect(w.commits).toHaveLength(1);
@@ -471,7 +452,7 @@ describe('self-update polling', () => {
   });
 
   it('dry run of a refused start lists the refusals', async () => {
-    w.config = { ok: true, data: { delivery: { mode: 'branch' } } };
+    w.config = { ok: true, data: { config: { delivery: { mode: 'branch' } } } };
     const r = await runScript('--dry-run');
     expect(r.code).toBe(2);
     expect(r.out).toContain('self-update plan (dry run');
@@ -486,7 +467,7 @@ describe('self-update polling', () => {
     setRequests([request('cr_aaaaaaaa')]);
     const r = await runScript('--dry-run');
     expect(r.code, r.err).toBe(0);
-    expect(dockerLog()).not.toMatch(/requests mark|notify enqueue|^tag /m);
+    expect(shimLog()).not.toMatch(/requests mark|notify enqueue/);
     expect(minionsLog()).not.toMatch(/upgrade/);
     expect(JSON.parse(readFileSync(join(stateDir(), 'state.json'), 'utf8'))).toEqual(pending);
     expect(existsSync(join(stateDir(), 'log.jsonl'))).toBe(false);
@@ -516,14 +497,14 @@ describe('self-update lock', () => {
 });
 
 describe('self-update apply (phase 2)', () => {
-  it('gate passes: syncs, gates the exact synced commit, keeps the previous image, upgrades, marks applied and notifies', async () => {
+  it('gate passes: syncs, gates the exact synced commit, upgrades, marks applied and notifies (no docker call)', async () => {
     const from = head();
     setRequests([request('cr_aaaaaaaa')]);
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     const to = head();
     expect(to).not.toBe(from);
-    expect(minionsLog()).toMatch(/--json upgrade --sync-only\n(.|\n)*--json upgrade --rebuild-cli/);
+    expect(minionsLog()).toMatch(/--json pull\n(.|\n)*--json upgrade --rebuild-cli/);
     const gate = gateCalls();
     expect(gate.map((c) => c.args.join(' '))).toEqual(['ci', 'run typecheck', 'test']);
     for (const c of gate) {
@@ -533,17 +514,18 @@ describe('self-update apply (phase 2)', () => {
       expect(c.env?.MINIONS_HOME).not.toBe(w.home);
     }
     gateWorktreesGone();
-    expect(dockerLog()).toContain(`tag ${TAG} ${PREV}`);
+    expect(dockerLog()).toBe('');
     expect(statuses()).toEqual(['confirmed', 'applied']);
     expect(marks()[1]).toContain(`--detail self-update ${from.slice(0, 12)}..${to.slice(0, 12)}`);
-    expect(dockerLog()).toContain('exec -T app minions notify enqueue --key self-update:cr_aaaaaaaa --kind status --json');
+    expect(shimLog()).toContain('notify enqueue --key self-update:cr_aaaaaaaa --kind status --json');
     expect(w.notice).toContain('Self-update applied');
     expect(w.notice).toContain('change the CI workflow');
     expect(w.notice).toContain('Sensitive paths touched: .github/workflows/ci.yml.');
     expect(w.notice).toContain(join(stateDir(), 'log.jsonl'));
     expect(readState()).toMatchObject({ current: null, lastApplied: to, badShas: [] });
-    expect(applyEvent()).toMatchObject({ request: 'cr_aaaaaaaa', from, to, outcome: 'applied', sensitive: ['.github/workflows/ci.yml'], previousImage: { tag: PREV, id: 'sha256:0ldimage' } });
-    expect(steps(applyEvent())).toEqual(['sync:done', 'gate-worktree:done', 'gate-ci:done', 'gate-typecheck:done', 'gate-test:done', 'previous-image:done', 'upgrade:done', 'health:done']);
+    expect(applyEvent()).toMatchObject({ request: 'cr_aaaaaaaa', from, to, outcome: 'applied', sensitive: ['.github/workflows/ci.yml'] });
+    expect(applyEvent()).not.toHaveProperty('previousImage');
+    expect(steps(applyEvent())).toEqual(['sync:done', 'gate-worktree:done', 'gate-ci:done', 'gate-typecheck:done', 'gate-test:done', 'upgrade:done', 'health:done']);
   });
 
   it('a commit under scripts/dev/ tells the owner to restart the script', async () => {
@@ -572,7 +554,6 @@ describe('self-update apply (phase 2)', () => {
     expect(r.code, r.err).toBe(0);
     const to = head();
     expect(minionsLog()).not.toMatch(/--rebuild-cli/);
-    expect(dockerLog()).not.toMatch(/(^|\n)tag |image inspect/);
     gateWorktreesGone();
     expect(statuses()).toEqual(['confirmed', 'failed']);
     expect(marks()[1]).toMatch(new RegExp(`the host gate failed at ${to.slice(0, 12)} \\(npm test failed \\(exit 1\\): FAIL test/example.test.ts`));
@@ -633,7 +614,7 @@ describe('self-update apply (phase 2)', () => {
   });
 
   it('the gate runs with a scratch MINIONS_HOME (removed after) and without the runtime or handoff variables', async () => {
-    vi.stubEnv('MINIONS_RUNTIME', 'container');
+    vi.stubEnv('MINIONS_RUNTIME', 'host');
     vi.stubEnv('MINIONS_UPGRADE_HANDOFF', '1');
     const registry = readFileSync(join(w.home, 'registry.json'), 'utf8');
     // What a careless test in the project would do: write into its MINIONS_HOME.
@@ -659,7 +640,7 @@ describe('self-update apply (phase 2)', () => {
     expect((await runScript('--once')).code).toBe(0);
     expect(gateCalls()).toEqual([]);
     expect(minionsLog()).not.toMatch(/--rebuild-cli/);
-    expect(marks()[1]).toMatch(/--status failed --detail self-update: the sync was refused \(main has diverged from minions\/main; nothing is forced\); nothing was built/);
+    expect(marks()[1]).toMatch(/--status failed --detail self-update: the sync was refused \(main and minions\/main have diverged: merge it yourself \(git merge minions\/main\)\); nothing was built/);
     expect(w.notice).toContain('the sync was refused');
     expect(readState()).toMatchObject({ current: null, badShas: [] });
   });
@@ -674,19 +655,6 @@ describe('self-update apply (phase 2)', () => {
     expect(minionsLog()).not.toMatch(/--rebuild-cli/);
     expect(marks()[1]).toMatch(new RegExp(`--status failed --detail self-update: ${head().slice(0, 12)} failed before and is recorded as bad; it is not tried again`));
     expect(readState().badShas).toEqual([head()]);
-  });
-
-  it('a missing previous image fails the request before anything is built, without recording the SHA as bad', async () => {
-    editProject({ imageTag: 'minions-runtime:gone' });
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    expect(dockerLog()).toContain('image inspect --format {{.Id}} minions-runtime:gone');
-    expect(dockerLog()).not.toMatch(/^tag /m);
-    expect(minionsLog()).not.toMatch(/--rebuild-cli/);
-    expect(statuses()).toEqual(['confirmed', 'failed']);
-    expect(marks()[1]).toMatch(/the previous image could not be kept .*nothing was built/);
-    expect(readState()).toMatchObject({ current: null, lastApplied: null, badShas: [] });
-    gateWorktreesGone();
   });
 
   it('a stop during the gate builds nothing and keeps the request confirmed for the next start', async () => {
@@ -709,11 +677,11 @@ describe('self-update apply (phase 2)', () => {
     expect((await runScript('--once')).code).toBe(0);
     expect(statuses()).toEqual(['confirmed']);
     expect((readState().current as { outcome: { status: string } }).outcome.status).toBe('applied');
-    w.running = true;
+    setRunning(true);
     setRequests([]);
     expect((await runScript('--once')).code).toBe(0);
     expect(statuses()).toEqual(['confirmed', 'applied']);
-    expect(dockerLog()).not.toMatch(/the script stopped/);
+    expect(shimLog()).not.toMatch(/the script stopped/);
     expect(w.notice).toContain('Self-update applied');
     expect(readState().current).toBeNull();
     expect(minionsLog().match(/--rebuild-cli/g)).toHaveLength(1);
@@ -725,13 +693,13 @@ describe('self-update apply (phase 2)', () => {
     expect((await runScript('--once')).code).toBe(0);
     type Pending = { id: string; outcome: { status: string; marked: boolean; markAttempts: number } };
     expect((readState().current as Pending).outcome).toMatchObject({ status: 'applied', marked: false, markAttempts: 1 });
-    expect(dockerLog()).not.toMatch(/notify enqueue/);
+    expect(shimLog()).not.toMatch(/notify enqueue/);
 
     setRequests([request('cr_bbbbbbbb', { createdAt: '2026-10-29T11:00:00.000Z' })]);
     expect((await runScript('--once')).code).toBe(0);
     expect((readState().current as Pending).outcome.markAttempts).toBe(2);
-    expect(dockerLog()).not.toMatch(/requests mark cr_bbbbbbbb/);
-    expect(minionsLog().match(/upgrade --sync-only/g)).toHaveLength(1);
+    expect(shimLog()).not.toMatch(/requests mark cr_bbbbbbbb/);
+    expect(minionsLog().match(/--json pull\n/g)).toHaveLength(1);
 
     // The runtime recovers: the next poll marks it and sends the notice.
     w.markFail = false;
@@ -761,67 +729,60 @@ describe('self-update apply (phase 2)', () => {
 });
 
 describe('self-update health check and rollback (phase 3)', () => {
-  it('a healthy update keeps the new image and CLI: no rollback, marked applied', async () => {
-    w.newImage = 'sha256:newimage';
+  it('a healthy update keeps the new CLI: no rollback, marked applied', async () => {
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
-    expect(w.container).toBe('sha256:newimage');
-    expect(w.img[TAG]).toBe('sha256:newimage');
-    expect(w.img[PREV]).toBe('sha256:0ldimage');
+    expect(w.build).toBe('new');
     expect(installCalls()).toEqual([]);
     expect(minionsLog()).not.toMatch(/--json (down|start)/);
     expect(statuses()).toEqual(['confirmed', 'applied']);
-    // The health probes: fresh `--version` and `--json status`, and the container's image.
+    // The health probes: fresh `--version` and `--json status`.
     expect(minionsLog()).toMatch(/--rebuild-cli\n(.|\n)*--version\n--json status/);
-    expect(dockerLog()).toContain('inspect --format {{.Image}} c0ffee');
     expect(applyEvent()).toMatchObject({ outcome: 'applied', health: { healthy: true } });
     expect(steps(applyEvent()).slice(-2)).toEqual(['upgrade:done', 'health:done']);
-    expect(readState().prevPin).toBeNull();
   });
 
-  it('not healthy after the upgrade: reinstalls the CLI backup, tags -prev back, down and start on the old CLI, records the SHA as bad', async () => {
-    w.newImage = 'sha256:newimage';
-    w.brokenImage = 'sha256:newimage';
+  it('not healthy after the upgrade: reinstalls the CLI backup, down and start on the old CLI, restart --recover through the shim, records the SHA as bad', async () => {
+    w.brokenBuild = 'new';
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
     const to = head();
-    // The old build runs again: -prev is the image tag again and the container was recreated from it.
-    expect(w.img[TAG]).toBe('sha256:0ldimage');
-    expect(w.container).toBe('sha256:0ldimage');
+    expect(w.build).toBe('old');
     const dir = join(w.home, 'manager', 'cli-backup');
     const backups = readdirSync(dir);
     expect(backups).toHaveLength(1);
     expect(installCalls().map((c) => `${c.args.join(' ')} | cwd=${c.cwd}`)).toEqual([`install -g --no-audit --no-fund ${join(dir, backups[0]!)} | cwd=${dir}`]);
     expect(minionsLog()).toMatch(/--rebuild-cli\n(.|\n)*--json down\n--json start --no-attach\n/);
+    expect(shimLog()).toContain('coordinator restart --recover --json');
     expect(w.coordinatorRestarts).toBe(1);
-    expect(steps(applyEvent()).slice(6)).toEqual(['upgrade:done', 'health:failed', 'rollback-cli:done', 'rollback-image:done', 'rollback-down:done',
+    expect(dockerLog()).toBe('');
+    expect(steps(applyEvent()).slice(5)).toEqual(['upgrade:done', 'health:failed', 'rollback-cli:done', 'rollback-down:done',
       'rollback-start:done', 'rollback-coordinator:done', 'health-after-rollback:done']);
     expect(applyEvent()).toMatchObject({ outcome: 'failed', health: { healthy: false }, rollback: { ok: true, healthy: true } });
     expect(statuses()).toEqual(['confirmed', 'failed']);
-    expect(marks()[1]).toMatch(new RegExp(`not healthy after the upgrade to ${to.slice(0, 12)} \\(not healthy within 1 s: the coordinator is not running\\); rolled back to the previous CLI and image \\(minions-runtime:0.1.0-prev\\); the coordinator is healthy again on the previous build; ${to.slice(0, 12)} is recorded as bad`));
-    expect(w.notice).toMatch(/^Self-update failed .*rolled back to the previous CLI and image/);
+    expect(marks()[1]).toMatch(new RegExp(`not healthy after the upgrade to ${to.slice(0, 12)} \\(not healthy within 1 s: the coordinator is not running\\); rolled back to the previous CLI \\(plugin and shims regenerated by the old CLI\\); the coordinator is healthy again on the previous build; ${to.slice(0, 12)} is recorded as bad`));
+    expect(w.notice).toMatch(/^Self-update failed .*rolled back to the previous CLI/);
     expect(readState()).toMatchObject({ current: null, lastApplied: null, badShas: [to] });
   });
 
-  it('the container on another image than the tag names is not healthy', async () => {
-    w.newImage = 'sha256:newimage';
-    w.minionsHook = (a) => { if (a === '--json upgrade --rebuild-cli') { w.img[TAG] = 'sha256:newimage'; return res(okEnv({ ok: true, steps: [], stopped: null })); } return undefined; };
+  it('a coordinator that is down until restart --recover through the shim recovers in the rollback', async () => {
+    w.hostBroken = true;
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
-    expect(marks()[1]).toMatch(/not healthy after the upgrade .*the container runs image 0ldimage, not newimage/);
+    expect(shimLog()).toContain('coordinator restart --recover --json');
+    expect(applyEvent()).toMatchObject({ outcome: 'failed', rollback: { ok: true, healthy: true } });
+    expect(statuses()).toEqual(['confirmed', 'failed']);
   });
 
   it('more than one coordinator restart in the window is not healthy', async () => {
-    w.newImage = 'sha256:newimage';
-    w.flapImage = 'sha256:newimage';
+    w.flapBuild = 'new';
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
     expect(marks()[1]).toMatch(/not healthy after the upgrade .*\(the coordinator restarted 2 times within the health window\); rolled back/);
-    expect(w.container).toBe('sha256:0ldimage');
+    expect(w.build).toBe('old');
   });
 
   it('a Telegram coordinator without a live poller is not healthy', async () => {
-    w.newImage = 'sha256:newimage';
     w.telegram = 'dead';
     setRequests([request('cr_aaaaaaaa')]);
     await runScript('--once');
@@ -831,23 +792,21 @@ describe('self-update health check and rollback (phase 3)', () => {
   });
 
   it('a Telegram coordinator is not healthy when doctor reports telegram.plugin as fail', async () => {
-    w.newImage = 'sha256:newimage';
     w.telegram = 'ok';
-    w.doctorFailImage = 'sha256:newimage';
+    w.doctorFailBuild = 'new';
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
     expect(marks()[1]).toMatch(/not healthy after the upgrade .*telegram\.plugin: plugin fail\); rolled back.*healthy again on the previous build/);
     expect(minionsLog()).toMatch(/--json doctor/);
-    expect(w.container).toBe('sha256:0ldimage');
+    expect(w.build).toBe('old');
   });
 
   it('no healthy coordinator even after the rollback: the request is marked failed and the notice says so', async () => {
-    w.newImage = 'sha256:newimage';
-    w.brokenImage = 'sha256:newimage';
+    w.brokenBuild = 'new';
     w.npmInstallFail = true; // the CLI cannot be reinstalled: the rollback stops there
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
-    expect(minionsLog()).not.toMatch(/--json (down|start)/); // never `start` on the new CLI (it would rebuild the image)
+    expect(minionsLog()).not.toMatch(/--json (down|start)/); // never `start` on the new CLI (it would run the new build again)
     // The rollback restarted nothing, so the check after it does not wait out the window: 2 probes, then the notice.
     expect(applyEvent()).toMatchObject({ rollback: { healthy: false, health: expect.stringMatching(/^not healthy in 2 probe\(s\): the coordinator is not running/) } });
     expect(statuses()).toEqual(['confirmed', 'failed']);
@@ -855,59 +814,29 @@ describe('self-update health check and rollback (phase 3)', () => {
     expect(w.notice).toMatch(/no healthy coordinator even after the rollback/);
   });
 
-  it('a retry never replaces a known-good -prev with the image of an update that was not confirmed healthy', async () => {
-    // 1st request: the update is broken and the rollback fails, so the broken image stays on the tag.
-    w.newImage = 'sha256:badimage';
-    w.brokenImage = 'sha256:badimage';
-    w.npmInstallFail = true;
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    expect(w.img[TAG]).toBe('sha256:badimage');
-    expect(w.img[PREV]).toBe('sha256:0ldimage');
-    expect(readState().prevPin).toBe('sha256:0ldimage');
-
-    // 2nd request (a fix on main): -prev keeps the known-good image instead of taking the broken one.
-    w.npmInstallFail = false;
-    w.newImage = 'sha256:fixedimage';
-    w.calls.length = 0;
-    setRequests([request('cr_bbbbbbbb', { createdAt: '2026-10-29T11:00:00.000Z' })]);
-    expect((await runScript('--once')).code).toBe(0);
-    expect(dockerLog()).not.toContain(`tag ${TAG} ${PREV}`);
-    expect(w.img[PREV]).toBe('sha256:0ldimage');
-    const apply = events().filter((e) => e.event === 'apply').at(-1)!;
-    expect(apply).toMatchObject({ request: 'cr_bbbbbbbb', outcome: 'applied', previousImage: { tag: PREV, id: 'sha256:0ldimage', kept: true } });
-    expect((apply.steps as { id: string; detail: string }[]).find((s) => s.id === 'previous-image')!.detail).toMatch(/kept: the last update was not confirmed healthy/);
-    // Confirmed healthy now: the pin is cleared, so the next update keeps this image as -prev.
-    expect(w.container).toBe('sha256:fixedimage');
-    expect(readState().prevPin).toBeNull();
-  });
-
   it('a failed upgrade rolls back, is marked failed, and the SHA is not recorded as bad (it can be transient)', async () => {
     setRequests([request('cr_aaaaaaaa')]);
     w.upgradeFail = true;
     expect((await runScript('--once')).code).toBe(0);
-    expect(dockerLog()).toContain(`tag ${TAG} ${PREV}`);
-    expect(dockerLog()).toContain(`tag ${PREV} ${TAG}`);
     expect(installCalls().map((c) => c.args.join(' '))).toEqual([expect.stringMatching(/^install -g --no-audit --no-fund .*cli-backup\/minions-0\.1\.0-\d{8}T\d{9}Z\.tgz$/)]);
     expect(minionsLog()).toMatch(/--json down\n--json start --no-attach/);
-    expect(marks()[1]).toMatch(/--status failed --detail self-update: minions upgrade --rebuild-cli failed \(failed: image \(docker build failed\)\); rolled back to the previous CLI and image/);
+    expect(marks()[1]).toMatch(/--status failed --detail self-update: minions upgrade --rebuild-cli failed \(failed: shim \(workspace setup failed\)\); rolled back to the previous CLI/);
     expect(marks()[1]).toMatch(/is not recorded as bad \(the upgrade itself failed/);
     expect(readState()).toMatchObject({ current: null, lastApplied: null, badShas: [] });
   });
 
-  it('a failed upgrade that replaced neither the CLI nor the image: no rollback, no down and start, marked failed', async () => {
-    // The upgrade fails before its CLI step (no backup) and before any image build.
+  it('a failed upgrade that did not replace the CLI: no rollback, no down and start, marked failed', async () => {
+    // The upgrade fails before its CLI step (no backup).
     w.minionsHook = (a) => (a === '--json upgrade --rebuild-cli' ? res(okEnv({ ok: false, steps: [{ id: 'preflight', status: 'failed', detail: 'disk full' }], stopped: null }), 1) : undefined);
     setRequests([request('cr_aaaaaaaa')]);
     expect((await runScript('--once')).code).toBe(0);
     expect(installCalls()).toEqual([]);
     expect(minionsLog()).not.toMatch(/--json (down|start)/);
-    expect(dockerLog()).not.toContain(`tag ${PREV} ${TAG}`);
     expect(w.coordinatorRestarts).toBe(0);
     expect(steps(applyEvent()).slice(-2)).toEqual(['upgrade:failed', 'health-unchanged:done']);
     expect(applyEvent()).toMatchObject({ outcome: 'failed', rollback: { skipped: true, healthy: true } });
     expect(statuses()).toEqual(['confirmed', 'failed']);
-    expect(marks()[1]).toMatch(/minions upgrade --rebuild-cli failed \(.*disk full.*\); it replaced neither the CLI nor the image and the coordinator is healthy on the current build, so nothing was rolled back or restarted; .* is not recorded as bad/);
+    expect(marks()[1]).toMatch(/minions upgrade --rebuild-cli failed \(.*disk full.*\); it did not replace the CLI and the coordinator is healthy on the current build, so nothing was rolled back or restarted; .* is not recorded as bad/);
     expect(readState()).toMatchObject({ current: null, badShas: [] });
   });
 
@@ -918,37 +847,12 @@ describe('self-update health check and rollback (phase 3)', () => {
     expect(marks()[1]).toMatch(/minions upgrade --rebuild-cli failed \(stopped: the owner stopped the drain\)/);
   });
 
-  it('a failed upgrade that rebuilt the image without a CLI backup still rolls back, even with a healthy coordinator', async () => {
-    // No CLI backup (the CLI step did not reinstall), but the image tag moved and the container runs the new image,
-    // with a healthy coordinator: the health-unchanged shortcut must not apply, the old image comes back.
-    w.minionsHook = (a) => {
-      if (a !== '--json upgrade --rebuild-cli') return undefined;
-      w.img[TAG] = 'sha256:newimage';
-      w.container = 'sha256:newimage';
-      return res(okEnv({ ok: false, steps: [{ id: 'origin', status: 'failed', detail: 'no network' }], stopped: null }), 1);
-    };
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    const s = steps(applyEvent());
-    expect(s.filter((x) => x.startsWith('health-unchanged'))).toEqual([]);
-    expect(s).toEqual(expect.arrayContaining(['upgrade:failed', 'rollback-cli:done', 'rollback-image:done', 'rollback-start:done', 'health-after-rollback:done']));
-    expect(installCalls()).toEqual([]);
-    expect(dockerLog()).toContain(`tag ${PREV} ${TAG}`);
-    expect(minionsLog()).toMatch(/--json down\n--json start --no-attach\n/);
-    expect(w.container).toBe('sha256:0ldimage');
-    expect(applyEvent()).toMatchObject({ outcome: 'failed', rollback: { healthy: true } });
-    expect(applyEvent()?.rollback).not.toHaveProperty('skipped');
-    expect(marks()[1]).toMatch(/the coordinator is healthy again on the previous build; .* is not recorded as bad/);
-  });
-
   it('a failed upgrade that replaced nothing but left no healthy coordinator still rolls back', async () => {
     w.minionsHook = (a) => {
       if (a === '--json upgrade --rebuild-cli') {
-        w.running = false;
-        w.brokenImage = w.container;
+        w.hostBroken = true;
         return res(okEnv({ ok: false, steps: [{ id: 'drain', status: 'failed', detail: 'timeout' }], stopped: null }), 1);
       }
-      if (a === '--json start --no-attach') w.brokenImage = null;
       return undefined;
     };
     setRequests([request('cr_aaaaaaaa')]);
@@ -958,85 +862,14 @@ describe('self-update health check and rollback (phase 3)', () => {
     expect(marks()[1]).toMatch(/the coordinator is healthy again on the previous build; .* is not recorded as bad/);
   });
 
-  it('-prev is gone at rollback time: no re-tag, but down and start still run on the old CLI and any rebuilt image is accepted', async () => {
-    w.newImage = 'sha256:newimage';
-    w.brokenImage = 'sha256:newimage';
-    // The upgrade loses -prev (pruned by hand); the old CLI's `start` then rebuilds the image from the old code.
-    w.minionsHook = (a) => {
-      if (a === '--json upgrade --rebuild-cli') delete w.img[PREV];
-      if (a === '--json start --no-attach') w.img[TAG] = 'sha256:rebuiltold';
-      return undefined;
-    };
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    expect(dockerLog()).not.toContain(`tag ${PREV} ${TAG}`);
-    expect(installCalls()).toHaveLength(1);
-    expect(minionsLog()).toMatch(/--json down\n--json start --no-attach\n/);
-    expect(w.container).toBe('sha256:rebuiltold');
-    expect(steps(applyEvent())).toEqual(expect.arrayContaining(['rollback-cli:done', 'rollback-image:failed', 'rollback-down:done', 'rollback-start:done', 'rollback-coordinator:done', 'health-after-rollback:done']));
-    expect(applyEvent()).toMatchObject({ outcome: 'failed', rollback: { ok: false, healthy: true } });
-    expect(marks()[1]).toMatch(/rolled back with failures \(image re-tag; see the log\); the coordinator is healthy again on the previous build; .* is recorded as bad/);
-    expect(readState().prevPin).toBeNull();
-  });
-});
-
-describe('self-update on the host runtime (task-7)', () => {
-  const hostDir = () => join(w.home, 'projects', PROJECT_ID, 'host');
-  beforeEach(() => {
-    editProject({ runtime: 'host' });
-    mkdirSync(join(hostDir(), 'bin'), { recursive: true });
-    mkdirSync(join(hostDir(), 'workspace'), { recursive: true });
-    writeFileSync(w.shim, '#!/bin/sh\n'); // a regular file: `minions start` prepared the host runtime
-  });
-
-  it('takes the request through the shim, syncs, gates, upgrades and marks applied without any docker call', async () => {
-    const from = head();
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    const to = head();
-    expect(dockerLog()).toBe('');
-    expect(statuses()).toEqual(['confirmed', 'applied']);
-    expect(marks()[0]).toContain(`| cwd=${join(hostDir(), 'workspace')}`);
-    expect(marks()[1]).toContain(`--detail self-update ${from.slice(0, 12)}..${to.slice(0, 12)}`);
-    expect(shimLog()).toContain('notify enqueue --key self-update:cr_aaaaaaaa --kind status --json');
-    expect(minionsLog()).toMatch(/--json upgrade --sync-only\n(.|\n)*--json upgrade --rebuild-cli/);
-    expect(applyEvent()).toMatchObject({ outcome: 'applied', previousImage: null, health: { healthy: true } });
-    expect(steps(applyEvent())).toEqual(['sync:done', 'gate-worktree:done', 'gate-ci:done', 'gate-typecheck:done', 'gate-test:done', 'upgrade:done', 'health:done']);
-  });
-
-  it('not healthy after the upgrade: reinstalls the CLI backup, down and start on the old CLI, restart --recover through the shim; no image steps', async () => {
-    w.hostBroken = true;
-    setRequests([request('cr_aaaaaaaa')]);
-    expect((await runScript('--once')).code).toBe(0);
-    expect(dockerLog()).toBe('');
-    const backups = readdirSync(join(w.home, 'manager', 'cli-backup'));
-    expect(installCalls().map((c) => c.args.at(-1))).toEqual([join(w.home, 'manager', 'cli-backup', backups[0]!)]);
-    expect(minionsLog()).toMatch(/--rebuild-cli\n(.|\n)*--json down\n--json start --no-attach\n/);
-    expect(shimLog()).toContain('coordinator restart --recover --json');
-    expect(steps(applyEvent()).slice(5)).toEqual(['upgrade:done', 'health:failed', 'rollback-cli:done', 'rollback-down:done', 'rollback-start:done', 'rollback-coordinator:done', 'health-after-rollback:done']);
-    expect(applyEvent()).toMatchObject({ outcome: 'failed', rollback: { ok: true, healthy: true } });
-    expect(statuses()).toEqual(['confirmed', 'failed']);
-    expect(marks()[1]).toMatch(/rolled back to the previous CLI \(host runtime/);
-  });
-
   it('a host runtime that was never started is retry later (no shim), nothing is taken', async () => {
-    rmSync(w.shim);
+    setRunning(false);
     setRequests([request('cr_aaaaaaaa')]);
     const r = await runScript('--once');
     expect(r.code, r.err).toBe(0);
     expect(r.out).toMatch(/runtime not running: retry later/);
     expect(shimLog()).toBe('');
     expect(minionsLog()).not.toMatch(/upgrade/);
-  });
-
-  it('--dry-run prints the host plan: the shim, no docker tag', async () => {
-    setRequests([request('cr_aaaaaaaa')]);
-    const r = await runScript('--once', '--dry-run');
-    expect(r.code, r.err).toBe(0);
-    expect(r.out).toContain(`${w.shim} settings requests mark cr_aaaaaaaa --status confirmed`);
-    expect(r.out).toContain('host runtime: no image, so no previous-image tag');
-    expect(r.out).not.toMatch(/docker tag/);
-    expect(dockerLog()).toBe('');
   });
 });
 

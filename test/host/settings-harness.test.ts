@@ -56,7 +56,7 @@ describe('Agents settings items', () => {
     const views = S.listSettings(await S.loadSettingsContext(project));
     const agents = views.filter((v) => v.group === 'Agents').map((v) => v.key);
     expect(agents).toEqual(['harnesses.default', 'secrets.codex', 'roles.engineer.harness', 'roles.tester.harness', 'roles.reviewer.harness', 'roles.codex-reviewer.harness']);
-    expect(view(views, 'harnesses.default')).toMatchObject({ value: undefined, class: 'restart', hostOwned: true, needsRestart: true, canLoosen: true, choices: ['claude', 'codex', 'junie'] });
+    expect(view(views, 'harnesses.default')).toMatchObject({ value: undefined, class: 'restart', hostOwned: true, needsRestart: true, canLoosen: true, choices: ['claude', 'codex'] });
     expect(view(views, 'secrets.codex')).toMatchObject({ value: 'missing', source: 'credential store', hostOwned: true });
     expect(view(views, 'roles.codex-reviewer.harness')).toMatchObject({ value: undefined, class: 'restart', hostOwned: true });
     expect(SC.formatList(views)).toMatch(/Agents:\n {2}harnesses\.default = default/);

@@ -29,6 +29,7 @@ therefore comes from an audit trail, undo and notices, not from owner confirmati
 | 5 | Thread sessions: one coordinator session per Telegram thread | built |
 | 6 | New projects: `minions setup` in an empty directory creates the repository; the coordinator does the rest | built |
 | 7 | Telegram-approved publishing: the coordinator proposes, a host publisher with its own bot pushes after the owner's tap (Decision 17) | built, not yet run live |
+| 8 | Long-running jobs (work kind `job`), a `blocked` planning outcome with the owner's compute poll, idle-with-open-goals metrics (Decision 18) | jobs part 1 built (18.1: spec, detached run, limit, exclusive, reattach, collect, `work job`); blocked planning and the compute poll built (18.2; an answer creates the job task and queues its job, overnight with the window start as not-before); idle metrics built (18.3) |
 
 ## Decision 1. The autopilot dispatcher
 
@@ -168,18 +169,18 @@ Built on the minions channel server (src/telegram/channel, task-67), which the h
 
 - A **thread** is a reply chain: its id is the message id of its root. A message that replies to a message of a
   known thread joins that thread; a top-level message (no reply) starts a **new thread**.
-- With `coordinator.sessions.enabled`, each thread gets its own session `thread:<rootId>`; a new thread gets a new
+- Each thread gets its own session `thread:<rootId>`; a new thread gets a new
   session. Task sessions stay (`task:<id>`); a thread that creates or discusses a task keeps talking to the owner,
   and the task's decisions are posted as replies into the thread that created the task.
 - Thread sessions close after `coordinator.sessions.threadIdleMinutes` (default 240) without traffic; a later reply
   into the thread reopens it with its handoff note.
-- **On by default with Telegram** (owner, 2026-10-31): storing a bot token (`minions auth telegram`, the init and
-  setup steps) sets `coordinator.sessions.enabled: true` in the project config unless the owner set it. Terminal-only
-  projects keep the single coordinator.
+- **Always on** (Decision 22; first "on by default with Telegram", owner, 2026-10-31): the `coordinator.sessions.enabled`
+  key is gone. Terminal-only projects run the supervisor's task and `general` sessions too, next to the terminal
+  session.
 
 ## Decision 7. The gateway: no router model (owner, 2026-10-31)
 
-A resident router model collects every message and gets messy. With coordinator sessions on and Telegram, the wrapper
+A resident router model collects every message and gets messy. With Telegram, the wrapper
 runs `minions telegram gateway` instead of a router claude (the router claude, its prompt and skill are gone):
 
 - **Inbound, deterministic first:** a reply goes to the session of the message it replies to (tg_messages), a poll
@@ -194,8 +195,8 @@ runs `minions telegram gateway` instead of a router claude (the router claude, i
 - **Outbound without a model:** the gateway sends each due outbox item as a reply in its session's thread, a question
   with options as a poll, and the due digest; it acks and records each in tg_messages. A failed send stops the round
   (the item's retry backoff applies).
-- The tmux window shows the gateway's log; the owner talks through Telegram. Sessions on without Telegram run the
-  single coordinator.
+- Window 1 of the tmux session shows the gateway's log; window 0 is the terminal session (Decision 22). Without
+  Telegram there is no gateway.
 - **One Telegram setup for both runtimes** (owner, 2026-10-31): Docker uses the minions channel server too (`minions`
   on PATH in the container, the token from the mounted file); the official plugin, its install, probe and user-scope
   handling are gone. Pairing is `minions telegram access pair <code>` on the host in both runtimes.
@@ -302,7 +303,8 @@ them.
   work queues one owner notice per cap value (per UTC day for the daily cap), since a silent wait looks like a hang.
   The verify step still runs for stages a cap holds back: it spends no tokens, and the stage is ready when the owner
   raises the cap. A claim-time check cannot stop a stage already running, so one stage can overshoot the cap.
-- **`minions session new` runs outside the wrapper.** The wrapper owns the coordinator lock, the launch record,
+- **Extra terminal sessions run outside the wrapper** (removed by Decision 22: `minions session` is gone, the wrapper's
+  own child is the one terminal session). The wrapper owns the coordinator lock, the launch record,
   Telegram and the helpers; a second interactive coordinator needs none of them and must not take them over. It is its
   own tmux session on the runtime's server, not a window of `coordinator`: windows of one tmux session share the
   current window across attached clients, so two terminals would switch each other. `session:<name>` is a scope with
@@ -505,6 +507,472 @@ trusted host process does the push, out of every agent's reach.
   config or other sensitive paths is approved like any other range (those paths still need the signed merge approval
   before they land on the base, Decision 11), and the checkout fast-forward then brings them into the owner's tree.
 
+## Decision 18. Long-running jobs, blocked planning, idle metrics (owner, Telegram thread 542, 2026-11-14)
+
+Status: **design only.** Implementation tasks are filed separately and depend on this one.
+
+What happened: on the chess bot, a plan pass found all five open goals "nothing worthwhile left" because the remaining
+work was long compute (SPRTs, gauntlets: hours each). A worker cannot run that (`dispatch.workerTimeoutMinutes`, and it
+would spend tokens while waiting), the Decision 16 skill had no word for "worthwhile but needs hours of machine
+time", so it recorded `idle`. The team then sat with open goals and nobody was told. Three parts fix it: a way to run
+the compute (jobs), a planning outcome that says so (blocked), and a measure of how long the team idles with open
+goals and why (idle intervals).
+
+### 18.1 Jobs: a work kind `job`
+
+A job is a task whose single stage is a command the runtime runs, not a model. No tokens are spent while it runs.
+
+**Data model.**
+
+- **The spec lives on the task** in the minions meta block of the task file (next to `workflow`, src/backlog/taskfile.ts),
+  so it is reviewable and travels with the backlog: `job: { command, ref, wallMinutes, exclusive, resultFile?, restartable? }`.
+  - `command`: one shell line (run as `sh -c`, as verification commands are), at most 4 KB, no NUL.
+  - `ref`: what it runs on: `base` (the base head when it starts) or `task:<id>` (that task's approved head, for an
+    experiment's branch; the job task depends on it). Resolved to a full SHA at start and recorded.
+  - `wallMinutes`: the wall-time limit, 5 to 2880 (48 h); required, no default (hours are an explicit choice).
+  - `exclusive`: needs an idle machine (benchmarks, SPRTs where load skews the numbers). Default false.
+  - `resultFile`: a path relative to the job's cwd the command may write (JSON or text, at most 64 KB) as the job's
+    result; read by collect. The env also carries `MINIONS_JOB_RESULT` with the absolute path.
+  - The log path is not part of what the coordinator chooses: it is always `<state>/run/jobs/<jobId>/output.log`
+    (shown in the spec as `log` once started), so a spec can never make the runtime write outside the state dir.
+  - `restartable` (default true): may a `lost` job run again from the start.
+- **Task shape.** `kind: 'job'` next to `task` and `qa-sweep` on `NextStage` / `ClaimBrief` (src/runtime/scheduler.ts).
+  A task with a `job` spec gets the stage list `["job"]` regardless of `workflows.default`; `job` is a reserved
+  pseudo-role (like `ci` / `merge`), not a config role. Label `job` is added on create for listings. Created with
+  `minions backlog create ... --job '<json>'` (validated by a zod schema in src/config/schema.ts style), so
+  idempotency keys, dependencies, `goal:<id>` labels and provenance work as for any task.
+- **Run state** in the runtime DB, new table `jobs` (SCHEMA_VERSION 13 -> 14, inline in src/runtime/db.ts; there is no
+  migrations directory): `id` (`job-<rand>`), `task_id`, `spec_json` (the spec as started), `sha`, `state`, `pid`,
+  `proc_start`, `boot_id`, `not_before` (schedule), `started_at`, `ended_at`, `exit_code`, `signal`, `stop_reason`
+  (`timeout | cancel | lost`), `log_tail` (last 4 KB), `result` (at most 64 KB), `attempt`. One active job per task.
+
+**State machine** (per `jobs` row; the task status follows in brackets):
+
+```
+queued [ready] --dispatcher pass: due (not_before), deps done, slot free--> starting [implementing]
+queued --exclusive: no worker, verify or integration running--> starting
+starting --shim spawned, pid recorded--> running
+running --exit.json written--> collecting --recorded--> succeeded [done] | failed [blocked]
+running --past wallMinutes--> stopping --group gone--> collecting (stop_reason timeout) -> failed [blocked]
+running --`work job cancel`--> stopping -> collecting (stop_reason cancel) -> cancelled [blocked, or cancelled with --close]
+running --process gone, no exit.json (container restart, reboot)--> lost -> queued once (attempt 2) | failed [blocked]
+```
+
+- **Start.** The dispatcher pass (src/runtime/dispatcher.ts) treats a runnable `job` stage like the verify step: no
+  claim of a worker lease, no model. It creates a detached worktree at `sha` under `<state>/run/jobs/<jobId>/tree`
+  (the verify step's prepare path, src/runtime/integrator.ts `prepareIntegrationWorktree`), then spawns the
+  **job shim** `minions work job exec <jobId>` (hidden) with `setsid`/`detached`, stdio to the log file. The shim
+  is the job's session leader: it runs the command in its own process group, enforces `wallMinutes` (SIGTERM to the
+  group, 15 s grace, SIGKILL; runner/supervise.ts timing), polls a cancel mark, and on exit writes
+  `<state>/run/jobs/<jobId>/exit.json` atomically (`code`, `signal`, `stopReason`, `endedAt`). It touches nothing else.
+- **Waiting costs nothing.** The dispatcher only checks the shim's pid identity (pid + start time + boot id,
+  src/runtime/runner/record.ts `procIdentity`) and `exit.json` each pass. It also enforces the limit as a backstop
+  (wallMinutes + 5 min: identity-checked SIGKILL of the group, `stop_reason timeout`).
+- **Collect** (deterministic, in the dispatcher): reads `exit.json`, the last 4 KB of the log and the result file,
+  writes the `jobs` row, adds one backlog note to the task (`job <jobId> on <sha12>: exit <code> after <h:mm>;
+  result: …; log tail: …`, secrets masked like the process runner's output), stores `job` evidence, moves the task
+  (`done` on exit 0, `blocked` otherwise), removes the job worktree (the log stays until the task is closed + 7 days),
+  and **wakes the coordinator once**: a `job-finished` wake reason (src/runtime/routine.ts `collectWakeReasons`), or
+  `/minions:orchestrate plan` to the general session with sessions on. The wake counts against the normal wake limits;
+  a finished job also lifts its goal's `blocked` record (18.2), so the plan wake that follows reads the result.
+- **Exclusive jobs.** Start only when the dispatcher runs no worker, no verification, and the integrator holds no
+  lock. From the moment an exclusive job is due (queued and `not_before` passed), `Scheduler.next` reports
+  `startsBlocked: { code: 'EXCLUSIVE_JOB', message: 'waiting for an idle machine for job <id> (task <t>)' }`, so running
+  workers finish and nothing new starts; while it runs the same block holds, verification and the periodic run wait
+  too. At most one exclusive job at a time; non-exclusive jobs run beside workers within `dispatch.maxJobs`
+  (default 1, counted separately from `execution.maxActiveTasks`).
+- **Pause, drain, budget.** `pause --starts` and a drain stop new job starts; running jobs keep running (they spend
+  no tokens, so budget caps do not stop them). A drain (src/runtime/drain.ts) does not wait for jobs on the host
+  runtime, where they survive; in Docker, where an upgrade recreates the container, the host upgrade treats a running
+  job like an active lease and reports it (`draining: job <id>, ends by <time>`); the owner can `work job cancel` it.
+
+**Restart and recovery.**
+
+- The shim is detached from the dispatcher and the supervisor, so restarting either (self-update, crash, the
+  orphan stop of src/host/helper-orphans.ts, which must match only `work dispatch` / `coordinator supervise` and never
+  `work job exec`) leaves the job running. A new dispatcher's `recover()` reads `running` rows: identity alive ->
+  adopt and keep watching; `exit.json` present -> collect; neither -> `lost`.
+- `lost` (container restart, host reboot, OOM kill of the shim) is re-queued once (`attempt` 2, a note says why) when
+  the spec allows (`restartable`, default true; an SPRT just reruns), otherwise `failed` with a blocker notice.
+- Every write is atomic (row update in one transaction; `exit.json` via atomicWrite), so a crash between collect
+  steps repeats the step: the note is keyed by job id, the status update is version-checked.
+
+**Surface** (folded into `work`; no new top-level command, src/surface.ts unchanged):
+
+- `minions work job start <taskId> [--now|--overnight]`: queue the task's job (coordinator, or runtime on a poll
+  answer); refused for workers (hooks.ts `COORDINATOR_ONLY_WORK_VERBS` gains `job` for every verb but `status`/`log`).
+- `minions work job status [<jobId|taskId>]`: state, sha, elapsed / limit, eta, exclusive, last log line.
+- `minions work job log <jobId|taskId> [--tail N]`: the log (masked), for the coordinator and the owner.
+- `minions work job cancel <jobId|taskId> [--close]`: the cancel mark plus SIGTERM to the group.
+- hidden `minions work job exec <jobId>`: the shim.
+- `minions status` gains `jobs` (running, queued, scheduled for tonight); `work autopilot status` lists them.
+
+**Security.** A job command is written by the coordinator (a model) and runs unattended for hours, so it gets
+**worker-level trust, never more**:
+
+- Same boundary as a worker: in Docker the container; on the host runtime the shim runs the command under the same
+  sandbox a worker gets (the minions-sandbox wrapper / host runtime sandbox rules of src/runtime/sandbox/rules.ts:
+  writes only to the job dir and the state's job dir, no `~/.ssh`, no Unix sockets, the worker network rules).
+- **cwd**: the job's own detached worktree at the recorded SHA, never the owner's checkout, the integrator's tree or
+  a lease worktree. Artefacts other than the log and the result file are discarded with the worktree.
+- **env**: the verification allowlist (src/runtime/integrator.ts `verifyEnv`: PATH, LANG, TZ, CI=1, tool paths) plus
+  the coordinator's plain `env` (Decision 4) plus `MINIONS_JOB_ID`, `MINIONS_JOB_RESULT`. No owner secrets by default;
+  a job gets them only through an explicit grant to the reserved `job` role (Decision 4 grants), shown in the poll.
+- **Who may start one.** A new capability `job.start` (src/config/capabilities.ts): `allow` in independent mode,
+  `ask` in supervised. Exclusive jobs and jobs over `jobs.askAboveMinutes` (default 120) always go through the
+  owner's poll (18.2) unless the owner already answered "run now" or "overnight" for that spec.
+- The log and result are task data: the collect note quotes them, the coordinator reads them as data (worker rule).
+
+### 18.2 Planning: a `blocked` outcome
+
+A plan pass now ends each open goal in one of four outcomes: **planned** (tasks filed), **met** (marked done),
+**blocked** (worthwhile next step exists but cannot start: reason `compute | owner | other`), or **exhausted** (nothing
+worthwhile left). Only exhausted means "nothing to do".
+
+**Data model** (`<state>/goals.json`, src/runtime/goals.ts `GoalsState`):
+
+```ts
+blocked: Record<goalId, {
+  reason: 'compute' | 'owner' | 'other'; detail: string; at: string;
+  /** Goal identity when recorded: the record lapses when the goal's text or status changes. */
+  goalHash: string;
+  /** compute: the drafted job (18.1 spec plus title and acceptance) and its fingerprint (sha of command+ref kind). */
+  job?: { spec: JobSpec; title: string; fingerprint: string };
+  /** compute: the poll's outbox key and the owner's choice once answered. */
+  poll?: { key: string; askedAt: string; choice?: 'run-now' | 'overnight' | 'skip'; answeredAt?: string };
+  /** The job task created from the choice, which lifts the record when it ends. */
+  taskId?: string;
+}>;
+/** Declined compute: never asked again for this goal and fingerprint while the goal is unchanged. */
+skips: { goalId: string; fingerprint: string; goalHash: string; at: string }[];
+```
+
+- `exhausted` keeps its hash, but `goalsView` (and `humanGoals`, `backlog goals`, status, digest) only call goals
+  exhausted that have no applying `blocked` record: **a blocked goal is never reported exhausted**.
+  `backlog goals record idle` records exhausted for the open goals that are not blocked, and its output names the
+  blocked ones.
+- **CLI** (folded into `backlog goals`; workers refused as today): `minions backlog goals record blocked <goalId>
+  --reason compute|owner|other --detail <text> [--job '<json spec>' --job-title <text>]`. For `compute` a job spec
+  is required. `minions backlog goals answer <goalId> run-now|overnight|skip` applies a choice (the coordinator uses
+  it when an answer reaches it as text; the gateway applies poll votes itself, below).
+- **The planReason** (src/runtime/routine.ts `planReason`): open goals minus exhausted minus blocked. When none is
+  left, no plan wake (`why`: "all open goals are blocked (compute 2, owner 1) or exhausted"). A blocked record lapses
+  (the goal becomes plannable again) when the goal's text or status changes, when its job task ends (`done`,
+  `blocked`, `cancelled`), when the owner answers an `owner` question for it (answered outbox item), or after
+  `routine.blockedRecheckHours` (default 24) for `other`.
+
+**Blocked on compute: the poll.**
+
+- Recording `blocked compute` makes the runtime (not the model) enqueue one `question` outbox item, key
+  `compute:<goalId>:<fingerprint>`, text "Goal <title>: the next step is <job title>, about <wallMinutes/60> h of
+  machine time<, exclusive>. Run it?" with options **Run now / Schedule overnight / Skip**, held per the owner's holds
+  (questions: digest by default). Not enqueued again while the same key exists, and **never when a `skips` entry
+  matches** (goal id, fingerprint, unchanged goal hash): then the record is `blocked compute (skipped by owner)` and
+  the pass treats the goal as exhausted for that job only (the skill must find another step or record the goal
+  exhausted with that reason).
+- The **digest** (src/runtime/digest.ts `composeDigest`) gains a section "Blocked on compute" between blockers and
+  questions: one line per blocked goal with the job, its size and the state (asked / scheduled for <time> / running,
+  eta / skipped), plus a line for `owner` / `other` blocks under "Waiting for you".
+- **Applying the answer** without a model turn: the gateway (src/runtime/gateway.ts, where a poll vote is matched
+  to its question via `questionOf`) recognises the `compute:` prefix and calls the same function as
+  `backlog goals answer`, then forwards the vote to the session as today (for its context). With the single
+  coordinator (no gateway) the vote arrives as `[poll answer] …`, and the coordinator prompt says to run
+  `backlog goals answer`.
+  - **run-now**: create the job task from the draft (key `compute:<goalId>:<fingerprint>`, labels `job`,
+    `goal:<id>`, provenance `user-decision`, status `ready` even in supervised mode, since the owner just decided)
+    and `work job start --now`.
+  - **overnight**: the same task, queued with `not_before` = the next overnight window start.
+  - **skip**: append to `skips`, keep the record as skipped; the goal is not re-asked for that job.
+
+**How schedule-overnight works.**
+
+- New setting `routine.overnight: "HH:MM-HH:MM"` in `routine.timezone` (default `"01:00-07:00"`; owner-only like the
+  other routine keys). `not_before` is the next window start (tonight, or now when inside a window).
+- From `not_before` the job is due: an exclusive job blocks new starts (18.1) so the machine drains, then starts;
+  a non-exclusive one starts at the next pass. A job that has not started by window end (the machine never drained,
+  a long worker ran) moves to the next night; after 3 missed nights it is held for the coordinator with a notice.
+  A started job is not stopped at window end: `wallMinutes` is the only limit (the poll shows it).
+- The morning digest reports the result (the collect note), and the plan wake after collect continues the goal.
+
+**Planning rules and skill text to change** (exact places):
+
+- `templates/plugin/skills/orchestrate/SKILL.md`, section "4. Plan":
+  - step 4: add "A worthwhile next step that needs more machine time than a worker has
+    (`dispatch.workerTimeoutMinutes`), e.g. an SPRT or a gauntlet, is a job: record the goal blocked on compute with
+    the job spec (below), never as nothing worthwhile."
+  - replace step 5 ("**Nothing worthwhile left** (the goals are met as far as you can measure, every next step needs
+    the owner, or what remains costs more than it brings): …") with two steps: **5. Blocked** (the next step needs
+    long compute: `minions backlog goals record blocked <id> --reason compute --job '<spec>' --job-title <t> --json`,
+    the runtime asks the owner; it needs an owner decision or input: `--reason owner` plus one `question` item;
+    anything else outside your reach: `--reason other`) and **6. Nothing worthwhile left** keeping only "the goals are
+    met as far as you can measure, or what remains costs more than it brings" (the clause "every next step needs the
+    owner" moves to Blocked/owner), with "Never record a goal exhausted when its next step is known but blocked".
+    Old step 6 becomes 7.
+  - section "Experiments", last bullet ("A measurement too long for a worker (`dispatch.workerTimeoutMinutes`) is
+    split, or run on the owner's hosts where the policy allows it."): replace with "split it: the engineer task
+    implements behind the toggle and writes the job spec in its record; a `job` task (`ref: task:<id>`, exclusive
+    for timing-sensitive measurements) runs it; a small follow-up engineer task writes the verdict into the record
+    from the job's result."
+  - section "Retrospective": add a bullet reading `idle` in `minions backlog goals --json` (18.3).
+- `src/plugin/generate.ts` `goalsGuidance`, the **Planning** bullet: "…, and record when nothing worthwhile is left
+  instead of inventing filler work." becomes "…; a goal whose next step needs long compute or the owner is recorded
+  blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted." Plus a new
+  **Jobs** bullet (`work job status|log|cancel`, `job-finished` wakes).
+- `templates/plugin/agents/engineer.md` Experiments bullet: "a measurement that does not fit your turn and time
+  limits: do not shorten it; write the job spec (command, wallMinutes, exclusive, resultFile) in the record and say so
+  in findings."
+- `src/backlog/commands.ts` `goals record` description ("Record `idle` (planning found nothing worthwhile left…)") and
+  human output; `src/runtime/goals.ts` header comment and `humanGoals`.
+
+### 18.3 Metrics: idle intervals with open goals
+
+- **What is recorded.** An interval during which the team is **idle with open goals**: at least one open goal, no
+  task queued or in a stage (`QUEUED_STATUSES`), no lease, no verification, and no job running or queued. Reason, in
+  this precedence: `paused` (starts or intake paused, a drain, or a budget cap stopping starts) > `blocked-compute`
+  > `blocked-owner` > `blocked-other` > `exhausted` > `pending` (none of the above: a plan wake is due or held back
+  by its limits). Reasons `blocked-*` and `exhausted` apply when every open goal is covered by such a record; mixed
+  goals take the highest-precedence reason and keep the per-goal split in `detail`.
+- **Where.** The dispatcher pass already runs every `dispatch.tickSeconds` with no model, so it evaluates the condition
+  (cheap: goals copy, goals.json, the scheduler report it already has) and writes only on change: new table
+  `idle_intervals(id, started_at, ended_at, reason, detail_json, open_goals)` in the same schema bump as `jobs`. A
+  reason change closes the interval and opens a new one; a dispatcher restart closes an open interval at the last
+  recorded pass (`meta idle_last_seen`) and starts fresh, so downtime is not counted as idle. Rows older than 90 days are
+  pruned.
+- **Shown in status.** `minions status` (src/runtime/commands.ts status `goals`): "idle with 5 open goals for 3h12m
+  (blocked-compute: elo-gain, nps)", and `idle7d` totals per reason. JSON: `goals.idle { current, last7d: {reason:
+  minutes} }`.
+- **Shown in the retrospective.** `backlog goals --json` gains `idle: { since: <last retro at>, minutes: { reason:
+  n } , intervals: <last 10> }`; the Retrospective section of the skill says: idle time with open goals is a
+  finding; blocked-compute dominating -> propose overnight runs or a bigger machine to the owner; exhausted with goals
+  still open -> ask the owner whether the goals are current (a `question`); pending -> the plan wake limits may be
+  too tight (a digest note for the owner, minions' own problem). The digest's spend section gets one line "idle with
+  open goals since the last digest: <h> (<top reason>)".
+
+### Files the implementation touches
+
+- Runtime: `src/runtime/dispatcher.ts` (job start/watch/collect, exclusive gate, idle evaluation),
+  `src/runtime/dispatch-state.ts`, new `src/runtime/jobs.ts` (spec schema, state machine, shim), `src/runtime/db.ts`
+  (schema 14: `jobs`, `idle_intervals`), `src/runtime/scheduler.ts` (`kind: 'job'`, `EXCLUSIVE_JOB` start block,
+  stage list for job tasks), `src/runtime/routine.ts` (`planReason`, `job-finished` wake reason), `src/runtime/goals.ts`
+  (`blocked`, `skips`, view, idle summary), `src/runtime/digest.ts`, `src/runtime/gateway.ts` (compute poll answers),
+  `src/runtime/commands.ts` (`work job …`, status), `src/runtime/hooks.ts` (worker refusal of `work job`),
+  `src/runtime/drain.ts`, `src/runtime/sandbox/rules.ts` (job profile), `src/host/helper-orphans.ts` (never match
+  the shim), `src/host/upgrade-host.ts` (Docker: wait for running jobs).
+- Backlog and config: `src/backlog/taskfile.ts` and `src/backlog/types.ts` (`job` meta), `src/backlog/commands.ts`
+  (`create --job`, `goals record blocked`, `goals answer`), `src/config/schema.ts` (`dispatch.maxJobs`,
+  `jobs.askAboveMinutes`, `routine.overnight`, `routine.blockedRecheckHours`), `src/config/capabilities.ts`
+  (`job.start`), `src/config/setting-classes.ts` (owner-only keys), `schema/` (regenerated).
+- Prompts: `templates/plugin/skills/orchestrate/SKILL.md`, `templates/plugin/agents/engineer.md`,
+  `src/plugin/generate.ts` (`goalsGuidance`).
+- Docs: `docs/guide.md` (standing goals paragraph, a Jobs paragraph), `docs/cli.md` (`work job`, `backlog goals`), this
+  document's phase table.
+- **Sensitive paths: none.** Nothing under `.claude/**`, `.minions/**`, `CLAUDE.md`, `AGENTS.md`, `.github/**` or a
+  `migrations/` directory needs to change: the plugin and skills are generated from `templates/` into the run dir,
+  the schema change is inline in `src/runtime/db.ts`, and a project's `.minions/goals.md` keeps its format (blocked
+  and skip records are runtime state in `goals.json`, not in the owner's file). If an implementer finds a reason to
+  touch one (for example documenting `routine.overnight` in this repo's `.minions/config.json`), that change needs
+  the owner's approval before delivery.
+
+### Test plan (unit tier unless noted; fakes, no sleeps)
+
+- Jobs: spec validation (limits, `ref`, unknown keys refused); the state machine with a fake launcher and fake
+  process facts (`test/runtime/fake-process-facts.ts`): start, collect on exit 0 / non-zero, timeout by the shim
+  and by the backstop, cancel, `lost` -> one re-queue -> failed; `recover()` adopting a live shim after a
+  dispatcher restart and collecting one that ended while it was down; collect idempotent when repeated.
+- Exclusive: no start while a worker, verify or integration runs; `startsBlocked EXCLUSIVE_JOB` from due time; no
+  worker start while it runs; only one at a time.
+- Shim: a real short `sh -c` in the scratch dir (integration tier): exit.json contents, group kill on timeout, log
+  written, no write outside its dirs on the host sandbox (sandbox tests).
+- Security: env is the allowlist (no owner secrets without a grant), cwd is the job worktree; workers refused for
+  `work job start|cancel|exec` (pre-bash hook tests); orphan stop ignores the shim.
+- Planning: `record blocked` per reason; blocked goals never counted exhausted (`goalsView`, `humanGoals`,
+  `planReason`); lapse rules (goal edit, job task ends, owner answer, recheck hours); compute poll enqueued once with
+  the three options; skip remembered (same fingerprint and goal hash: no new poll; changed goal: asked again);
+  `answer run-now|overnight` creates one task idempotently; gateway applies a vote to a `compute:` question.
+- Overnight: `not_before` computation across time zones and DST (zoned-time), window already open, missed nights
+  counter and the hold after three.
+- Metrics: interval open/close on transitions, reason precedence, restart closes at last seen, pruning; status and
+  `backlog goals --json` summaries; digest line.
+- Prompts: `test/plugin` snapshot assertions that the skill has the Blocked step and no longer lists "every next step
+  needs the owner" under nothing worthwhile.
+
+### Left out / open
+
+- Jobs on remote hosts (`coordinator.sshHosts`): local machine only for now.
+- Resuming a job from a checkpoint after `lost`: it reruns from the start.
+- A job never changes code or lands anything; a job whose result should change code feeds a follow-up engineer task.
+- Priority between several queued exclusive jobs: oldest first.
+
+## Decision 19. Task outcome records (owner goal "Observations from real use", 2026-11-15)
+
+Every task that reaches a terminal backlog status gets one outcome record, so `minions status`, the retrospective and
+the digest can say how work went (src/runtime/outcomes.ts, following the idle-interval pattern of 18.3).
+
+- **Table.** `task_outcomes` (schema 15): `task_id` PK, `outcome` (`landed` for done or delivered, `cancelled`,
+  `blocked`), `recorded_at`, `started_at`, `ended_at`, `wall_ms`, `tokens`, `attempts`, `repair_cycles`, `holds`,
+  `questions`, `integration_retries`, `model` (the engineer's, from its usage figures) and a small `data_json` (the
+  backlog status, the lease count). One row per task, written the first time a dispatcher pass sees the task terminal;
+  later passes never rewrite it (a blocked task that later lands stays recorded as blocked).
+- **Facts.** Tokens: the latest usage figure per lease (as the spend tally counts it), summed over the task's leases.
+  Wall time: first lease start (else the first event) to the last activity on the task (lease end, event, integration
+  end), at most the recording time. Attempts: the highest engineer attempt. Holds: `dispatch-decision` events; questions:
+  outbox rows of kind `question` with the task id; integration retries: integration rows minus one.
+- **Cheap pass.** The dispatcher gets the backlog's terminal tasks (deps.terminalTasks) and one query picks those without
+  a row that have at least one lease or event; a task done before the runtime saw it (an imported backlog) is skipped.
+- **Read side.** Aggregates are computed on read over rows recorded since a time: count by outcome, median and max of
+  tokens and wall time, repair cycles and repair rate (share of tasks with one), holds, questions and the intervention
+  rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
+  one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
+  line over the window since the previous digest when at least one task landed.
+- **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
+  its `minions status --json`, one after another (never opening another project's DB, never starting a runtime), and
+  shows the `sinceRetro` line, tokens today and total, queue and workers per project plus totals; unreachable is a row.
+- **Left out.** Manual fixes by the owner and bugs found after landing (separate tasks).
+
+## Decision 20. Goals from the owner's raw ideas (owner goal `goal-intake`, 2026-11-15)
+
+Status: **design only.** Implementation tasks are filed separately and depend on this one.
+
+The owner sends a raw idea ("goal: faster openings") and the coordinator turns it into a well-formed goal that the
+runtime plans from, with no file editing. Decision 16 lets only the owner write goals (`goals.md`, copied in by the host
+at every start); this keeps that rule: the coordinator drafts, only the owner's vote adds.
+
+- **Flow.** (1) A message starting `goal:` (or one the session reads as a new standing objective) reaches a thread
+  session (Decision 6). (2) The coordinator reads `minions backlog goals --json`; if the idea fits an existing goal it
+  says so and drafts a replacement of that goal instead (`--replaces <id>`). (3) It drafts 2 or 3 formulations: a title
+  (at most 60 characters), 2-4 lines of text, a `Measure:` line, and runs `minions backlog goals propose --draft
+  '<json>' --draft '<json>' [--replaces <id>] --session <key> --json`. (4) The **runtime** (not the model) validates the
+  drafts, stores the proposal, and enqueues two outbox items into the thread: a `status` message with the full drafts,
+  numbered, and one `question` (key `goal:<proposalId>`) "Which goal should I add?" whose options are the numbered
+  titles plus a fixed last option **None of these**. (5) The owner's vote returns through the gateway, which adopts the
+  chosen draft (below), acks in the thread ("Added goal <title>; planning picks it up from the next pass"), and still
+  forwards `[poll answer] …` to the session for its context.
+- **Storage (recommended: option 1 below).** `<state>/goals-adopted.json`, a list of adopted records: `{ id (slug of
+  the title), title, text, measure, replaces?, proposalId, vote: { pollId, messageId, userId, optionId, at },
+  adoptedAt, exportedAt? }`. Proposals live in `goals.json` (`proposals: Record<proposalId, { drafts, replaces?,
+  session, questionKey, at, closed? }>`, at most 5 open, older ones closed and their polls stopped with `close_poll`).
+  `goalsView` (and so `backlog goals`, `humanGoals`, `planReason`, status, digest) merges the adopted goals that the
+  file does not yet contain (by id) after the file's goals, status open, tagged `source: adopted`; a `replaces` record
+  hides the replaced goal. The exhausted and blocked hashes include adopted goals, so an adoption lifts `exhausted`
+  and makes a plan wake possible at the next pass.
+- **Reaching the owner's goals.md.** The host appends every adopted record without `exportedAt` to the owner's goals
+  source (`goalsSourcePath`: `.minions/goals.md` in a shared install, `<project dir>/goals.md` in a private one) at
+  `minions pull` and `minions start` (before `refreshDerived` copies the file in): a `## <title>` block with the text,
+  `Status: open`, `Measure: …` and `<!-- added from Telegram <date>, poll <pollId> -->`; a `replaces` record rewrites
+  that goal's block in place. Never committed: the owner sees it in `git status` and commits it (the command prints
+  "goals.md: 1 goal added from Telegram, commit it"). Then it marks the record `exportedAt` (through the runtime, as
+  `settings requests mark` does), so a goal the owner later deletes from the file is never added back. The file is
+  the source of truth from then on; until then the view's merge keeps the goal alive across restarts.
+- **Owner-only guarantee.** The adopted record is written only by `adoptGoal(voteRef)`, which requires a **vote row**:
+  new table `poll_votes(id, poll_id, message_id, user_id, option_ids, at)`, inserted only by the gateway when the
+  channel delivers a `poll_answer` whose sender passes `isOwner` (access.json `allowFrom`). The check: the row exists;
+  its `message_id` is a `tg_messages` row whose `outbox_key` is the proposal's `goal:<proposalId>` question, sent by
+  the runtime; the proposal is open; the option index is a draft (not None of these). The draft adopted is the one
+  stored at `propose` time, never text from the vote or the session. `minions backlog goals adopt <voteRef>` exists only
+  to re-apply a vote whose apply failed (idempotent per vote and proposal); it takes no title or text. What the
+  coordinator and workers cannot do with minions commands: add or change a goal without an owner vote row, adopt a
+  draft other than the one voted, reuse a vote for another proposal, or vote (a poll answer is the owner's Telegram
+  account). Workers are refused `goals propose|adopt` like every `backlog goals` write. **Limit:** the coordinator
+  shares the runtime's uid and can write the DB with raw tools (Known limits); the host export is the backstop: it
+  lists each goal it appends with its poll id, and the owner sees the diff. Option 2 closes this gap fully.
+- **Without Telegram.** Sessions are always on (Decision 22); without a bot there is no gateway, so no poll is posted
+  and no vote row exists: goals come from `goals.md` only.
+- **Failure modes.**
+  - **None of these:** the proposal closes; the runtime acks "Tell me in your own words what you want" and the
+    session's next `propose` (with the owner's wording as one draft) starts a new poll. A free-text reply instead of
+    a vote adopts nothing: the coordinator answers with a new `propose`.
+  - **Duplicates:** `propose` refuses a draft whose id equals a goal in the file or an adopted one unless `--replaces`
+    names it; two drafts of one proposal with the same id are refused. Semantic overlap is the prompt's job (step 2).
+    A second vote on the same poll (the owner changes the answer) replaces the adopted record while it is not exported;
+    after export it is a new proposal.
+  - **Owner edits later:** after export the file wins (the record is hidden by id or `exportedAt`); an edit before
+    export (the owner writes the same `## title` by hand) also wins by id. Marks (`goals set`) apply to adopted goals
+    as to file goals, with `fileStatus` = open. The owner can change a goal from Telegram the same way (`goal: change
+    <goal> …` -> `propose --replaces`).
+  - **Adopted while a plan wake runs:** the running pass does not see it (it read the view at its start); the
+    adoption changes the goals hash, so the next routine pass may plan again within `minPlanGapMinutes` and the daily
+    cap. Writes to `goals.json` and `goals-adopted.json` are atomic (`writeGoalsState` pattern) and adopt takes the
+    same lock as `goals record`, so a concurrent `record idle` cannot cover a goal it never saw (its hash differs).
+  - **Proposal expired** (7 days, or superseded): a late vote is ignored with an ack "That poll is closed".
+- **CLI** (folded into `backlog goals`, no new command): `goals propose --draft <json>... [--replaces <id>] --session
+  <key>`, `goals adopt <voteRef>`, `goals proposals [--json]` (open proposals, for the session's handoff note).
+  `backlog goals --json` gains `source` per goal and `proposals`.
+- **Prompts** (the follow-up task changes them; not this one): `src/runtime/router-prompt.ts` thread and general
+  session text: "A raw goal idea (`goal: …`): check the existing goals, draft 2-3 formulations (title, 2-4 lines,
+  Measure), run `backlog goals propose`; never write goals.md, never enqueue the goal poll yourself; on None of these
+  ask for the owner's words and propose again." `templates/plugin/skills/intake/SKILL.md`: a `goal:` message is not a
+  task; `src/plugin/generate.ts` `goalsGuidance`: goals come from the file or an owner vote.
+- **Test plan** (unit tier, fakes): propose validation (2-3 drafts, lengths, duplicate ids, `--replaces` unknown id,
+  sessions off refused, workers refused); outbox items and options (None of these last); gateway: an owner vote adopts,
+  a non-owner vote, a vote on another question and a None vote adopt nothing; `adopt` without a vote row, with a row for
+  another proposal, and twice (idempotent); `goalsView` merge, `replaces` hiding, file-by-id wins; the exhausted hash
+  lifts on adoption; host export appends once, rewrites a replaced block, never re-adds after the owner deletes it,
+  keeps the owner's other text byte for byte; prompt snapshot assertions for the new text.
+
+**Poll for the owner** (where the chosen goal lives):
+
+1. **(Recommended)** State file `goals-adopted.json`, merged into the goals view at once, appended to the owner's
+   goals.md by the host at `pull`/`start` for the owner to commit. Works with one bot and no remote; the residual risk
+   is a coordinator forging state with raw writes, visible in the owner's diff.
+2. Host publisher bot (Decision 17) asks the goal poll and, on the owner's tap, appends to goals.md and refreshes the
+   runtime copy. Unforgeable, but needs the publisher installed (a git remote), and the poll comes from a second bot,
+   outside the thread.
+3. A task branch edits `.minions/goals.md` and lands with the host-signed approval of a sensitive path. Reuses
+   existing gates, but goals arrive only after review and merge, and private installs (no goals.md in git) are left out.
+
+**Implementation tasks:**
+
+1. Runtime: proposals, `poll_votes`, `goals propose|adopt|proposals`, gateway apply, `goalsView` merge and hashes,
+   with the unit tests above.
+2. Host: export adopted goals into the owner's goals source at `pull`/`start`, mark `exportedAt`, with tests.
+3. Prompts and docs: router-prompt thread/general text, intake skill, `goalsGuidance`, `docs/guide.md` and
+   `docs/cli.md`.
+
+## Decision 21. One owner, many projects (design)
+
+Status: **design only (task-149), awaiting the owner's poll.** [multi-project.md](multi-project.md) designs five parts
+the owner picks from: `doctor --all` and `upgrade --all` on the existing commands; one shared daily token cap pushed
+by the host into each runtime's derived config dir and enforced by `spendCaps`; a cross-project view on the publisher
+bot (renamed the host bot) while conversation stays one bot per project; teams that come back after a reboot through
+the publisher's launchd service (an `autostart` registry mark, one start pass per boot); and `/observe` filing an
+observation with a redacted evidence bundle into the project marked as the intake. No top-level command, no model on
+the host (Decision 9 stands); about 1,000 non-test lines in all, nine cap-sized tasks.
+
+## Decision 22. One coordinator context mechanism: headless sessions only (owner, task-152)
+
+Status: **decided and built** (owner's poll on task-152: option 1; packages task-152.1 to task-152.5). Design and
+options: [one-coordinator-context.md](one-coordinator-context.md); per-package records in
+[smaller-minions.md](smaller-minions.md). Goal "A smaller minions".
+
+- **One mechanism.** Of the two coordinator context mechanisms (the single interactive coordinator that restarted
+  itself to reset and was restarted by routine wakes and crash starts, and the headless sessions under the supervisor
+  with the gateway, Decisions 6 and 7), only the headless sessions stay. They are always on; the supervisor always
+  runs.
+- **The terminal session.** `minions start` attaches to window 0 of the tmux session `coordinator`: one interactive
+  claude scoped `session:terminal`, without Telegram tools, Stop guard or automatic reset (the owner uses `/clear`;
+  `coordinator handoff` stays). With Telegram the gateway is the wrapper's child and window 1 follows its log; without
+  Telegram a UserPromptSubmit hook (`minions hook prompt`) shows the due notices at the next prompt.
+- **No claude is restarted to reset or wake.** Gone: the routine's wake and crash start (`restart --wake`, `run
+  --wake`), the global Stop guard, the unscoped context reset and its restart guidance, `minions session
+  new|attach|list` (inventory C7). Plain `coordinator restart` (host upgrade, `--recover`) stays; the routine only
+  sends planning messages to the `general` session.
+- **Keys removed:** `coordinator.sessions.enabled`, `routine.minWakeGapMinutes`, `routine.maxWakesPerDay`; an old
+  config's value is dropped on load. `coordinator.contextReset.*` stays: the headless sessions use it.
+- **Trade-off accepted:** supervised (terminal-only) projects now spend model tokens in headless task sessions without
+  the owner present, and the terminal session's context grows until the owner clears it.
+
+## Decision 23. Security gaps on the host runtime (design)
+
+Status: **built (packages 1-3: task-204, task-205, task-206); the owner chose option 1 (sandbox-backed isolation plus
+value masking) on 2026-11-28.** [security-gaps.md](security-gaps.md) maps, from the
+code, which process holds which secret and when, and designs the fix for the two "Known limits" below on the macOS
+host runtime: keep granted secrets in the worker's own env and rely on the sandbox's same-sandbox process rule against
+siblings (a broker and per-worker macOS users are weighed and not recommended first), add per-lease sandbox read
+fences for sibling config dirs, logs, submissions and scratch, and mask known secret values (and their encodings) at
+submit, at record, in the worker tail and in outbound Telegram text. The measure holds only with the sandbox on; this
+project runs with `coordinator.sandbox false`, so `status` and `doctor` show isolation as off. Three packages of
+at most about 400 lines (a fourth for the broker option, not chosen).
+
 ## Reversed decisions
 
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
@@ -516,6 +984,8 @@ trusted host process does the push, out of every agent's reach.
   container) and unattended-delivery.md (PR and CI sync, GitHub intake in the routine pass): removed by Decision 8.
 - Risk-based testing (per-task tester on QA labels, sensitive paths or a reviewer's `needsQa`; README Testing):
   replaced by Decision 12.
+- Decision 6 ("terminal-only projects keep the single coordinator") and Decision 13 (extra terminal sessions with
+  `minions session`): replaced by Decision 22, headless sessions only.
 - coordinator-sessions.md phase 7 (task sessions dispatch their stages) and the reset barrier, and unattended-delivery.md
   item 6 (`work advance`) and the routine's runnable wakes: removed by Decision 10.
 - spec.md and bootstrap.md (three init profiles, the full init wizard, setup's opt-in local integration question):
@@ -525,14 +995,30 @@ trusted host process does the push, out of every agent's reach.
   push or hold a push credential, and the rest of Decision 8 stands (no CI awareness or CI gate, no GitHub intake, no
   `git.push` / `pr.*` capabilities, no pre-claim sync from origin).
 
+## Removed designs
+
+Design documents of removed features were deleted (task-144.1); git keeps their text, and the decisions above say
+what replaced them:
+
+- `host-manager.md` and `host-manager-assistant.md`: the host manager and its setup assistant, removed by Decision 9.
+- `bootstrap.md`: GitHub delivery, CI gates and the original bootstrap plan, removed by Decision 8 (its init profiles
+  were replaced by Decision 11).
+- `unattended-delivery.md`: PR and CI sync, GitHub intake and `work advance`, removed by Decisions 8 and 10 (the
+  routine pass and the digest it designed are still built; see src/runtime/routine.ts and digest.ts).
+- `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
+  (its D2 "buttons over polls" was reversed by Decision 5).
+
 ## Known limits (review of the build, 2026-10-31)
 
-- **Secrets in Docker.** Workers run as the same user as the coordinator: a worker's env is readable through
-  `/proc/<pid>/environ`, and the secrets dir through a Bash path the guard cannot see. On the host runtime the
-  sandbox is the boundary for the files; whether sandboxed Bash can read a running worker's env (`ps eww <pid>`, same
-  uid) is not verified. A per-worker uid or a secret broker would close both.
-- **Secret values are not masked** in worker results or in the coordinator's view of them (the process runner masks
-  its own). The worker log and config dir are removed when the lease ends.
+- **Secrets across workers: closed with the sandbox on** ([security-gaps.md](security-gaps.md), Decision 23). Per-lease
+  read fences deny a worker's Bash every sibling's config dir, log, submission and scratch, and the secrets dir; a
+  sibling's `ps eww` fails (measured by the macOS integration test against sandbox-runtime 0.0.81). Still open with
+  `coordinator.sandbox false` (this project) or for commands under `unsandboxedCommands`/`sshHosts`: those run as the
+  owner's user and read every same-uid env and file. `minions status` and `doctor` show `isolation` off then.
+- **Secret values in results: closed** (masking does not depend on the sandbox; [security-gaps.md](security-gaps.md)
+  part C). Known values of 8+ bytes and their JSON, base64 and percent forms are masked at submit, at record, in the
+  worker tail and in outbound Telegram text. Not caught: derived or re-encoded values, values under 8 bytes, values
+  committed to the repo; a granted worker can still print its own secret (the prompt forbids it).
 - **Process-harness roles** do not receive owner secrets or `env` yet; a launch of a role with a grant is refused.
 - **`control undo`** restores the overlay snapshot from before a revision: later changes are reverted too, and the
   response lists every key it changes.

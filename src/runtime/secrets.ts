@@ -6,10 +6,12 @@
 //   MINIONS_SECRETS_DIR in the host runtime, where the sandbox denies reading it).
 // - Manifest (no values): secrets.json next to the runtime config, readable by the coordinator, written by the host.
 import { readFileSync } from 'node:fs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { RESERVED_ENV, SECRET_NAME } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
+import { MIN_MASK_BYTES } from '../core/redact.js';
 
 export const MAX_SECRET_BYTES = 64 * 1024;
 
@@ -57,4 +59,55 @@ export function secretEnv(secretsDir: string, manifest: SecretManifest, role: st
     }
   }
   return out;
+}
+
+const maskable = (v: string) => Buffer.byteLength(v, 'utf8') >= MIN_MASK_BYTES;
+
+/** The value of one secret file (trimmed), or null when it is missing, not a regular file, too large or too short to mask. */
+async function secretFileValue(file: string): Promise<string | null> {
+  const st = await lstat(file).catch(() => null);
+  if (!st?.isFile() || st.size > MAX_SECRET_BYTES) return null;
+  const v = (await readFile(file, 'utf8').catch(() => '')).trim();
+  return maskable(v) ? v : null;
+}
+
+/** The values of the regular files directly in `dir` (missing dir: none). */
+export async function secretFileValues(dir: string): Promise<string[]> {
+  const names = await readdir(dir).catch(() => [] as string[]);
+  const out: string[] = [];
+  for (const n of names) { const v = await secretFileValue(join(dir, n)); if (v !== null) out.push(v); }
+  return out;
+}
+
+export interface SecretFilePaths { secretsDir: string; apiKeyFile?: string; telegramTokenFile?: string; claudeHeadlessTokenFile?: string }
+
+/**
+ * Every secret value this runtime knows, for masking (unsandboxed code only: the sandbox denies these reads): the files
+ * in the secrets dir, every owner secret under secrets/env, the API key, the bot token and the headless login token.
+ * Missing files are skipped; values under 8 bytes are left out (they are never masked).
+ */
+export async function knownSecretValues(paths: SecretFilePaths): Promise<string[]> {
+  const out = new Set([...await secretFileValues(paths.secretsDir), ...await secretFileValues(ownerSecretsDir(paths.secretsDir))]);
+  for (const f of [paths.apiKeyFile, paths.telegramTokenFile, paths.claudeHeadlessTokenFile]) {
+    const v = f ? await secretFileValue(f) : null;
+    if (v !== null) out.add(v);
+  }
+  return [...out];
+}
+
+/**
+ * The values of the secrets granted to `role` as they are in `env` (the worker's own env: its sandboxed Bash cannot read
+ * the secrets dir). Names come from the value-free manifest; an unreadable manifest gives none.
+ */
+export function grantedEnvValues(manifestFile: string, role: string, env: NodeJS.ProcessEnv): string[] {
+  let manifest: SecretManifest;
+  try { manifest = readManifest(manifestFile); } catch { return []; }
+  const out = new Set<string>();
+  for (const { name, roles } of listGrants(manifest)) {
+    const v = roles.includes(role) ? env[name] : undefined;
+    if (v === undefined) continue;
+    if (maskable(v)) out.add(v);
+    if (maskable(v.trim())) out.add(v.trim());
+  }
+  return [...out];
 }

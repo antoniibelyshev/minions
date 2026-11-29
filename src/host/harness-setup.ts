@@ -13,8 +13,7 @@
 // - Everything goes to the host-only config.local.json, like the other setup choices. The whole planned layer is
 //   validated with the full config rules before anything is recorded; a refusal records nothing (a key stored in the
 //   same run stays stored and is reported).
-// - Junie has no adapter yet (U-J1), so the Junie answer keeps Claude Code. The host runtime refuses process harnesses
-//   (D9), so the question is not asked there.
+// - The host runtime refuses process harnesses (D9), so the question is not asked there.
 // - The default runtime image ships the pinned Codex CLI (task-14.15); the step says so and that `minions doctor`
 //   reports it (harness.codex).
 import { CURRENT_PHASE, HARNESSES, isProcessHarness, type HarnessId } from '../config/harnesses.js';
@@ -37,7 +36,7 @@ export const PILOT_ROLE = 'codex-reviewer';
 export const SETUP_CODEX_MODEL = 'gpt-6.1-sol';
 
 /** The answers of the question; `later` = "Other / later". */
-export const AGENT_CHOICES = ['claude', 'codex', 'junie', 'later'] as const;
+export const AGENT_CHOICES = ['claude', 'codex', 'later'] as const;
 export type AgentChoice = (typeof AGENT_CHOICES)[number];
 
 /** The pilot role (D9 option b): a read-only gate on Codex, a second opinion after the Claude reviewer. */
@@ -142,13 +141,10 @@ export async function harnessStep(x: HarnessStepInput): Promise<HarnessStepResul
 
   io.info('  Claude Code does the work by default. You can also authorize OpenAI Codex CLI for the whole squad, as far as this version allows:');
   for (const l of phaseScopeLines(HARNESSES.codex.label)) io.info(`  ${l}`);
-  io.info(`  JetBrains Junie is not supported yet. Per-role choices are in ${x.inRepo('minions settings')} (Agents).`);
-  const choice = await choose(io, 'Which agent should do the work?', current === 'junie' ? 'later' : current as AgentChoice, AGENT_CHOICES);
+  io.info(`  Per-role choices are in ${x.inRepo('minions settings')} (Agents).`);
+  const choice = await choose(io, 'Which agent should do the work?', current as AgentChoice, AGENT_CHOICES);
 
   if (choice === 'later') return onProcess.length ? { status: 'kept', detail: keepDetail } : { status: 'skipped', detail: 'not chosen now; workers stay on Claude Code', later };
-  if (choice === 'junie') {
-    return { status: 'skipped', detail: 'JetBrains Junie is not supported yet (its adapter is pending); workers stay on Claude Code', later };
-  }
   if (choice === 'claude') {
     if (current === 'claude') return { status: onProcess.length ? 'kept' : 'skipped', detail: keepDetail, ...(onProcess.length ? {} : { later }) };
     x.setLocal('harnesses.default', 'claude');

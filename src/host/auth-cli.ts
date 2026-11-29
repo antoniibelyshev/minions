@@ -7,7 +7,7 @@ import { parseWith } from '../core/fsutil.js';
 import { emit, redact } from '../core/output.js';
 import { CONTAINER, defaultsPath, projectPaths } from '../core/paths.js';
 import {
-  API_KEY_HELPER, ClaudeAuthSchema, PRESETS, PRESET_NAMES, authOf, checkUrl, ensureSecretsDir, isKeyAuth, loadAuthState,
+  ClaudeAuthSchema, PRESETS, PRESET_NAMES, authOf, checkUrl, ensureSecretsDir, isKeyAuth, loadAuthState,
   loadDefaults, parseEnvPairs, refreshKey, removeKeyFile, resolveOnPath, saveDefaults, secretStatus, summarize,
   type AuthState, type AuthSummary, type ClaudeAuth, type Runner, type SecretStatus,
 } from './auth.js';
@@ -16,9 +16,9 @@ import {
   type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind, type CredentialStatus,
 } from './credentials.js';
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
-import { loadEffectiveConfig, loadProjectJson } from './project.js';
+import { loadEffectiveConfig, loadHostProject } from './project.js';
 import { projectForPath } from './registry.js';
-import { probeSecretsAccess, secretFileMode, type SecretsAccess } from './secrets-access.js';
+import { SECRET_FILE_MODE } from './secrets-access.js';
 
 export interface AuthSetFlags {
   file?: string;
@@ -30,7 +30,6 @@ export interface AuthSetFlags {
   baseUrl?: string;
   refreshMinutes?: string;
   timeoutMs?: string;
-  rewriteLoopback?: boolean;
   global?: boolean;
   yes?: boolean;
   /** login: also store a headless token (`claude setup-token`) for minions-launched headless runs (task-96). */
@@ -98,7 +97,6 @@ export async function buildAuth(method: string, argv: string[], o: AuthSetFlags,
     if (refreshMinutes !== undefined) a.refreshMinutes = refreshMinutes;
     if (timeoutMs !== undefined) a.timeoutMs = timeoutMs;
   }
-  if (o.rewriteLoopback === false) a.rewriteLoopback = false;
   return parseWith(ClaudeAuthSchema, a, 'auth set');
 }
 
@@ -116,14 +114,12 @@ export interface AuthPlan {
   projectId: string | null;
   auth: AuthSummary;
   hostReads: string;
-  containerSettings: { apiKeyHelper: string } | null;
   headlessToken: HeadlessTokenPlan | null;
   writes: string[];
   notes: string[];
 }
 
-/** `access` decides the key file mode shown in `writes` (0600, or 0640 with a private group on Linux). */
-export function authPlan(a: ClaudeAuth, projectId: string | null, access: SecretsAccess = probeSecretsAccess(), headless: HeadlessTokenPlan['action'] | null = null): AuthPlan {
+export function authPlan(a: ClaudeAuth, projectId: string | null, headless: HeadlessTokenPlan['action'] | null = null): AuthPlan {
   const paths = projectId ? projectPaths(projectId) : null;
   const notes: string[] = [];
   const headlessToken = headless && paths ? { action: headless, file: paths.claudeHeadlessTokenFile, containerPath: CONTAINER.claudeHeadlessTokenFile } : null;
@@ -135,7 +131,7 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, access: Secret
     notes.push('The key is readable by any process in the container (all agents share it).');
     if (a.method === 'helper') notes.push('The helper command runs on the host with your user rights; it is stored only in host-side configuration.');
   }
-  if (projectId) notes.push('compose.yaml is regenerated; `minions start` recreates the container with the new settings.');
+  if (projectId) notes.push('`minions start` applies the new settings.');
   else notes.push('Applies to projects created by `minions init` from now on; existing projects keep their setting.');
   return {
     scope: projectId ? 'project' : 'global',
@@ -143,10 +139,9 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, access: Secret
     auth: summarize(a, paths?.secretsDir),
     hostReads: a.method === 'login' ? 'nothing (no key is provisioned)'
       : `${summarize(a).source}; on every \`minions start\`, \`minions auth refresh\`${a.method === 'helper' ? ` and every ${a.refreshMinutes ?? 30} min while \`minions start\` is attached` : ''}`,
-    containerSettings: isKeyAuth(a) ? { apiKeyHelper: API_KEY_HELPER } : null,
     headlessToken,
-    writes: projectId ? [paths!.projectJson, paths!.composeYaml, ...(isKeyAuth(a) ? [`${paths!.apiKeyFile} (${secretFileMode(access).toString(8).padStart(4, '0')})`] : []),
-      ...(headlessToken?.action === 'store' ? ['host credential store (Keychain, Secret Service or a 0600 file)', `${headlessToken.file} (${secretFileMode(access).toString(8).padStart(4, '0')})`] : []),
+    writes: projectId ? [paths!.projectJson, ...(isKeyAuth(a) ? [`${paths!.apiKeyFile} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
+      ...(headlessToken?.action === 'store' ? ['host credential store (Keychain, Secret Service or a 0600 file)', `${headlessToken.file} (${SECRET_FILE_MODE.toString(8).padStart(4, '0')})`] : []),
       ...(headlessToken?.action === 'remove' ? [`host credential store and ${headlessToken.file} (removed)`] : [])] : [defaultsPath()],
     notes,
   };
@@ -158,9 +153,8 @@ export function formatAuthPlan(p: AuthPlan): string {
   const L = [`Claude authorization ${p.scope === 'global' ? 'default for new projects' : `for project ${p.projectId}`}: ${p.auth.method}${p.auth.preset ? ` (preset ${p.auth.preset})` : ''}`];
   L.push(`  host reads: ${p.hostReads}`);
   if (p.auth.command) L.push(`  host command (argv, no shell): ${JSON.stringify(p.auth.command)}`);
-  L.push(`  container env: ${envLines(p.auth.containerEnv)}`);
+  L.push(`  env: ${envLines(p.auth.env)}`);
   L.push(`  mount: ${p.auth.mount ?? 'none'}`);
-  if (p.containerSettings) L.push(`  Claude Code in the container: apiKeyHelper "${p.containerSettings.apiKeyHelper}"`);
   if (p.headlessToken) L.push(`  headless token (live runs): ${p.headlessToken.action === 'store' ? `store; mounted at ${p.headlessToken.containerPath}` : 'remove'}`);
   L.push(`  writes: ${p.writes.join(', ')}`);
   for (const n of p.notes) L.push(`  note: ${n}`);
@@ -191,7 +185,7 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
   const headless = o.headlessToken ? 'store' : o.removeHeadlessToken ? 'remove' : null;
   if (headless && o.global) throw new MinionsError('INVALID_CONFIG', 'The headless token is per project: run `minions auth set login --headless-token` inside the project, without --global.');
   const ref = o.global ? null : await projectForPath(deps.cwd);
-  const plan = authPlan(a, ref?.projectId ?? null, probeSecretsAccess(), headless);
+  const plan = authPlan(a, ref?.projectId ?? null, headless);
   const warnings: string[] = [];
   if (a.method === 'helper') {
     const cmd = a.command[0]!;
@@ -213,7 +207,7 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
     await saveDefaults({ ...(await loadDefaults()), claudeAuth: a });
     return { dryRun: false, applied: true, plan, warnings };
   }
-  const project = { ...(await loadProjectJson(ref.projectId)), claudeAuth: a };
+  const project = { ...(await loadHostProject(ref.projectId)), claudeAuth: a };
   await writeGenerated(project.projectId, projectPaths(project.projectId).projectJson, projectJsonBytes(project));
   if (isKeyAuth(a)) await ensureSecretsDir(project.projectId);
   const eff = await loadEffectiveConfig(project);
@@ -264,7 +258,7 @@ export async function runAuthShow(o: { global?: boolean }, deps: AuthDeps): Prom
     return { scope: 'global', projectId: null, explicit: !!defaults.claudeAuth, auth: summarize(defaults.claudeAuth ?? { method: 'login' }), secret: null, state: null, globalDefault: null, codex: null, headless: null };
   }
   const { projectId } = await projectForPath(deps.cwd);
-  const project = await loadProjectJson(projectId);
+  const project = await loadHostProject(projectId);
   const a = authOf(project);
   return {
     scope: 'project', projectId, explicit: !!project.claudeAuth,
@@ -283,7 +277,7 @@ export function formatAuthShow(r: AuthShowResult): string {
   const L = [`Claude authorization (${r.scope === 'global' ? 'global default for new projects' : `project ${r.projectId}`}): ${r.auth.method}${r.auth.preset ? ` (preset ${r.auth.preset})` : ''}${r.explicit ? '' : ' [default]'}`];
   L.push(`  source: ${r.auth.source}`);
   if (r.auth.refreshMinutes) L.push(`  refresh: on start, \`minions auth refresh\`, and every ${r.auth.refreshMinutes} min while attached`);
-  L.push(`  container env: ${envLines(r.auth.containerEnv)}`);
+  L.push(`  env: ${envLines(r.auth.env)}`);
   L.push(`  mount: ${r.auth.mount ?? 'none'}`);
   if (r.secret) L.push(`  secret file: ${r.secret.present ? `present (mode ${r.secret.mode}), last refreshed ${r.secret.updatedAt}` : 'missing — run `minions auth refresh` or `minions start`'}`);
   if (r.state?.lastError) L.push(`  last refresh error (${r.state.lastAttemptAt}): ${r.state.lastError}`);
@@ -299,7 +293,7 @@ export function formatAuthShow(r: AuthShowResult): string {
 
 export async function runAuthRefresh(deps: AuthDeps): Promise<{ projectId: string; method: string; refreshed: boolean; refreshedAt?: string; secretFile?: string; note?: string }> {
   const { projectId } = await projectForPath(deps.cwd);
-  const a = authOf(await loadProjectJson(projectId));
+  const a = authOf(await loadHostProject(projectId));
   if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login inside the container)' };
   const r = await refreshKey(projectId, a, { runner: deps.runner, env: deps.env });
   return { projectId, method: a.method, refreshed: true, ...r };

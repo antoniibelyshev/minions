@@ -9,7 +9,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup } from '../../src/runtime/state-backup.js';
 import { tmp } from './fixtures.js';
 
-const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 
 /** Runs fn while a second connection holds the write lock (BEGIN IMMEDIATE) on dbPath. */
 async function withWriteLockHeld<T>(dbPath: string, fn: () => Promise<T> | T): Promise<T> {
@@ -28,7 +28,7 @@ describe('runtime DB open under a held write lock', () => {
       const db = openDb(p.db);
       try {
         expect(db.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-        expect(db.guard().count).toBe(0);
+        expect(db.activeLeases()).toEqual([]);
       } finally { db.close(); }
       // Before the fix this blocked for the whole busy_timeout (5 s) and then threw "database is locked".
       expect(Date.now() - started).toBeLessThan(2000);

@@ -1,20 +1,19 @@
 // Coordinator launch with Telegram: the exec wrapper, the launch decision, and the controlled restart.
 // Everything runs with fakes (spawn, runner, probe); no tmux, claude, or network.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import {
-  buildClaudeCommand, decideTelegram, launchFingerprint, readMountedToken, runCoordinator, syncCoordinator,
+  buildClaudeCommand, buildTerminalCommand, decideTelegram, launchFingerprint, readMountedToken, runCoordinator, syncCoordinator,
   coordinatorSettings, coordinatorWrapper, exitCodeOf, readExitRecord, TELEGRAM_HOOK_COMMAND,
-  TELEGRAM_TOKEN_ENV, type SignalTarget, type SpawnLike,
+  TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, type SignalTarget, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
-import { hostChannelServerProbe, MINIONS_TELEGRAM_TOOLS } from '../../src/telegram/channel/launch.js';
-import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
+import { hostChannelServerProbe, MINIONS_TELEGRAM_TOOLS } from '../../packages/telegram-channel/src/channel/launch.js';
 import { defaults, FAKE_MINIONS, runHookCommand } from '../helpers.js';
 import { tmp } from '../runtime/fixtures.js';
 
@@ -32,10 +31,9 @@ const version = (v: string | null = '2.1.308 (Claude Code)') => ({ claudeVersion
 const autoModes = async () => ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 const terminalCfg = (): MinionsConfig => { const c = defaults(); c.communication.channel = 'terminal'; return c; };
 
-const telegramCfg = (over: Partial<MinionsConfig['container']> = {}): MinionsConfig => {
+const telegramCfg = (): MinionsConfig => {
   const c = defaults();
   c.communication.channel = 'telegram';
-  Object.assign(c.container, over);
   return c;
 };
 
@@ -81,10 +79,9 @@ function fakeSpawn() {
 
 describe('Telegram launch decision', () => {
   const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
-  it('enables Telegram only when selected, networked, provisioned and the channel server can run', () => {
+  it('enables Telegram only when selected, provisioned and the channel server can run', () => {
     expect(decideTelegram(telegramCfg(), tok, available())).toMatchObject({ enabled: true, server: 'minions' });
     expect(decideTelegram(terminalCfg(), tok, available())).toEqual({ enabled: false, reason: 'communication.channel is terminal' });
-    expect(decideTelegram(telegramCfg({ network: 'none' }), tok, available()).reason).toMatch(/network is none/);
     expect(decideTelegram(telegramCfg(), { state: 'missing' }, available()).reason).toMatch(/not provisioned; run `minions auth telegram`/);
     expect(decideTelegram(telegramCfg(), { state: 'invalid', detail: 'not a Telegram bot token' }, available()).reason).toMatch(/not a Telegram bot token/);
     expect(decideTelegram(telegramCfg(), tok, oldClaude()).enabled).toBe(false);
@@ -113,25 +110,6 @@ describe('Telegram launch decision', () => {
 });
 
 describe('coordinator exec wrapper', () => {
-  it('Docker uses the minions channel server: `minions` on PATH, the token only in its file', async () => {
-    const { paths } = layout();
-    const { calls, spawn } = fakeSpawn();
-    const logs: string[] = [];
-    const parentEnv = { PATH: '/usr/bin', HOME: '/home/node', [TELEGRAM_TOKEN_ENV]: TOKEN };
-    const code = await runCoordinator(telegramCfg(), { paths, permissionModes: autoModes, spawn, env: parentEnv, ...version(), log: (l) => logs.push(l) });
-    expect(code).toBe(0);
-    const c = calls[0]!;
-    expect(c.cmd).toBe('claude');
-    const mcp = JSON.parse(c.args[c.args.indexOf('--mcp-config') + 1]!) as { mcpServers: Record<string, { command: string; env: Record<string, string> }> };
-    expect(Object.values(mcp.mcpServers)[0]).toMatchObject({ command: 'minions', env: { [TOKEN_FILE_ENV]: paths.telegramTokenFile, [LAUNCH_ENV]: 'launch-1' } });
-    expect(c.env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
-    expect(JSON.stringify(c.args)).not.toContain(TOKEN);
-    expect(logs.join('\n')).not.toContain(TOKEN);
-    const rec = readFileSync(paths.coordinatorLaunch, 'utf8');
-    expect(rec).not.toContain(TOKEN.split(':')[1]!);
-    expect(JSON.parse(rec)).toMatchObject({ version: 1, channel: 'telegram', telegram: { enabled: true, server: 'minions' }, launchId: 'launch-1' });
-  });
-
   it('falls back to terminal with a precise reason and drops an inherited token', async () => {
     const { paths } = layout(null);
     const { calls, spawn } = fakeSpawn();
@@ -144,14 +122,16 @@ describe('coordinator exec wrapper', () => {
     expect(probed).toBe(false);
   });
 
-  it('auto channel: Telegram with a mounted token; quiet terminal mode without one', async () => {
+  it('auto channel: the Telegram gateway with a mounted token; quiet terminal mode without one', async () => {
     const auto = defaults();
     expect(auto.communication.channel).toBe('auto');
     const withTok = layout();
     const a = fakeSpawn();
     const logs: string[] = [];
     await runCoordinator(auto, { paths: withTok.paths, permissionModes: autoModes, spawn: a.spawn, env: {}, ...version(), log: (l) => logs.push(l) });
-    expect(a.calls[0]!.args).toContain('--mcp-config');
+    // Sessions are always on (task-152.1): Telegram runs the gateway next to the terminal session.
+    expect(a.calls[0]!.args).toEqual(['telegram', 'gateway']);
+    expect(a.calls[1]!.args).not.toContain('--mcp-config');
     expect(logs.join('\n')).toMatch(/Telegram enabled \(communication.channel auto: bot token stored\)/);
 
     const noTok = layout(null);
@@ -264,12 +244,12 @@ describe('tester edge cases: terminal mode through the wrapper', () => {
     const { calls, spawn } = fakeSpawn();
     const parentEnv = { PATH: '/usr/bin', HOME: '/home/node', TELEGRAM_BOT_TOKEN: TOKEN, CLAUDE_CONFIG_DIR: '/home/node/.claude' };
     await runCoordinator(terminalCfg(), { paths, permissionModes: autoModes, spawn, env: parentEnv, log: () => {} });
-    const expected = await buildClaudeCommand(terminalCfg(), paths);
+    const expected = await buildTerminalCommand(terminalCfg(), paths, { permissionModes: await autoModes(), notices: true });
     expect(calls[0]!.cmd).toBe('claude');
     expect(calls[0]!.args).toEqual(expected.args);
     expect(calls[0]!.args).not.toContain('--channels');
     expect(calls[0]!.args.join('\n')).not.toContain('mcp__plugin_telegram');
-    expect(calls[0]!.env).toEqual({ PATH: '/usr/bin', HOME: '/home/node', CLAUDE_CONFIG_DIR: '/home/node/.claude' });
+    expect(calls[0]!.env).toEqual({ PATH: '/usr/bin', HOME: '/home/node', CLAUDE_CONFIG_DIR: '/home/node/.claude', MINIONS_SESSION: TERMINAL_SESSION });
     expect(parentEnv.TELEGRAM_BOT_TOKEN).toBe(TOKEN); // caller's object is not mutated
   });
 

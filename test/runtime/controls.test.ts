@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Command } from 'commander';
 import { describe, expect, it, vi } from 'vitest';
 import { buildProgram } from '../../src/program.js';
-import { cancelWork, CONTROLS, controlsTable, formatCancel, matchControl } from '../../src/runtime/controls.js';
+import { cancelWork, CONTROLS, controlsTable, formatCancel } from '../../src/runtime/controls.js';
 import { generatePlugin } from '../../src/plugin/generate.js';
 import { git } from '../../src/runtime/worktree.js';
 import { defaults } from '../helpers.js';
@@ -15,31 +15,6 @@ import { commitFile, initRepo, makeDefaultEnv, makeEnv, result, type Env } from 
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
 describe('control mapping', () => {
-  it.each([
-    ['pause intake', ['pause', '--intake']],
-    ['Pause starts.', ['pause', '--starts']],
-    ['pause', ['pause']],
-    ['resume', ['resume']],
-    ['Resume intake', ['resume', '--intake']],
-    ['status?', ['status']],
-    ['/status', ['status']],
-    ['cancel task-2.3', ['work', 'cancel', 'task-2.3', '--reason', 'owner cancelled']],
-    ['Cancel TASK-7', ['work', 'cancel', 'task-7', '--reason', 'owner cancelled']],
-    ['cancel all', ['work', 'cancel', '--all', '--reason', 'owner cancelled']],
-  ])('"%s" maps to minions %j', (text, argv) => {
-    expect(matchControl(text)?.argv).toEqual(argv);
-  });
-
-  it('leaves anything else to the coordinator', () => {
-    for (const text of ['please pause intake for the weekend', 'cancel the dark mode idea', 'cancel task-7; rm -rf /', 'what is the status of task-3?', '']) {
-      expect(matchControl(text), text).toBeNull();
-    }
-  });
-
-  it('quotes nothing unsafe into the shell command', () => {
-    expect(matchControl('cancel task-7')!.command).toBe("minions work cancel task-7 --reason 'owner cancelled'");
-  });
-
   it('every control resolves to a registered command and its options', () => {
     const program = buildProgram();
     for (const c of CONTROLS) {

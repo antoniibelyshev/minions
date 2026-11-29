@@ -2,11 +2,16 @@
 
 Status: **agreed** (task-67, design only, nothing built). The owner approved the direction on Telegram (msg 326,
 option 1: own server, start with the spike). Build tasks are filed as task-67.1 to 67.5 (67.1 is the spike).
-It replaces the shipping plan of [telegram-decisions.md](telegram-decisions.md) (task-35, patched fork) and keeps
+It replaces the shipping plan of [telegram-decisions.md](autonomy.md#removed-designs) (task-35, patched fork) and keeps
 that design's UX choice (tap buttons, numbered text as fallback). Facts about the official plugin come from
 [telegram.md](telegram.md) and telegram-decisions.md (both read from `telegram@claude-plugins-official` 0.0.7).
 Facts marked **unknown** are listed in [Unknowns](#unknowns). For this design only `claude --version` and
 `claude --help` were run (2.1.292). No Claude session was started and no Bot API call was made.
+
+**Where the code lives now:** the channel is the package [`packages/telegram-channel`](../../packages/telegram-channel/README.md)
+(task-181, see [Package layout](#package-layout-task-181)); its README holds the option table, pairing, threading and
+limits, and [telegram-plugin.md](telegram-plugin.md) the plugin design. `src/telegram` keeps only the minions glue
+(`channel.ts`, `probe.ts`, `channel-config.ts`). Paths below name the package.
 
 ## Why
 
@@ -82,13 +87,13 @@ context-reset restarts.
   is not enabled at user scope, so a nested `claude` never loads it (the root cause of task-51, removed by design).
   Tool prefix: `mcp__minions-telegram__` (constant `TELEGRAM_TOOL_PREFIX` becomes a function of the selected server).
 - **Layers:**
-  1. `src/telegram/bot-api.ts`: the Bot API client, moved out of `manager-telegram.ts` (`call`, `callRetry`, error
+  1. `packages/telegram-channel/src/bot-api.ts`: the Bot API client, moved out of `manager-telegram.ts` (`call`, `callRetry`, error
      mapping, redaction, offset file, `isForwarded`, the owner check). The manager transport keeps its behavior and
      its tests and imports the client. New methods: `sendDocument`/`sendPhoto` (multipart), `sendChatAction`,
      `setMessageReaction`, `getFile` plus download, `editMessageReplyMarkup`.
-  2. `src/telegram/channel/core.ts`: pure update to notification mapping, gate, decisions, message map. No I/O, so it
+  2. `packages/telegram-channel/src/channel/core.ts`: pure update to notification mapping, gate, decisions, message map. No I/O, so it
      is unit-tested.
-  3. `src/telegram/channel/server.ts`: stdio JSON-RPC, poll loop, lock, wiring.
+  3. `packages/telegram-channel/src/channel/server.ts`: stdio JSON-RPC, poll loop, lock, wiring.
 - **State:** the existing state dir (`TELEGRAM_STATE_DIR`, default `$CLAUDE_CONFIG_DIR/channels/telegram`) for
   `access.json`, `inbox/` (downloads) and the offset file. The runtime DB (`/state`) gets a `tg_messages` table for the
   message map and a `tg_decisions` table for decisions (inline migration in `src/runtime/db.ts`, as the outbox did).
@@ -154,7 +159,8 @@ to one line and cut to 300 characters.
 | Update | `content` | Meta (beyond `chat_id`, `message_id`, `user`, `user_id`, `ts`) |
 | - | - | - |
 | Text message | the text | `reply_to_message_id`, `reply_to_from` (`bot` \| `owner`), `reply_to_text` (Telegram's `quote.text` when the owner selected part of the message, else the start of the replied message), `reply_to_ref` (the ref the bot sent with that message, from `tg_messages`), `quote` (`partial` \| `full`) |
-| Media (photo, document, voice, ...) | caption or `(photo)` | as in 0.0.7: `image_path` (downloaded photo) or `attachment_file_id`, `attachment_kind`, `attachment_name`; plus the reply keys |
+| Media: photo, document (built, task-176) | `(photo saved: <absolute path>)` or `(document "<name>" saved: <absolute path>)`, then the caption on the next line. Over the `inbox.maxBytes` cap (default and maximum 20 MB, the Bot API getFile limit; checked on the message's `file_size`, getFile's `file_size` and while streaming): `(document "<name>" too large: <n> MB, not downloaded)`. Any getFile or download failure: `(photo: download failed)` (`(document "<name>": download failed)`) plus a redacted log line; the message is always delivered. The channel server process downloads the largest `photo[]` size or the document into `inbox.dir` (default `<stateDir>/inbox/`, 0700) as `<message_id>-<sanitised name or photo.jpg>` (0600; only letters, digits, `.`, `_`, `-`), and prunes it to the newest 200 files of the last 7 days on each download. The path is the one the session sees (the server runs beside it: in the container `/home/node/.claude/channels/telegram/inbox/...`, on the host the host project dir). | `attachment_kind`, `attachment_file_id`, `attachment_name` as before, plus `attachment_path` (and `image_path` for a photo) when saved; plus the reply keys |
+| Media: voice, audio, video, sticker | caption or `(voice message)`, `(audio)`, `(video)`, `(sticker <emoji>)`; not downloaded | `attachment_file_id`, `attachment_kind`, `attachment_name`; plus the reply keys |
 | Button tap on a decision | `answer: 2. Keep the current order` (or `answer: other`) | `message_id` = the question, `decision_id`, `decision_option`, `reply_to_ref` = the decision's ref |
 | Tap on a closed/unknown decision | not forwarded; toast "This question is closed. Reply with the number instead." | |
 | `poll_answer` (built, [autonomy.md](autonomy.md) Decision 5) | `[poll answer] <question>: <option texts>` (joined by `; `), or `[poll answer] <question>: (vote retracted)` | `poll_id`, `option_ids` (comma-separated), `message_id` and `reply_to_message_id` = the poll message, `reply_to_from: bot`, `reply_to_text` = the question, `reply_to_ref` = the poll's ref. A poll_answer has no chat: only a vote by an allowlisted user on a poll this bot sent (still in the message map) is forwarded; the rest is dropped and logged. |
@@ -166,22 +172,22 @@ The trusted parts are the meta keys. The content stays untrusted owner text. `an
 
 ## Outbound tools
 
-All tools check the chat against `access.json` first (a new function, `assertAllowedChat`, in `src/telegram/channel/core.ts`; the name is borrowed from the official
+All tools check the chat against `access.json` first (a new function, `assertAllowedChat`, in `packages/telegram-channel/src/channel/core.ts`; the name is borrowed from the official
 plugin, and nothing with that name exists in `src` today. It applies the same rule: the chat must be in
 `access.json` `allowFrom`). `chat_id` is optional and
-defaults to the single allowlisted owner DM. Text is plain (no `parse_mode`), cut at 4000 characters with a note.
+defaults to the single allowlisted owner DM. Text is rendered as Telegram HTML (task-178, config `formatting`, `html` by default; `plain` sends it as typed): `**x**` and `__x__` bold, `~~x~~` strikethrough, `` `x` `` inline code, fenced ` ``` ` blocks as `<pre>` (language ignored), a `# heading` line bold, a leading `- ` or `* ` as `• `; everything else is HTML-escaped and left as typed (single `*`/`_` italics, `[links](url)`, so identifiers, file names and globs stay intact). The converter (`packages/telegram-channel/src/html.ts`) runs per chunk after the split, on the raw text: a fenced block crossing a chunk boundary is closed and reopened, a chunk whose HTML exceeds 4096 characters is split again, the `ref` footer is appended plain outside any tag, and the message map keeps the raw text. When Telegram answers 400 "can't parse entities", that chunk is resent once as plain text and the server logs it. Polls (`sendPoll`) stay plain. A text longer than 4000 characters (the `ref` footer included) is split (task-175, config `messageSplit`, on by default) into several messages, at the last paragraph break in the second half of the window, else the last line break, else a hard cut at 4000; the chunks go out in order, the first replying to `reply_to`, each later one to the previous chunk, the `ref` footer on the last only. Every chunk is recorded in the message map with the same ref (a reply to any chunk resolves the thread), and `reply` returns the last chunk's id; the gateway records every chunk in `tg_messages` too, so it keeps threading under the newest one.
 
 | Tool | Arguments | Notes |
 | - | - | - |
-| `reply` | `text`, `reply_to?`, `ref?`, `files?` (absolute paths) | Appends `ref: #<ref>` when `ref` is given, records `tg_messages(message_id, ref, outbox key?, text head, sent_at)`, returns `sent (id: N)`. Without `reply_to` it replies to the newest inbound owner message of the chat (built; a poll answer counts as the poll message; kept in the message map, so it survives a restart). Files go out as documents (photos when the extension is an image), max 50 MB, and only paths under the worktree, `/state` or the scratch dir. |
-| `poll` (built) | `question` (≤300), `options` (2 to 10 distinct, ≤100 each), `multiple?`, `reply_to?`, `ref?` | Non-anonymous `sendPoll`; returns `{poll_id, message_id}`. The poll (id, question, options, ref) is kept in the message map, so the answer can be named. Reverses telegram-decisions.md D2 at the owner's request. |
+| `reply` | `text`, `reply_to?`, `ref?`, `files?` (absolute paths) | Appends `ref: #<ref>` when `ref` is given, records `tg_messages(message_id, ref, outbox key?, text head, sent_at)`, returns `sent (id: N)`. Without `reply_to` it replies to the newest inbound owner message of the chat (built; a poll answer counts as the poll message; kept in the message map, so it survives a restart). Files (built in task-177 through the outbox, not the `reply` tool: `minions notify enqueue --file <path>`, at most 5, not with `--option`, never in the digest): checked at enqueue and again at send time (an existing regular file, max 50 MB, real path under the workspace, the state dir or the OS temp dir, never the secrets, channel state or Claude config dirs); the gateway sends the text first, then each file as a reply to it with `sendPhoto` (.png .jpg .jpeg .gif .webp up to 10 MB) or `sendDocument`, multipart through `BotApi` (same error mapping and redaction, a 120 s upload timeout), no caption. Each sent file is recorded in the message map and `tg_messages` under the item's key. Once the text is out the item is acked: a file that is not sent becomes a follow-up line `(file not sent: <name>: <reason>)`, the item's `last_error` and a gateway log line, so a retry never resends the text. |
+| `poll` (built) | `question` (≤300), `options` (2 to 10 distinct, ≤100 each), `multiple?`, `reply_to?`, `ref?` | Non-anonymous `sendPoll` (`multiple` sets `allows_multiple_answers`; from the outbox: `notify enqueue --option ... --multiple`, stored in `outbox.poll_multiple`); returns `{poll_id, message_id}`. The poll (id, question, options, ref) is kept in the message map, so the answer can be named. Reverses telegram-decisions.md D2 at the owner's request. |
 | `close_poll` (built) | `poll_id` | `stopPoll` on a poll in the message map. |
 | `ask` | `text`, `options[{label, button?}]` (2 to 10), `recommended?`, `allow_other?` (default true), `reply_to?`, `ref?`, `decision_id?` | The task-35 design unchanged: numbered text in the body, inline buttons `dec:<id>:<n>`, persisted in `tg_decisions`, keyboard removed and "Chosen: …" appended on the first tap. |
 | `close_decision` | `decision_id`, `note?` | For a question answered by typing, or one that is obsolete. |
 | `edit_message` | `message_id`, `text`, `keep_buttons?` | Only messages this bot sent (`tg_messages`). Edits do not notify, so finished work gets a new `reply`. |
 | `react` | `message_id`, `emoji` | Telegram's fixed reaction set; an unsupported emoji is an error, not a silent drop. |
 | `typing` | `on?` (default true) | `sendChatAction typing`, repeated every 4 s until the next send from the server or 2 min; `on: false` stops it. |
-| `download_attachment` | `file_id` | Saves to `<state>/inbox/`, returns the path (20 MB Bot API limit). |
+| `download_attachment` | `file_id` | Not built as a tool: task-176 downloads photos and documents on arrival instead (see the Media row of the inbound table). |
 
 **Permission relay:** kept at parity with 0.0.7: `perm:allow|deny:<id>` buttons, owner only, answered once, the
 message edited with the outcome. **Bot commands** `/start`, `/help` and `/status` are answered by the server, as
@@ -232,6 +238,33 @@ before. Plain-language controls are unchanged.
   says when the fallback is not installed.
 - The probe (`minions telegram probe`) gets a `server` item. For `minions` it checks the CLI version, that the
   token mount exists, and the Claude Code version against the verified list. It never calls the Bot API.
+
+## Package layout (task-181)
+
+First step toward the channel as a portable plugin; a mechanical move with no behaviour change. File paths named
+elsewhere in this document's history as `src/telegram/<x>` now live under `packages/telegram-channel/src/<x>`, except
+the glue modules below.
+
+- `packages/telegram-channel/` (`@minions/telegram-channel`, `private`, `type: module`, no dependencies, no build of
+  its own; minions bundles it from source into `dist/cli.js` through a relative import). `src/`: `bot-api.ts`,
+  `access.ts`, `isolation.ts`, `token.ts`, `channel/{core,server,launch,access-cli}.ts`. Public entry:
+  `src/index.ts`; every minions importer goes through it. Tests: `packages/telegram-channel/test/` (the vitest unit
+  project includes `packages/*/test/**`; the three subprocess tests stay listed in `test/tiers.ts`).
+- Boundary: nothing under the package's `src/` imports the minions `src/` tree, a path outside the package, or an npm
+  module (`test/import-boundary.test.ts` enforces it). The helpers it used from `src/core` are small copies under
+  `src/util/` (`redact`, `displayText`/`truncateCodePoints`, `ensureDir`/`atomicWrite`/`writeJson`/`sha256`/
+  `readJsonIfExists`). The offset file's zod schema became a hand-written check with the same issue texts.
+- Errors: the package throws `ChannelError` (code, message, hint, details; the same codes as before). In minions,
+  `MinionsError` has a `Symbol.hasInstance` that also accepts a `ChannelError`, so every `instanceof MinionsError`
+  check and the CLI's error report treat it exactly as before.
+- Minions glue that stays in `src/telegram`: `channel.ts` (`resolveChannel` over the minions `ChannelSetting`),
+  `channel-config.ts` (builds the package's `ChannelConfig` from minions settings, task-182) and
+  `probe.ts` (the probe report and doctor mapping; it re-exports `ProbeItem`, now defined in `channel/launch.ts`).
+  No re-export shims for the moved files: the importers were switched to the package entry.
+- `isolation.ts` moved whole: its coordinator check (`claudeOwner`) only walks a process table passed in, so it needs
+  nothing from minions. `channel/launch.ts` moved too: it builds the claude arguments from paths its caller passes
+  and depends on no minions paths or config.
+- `scripts/source-fingerprint.mjs` hashes `packages/` too, so `minions upgrade` sees a change to the package.
 
 ## Threading and the ref rule (tasks 58 and 66)
 
@@ -284,14 +317,14 @@ latest message") is replaced by rules 1 and 3 above. See that doc.
    channel server loaded with `--mcp-config` and `--dangerously-load-development-channels` in a throwaway
    `CLAUDE_CONFIG_DIR`, started detached in tmux; record the exact spec syntax, whether a startup confirmation
    appears, and whether notifications arrive, in this doc. Live claude run, so the coordinator runs it. Depends: none.
-1. **Bot API client extraction and server core.** Criteria: `src/telegram/bot-api.ts` shared by the manager (its
+1. **Bot API client extraction and server core.** Criteria: `bot-api.ts` shared by the manager (its
    tests unchanged and passing); `minions telegram channel serve` with the JSON-RPC handshake, `reply` (with
    `reply_to`, `ref`), inbound text and media with the reply meta, gate and pairing code, `/start` `/help` `/status`,
    lock and the coordinator-wins rules, token from file only; 409 handling (three in a row is persistent, backoff,
    argv check, at most one kill per launch) with tests: no kill when argv does not match an official `server.ts`
    (PID reuse), a second 409 run after one kill does not kill again, a single 409 only retries, backoff is bounded; fake Bot API and fake MCP tests; typecheck and tests
    pass. Depends: 0.
-   *Built (task-67.2):* `src/telegram/bot-api.ts`, `src/telegram/channel/core.ts`, `src/telegram/channel/server.ts`,
+   *Built (task-67.2, now under `packages/telegram-channel/src/`):* `bot-api.ts`, `channel/core.ts`, `channel/server.ts`,
    `minions telegram channel serve` (not in any launch path yet). Interim choices: the message map is a bounded JSON
    file (`<state dir>/channel-messages.json`, 500 entries, 0600) until phase 2 moves it to `tg_messages`; the offset
    is `<state dir>/channel-offset.json`; the launch record gets an optional `launchId` that phase 3 writes (until then
@@ -316,3 +349,15 @@ latest message") is replaced by rules 1 and 3 above. See that doc.
 | Whether managed settings in Team/Enterprise orgs block development channels | The org case | Startup notice, then fallback to official |
 | Meta key and value limits (length, newlines) in channel notifications | `reply_to_text` | One line, 300 characters is the conservative choice; confirm in phase 4 |
 | Bot API details: `quote` field coverage, reaction set, `sendChatAction` duration | Rendering | Bot API docs at build time; the design does not depend on exact values |
+
+## Decision: thread model, forum topics instead of DM reply chains (task-179, design)
+
+Status: **design only, awaiting the owner's poll.** [telegram-threads.md](telegram-threads.md) compares four ways to
+give conversations a structural thread id: topics in the bot's private chat (Bot API 9.3/9.4), a private forum
+supergroup, a private channel with a linked discussion group, and today's DM reply chains with the `ref: #<id>`
+footer. It recommends **topics in the bot DM**: one topic per thread session (`thread:<topic id>`), a task topic only
+when the task talks to the owner, and Digest and Notices topics. The ref footer is retired, and `access.json` and
+pairing are unchanged. The forum supergroup is the fallback if the live check fails. The channel model is rejected:
+its polls are anonymous, and a channel post's author cannot be identified by user id. Four build tasks follow
+task-175 to task-178. Open points are unknowns U1 to U7, each with a live check the coordinator runs. The
+[Threading and the ref rule](#threading-and-the-ref-rule-tasks-58-and-66) section above stays valid until it is built.

@@ -23,15 +23,15 @@ const { runInit } = await import('../../src/host/install.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { runUninstall } = await import('../../src/host/uninstall.js');
-const { dockerDown, dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
 afterEach(() => env.cleanup());
 
 const init = (path: string, extra: Partial<Parameters<typeof runInit>[0]> = {}) =>
-  runInit({ mode: 'independent', path, yes: true, dockerProbe: dockerUp, ...extra });
+  runInit({ mode: 'independent', path, yes: true, ...extra });
 
 async function failure(p: Promise<unknown>) {
   try { await p; } catch (e) { if (e instanceof MinionsError) return e; throw e; }
@@ -72,7 +72,7 @@ describe('init', () => {
     cfg.execution.maxEngineers = 1;
     const cfgFile = join(env.root, 'cfg.json');
     writeFileSync(cfgFile, JSON.stringify(cfg));
-    const again = await runInit({ mode: 'independent', path: repo, configFile: cfgFile, dockerProbe: dockerUp });
+    const again = await runInit({ mode: 'independent', path: repo, configFile: cfgFile });
     const w = again.plan.writes.find((x) => x.path === engineer)!;
     expect(w.action).toBe('drift');
     expect(again.applied!.skipped.map((s) => s.path)).toContain(engineer);
@@ -137,17 +137,6 @@ describe('init', () => {
     expect((await loadRegistry()).projects[ra.plan.projectId]!.repoPath).toBe(b);
   });
 
-  it('fails with DOCKER_UNAVAILABLE and writes nothing when Docker is down', async () => {
-    const repo = makeRepo(env.root);
-    const e = await failure(runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown }));
-    expect(e.code).toBe('DOCKER_UNAVAILABLE');
-    expect(e.message).toMatch(/never falls back to the host/);
-    expect(existsSync(env.home)).toBe(false);
-    // dry-run still works and reports it
-    const dry = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dockerProbe: dockerDown, dryRun: true });
-    expect(dry.plan.warnings.join(' ')).toMatch(/Docker daemon is not reachable/);
-    expect(existsSync(env.home)).toBe(false);
-  });
 
   it('plan lists permissions, verification commands, unavailable capabilities and external setup', async () => {
     const repo = makeRepo(env.root);
@@ -189,9 +178,9 @@ describe('init', () => {
     expect(u.kept.map((k) => k.path)).toEqual([paths.configJson]);
     expect(existsSync(paths.composeYaml)).toBe(false);
     expect(existsSync(paths.configJson)).toBe(true);
-    expect(u.volumesKept).toHaveLength(5);
-    expect(runner).toHaveBeenCalledWith('docker', expect.arrayContaining(['down']), expect.anything());
-    expect(JSON.stringify(runner.mock.calls)).not.toContain('"-v"');
+    expect(u.volumesKept).toEqual([]); // a host project has no Docker volumes
+    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker'); // no compose down (host-only-runtime.md B9)
+    expect(formatUninstall(u)).not.toMatch(/Container|docker volume rm/);
     expect((await loadRegistry()).projects[r.plan.projectId]).toBeUndefined();
     expect(fsStatus(repo).join('\n')).toBe('');
   });
@@ -203,7 +192,8 @@ describe('init', () => {
     const e = await failure(runUninstall({ cwd: repo, deleteData: true, runner, confirm: async () => false }));
     expect(e.code).toBe('PRECONDITION');
     expect(runner).not.toHaveBeenCalled();
-    await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
-    expect(runner).toHaveBeenCalledWith('docker', expect.arrayContaining(['down', '-v']), expect.anything());
+    const u = await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
+    expect(u.volumesKept).toEqual([]);
+    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker');
   });
 });

@@ -1,6 +1,6 @@
 // task-130: no auto-promotion caps. The coordinator's own ideas (agent-hypothesis) go to ready through
-// `minions backlog update|create` with no owner message on record, and an old config that still carries
-// routine.autoPromote loads (runtime mode, temp state, an in-memory backlog in place of Backlog.md).
+// `minions backlog update|create` with no owner message on record (runtime mode, temp state, an in-memory backlog
+// in place of Backlog.md).
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,9 +24,8 @@ beforeAll(() => {
   const config = join(state, 'config.json');
   const cfg = defaults();
   cfg.communication.channel = 'telegram';
-  cfg.routine = { autoPromote: { perDay: 0 } }; // legacy block of the removed caps: accepted and ignored
   writeFileSync(config, JSON.stringify(cfg));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
   db = new RuntimeDb(join(state, 'minions.db'));
 });
 afterAll(() => {

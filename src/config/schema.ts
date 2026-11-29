@@ -28,7 +28,6 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Built-in role names (coordinator + the three built-in workers). Project roles extend this set (src/config/roles.ts). */
 export const ROLES = ['coordinator', 'engineer', 'tester', 'reviewer'] as const;
-export type BuiltinRole = (typeof ROLES)[number];
 /**
  * A role name: a built-in or a project role from `roles` (docs/design/roles-and-workflows.md D8). Any string
  * type-checks; runtime boundaries validate it against the registry (`isRegisteredRole`; `can()` denies unknown roles).
@@ -79,6 +78,8 @@ const branchName = z.string().regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, 'must b
 const port = z.number().int().min(1).max(65535);
 /** A local clock time "HH:MM" (routine.digestAt). */
 export const DIGEST_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+/** A local time window "HH:MM-HH:MM" (routine.overnight); it may cross midnight. */
+export const OVERNIGHT_WINDOW = /^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** Whether Intl knows this IANA time zone (no dependency: the runtime's ICU data). */
 export function isTimeZone(tz: string): boolean {
   try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; }
@@ -111,12 +112,6 @@ export const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
  * it reads code and config (the worker's unsandboxed hooks inherit the env).
  */
 export const RESERVED_ENV = /^(CLAUDE_|ANTHROPIC_|MINIONS_|TELEGRAM_|GIT_|GH_|SSH_|LD_|DYLD_|NODE_(?!ENV$)|NPM_CONFIG_|PYTHON|PERL|RUBY|XDG_|BASH|ZDOTDIR$|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|PATH$|HOME$|TMPDIR$|USER$|LOGNAME$|(HTTPS?|ALL|NO|FTP)_PROXY$|SSL_CERT_|CURL_|CARGO_HOME$|RUSTUP_HOME$|GO(PATH|ROOT|BIN|TOOLCHAIN)$|UV_(INSTALL_DIR|TOOL_DIR|TOOL_BIN_DIR|PYTHON_INSTALL_DIR)$)/;
-
-/** A Debian package name (Debian Policy 5.6.1), as `container.aptPackages` takes it: no version, no architecture. */
-export const APT_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,99}$/;
-export const MAX_APT_PACKAGES = 50;
-export const AptPackagesSchema = z.array(z.string().regex(APT_PACKAGE, 'must be a Debian package name (lowercase letters, digits, + - .)'))
-  .max(MAX_APT_PACKAGES);
 
 /** A project-defined worker role (D3). */
 
@@ -190,7 +185,7 @@ export const RolesSchema = z.object({
 
 /** Models of a process harness: harness-native ids or aliases, chosen by the owner (agent-runtimes D8). */
 const HarnessModelsSchema = z.object({ default: modelId, allowed: z.array(modelId).min(1) }).strict();
-/** One process harness (`harnesses.codex`, `harnesses.junie`). */
+/** One process harness (`harnesses.codex`). */
 export const ProcessHarnessSchema = z.object({
   models: HarnessModelsSchema,
   /** Reasoning effort of roles on this harness without their own (minions scale, mapped onto the harness's at launch). */
@@ -212,7 +207,6 @@ export const HarnessesSchema = z.object({
     tcpConnectPorts: z.array(port).min(1, 'must list at least one port (the harness itself needs 443)'),
   }).strict().optional(),
 }).strict();
-export type HarnessesConfig = z.infer<typeof HarnessesSchema>;
 
 /**
  * One workflow stage (D5): a role name, or `{ role, model? }`; `model` is a model hint validated against the
@@ -236,39 +230,13 @@ export const MinionsConfigSchema = z.object({
   packageVersion: nonEmpty,
   mode: z.enum(MODES),
   visibility: z.enum(['shared', 'private']),
-  backlog: z.object({
-    backend: z.enum(['backlogmd']),
-    ownership: z.enum(['direct', 'personal', 'assigned']),
-  }).strict(),
   intake: z.object({
-    sources: z.array(z.enum(['user', 'milestone', 'external'])).min(1),
     startReady: z.boolean(),
     scope: z.object({
       milestone: z.string().nullable(),
-      externalAssignee: z.string().nullable(),
       requiredLabels: z.array(nonEmpty),
       allowedPaths: z.array(nonEmpty).min(1),
     }).strict(),
-  }).strict(),
-  container: z.object({
-    required: z.literal(true),
-    workspace: z.literal('named-volume'),
-    cpus: z.number().positive(),
-    memoryMiB: z.number().int().min(512),
-    pidsLimit: z.number().int().min(64),
-    /** Size cap (MiB) of the container's /tmp tmpfs, which is RAM counted against memoryMiB; unset = 1024. Large temp data goes to TMPDIR on disk. */
-    tmpSizeMiB: z.number().int().min(64).optional(),
-    publishPorts: z.array(z.object({ host: port, container: port }).strict()),
-    network: z.enum(['outbound-internet', 'none']),
-    mountHostRepository: z.boolean(),
-    mountDockerSocket: z.boolean(),
-    /** Docker runtime: Debian packages added to the image (a derived image, rebuilt by `minions start` / `upgrade`). */
-    aptPackages: AptPackagesSchema.optional(),
-    /**
-     * Docker runtime: GPUs in the container. Unset/"auto" = every NVIDIA GPU when the host has the NVIDIA container
-     * toolkit (Linux); "nvidia" always; "none" never. Docker on macOS cannot pass Metal (MPS) through.
-     */
-    gpus: z.enum(['auto', 'nvidia', 'none']).optional(),
   }).strict(),
   execution: z.object({
     maxActiveTasks: z.number().int().min(1),
@@ -276,7 +244,6 @@ export const MinionsConfigSchema = z.object({
     maxEngineers: z.number().int().min(1).optional(),
     /** Concurrent leases per worker role (`-deep` variants count as their base role); a role without a limit is bounded by maxActiveTasks only. */
     maxByRole: z.record(z.string(), z.number().int().min(1)).optional(),
-    oneActiveStagePerTask: z.literal(true),
     maxRepairCyclesBeforeReplan: z.number().int().min(1),
     attemptMaxTurns: z.number().int().min(1),
   }).strict(),
@@ -299,11 +266,6 @@ export const MinionsConfigSchema = z.object({
     }).strict().optional(),
     /** Model of the coordinator session (`--model`); unset = Claude Code default. Must be in `allowed`. */
     coordinator: modelId.optional(),
-    /**
-     * Model of the router session (docs/design/coordinator-sessions.md decision 3; used only with
-     * coordinator.sessions.enabled). Unset = `haiku` (DEFAULT_ROUTER_MODEL). When set, it must be in `allowed`.
-     */
-    router: modelId.optional(),
   }).strict(),
   delivery: z.object({
     /** "auto-when-eligible": the local integrator lands approved heads on the base (docs/design/local-auto-integration.md). */
@@ -445,8 +407,6 @@ export const MinionsConfigSchema = z.object({
      * off: the single coordinator, as before. Built in phases; until phase 9 it stays off.
      */
     sessions: z.object({
-      /** Default false. */
-      enabled: z.boolean().optional(),
       /** Headless session processes at once (default execution.maxActiveTasks + 1). */
       max: z.number().int().min(1).optional(),
       /** One session per Telegram thread: a top-level owner message opens a new one (default true; docs/design/autonomy.md Decision 6). */
@@ -458,18 +418,14 @@ export const MinionsConfigSchema = z.object({
   /**
    * Unattended routine (docs/design/unattended-delivery.md, phase 1; src/runtime/routine.ts): a deterministic pass
    * (`minions sync --routine`: the wake decision) every `tickMinutes`, run by the
-   * coordinator wrapper's clock. It wakes the coordinator with a fresh session only
-   * when a model is needed. Unset = off; every unset field takes its default.
+   * coordinator wrapper's clock. It never restarts a claude; planning goes to the general
+   * session. Unset = off; every unset field takes its default.
    */
   routine: z.object({
-    /** Default false: no clock, no watchdog pass, no wake or crash start. */
+    /** Default false: no clock, no watchdog pass, no plan wake. */
     enabled: z.boolean().optional(),
     /** Minutes between routine passes (default 15). */
     tickMinutes: z.number().int().min(1).max(1440).optional(),
-    /** Minimum minutes between two coordinator wakes (default 30). */
-    minWakeGapMinutes: z.number().int().min(1).optional(),
-    /** Coordinator wakes per day in `timezone` (default 8; the digest wake always counts and is always allowed). */
-    maxWakesPerDay: z.number().int().min(0).optional(),
     /**
      * Local digest times, "HH:MM" in `timezone` (default ["08:00"], phase 4): the routine wakes the coordinator to
      * send one digest with the held notifications and questions; a missed time is caught up at the next pass.
@@ -486,8 +442,13 @@ export const MinionsConfigSchema = z.object({
     maxPlanWakesPerDay: z.number().int().min(0).optional(),
     /** Minimum minutes between two planning wakes (default 120). */
     minPlanGapMinutes: z.number().int().min(1).optional(),
-    /** Legacy: the removed auto-promotion caps (task-130). Accepted so old configs still load, and ignored. */
-    autoPromote: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * The overnight window "HH:MM-HH:MM" in `timezone` (default "01:00-07:00"; docs/design/autonomy.md Decision 18.2):
+     * a compute job the owner schedules overnight may start from the next window start. Owner-only.
+     */
+    overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
+    /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
+    blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
   }).strict().optional(),
   /**
    * The autopilot dispatcher (docs/design/autonomy.md Decisions 1 and 10; src/runtime/dispatcher.ts), the only way
@@ -499,6 +460,8 @@ export const MinionsConfigSchema = z.object({
     workerTimeoutMinutes: z.number().int().min(5).max(24 * 60).optional(),
     /** Seconds between dispatcher passes (default 10). */
     tickSeconds: z.number().int().min(2).max(600).optional(),
+    /** Non-exclusive jobs (docs/design/autonomy.md Decision 18.1) running at once, apart from execution.maxActiveTasks (default 1). */
+    maxJobs: z.number().int().min(1).max(16).optional(),
   }).strict().optional(),
   /**
    * Plain (non-secret) env variables of the dispatcher's workers, which the coordinator may change
@@ -512,11 +475,6 @@ export const MinionsConfigSchema = z.object({
       else if (RESERVED_ENV.test(n)) ctx.addIssue({ code: 'custom', path: [n], message: 'is reserved (minions sets it, or it changes what programs run)' });
     }
   }).optional(),
-  /**
-   * Legacy coordinator permission mode. Only "default" is still honoured (as a stricter choice) when
-   * coordinator.permissionMode is unset; "acceptEdits" and "auto" mean the default (auto).
-   */
-  permissionMode: z.enum(['default', 'acceptEdits', 'auto']).optional(),
 }).strict();
 
 export type MinionsConfig = z.infer<typeof MinionsConfigSchema>;

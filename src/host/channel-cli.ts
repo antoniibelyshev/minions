@@ -1,4 +1,4 @@
-// `minions channel show|set terminal|telegram|auto` (host CLI only). Edits communication.channel in
+// `minions channel set terminal|telegram|auto` (host CLI only). Edits communication.channel in
 // the project configuration file the install uses (shared .minions/config.json or the private
 // config), with a configRevision bump and validation (src/host/config-write.ts). Never commits, never
 // restarts the runtime; it prints the next steps instead (token, commit, restart).
@@ -8,12 +8,12 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { projectPaths } from '../core/paths.js';
-import { BOTFATHER_URL } from '../telegram/token.js';
+import { BOTFATHER_URL } from '../../packages/telegram-channel/src/index.js';
 import { formatChannel, resolveChannel, type ChannelResolution, type ChannelFacts } from '../telegram/channel.js';
 import { editProjectConfig } from './config-write.js';
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';
-import { Compose, type Runner } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import type { Runner } from '../core/exec.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 
@@ -30,61 +30,25 @@ export async function telegramTokenStored(projectId: string): Promise<boolean> {
   return !!(await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
 }
 
-/** Host-side channel facts: stored token reference, runtime, network. The plugin probe is left to the launch. */
-export async function hostChannelFacts(project: ProjectJson, config: Pick<MinionsConfig, 'container'>, opts: { token?: ChannelFacts['token']; probe?: ChannelFacts['probe'] } = {}): Promise<ChannelFacts> {
+/** Host-side channel facts: stored token reference and runtime. The plugin probe is left to the launch. */
+export async function hostChannelFacts(project: ProjectJson, opts: { token?: ChannelFacts['token']; probe?: ChannelFacts['probe'] } = {}): Promise<ChannelFacts> {
   const token = opts.token ?? ((await telegramTokenStored(project.projectId)) ? 'ok' : 'missing');
-  return { token, runtime: runtimeOf(project), network: config.container.network, ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
+  return { token, runtime: runtimeOf(project), ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
 }
 
 /** communication.channel of a registered project, resolved on the host (prediction: the launch runs the plugin probe). */
-export async function hostChannel(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>, opts: Parameters<typeof hostChannelFacts>[2] = {}): Promise<ChannelResolution> {
-  return resolveChannel(config.communication.channel, await hostChannelFacts(project, config, opts));
+export async function hostChannel(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>, opts: Parameters<typeof hostChannelFacts>[1] = {}): Promise<ChannelResolution> {
+  return resolveChannel(config.communication.channel, await hostChannelFacts(project, opts));
 }
 
 async function runtimeRunning(project: ProjectJson, runner?: Runner): Promise<boolean> {
-  return runtimeOf(project) === 'host'
-    ? new HostRuntime(project, runner).isRunning().catch(() => false)
-    : new Compose(project.projectId, runner).isRunning().catch(() => false);
-}
-
-// ---------------------------------------------------------------- show
-
-export interface ChannelShowResult extends ChannelResolution {
-  projectId: string;
-  /** File holding the setting and the layer it comes from (project file, config.local.json, or the mode default). */
-  file: string;
-  source: string;
-  runtime: 'docker' | 'host';
-  tokenStored: boolean;
-  running: boolean;
+  return new HostRuntime(project, runner).isRunning().catch(() => false);
 }
 
 export interface ChannelDeps {
   cwd: string;
   runner?: Runner;
   isRunning?: (project: ProjectJson) => Promise<boolean>;
-}
-
-export async function runChannelShow(deps: ChannelDeps): Promise<ChannelShowResult> {
-  const { projectId } = await projectForPath(deps.cwd);
-  const project = await loadProjectJson(projectId);
-  const eff = await loadEffectiveConfig(project);
-  const source = eff.provenance['communication.channel'] ?? 'default';
-  const r = await hostChannel(project, eff.config);
-  return {
-    projectId, ...r, file: source === 'local' ? eff.sources.local! : eff.sources.project!, source,
-    runtime: runtimeOf(project), tokenStored: await telegramTokenStored(projectId),
-    running: await (deps.isRunning ?? ((p) => runtimeRunning(p, deps.runner)))(project),
-  };
-}
-
-export function formatChannelShow(r: ChannelShowResult): string {
-  return [
-    `communication.channel: configured ${r.configured} (${r.source}: ${r.file})`,
-    `effective: ${r.effective} — ${r.reason}`,
-    `Telegram bot token: ${r.tokenStored ? 'stored' : 'not stored'}; runtime: ${r.runtime}${r.running ? ' (running)' : ''}`,
-    ...(r.running && r.wantsTelegram && r.effective === 'telegram' ? ['The running coordinator decided at launch; `minions status` shows its decision.'] : []),
-  ].join('\n');
 }
 
 // ---------------------------------------------------------------- set
@@ -154,7 +118,7 @@ export async function setChannel(project: ProjectJson, to: ChannelSetting, o: { 
     applied = done.written;
     revision = done.revision;
   }
-  const r = resolveChannel(plan.effective.communication.channel, await hostChannelFacts(project, plan.effective));
+  const r = resolveChannel(plan.effective.communication.channel, await hostChannelFacts(project));
   const steps = channelNextSteps({
     to, runtime: runtimeOf(project), tokenStored, shared: project.visibility === 'shared', running, changed: plan.changed && !o.dryRun,
     localOverride, localPath: projectPaths(project.projectId).configLocalJson,
@@ -167,7 +131,7 @@ export async function setChannel(project: ProjectJson, to: ChannelSetting, o: { 
 
 export async function runChannelSet(to: string, o: { dryRun?: boolean; yes?: boolean }, deps: ChannelSetDeps): Promise<ChannelSetResult> {
   const { projectId } = await projectForPath(deps.cwd);
-  return setChannel(await loadProjectJson(projectId), to as ChannelSetting, o, deps);
+  return setChannel(await loadHostProject(projectId), to as ChannelSetting, o, deps);
 }
 
 export function formatChannelSet(r: ChannelSetResult): string {
@@ -206,12 +170,6 @@ export async function offerAutoChannel(project: ProjectJson, o: { interactive: b
 
 export function registerChannel(program: Command, io: { confirm: (q: string) => Promise<boolean | null> }): Command {
   const ch = program.command('channel').description('Communication channel: terminal, telegram, or auto (Telegram when a bot token is stored)');
-  ch.command('show')
-    .description('Show the configured and the effective communication channel, with the reason')
-    .action(action(async (_o: unknown, cmd: Command) => {
-      requireMode('host');
-      emit(await runChannelShow({ cwd: process.cwd() }), { json: globalOpts(cmd).json, human: formatChannelShow });
-    }));
   ch.command('set')
     .description('Set communication.channel in the project config (configRevision bump; restart-required)')
     .addArgument(new Argument('<channel>', CHANNELS.join(' | ')).choices([...CHANNELS]))

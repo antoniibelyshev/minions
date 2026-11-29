@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareIds, cycleIfAdded, filterReady, findCycle, notReadyReason, sortByPriority } from '../../src/backlog/ready.js';
+import { compareIds, cycleIfAdded, filterReady, notReadyReason, sortByPriority } from '../../src/backlog/ready.js';
 import type { ScopeFilter, Task } from '../../src/backlog/types.js';
 
 const t = (id: string, over: Partial<Task> = {}): Task => ({
@@ -54,12 +54,6 @@ describe('readiness', () => {
 });
 
 describe('cycles', () => {
-  it('finds a cycle path', () => {
-    const g = new Map([['task-1', ['task-2']], ['task-2', ['task-3']], ['task-3', ['task-1']], ['task-4', []]]);
-    expect(findCycle(g)).toEqual(['task-1', 'task-2', 'task-3', 'task-1']);
-    expect(findCycle(new Map([['task-1', ['task-2']], ['task-2', []]]))).toBeNull();
-  });
-
   it('detects the cycle an added edge would create', () => {
     const g = new Map([['task-1', []], ['task-2', ['task-1']], ['task-3', ['task-2']]]);
     expect(cycleIfAdded(g, 'task-1', 'task-3')).toEqual(['task-1', 'task-3', 'task-2', 'task-1']);

@@ -1,7 +1,7 @@
 // CLI wiring of the notification outbox and `work cancel` (task-2.3) in the project runtime: the
 // coordinator's flow `notify enqueue` -> `notify pending` -> `notify fail` / `notify ack`, with the text
 // from a file (never an argument), dedup, masked errors, and cancel argument validation.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,7 @@ beforeAll(() => {
   root = tmp();
   mkdirSync(join(root, 'state'), { recursive: true });
   writeFileSync(join(root, 'config.json'), JSON.stringify(defaults('independent')));
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = join(root, 'state');
   process.env.MINIONS_CONFIG = join(root, 'config.json');
   process.env.MINIONS_WORKSPACE = join(root, 'workspace');
@@ -76,6 +76,77 @@ describe('minions notify (runtime)', () => {
   });
 });
 
+describe('notify enqueue --multiple (task-175)', () => {
+  it('records a multi-choice poll; options_json stays a plain string array; without the flag the poll is single-choice', async () => {
+    const q = join(root, 'multi.txt');
+    writeFileSync(q, 'Which audits should run?\n');
+    const multi = await run('notify', 'enqueue', '--key', 'q:multi', '--kind', 'question', '--option', 'a', '--option', 'b', '--option', 'c', '--multiple', '--text-file', q);
+    expect(multi).toMatchObject({ ok: true, data: { created: true, item: { options: ['a', 'b', 'c'], multiple: true } } });
+    const single = await run('notify', 'enqueue', '--key', 'q:single', '--kind', 'question', '--option', 'a', '--option', 'b', '--text-file', q);
+    expect(single.ok).toBe(true);
+    expect(single.data.item.multiple).toBeUndefined();
+    const { RuntimeDb } = await import('../../src/runtime/db.js');
+    const db = new RuntimeDb(join(root, 'state', 'minions.db'));
+    try {
+      const row = db.get<{ options_json: string; poll_multiple: number }>('SELECT options_json, poll_multiple FROM outbox WHERE dedup_key = ?', 'q:multi');
+      expect(JSON.parse(row!.options_json)).toEqual(['a', 'b', 'c']);
+      expect(row!.poll_multiple).toBe(1);
+    } finally { db.close(); }
+  });
+
+  it('refuses --multiple without --option or on another kind; --option validation is unchanged', async () => {
+    const q = join(root, 'multi-bad.txt');
+    writeFileSync(q, 'Which ones?\n');
+    expect(await run('notify', 'enqueue', '--key', 'q:noopt', '--kind', 'question', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('Only a poll allows several answers') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:status', '--kind', 'status', '--option', 'a', '--option', 'b', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('Only a question has options') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:one', '--kind', 'question', '--option', 'a', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('2 to 10 options') } });
+    expect(await run('notify', 'enqueue', '--key', 'q:dup', '--kind', 'question', '--option', 'a', '--option', 'a', '--multiple', '--text-file', q))
+      .toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('distinct') } });
+  });
+});
+
+describe('notify enqueue --file (task-177)', () => {
+  it('records checked real paths (repeatable) in files_json; the item lists them', async () => {
+    const dir = join(root, 'state', 'qa');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'shot.png'), 'png');
+    writeFileSync(join(dir, 'run.log'), 'log');
+    const t = join(root, 'files.txt');
+    writeFileSync(t, 'QA run: screenshot and log\n');
+    const r = await run('notify', 'enqueue', '--key', 'status:files', '--kind', 'status', '--hold', 'none', '--file', join(dir, 'shot.png'), '--file', join(dir, 'run.log'), '--text-file', t);
+    const real = realpathSync(dir);
+    expect(r).toMatchObject({ ok: true, data: { created: true, item: { files: [join(real, 'shot.png'), join(real, 'run.log')] } } });
+    const { RuntimeDb } = await import('../../src/runtime/db.js');
+    const db = new RuntimeDb(join(root, 'state', 'minions.db'));
+    try {
+      expect(JSON.parse(db.get<{ files_json: string }>('SELECT files_json FROM outbox WHERE dedup_key = ?', 'status:files')!.files_json)).toEqual([join(real, 'shot.png'), join(real, 'run.log')]);
+    } finally { db.close(); }
+  });
+
+  it('refuses a relative path, a missing file, a path outside the roots, a .claude dir, more than 5 files and files on a poll, with a hint naming the roots', async () => {
+    const t = join(root, 'files-bad.txt');
+    writeFileSync(t, 'x\n');
+    const ok = join(root, 'state', 'ok.txt');
+    writeFileSync(ok, 'ok');
+    const enq = (key: string, ...extra: string[]) => run('notify', 'enqueue', '--key', key, '--kind', 'status', '--text-file', t, ...extra);
+    const relative = await enq('f:rel', '--file', 'ok.txt');
+    expect(relative).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('not absolute') } });
+    expect(JSON.stringify(relative)).toContain(realpathSync(join(root, 'state')));
+    expect(await enq('f:missing', '--file', join(root, 'state', 'nope.txt'))).toMatchObject({ ok: false, error: { message: expect.stringContaining('no such file') } });
+    expect(await enq('f:out', '--file', '/etc/hosts')).toMatchObject({ ok: false, error: { message: expect.stringContaining('outside the allowed roots') } });
+    mkdirSync(join(root, 'state', '.claude'), { recursive: true });
+    writeFileSync(join(root, 'state', '.claude', 'settings.json'), '{}');
+    expect(await enq('f:claude', '--file', join(root, 'state', '.claude', 'settings.json'))).toMatchObject({ ok: false, error: { message: expect.stringContaining('credentials or Claude config dir') } });
+    expect(await enq('f:six', ...Array.from({ length: 6 }, () => ['--file', ok]).flat())).toMatchObject({ ok: false, error: { message: expect.stringContaining('At most 5 files') } });
+    expect(await run('notify', 'enqueue', '--key', 'f:poll', '--kind', 'question', '--option', 'a', '--option', 'b', '--file', ok, '--text-file', t))
+      .toMatchObject({ ok: false, error: { message: expect.stringContaining('cannot carry files') } });
+    expect((await run('notify', 'pending', '--all')).data.items.map((i: { key: string }) => i.key).filter((k: string) => k.startsWith('f:'))).toEqual([]);
+  });
+});
+
 describe('minions work cancel argument validation', () => {
   it('needs task ids or --all, not both, and never neither', async () => {
     expect(await run('work', 'cancel')).toMatchObject({ ok: false, error: { code: 'PRECONDITION' } });
@@ -93,7 +164,7 @@ describe('task-57 phase 8: sessions and the router', () => {
     expect((await run('notify', 'enqueue', '--key', 'question:task-9:1', '--kind', 'question', '--text-file', text)).data.item.session).toBe('task:task-9');
     process.env.MINIONS_SESSION = 'general';
     expect((await run('notify', 'enqueue', '--key', 'question:general:1', '--kind', 'question', '--text-file', text)).data.item.session).toBe('general');
-    process.env.MINIONS_SESSION = 'router';
+    process.env.MINIONS_SESSION = 'session:terminal';
     expect((await run('notify', 'enqueue', '--key', 'status:router:1', '--kind', 'status', '--text-file', text)).data.item.session).toBeNull();
     expect((await run('notify', 'enqueue', '--key', 'status:router:2', '--kind', 'status', '--session', 'task:task-3', '--text-file', text)).data.item.session).toBe('task:task-3');
     delete process.env.MINIONS_SESSION;

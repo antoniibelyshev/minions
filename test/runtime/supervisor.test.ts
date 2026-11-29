@@ -33,7 +33,7 @@ afterEach(async () => {
   for (const c of children.splice(0)) { try { process.kill(-c.pid!, 'SIGKILL'); } catch { try { c.kill('SIGKILL'); } catch { /* gone */ } } }
 });
 
-const sessionsOn = (on = true): MinionsConfig => { const c = defaults(); c.coordinator = { ...c.coordinator, sessions: { enabled: on } }; return c; };
+const sessionsOn = (): MinionsConfig => defaults();
 const uniq = (p: string) => `task:${p}-${Math.random().toString(36).slice(2, 8)}`;
 
 interface FakeEvent { ev: string; pid?: number; argv?: string[]; text?: string; name?: string; env?: { MINIONS_SESSION: string | null; CLAUDE_CONFIG_DIR: string | null; TMPDIR: string | null; telegram: string[]; secrets: string[] } }
@@ -303,7 +303,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
 
   it('never runs more than coordinator.sessions.max processes; an idle one yields its slot to a waiting session', async () => {
     const s = setup();
-    s.cfg.coordinator = { ...s.cfg.coordinator, sessions: { enabled: true, max: 1 } };
+    s.cfg.coordinator = { ...s.cfg.coordinator, sessions: { max: 1 } };
     const a = uniq('max-a'), b = uniq('max-b');
     for (const k of [a, b]) { s.open(k); enqueueInbox(s.db, k, 'router', `hi ${k}`); }
     const sup = start(s);
@@ -326,17 +326,6 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     await until('general started', () => events(s.log).some((e) => e.text === 'what is the status?'));
     expect(getSession(s.db, 'general')).toMatchObject({ kind: 'general', status: 'open' });
     await sup.stop();
-  });
-
-  it('exits without a lock or a start when sessions are off', async () => {
-    const s = setup();
-    s.cfg = sessionsOn(false);
-    enqueueInbox(s.db, 'general', 'router', 'hello');
-    const r = await runSupervisor({ db: s.db, state: s.state, config: async () => s.cfg, launch: s.launch, timing: FAST });
-    expect(r.exit).toBe('disabled');
-    expect(s.db.supervisorLock()).toBeNull();
-    expect(s.launches).toEqual([]);
-    expect(getSession(s.db, 'general')).toBeNull();
   });
 });
 
@@ -433,7 +422,7 @@ describe('a session started through buildSessionCommand', { timeout: 30_000 }, (
     mkdirSync(join(root, 'secrets'), { mode: 0o700 });
     mkdirSync(join(root, 'scratch'));
     const paths = runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: s.state, MINIONS_WORKSPACE: join(root, 'ws'),
-      MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') }, { inContainer: false });
+      MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') });
     writeFileSync(paths.apiKeyFile, 'provisioned-key-0123456789abcdef', { mode: 0o600 });
     mkdirSync(paths.repo, { recursive: true }); // the session's cwd
     const env = {
@@ -474,16 +463,7 @@ describe('the wrapper starts the supervisor', () => {
   const stale: ReturnType<typeof supervisorLockState> = { state: 'stale', lock: { pid: 31, start: '1', bootId: null, at: 'x' } };
   const liveLock: ReturnType<typeof supervisorLockState> = { state: 'live', lock: { pid: 32, start: '1', bootId: null, at: 'x' } };
 
-  it('with sessions off: no spawn and no timer', () => {
-    const sp = spawnStub();
-    let timers = 0;
-    const stop = startSupervisorWatch(sessionsOn(false), base({ state: () => ({ state: 'none', lock: null }), spawn: sp.fn, timer: () => { timers++; return () => {}; } }));
-    stop();
-    expect(sp.calls).toEqual([]);
-    expect(timers).toBe(0);
-  });
-
-  it('with sessions on: starts it detached without Telegram or credentials, again when its lock is stale, never over a live one', () => {
+  it('starts it detached without Telegram or credentials, again when its lock is stale, never over a live one', () => {
     const sp = spawnStub();
     let tick: () => void = () => {};
     let state: ReturnType<typeof supervisorLockState> = { state: 'none', lock: null };
@@ -510,7 +490,7 @@ describe('the wrapper starts the supervisor', () => {
     expect(supervisorEnv({ PATH: '/bin', TMPDIR: '/tmp/x', MINIONS_WORKER_LEASE: 'lease-1', TELEGRAM_X: '1' }, '/scratch')).toEqual({ PATH: '/bin', TMPDIR: '/scratch' });
   });
 
-  // The wrapper's launch with sessions off is exactly today's: same claude argv, no supervisor start.
+  // The wrapper's launch without Telegram: the single coordinator's claude argv, plus the supervisor start.
   const layout = () => {
     const root = tmp('minions-supwrap-');
     for (const d of ['plugin', 'secrets', 'state']) mkdirSync(join(root, d), { recursive: true });
@@ -531,16 +511,11 @@ describe('the wrapper starts the supervisor', () => {
     return { code, calls: c.calls.map((a) => a.map((x) => x.replaceAll(root.replace(/\/\.\.$/, ''), '<root>'))) };
   };
 
-  it('coordinatorWrapper: sessions off leaves the launch unchanged and starts no supervisor; sessions on starts it with the lock held', async () => {
-    const off = sessionsOn(false);
-    off.communication.channel = 'terminal';
-    const sp = spawnStub();
-    const without = await wrap(off);
-    const withWatch = await wrap(off, (cfg) => startSupervisorWatch(cfg, base({ state: () => ({ state: 'none', lock: null }), spawn: sp.fn })));
-    expect(withWatch).toEqual(without);
-    expect(sp.calls).toEqual([]);
-
+  it('coordinatorWrapper: always starts the supervisor with the lock held; the claude launch is the same as without the watch', async () => {
     const on = sessionsOn();
+    on.communication.channel = 'terminal';
+    const without = await wrap(on);
+
     on.communication.channel = 'terminal';
     const sp2 = spawnStub();
     const r = await wrap(on, (cfg) => startSupervisorWatch(cfg, base({ state: () => ({ state: 'none', lock: null }), spawn: sp2.fn, timer: () => () => {} })));

@@ -6,10 +6,12 @@ import { MinionsConfigSchema } from '../../src/config/schema.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
 import { LAST_OWNER_MESSAGE_META, USAGE_META_PREFIX } from '../../src/runtime/coordinator-usage.js';
 import {
-  composeDigest, DEFAULT_HOLDS, digestInput, digestStatus, holdFor, holdUntil, lastDigestSlot, nextDigestAt, parsePoll, prepareDigest, reholdExpired,
+  composeDigest, DEFAULT_HOLDS, digestInput, digestStatus, fitPoll, holdFor, holdUntil, lastDigestSlot, nextDigestAt, parsePoll, prepareDigest, questionPoll, reholdExpired,
   MAX_DIGEST_WAKES_PER_SLOT, type DigestInput,
 } from '../../src/runtime/digest.js';
 import { ack, enqueue, isHeld, MAX_TEXT_LENGTH, NOTIFICATION_KINDS, pending, type OutboxItem } from '../../src/runtime/outbox.js';
+import { choiceOfVote } from '../../src/runtime/goal-blocks.js';
+import { COMPUTE_OPTIONS } from '../../src/runtime/goals.js';
 import { spendReport } from '../../src/runtime/spend.js';
 import { routineSettings, runRoutinePass, WAKE_EVENT, type CoordinatorView, type RoutinePassDeps, type RoutineSettings } from '../../src/runtime/routine.js';
 import { localDayStart, localStamp, zonedParts, zonedTimeToUtc } from '../../src/runtime/zoned-time.js';
@@ -192,7 +194,7 @@ describe('the digest wake in the routine pass (fake clock)', () => {
     const env = makeUnitEnv((c) => { c.routine = { enabled: true }; });
     let now = at('2026-10-26T15:00:00Z');
     const wakes: string[] = [];
-    const coordinator: CoordinatorView = { running: true, lockAcquiredAt: '2026-10-20T00:00:00.000Z', staleLock: false, exit: null, lastRestartAt: null };
+    const coordinator: CoordinatorView = { running: true, lockAcquiredAt: '2026-10-20T00:00:00.000Z', exit: null };
     env.db.addEvent('started', null, {}, '2026-10-01T00:00:00.000Z');
     // Yesterday's digest was sent: the pass starts from a clean state.
     enqueue(env.db, { key: 'digest:2026-10-26T08:00', kind: 'digest', text: 'x' }); ack(env.db, 'digest:2026-10-26T08:00');
@@ -200,42 +202,30 @@ describe('the digest wake in the routine pass (fake clock)', () => {
       db: env.db, config: env.config, now: () => now, pid: 1, procStart: () => 's', lockAlive: () => false,
       coordinator: async () => coordinator, activeLeases: async () => [],
       budgetExhausted: () => false,
-      digestDue: (n) => digestStatus(env.db, env.config, n).due,
       holdBack: (n) => reholdExpired(env.db, env.config, n),
-      wake: async () => { wakes.push(now.toISOString()); return 'wake scheduled'; },
-      crashStart: async () => 'no',
+      planSession: async () => { wakes.push(now.toISOString()); return 'queued'; },
       ...over,
     };
     return { env, deps, wakes, setNow: (d: string) => { now = at(d); } };
   }
 
-  it('no digest before 08:00; one digest wake after it, also at 100% budget and past the daily cap; none again that day', async () => {
+  it('the router running: a due digest never restarts it (its coordinator wait sends it), before or after 08:00', async () => {
     const t = passEnv({ budgetExhausted: () => true });
     t.setNow('2026-10-27T06:45:00Z'); // 07:45 Berlin
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none' });
-    for (let i = 0; i < 8; i++) t.env.db.addEvent(WAKE_EVENT, null, { digest: false }, '2026-10-26T23:30:00.000Z'); // the cap is used up today (local day)
     t.setNow('2026-10-27T07:00:00Z');
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.decision).toMatchObject({ action: 'wake', digest: true });
-    expect(r.reasons).toEqual([{ kind: 'digest', detail: 'digest 2026-10-27T08:00 (Europe/Berlin) due' }]);
-    t.setNow('2026-10-27T07:15:00Z');
-    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none' });
-    expect(t.wakes).toEqual(['2026-10-27T07:00:00.000Z']);
+    expect(r.decision).toMatchObject({ action: 'none', why: 'nothing needs a model' });
+    expect(r.reasons).toEqual([]);
+    expect(t.wakes).toEqual([]);
   });
 
-  it('catch-up: the host was asleep at 08:00; the first pass afterwards wakes for the digest', async () => {
-    const t = passEnv();
-    t.setNow('2026-10-27T11:20:00Z');
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.decision).toMatchObject({ action: 'wake', digest: true });
-    expect(r.reasons?.[0]?.detail).toMatch(/caught up/);
-  });
-
-  it('the budget at 100% with a held decision: no wake before the digest time (only the digest wakes)', async () => {
+  it('a held decision goes to its task session: no wake, even at 100% budget', async () => {
     const t = passEnv({ budgetExhausted: () => true });
     writeHolds(t.env.db, { 'task-1': { taskId: 'task-1', kind: 'blocked', message: 'stuck', leaseId: null, at: '2026-10-26T00:00:00.000Z', status: 'blocked' } });
     t.setNow('2026-10-27T05:00:00Z');
-    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/only the digest/) });
+    expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: 'nothing needs a model' });
+    expect(t.wakes).toEqual([]);
   });
 
   it('the pass runs the hold-back and records it', async () => {
@@ -412,6 +402,63 @@ describe('composeDigest (deterministic)', () => {
     expect(shown).toBeGreaterThan(10);
     expect(d.text).toContain(`${d.omitted} more item(s): send /status`);
     expect(d.omitted).toBeGreaterThanOrEqual(80 - shown);
+  });
+
+  it('a question with structured options (--option) renders them numbered, then Other', () => {
+    const d = composeDigest(input({ items: [item({ key: 'question:task-2:1', kind: 'question', taskId: 'task-2', text: 'Which schema?', options: ['Postgres', 'SQLite'] })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.questions.map((q) => [q.question, q.options])).toEqual([['Which schema?', ['Postgres', 'SQLite', 'Other']]]);
+    expect(d.text).toContain(['Questions:', 'Q1 (task-2) Which schema?', '  1. Postgres', '  2. SQLite', '  3. Other'].join('\n'));
+    expect(d.text).not.toContain('<answer>');
+  });
+
+  it('a multi-choice question (--multiple) gets "(several allowed)" after its question line; the layout is otherwise unchanged', () => {
+    const base = { kind: 'question' as const, taskId: 'task-2', text: 'Which audits?', options: ['Docs', 'Tests'] };
+    const single = composeDigest(input({ items: [item({ key: 'question:task-2:1', ...base })], tasks: [], approvals: [], merged: [], spend: null }));
+    const multi = composeDigest(input({ items: [item({ key: 'question:task-2:1', ...base, multiple: true })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(multi.text).toContain(['Questions:', 'Q1 (task-2) Which audits? (several allowed)', '  1. Docs', '  2. Tests', '  3. Other'].join('\n'));
+    expect(multi.text.replace(' (several allowed)', '')).toBe(single.text);
+    expect(multi.questions[0]).toMatchObject({ options: ['Docs', 'Tests', 'Other'], multiple: true });
+    expect(single.questions[0]!.multiple).toBeUndefined();
+    const polled = composeDigest(input({ polls: true, items: [item({ key: 'question:task-2:1', ...base, multiple: true })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(polled.text).toContain('Q1 (task-2) Which audits? (several allowed) (answer in the poll below)');
+    expect(questionPoll({ key: 'question:x:1', text: 'Pick', options: ['A', 'B'], multiple: true })).toEqual({ question: 'Pick', options: ['A', 'B', 'Other'], multiple: true });
+  });
+
+  it('the compute poll renders its three choices, numbered as choiceOfVote reads them', () => {
+    const options = Object.values(COMPUTE_OPTIONS);
+    const text = 'Goal Speed: the next step is Benchmark, about 3 h of machine time. Run it?';
+    const d = composeDigest(input({ items: [item({ key: 'compute:g1:abc.12345678', kind: 'question', text, options })], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.questions[0]!.options).toEqual(['Run now', 'Schedule overnight', 'Skip']);
+    expect(d.text).toContain([`Q1 ${text}`, '  1. Run now', '  2. Schedule overnight', '  3. Skip'].join('\n'));
+    expect(d.text).not.toContain('4. Other');
+    expect([1, 2, 3].map((k) => choiceOfVote(`Q1 ${k}`))).toEqual(['run-now', 'overnight', 'skip']);
+  });
+
+  it('with polls (the gateway): each question with options is one pointer line, no numbered options, no answer footer', () => {
+    const d = composeDigest(input({ polls: true, items: [
+      item({ key: 'question:task-2:1', kind: 'question', taskId: 'task-2', text: 'Which schema?', options: ['Postgres', 'SQLite'] }),
+      item({ key: 'question:task-6:1', kind: 'question', taskId: 'task-6', createdAt: '2026-10-26T12:00:00.000Z', text: 'Which database?\n1. Postgres\n2. SQLite' }),
+      item({ key: 'question:task-9:1', kind: 'question', createdAt: '2026-10-26T13:00:00.000Z', text: 'Name for the docs site?' }),
+    ], tasks: [], approvals: [], merged: [], spend: null }));
+    expect(d.text).toContain(['Questions:', 'Q1 (task-2) Which schema? (answer in the poll below)', 'Q2 (task-6) Which database? (answer in the poll below)', 'Q3 Name for the docs site?', '  reply `Q3 <answer>`'].join('\n'));
+    expect(d.text).not.toMatch(/Answer by number|^ {2}\d\. /m);
+    // The gateway sends the polls from `questions`; the `Q<n>` numbers stay for an owner who types.
+    expect(d.questions.map((q) => [q.n, q.key, q.options])).toEqual([[1, 'question:task-2:1', ['Postgres', 'SQLite', 'Other']], [2, 'question:task-6:1', ['Postgres', 'SQLite', 'Other']], [3, 'question:task-9:1', []]]);
+    expect(d.keys).toEqual(['digest:2026-10-27T08:00', 'question:task-2:1', 'question:task-6:1', 'question:task-9:1']);
+  });
+
+  it('fitPoll: Telegram limits (question 300, option 100, 2-10 options with Other kept last); fewer than 2 is no poll', () => {
+    const many = [...Array.from({ length: 12 }, (_, k) => `option ${k + 1} ${'x'.repeat(150)}`), 'Other'];
+    const p = fitPoll({ question: 'q'.repeat(700), options: many })!;
+    expect(p.question).toHaveLength(300);
+    expect(p.options).toHaveLength(10);
+    expect(p.options.at(-1)).toBe('Other');
+    expect(p.options.every((o) => o.length <= 100)).toBe(true);
+    expect(fitPoll({ question: 'q', options: ['Other'] })).toBeNull();
+    expect(questionPoll({ key: 'question:x:1', text: 'Free text?' })).toBeNull();
+    expect(questionPoll({ key: 'question:x:1', text: 'Pick\n1. A\n2. B' })).toEqual({ question: 'Pick', options: ['A', 'B', 'Other'] });
+    // The compute poll keeps its own three choices, no Other.
+    expect(questionPoll({ key: 'compute:g:f', text: 'Run?', options: ['Run now', 'Schedule overnight', 'Skip'] })!.options).toEqual(['Run now', 'Schedule overnight', 'Skip']);
   });
 
   it('parsePoll: options from numbered or bulleted lines; "Other" always last, never twice', () => {

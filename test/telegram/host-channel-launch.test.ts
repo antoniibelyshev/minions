@@ -5,17 +5,17 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import {
-  buildClaudeCommand, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, PRINT_LAUNCH_ID, printChannelServer, runCoordinator,
+  buildClaudeCommand, channelServerLaunch, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, PRINT_LAUNCH_ID, printChannelServer, runCoordinator,
   TELEGRAM_HOOK_COMMAND, TELEGRAM_TOKEN_ENV, type LaunchRecord, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../src/telegram/channel/launch.js';
-import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../src/telegram/channel/server.js';
+import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../packages/telegram-channel/src/channel/launch.js';
+import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/channel/server.js';
 import { preTelegramHook } from '../../src/runtime/hooks.js';
-import { telegramReadiness } from '../../src/host/doctor.js';
+import { telegramCredentialCheck, telegramReadiness } from '../../src/host/doctor.js';
 import { resolveChannel } from '../../src/telegram/channel.js';
-import { loadAccessFile, runAccessCommand } from '../../src/telegram/channel/access-cli.js';
-import { gate } from '../../src/telegram/channel/core.js';
+import { loadAccessFile, runAccessCommand } from '../../packages/telegram-channel/src/channel/access-cli.js';
+import { gate } from '../../packages/telegram-channel/src/channel/core.js';
 import { defaults } from '../helpers.js';
 import { tmp } from '../runtime/fixtures.js';
 
@@ -60,7 +60,6 @@ describe('host coordinator launch with coordinator sessions: the gateway', () =>
     const { paths } = hostLayout();
     const { calls, spawn } = fakeSpawn();
     const cfg = telegramCfg();
-    cfg.coordinator = { ...cfg.coordinator, sessions: { enabled: true } };
     const code = await runCoordinator(cfg, {
       paths, spawn, permissionModes: modes, env: { PATH: '/usr/bin', [TELEGRAM_TOKEN_ENV]: TOKEN }, log: () => undefined,
       claudeVersion: async () => '2.1.308 (Claude Code)', exists: () => true, newLaunchId: () => 'launch-gw',
@@ -77,22 +76,11 @@ describe('host coordinator launch with coordinator sessions: the gateway', () =>
 });
 
 describe('host coordinator launch with the minions channel server', () => {
-  it('starts claude with only our MCP server and the dev channel flag; the token is never in env or argv', async () => {
+  // runCoordinator with Telegram starts the gateway (above); this is the claude command with the channel server.
+  it('builds claude with only our MCP server and the dev channel flag; the token is never in argv', async () => {
     const { paths } = hostLayout();
-    const { calls, spawn } = fakeSpawn();
-    const logs: string[] = [];
-    const code = await runCoordinator(telegramCfg(), {
-      paths, spawn, permissionModes: modes, env: { PATH: '/usr/bin', [TELEGRAM_TOKEN_ENV]: TOKEN }, log: (l) => logs.push(l),
-      claudeVersion: async () => '2.1.308 (Claude Code)', exists: () => true, newLaunchId: () => 'launch-abc',
-    });
-    expect(code).toBe(0);
-    const { args, env } = calls[0]!;
-    // Token: not in the env (even when the parent had it), argv, logs or the launch record.
-    expect(env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
+    const { args } = await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await modes(), channelServer: channelServerLaunch(paths, 'launch-abc')! });
     expect(JSON.stringify(args)).not.toContain(TOKEN);
-    expect(logs.join('\n')).not.toContain(TOKEN);
-    const recText = readFileSync(paths.coordinatorLaunch, 'utf8');
-    expect(recText).not.toContain(TOKEN);
     // Only our server, next to --strict-mcp-config; the plugin's --channels is not used.
     expect(args).toContain('--strict-mcp-config');
     expect(args).not.toContain('--channels');
@@ -103,17 +91,12 @@ describe('host coordinator launch with the minions channel server', () => {
     expect(srv.command).toBe(paths.minionsShim);
     expect(srv.args).toEqual(['telegram', 'channel', 'serve']);
     expect(srv.env).toEqual({ [TOKEN_FILE_ENV]: paths.telegramTokenFile, [LAUNCH_ENV]: 'launch-abc', TELEGRAM_STATE_DIR: paths.telegramStateDir });
-    // The launch record carries the same launch id, so the server activates only for this launch.
-    const rec = JSON.parse(recText) as LaunchRecord;
-    expect(rec.launchId).toBe('launch-abc');
-    expect(rec.telegram).toMatchObject({ enabled: true, server: 'minions' });
     // Allow list and the coordinator-only hook on the new prefix; no plugin enabled.
     const s = settingsOf(args);
     expect(s.permissions.allow).toContain('mcp__minions-telegram__reply');
     expect(s.permissions.allow.some((a) => a.startsWith('mcp__plugin_telegram'))).toBe(false);
     expect(s.hooks!.PreToolUse).toEqual([expect.objectContaining({ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [expect.objectContaining({ command: TELEGRAM_HOOK_COMMAND })] })]);
     expect(s.enabledPlugins).toBeUndefined();
-    expect(logs.join('\n')).toMatch(/Loading development channels/);
   });
 
   it('falls back to terminal with a precise reason: old Claude Code, missing shim, no token', async () => {
@@ -184,12 +167,22 @@ describe('host runtime: hook, poller status and doctor readiness', () => {
   it('doctor names the minions channel server on the host, or terminal with the precise reason', () => {
     const facts = { token: 'ok', runtime: 'host', network: 'outbound-internet' } as const;
     const okRes = resolveChannel('telegram', { ...facts, probe: { available: true, summary: 'ok', items: [] } });
-    expect(telegramReadiness(okRes, undefined, 'stored' as never, 'host')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/minions channel server is available/) });
+    expect(telegramReadiness(okRes, undefined, 'stored' as never)).toMatchObject({ status: 'ok', detail: expect.stringMatching(/minions channel server is available/) });
     const old = 'the minions Telegram channel server cannot start: Claude Code 2.1.200 predates the development channel flag';
     const badRes = resolveChannel('telegram', { ...facts, probe: { available: false, summary: old, items: [] } });
     const check = { name: 'telegram.server', status: 'unavailable' as const, detail: old, hint: 'Update Claude Code on the host.' };
-    expect(telegramReadiness(badRes, check, 'stored' as never, 'host')).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/predates.*terminal-only/), hint: 'Update Claude Code on the host.' });
-    expect(telegramReadiness(resolveChannel('telegram', facts), undefined, 'stored' as never, 'host').detail).toMatch(/minions channel server was not checked/);
+    expect(telegramReadiness(badRes, check, 'stored' as never)).toMatchObject({ status: 'unavailable', detail: expect.stringMatching(/predates.*terminal-only/), hint: 'Update Claude Code on the host.' });
+    expect(telegramReadiness(resolveChannel('telegram', facts), undefined, 'stored' as never).detail).toMatch(/minions channel server was not checked/);
+  });
+});
+
+describe('doctor telegram.credential on the host runtime', () => {
+  it('auto without a token: not needed on the host (no BotFather / auth telegram hint)', () => {
+    const missing = { state: 'missing', detail: 'no Telegram bot token provisioned' } as const;
+    const host = telegramCredentialCheck(missing, 'auto');
+    expect(host).toMatchObject({ status: 'ok', detail: expect.stringMatching(/not needed .*host runtime/) });
+    expect(host.hint).toBeUndefined();
+    expect(JSON.stringify(host)).not.toMatch(/BotFather|minions auth telegram/);
   });
 });
 

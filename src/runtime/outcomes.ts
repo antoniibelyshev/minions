@@ -1,0 +1,210 @@
+// Task outcome records (docs/design/autonomy.md Decision 19): one row per task that reached a terminal backlog status
+// (done/delivered = landed, cancelled, blocked), with what it cost and how often the owner had to step in. The
+// dispatcher pass records new ones; `minions status`, `backlog goals` (the retrospective) and the digest read them.
+//
+// Architecture decisions:
+// - The record is pure (`outcomeOf`) over facts gathered from the runtime DB (`outcomeFacts`); the dispatcher passes
+//   the backlog's terminal tasks and `recordOutcomes` finds, in one query, those without a row that have at least one
+//   lease or event (a task done before the runtime saw it, e.g. an imported backlog, is skipped silently).
+// - A row is written once, when a pass first sees the task terminal; later passes never rewrite it.
+// - Tokens: the latest figure per lease (as the spend tally counts it), summed over the task's leases.
+// - Wall time: from the first lease start (else the first event) to the last activity on the task (lease end, event,
+//   integration end), at most the time it is recorded.
+// - Aggregates are computed on read over rows recorded since a time (the last retrospective, the previous digest).
+import type { RuntimeDb } from './db.js';
+import { formatMinutes } from './idle.js';
+
+export const OUTCOMES = ['landed', 'cancelled', 'blocked'] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+/** Backlog statuses that end a task, and the outcome each records. */
+export const TERMINAL_OUTCOME: Readonly<Record<string, Outcome>> = { done: 'landed', delivered: 'landed', cancelled: 'cancelled', blocked: 'blocked' };
+/** Records listed in `minions status`. */
+export const OUTCOMES_SHOWN = 10;
+
+export interface OutcomeFacts {
+  taskId: string;
+  status: string;
+  leases: { role: string; attempt: number; started_at: string; ended_at: string | null }[];
+  /** Earliest and latest event time for the task (null: none). */
+  firstEventAt: string | null;
+  lastEventAt: string | null;
+  /** Latest usage figure per lease key, with its model and the lease's role. */
+  usage: { key: string; tokens: number; model: string | null; role: string | null }[];
+  repairCycles: number;
+  holds: number;
+  questions: number;
+  integrations: number;
+  lastIntegrationAt: string | null;
+}
+
+export interface OutcomeRecord {
+  taskId: string; outcome: Outcome; recordedAt: string; startedAt: string | null; endedAt: string; wallMs: number;
+  tokens: number; attempts: number; repairCycles: number; holds: number; questions: number; integrationRetries: number;
+  model: string | null; data: { status: string; leases: number };
+}
+
+const maxIso = (...xs: (string | null | undefined)[]) => xs.filter((x): x is string => !!x).reduce<string | null>((a, b) => (a && a > b ? a : b), null);
+
+/** The record for a terminal task (null: not terminal, or the runtime never saw it). */
+export function outcomeOf(f: OutcomeFacts, now: Date): OutcomeRecord | null {
+  const outcome = TERMINAL_OUTCOME[f.status];
+  if (!outcome || (!f.leases.length && !f.firstEventAt)) return null;
+  const at = now.toISOString();
+  const leaseStart = f.leases.reduce<string | null>((a, l) => (!a || l.started_at < a ? l.started_at : a), null);
+  const startedAt = leaseStart ?? f.firstEventAt;
+  const last = maxIso(...f.leases.map((l) => l.ended_at ?? l.started_at), f.lastEventAt, f.lastIntegrationAt) ?? at;
+  const endedAt = last > at ? at : last;
+  const engineer = f.leases.filter((l) => l.role === 'engineer');
+  const engUsage = f.usage.filter((u) => u.role === 'engineer' && u.model);
+  return {
+    taskId: f.taskId, outcome, recordedAt: at, startedAt, endedAt,
+    wallMs: startedAt ? Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)) : 0,
+    tokens: f.usage.reduce((a, u) => a + u.tokens, 0),
+    attempts: engineer.reduce((a, l) => Math.max(a, l.attempt), 0),
+    repairCycles: f.repairCycles, holds: f.holds, questions: f.questions,
+    integrationRetries: Math.max(0, f.integrations - 1),
+    model: engUsage.length ? engUsage[engUsage.length - 1]!.model : null,
+    data: { status: f.status, leases: f.leases.length },
+  };
+}
+
+/** The facts for one task from the runtime DB. */
+export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
+  const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
+    'SELECT id, role, attempt, started_at, ended_at FROM leases WHERE task_id = ? ORDER BY started_at', taskId);
+  const roleOf = new Map(leases.map((l) => [`lease:${l.id}`, l.role]));
+  const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
+  // Latest figure per lease key (the figure is cumulative for the lease), never the sum of every usage event.
+  const latest = new Map<string, { tokens: number; model: string | null }>();
+  for (const r of db.all<{ data_json: string | null }>("SELECT data_json FROM events WHERE kind = 'usage' AND task_id = ? ORDER BY id", taskId)) {
+    try {
+      const d = JSON.parse(r.data_json ?? 'null') as { key?: unknown; scope?: unknown; tokens?: unknown; model?: unknown } | null;
+      if (d && d.scope === 'lease' && typeof d.key === 'string' && typeof d.tokens === 'number') latest.set(d.key, { tokens: d.tokens, model: typeof d.model === 'string' ? d.model : null });
+    } catch { /* not a usage payload */ }
+  }
+  const count = (q: string) => db.get<{ n: number }>(q, taskId)?.n ?? 0;
+  const integ = db.get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(COALESCE(ended_at, started_at, queued_at)) AS last FROM integrations WHERE task_id = ?', taskId);
+  return {
+    taskId, status,
+    leases: leases.map(({ role, attempt, started_at, ended_at }) => ({ role, attempt, started_at, ended_at })),
+    firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
+    usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
+    repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
+    // A job-finished hold only hands a finished job to the coordinator: not an intervention.
+    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished'"),
+    questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
+    integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
+  };
+}
+
+/**
+ * Records an outcome row for each terminal task that has none yet and that the runtime saw (a lease or an event).
+ * One query selects them; tasks recorded before are left alone. Returns the task ids recorded.
+ */
+export function recordOutcomes(db: RuntimeDb, tasks: { id: string; status: string }[], now: Date): string[] {
+  const terminal = Object.fromEntries(tasks.filter((t) => TERMINAL_OUTCOME[t.status]).map((t) => [t.id, t.status]));
+  if (!Object.keys(terminal).length) return [];
+  const fresh = db.all<{ id: string; status: string }>(`
+    SELECT j.key AS id, j.value AS status FROM json_each(?) j
+    WHERE NOT EXISTS (SELECT 1 FROM task_outcomes o WHERE o.task_id = j.key)
+      AND (EXISTS (SELECT 1 FROM leases l WHERE l.task_id = j.key) OR EXISTS (SELECT 1 FROM events e WHERE e.task_id = j.key))
+    ORDER BY j.key`, JSON.stringify(terminal));
+  const out: string[] = [];
+  for (const t of fresh) {
+    db.transaction(() => {
+      const r = outcomeOf(outcomeFacts(db, t.id, t.status), now);
+      if (!r) return;
+      db.exec(`INSERT OR IGNORE INTO task_outcomes (task_id, outcome, recorded_at, started_at, ended_at, wall_ms, tokens, attempts,
+        repair_cycles, holds, questions, integration_retries, model, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.taskId, r.outcome, r.recordedAt, r.startedAt, r.endedAt, r.wallMs, r.tokens, r.attempts, r.repairCycles, r.holds,
+      r.questions, r.integrationRetries, r.model, JSON.stringify(r.data));
+      out.push(r.taskId);
+    });
+  }
+  return out;
+}
+
+interface OutcomeRow {
+  task_id: string; outcome: Outcome; recorded_at: string; started_at: string | null; ended_at: string; wall_ms: number; tokens: number;
+  attempts: number; repair_cycles: number; holds: number; questions: number; integration_retries: number; model: string | null; data_json: string | null;
+}
+const toRecord = (r: OutcomeRow): OutcomeRecord => {
+  let data: OutcomeRecord['data'] = { status: '', leases: 0 };
+  try { data = JSON.parse(r.data_json ?? 'null') ?? data; } catch { /* a torn extra: defaults */ }
+  return {
+    taskId: r.task_id, outcome: r.outcome, recordedAt: r.recorded_at, startedAt: r.started_at, endedAt: r.ended_at, wallMs: r.wall_ms,
+    tokens: r.tokens, attempts: r.attempts, repairCycles: r.repair_cycles, holds: r.holds, questions: r.questions,
+    integrationRetries: r.integration_retries, model: r.model, data,
+  };
+};
+
+export interface OutcomeAggregate {
+  since: string;
+  count: number;
+  byOutcome: Record<Outcome, number>;
+  tokens: { median: number; max: number };
+  wallMs: { median: number; max: number };
+  /** Repair cycles in total, and the share of tasks with at least one. */
+  repairs: number; repairRate: number;
+  holds: number; questions: number; integrationRetries: number;
+  /** Share of tasks with at least one owner intervention (a hold or a question). */
+  interventionRate: number;
+}
+
+const median = (xs: number[]) => {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m]! : Math.round((s[m - 1]! + s[m]!) / 2);
+};
+const rate = (n: number, of: number) => (of ? Math.round((n / of) * 100) / 100 : 0);
+
+/** Aggregates over the records written at or after `since` (an ISO time). */
+export function outcomeAggregate(db: RuntimeDb, since: string): OutcomeAggregate {
+  const rows = db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord);
+  const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, rows.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
+  const sum = (f: (r: OutcomeRecord) => number) => rows.reduce((a, r) => a + f(r), 0);
+  return {
+    since, count: rows.length, byOutcome,
+    tokens: { median: median(rows.map((r) => r.tokens)), max: Math.max(0, ...rows.map((r) => r.tokens)) },
+    wallMs: { median: median(rows.map((r) => r.wallMs)), max: Math.max(0, ...rows.map((r) => r.wallMs)) },
+    repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
+    holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
+    interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
+  };
+}
+
+/** The last records, newest first. */
+export function recentOutcomes(db: RuntimeDb, limit = OUTCOMES_SHOWN): OutcomeRecord[] {
+  return db.all<OutcomeRow>('SELECT * FROM task_outcomes ORDER BY recorded_at DESC, task_id DESC LIMIT ?', limit).map(toRecord);
+}
+
+export interface OutcomesStatus { recent: OutcomeRecord[]; sinceRetro: OutcomeAggregate }
+
+/** `minions status`: the last records and the aggregates since the last retrospective (`retroAt`; null: since the start). */
+export function outcomesStatus(db: RuntimeDb, retroAt: string | null): OutcomesStatus {
+  return { recent: recentOutcomes(db), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString()) };
+}
+
+/** Compact token count, thousands below 1M and millions to one decimal from 1M: 950, 45k, 150k, 1M, 2.1M. */
+const mTok = (n: number) => (n >= 999_500 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+/** One line, e.g. "5 landed, 1 cancelled, median 400k tokens, median 1h20m, 2 repairs, 1 owner question" (null: no records). */
+export function outcomeLine(a: OutcomeAggregate): string | null {
+  if (!a.count) return null;
+  return [
+    ...OUTCOMES.filter((o) => a.byOutcome[o]).map((o) => `${a.byOutcome[o]} ${o}`),
+    `median ${mTok(a.tokens.median)} tokens`,
+    `median ${a.wallMs.median < 60_000 ? `${Math.floor(a.wallMs.median / 1000)}s` : formatMinutes(Math.round(a.wallMs.median / 60_000))}`,
+    plural(a.repairs, 'repair'),
+    plural(a.questions, 'owner question'),
+    ...(a.holds ? [plural(a.holds, 'hold')] : []),
+  ].join(', ');
+}
+
+/** The status line (null: nothing recorded since the last retrospective). */
+export function humanOutcomes(s: OutcomesStatus): string | null {
+  const l = outcomeLine(s.sinceRetro);
+  return l ? `task outcomes since the last retrospective: ${l}` : null;
+}

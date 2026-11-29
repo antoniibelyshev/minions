@@ -8,13 +8,9 @@ export interface ModeContext {
   packageVersion: string;
 }
 
-/** The init profiles before the two modes: personal-work and supervised both meant an owner who merges. */
-const LEGACY_PROFILES: Record<string, Mode> = { 'project-owner': 'independent', 'personal-work': 'supervised', supervised: 'supervised' };
-
-/** A mode name, or the mode an old profile name maps to; undefined otherwise. */
+/** A mode name; undefined otherwise. */
 export function toMode(v: unknown): Mode | undefined {
-  if ((MODES as readonly unknown[]).includes(v)) return v as Mode;
-  return typeof v === 'string' && Object.hasOwn(LEGACY_PROFILES, v) ? LEGACY_PROFILES[v] : undefined;
+  return (MODES as readonly unknown[]).includes(v) ? v as Mode : undefined;
 }
 
 /** Explicit config values of a mode (docs/design/autonomy.md Decision 11). */
@@ -27,19 +23,13 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     packageVersion: ctx.packageVersion,
     mode,
     visibility: independent ? 'shared' : 'private',
-    backlog: { backend: 'backlogmd', ownership: independent ? 'direct' : 'assigned' },
     intake: {
-      sources: independent ? ['user', 'milestone'] : ['user'],
       startReady: true,
-      scope: { milestone: null, externalAssignee: null, requiredLabels: [], allowedPaths: ['**'] },
-    },
-    container: {
-      required: true, workspace: 'named-volume', cpus: 4, memoryMiB: 6144, pidsLimit: 512,
-      publishPorts: [], network: 'outbound-internet', mountHostRepository: false, mountDockerSocket: false,
+      scope: { milestone: null, requiredLabels: [], allowedPaths: ['**'] },
     },
     execution: {
       maxActiveTasks: independent ? 3 : 2, maxEngineers: independent ? 2 : 1,
-      oneActiveStagePerTask: true, maxRepairCyclesBeforeReplan: 3, attemptMaxTurns: 80,
+      maxRepairCyclesBeforeReplan: 3, attemptMaxTurns: 80,
     },
     models: { default: 'sonnet', allowed: ['sonnet', 'opus', 'haiku'], selection: 'coordinator' },
     delivery: { merge: independent ? 'auto-when-eligible' : 'disabled' },
@@ -52,7 +42,7 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     git: { baseBranch: ctx.baseBranch, identity: { ...ctx.identity } },
     // coordinator.permissionMode and contextReset stay unset: auto permission mode, routine context resets on.
     ...(independent ? {
-      coordinator: { sessions: { enabled: true, threads: true } },
+      coordinator: { sessions: { threads: true } },
       routine: { enabled: true, digestAt: ['09:00'] },
     } : {}),
   };
@@ -60,11 +50,11 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
 
 /**
  * Keys a mode decides; `minions mode set` rewrites them in the project layer. Visibility is fixed at install, and
- * everything else (verification, container, models, roles, workflows) belongs to the project. Of the budgets only the
+ * everything else (verification, models, roles, workflows) belongs to the project. Of the budgets only the
  * USD caps: the token caps are unset in every mode and stay the owner's (docs/design/autonomy.md Decision 15).
  */
 export const MODE_KEYS = [
-  'mode', 'backlog.ownership', 'intake.sources', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
+  'mode', 'intake.startReady', 'execution.maxActiveTasks', 'execution.maxEngineers',
   'delivery.merge', 'communication.channel', 'budgets.taskUsd', 'budgets.dailyUsd', 'capabilities', 'sensitivePaths', 'architecture',
   'coordinator.sessions', 'routine',
 ] as const;
