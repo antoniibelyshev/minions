@@ -9,6 +9,7 @@ import { projectPaths, volumeNames } from '../core/paths.js';
 import { clearSecrets, loadCredentialRefs } from './credentials.js';
 import { removeApprovalKeys } from './approvals.js';
 import type { Runner } from '../core/exec.js';
+import { FLEET_FILE } from '../runtime/fleet.js';
 import { loadManifest } from './install.js';
 import { loadRegistry, projectForPath, saveRegistry } from './registry.js';
 import { readJsonIfExists } from '../core/fsutil.js';
@@ -79,6 +80,7 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
     if (project && runtime === 'host') await new HostRuntime(project, opts.runner).down().catch(() => false);
     if (opts.deleteData && hasHostData) { await rm(hostDir, { recursive: true, force: true }); hostDeleted = true; }
     else if (hasHostData) await rm(join(hostDir, 'bin'), { recursive: true, force: true }); // shims are generated; data stays
+    await rm(join(paths.runtimeDir, FLEET_FILE), { force: true }); // host service snapshot, not in the manifest; first, so its dir can be pruned
     for (const p of toRemove) { await rm(p, { force: true }); removed.push(p); await pruneEmptyDirs(dirname(p), p.startsWith(paths.dir) ? paths.dir : entry.repoPath); }
     await rm(paths.manifestJson, { force: true });
     await rm(paths.journalJson, { force: true });

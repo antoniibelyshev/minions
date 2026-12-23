@@ -15,6 +15,7 @@ import type { RunResult } from '../core/exec.js';
 import { MinionsError } from '../core/errors.js';
 import { displayText } from '../core/control-chars.js';
 import type { TaskStatus } from '../backlog/types.js';
+import { FleetFactsSchema, type FleetFacts } from '../runtime/fleet.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
@@ -46,6 +47,8 @@ export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 't
 export interface StatusAllRow {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; reachable: boolean;
   outcomes: OutcomesStatus | null;
+  /** The project's facts for the fleet snapshot, when its status had well-formed ones. */
+  fleet?: FleetFacts;
   spend: StatusAllSpend | null;
   /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
   queue?: number;
@@ -80,13 +83,14 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   } catch (e) { return down(e instanceof Error ? e.message : String(e)); }
   const out = s.outcomes as OutcomesStatus | undefined;
   const outcomes = out && typeof out === 'object' && out.sinceRetro && typeof out.sinceRetro === 'object' ? out : null;
+  const fleet = FleetFactsSchema.safeParse(s.fleet).data;
   const sp = s.spend as { billing?: unknown; today?: unknown; total?: unknown } | undefined;
   const spend = sp && typeof sp === 'object'
     ? { ...(typeof sp.billing === 'string' ? { billing: sp.billing } : {}), today: figures(sp.today), total: figures(sp.total) } : null;
   const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
     .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
-  return { ...base, reachable: true, outcomes, spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
+  return { ...base, reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
 }
 
 /** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */

@@ -22,6 +22,7 @@ import { BRANCH_PREFIX, workspaceLayout } from '../runtime/worktree.js';
 import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
 import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
+import { readFleet, type FleetSnapshot } from '../runtime/fleet.js';
 import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
 import { humanReview, reviewStatus, routineSettings, type ReviewStatus } from '../runtime/routine.js';
 import { adoptGoal, markAdoptedExported, proposeGoal } from '../runtime/goal-intake.js';
@@ -208,7 +209,7 @@ async function reviewView(tasks: Task[] | null): Promise<ReviewStatus | null> {
   try { return reviewStatus(requireGoalsDb(), s, readGoalsState(runtimePaths().state).review, new Date(), tasks); } catch { return null; }
 }
 
-type GoalsListView = Omit<GoalsView, 'retro'> & { review?: ReviewStatus | null; retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
+type GoalsListView = Omit<GoalsView, 'retro'> & { fleet?: FleetSnapshot | null; review?: ReviewStatus | null; retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
 
 export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
@@ -392,7 +393,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       const tasks = await (await open()).backlog.listTasks().catch(() => null); // unreadable: loadGoals reports it when it needs the backlog
       const g = await loadGoals(tasks);
-      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g, tasks) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView(tasks) };
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g, tasks) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView(tasks), fleet: readFleet(runtimePaths().configJson) };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)

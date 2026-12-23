@@ -1081,9 +1081,10 @@ Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the 
 
 ## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
 
-Status: **point 1 and the finding procedure of point 2 (task-252), the experiment framework of point 6 (task-253,
-src/runtime/experiments.ts), the reliability guard of point 4 (task-255) and the test-maturity rule of point 5 (task-256,
-src/runtime/maturity.ts) are built, the rest is design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+Status: **point 1 and the finding procedure of point 2 (task-252), the reliability guard of point 4 (task-255), the
+test-maturity rule of point 5 (task-256, src/runtime/maturity.ts), the experiment framework of point 6 (task-253,
+src/runtime/experiments.ts) and point 7 (task-254, [multi-project.md](multi-project.md) part 6) are built, the rest is
+design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
 records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
 
 1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.

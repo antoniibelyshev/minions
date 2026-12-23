@@ -20,6 +20,7 @@ import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
+import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
@@ -412,6 +413,8 @@ export interface StatusReport {
   };
   /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
   outcomes?: OutcomesStatus;
+  /** What the host's fleet snapshot shows of this project (src/runtime/fleet.ts). */
+  fleet?: FleetFacts;
   /** Running process experiments (Decision 29); absent when none runs. */
   experiments?: ExperimentRecord[];
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
@@ -500,6 +503,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     report.backlogError = (e as Error).message;
   }
   try { report.outcomes = outcomesStatus(d, retroAt, tasks); } catch { /* an older DB without task_outcomes: omit */ }
+  try { if (deps.state !== undefined) report.fleet = fleetFacts(d, deps.state, tasks, new Date()); } catch { /* an older DB without task_outcomes: omit */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }

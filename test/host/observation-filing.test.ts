@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
 import type { ChangeRequestView } from '../../src/runtime/change-requests.js';
-import { NO_INTAKE, observationPass, PROJECT_PASSES, runProjectPasses, type ObservationDeps, type PublisherProject } from '../../src/host/publisher.js';
+import { NO_INTAKE, NO_REPORT_TARGET, observationPass, PROJECT_PASSES, runProjectPasses, type ObservationDeps, type PublisherProject } from '../../src/host/publisher.js';
 import { intakeOf, loadRegistry, saveRegistry, setIntake } from '../../src/host/registry.js';
 import { observeFromTerminal } from '../../src/host/settings-cli.js';
 import { formatDefaults, runDefaultsSet } from '../../src/host/defaults-cli.js';
@@ -95,7 +95,7 @@ describe('intake mark (registry)', () => {
 
 describe('host service: observation pass', () => {
   it('is one of the per-project passes, after publishing', () => {
-    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations', 'approvals', 'update']);
+    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations', 'file-tasks', 'fleet-outcomes', 'approvals', 'update']);
   });
 
   it('files one task per request into the intake runtime (bundle on stdin), marks it applied and acks in the source thread', async () => {
@@ -164,6 +164,19 @@ describe('host service: observation pass', () => {
     await w.run();
     expect([...own.tasks.keys()]).toEqual(['obs-bbbbbbbb-cr_0000000c']);
     expect(own.requests[0]).toMatchObject({ status: 'applied', detail: 'filed as task-41 in minions' });
+  });
+
+  it('a result for a task another project filed goes to that project, not to the intake one, without a chat message', async () => {
+    const other: PublisherProject = { ...SHOP, projectId: 'cccccccc-3333-4333-8333-333333333333', name: 'blog' };
+    const shop = fakeRuntime([observation('cr_0000000a', { payload: { bundle: 'met: -20% tokens', reportTo: other.projectId } }),
+      observation('cr_0000000b', { payload: { bundle: 'x', reportTo: 'dddddddd-0000-4000-8000-000000000000' } })]);
+    const intake = fakeRuntime();
+    const blog = fakeRuntime();
+    await world([SHOP, MINIONS, other], { [SHOP.projectId]: shop, [MINIONS.projectId]: intake, [other.projectId]: blog }).run();
+    expect([...blog.tasks.values()].map((t) => t.description)).toEqual(['met: -20% tokens']);
+    expect(intake.tasks.size).toBe(0);
+    expect(shop.requests.map((r) => [r.status, r.detail])).toEqual([['applied', 'filed as task-41 in blog'], ['rejected', NO_REPORT_TARGET]]);
+    expect(shop.notices.size).toBe(0);
   });
 
   it('leaves requests open while the intake runtime is down, and skips terminal-recorded ones', async () => {

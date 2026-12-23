@@ -187,12 +187,15 @@ describe('init', () => {
 
   it('uninstall --delete-data requires confirmation', async () => {
     const repo = makeRepo(env.root);
-    await init(repo, { visibility: 'private' });
+    const r = await init(repo, { visibility: 'private' });
     const runner = vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }));
     const e = await failure(runUninstall({ cwd: repo, deleteData: true, runner, confirm: async () => false }));
     expect(e.code).toBe('PRECONDITION');
     expect(runner).not.toHaveBeenCalled();
+    const { runtimeDir } = projectPaths(r.plan.projectId);
+    writeFileSync(join(runtimeDir, 'fleet-outcomes.json'), '{}'); // the host service's snapshot of the other projects
     const u = await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
+    expect(existsSync(runtimeDir)).toBe(false);
     expect(u.volumesKept).toEqual([]);
     expect(JSON.stringify(runner.mock.calls)).not.toContain('docker');
   });

@@ -58,9 +58,9 @@ export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'fai
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
 /**
  * `upgrade` and `publish` (`settings requests add upgrade|publish` in the runtime, docs/design/autonomy.md Decision 17)
- * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ * `observation` (`/observe` in the chat, docs/design/multi-project.md part 5) and `file-task` (part 6).
  */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation', 'file-task'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -694,12 +694,12 @@ export class RuntimeDb {
   }
   /**
    * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
-   * one replaces them. Observations are independent: they never supersede each other.
+   * one replaces them. Observations and file-task requests are independent: they never supersede each other.
    */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' || r.kind === 'file-task' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);
