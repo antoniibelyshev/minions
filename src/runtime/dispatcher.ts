@@ -45,7 +45,7 @@ import { DISPATCH_HOLDER, type Lease, type RuntimeDb, type SupervisorLock } from
 import { DEFAULT_TICK_SECONDS, DISPATCH_EVENT, dispatchSettings, readHolds, writeHolds, type DispatchHold } from './dispatch-state.js';
 import { claimWithBrief, compactClaim, recordSubmitted, type CompactClaim, type HandoffPaths } from './handoff.js';
 import { enqueue } from './outbox.js';
-import { dayCapText, dayCapWarning, taskCapText } from './spend.js';
+import { dayCapText, dayCapWarning, raiseCapText, taskCapText } from './spend.js';
 import { localStamp } from './zoned-time.js';
 import type { NextReport, NextStage, RecordResponse, Scheduler } from './scheduler.js';
 import { hostIdentity, procIdentity } from './runner/record.js';
@@ -424,14 +424,14 @@ export class Dispatcher {
     if (caps.day.exhausted) {
       const which = [...(caps.day.tokensReached ? [`tokens:${caps.day.capTokens}`] : []), ...(caps.enforced && caps.day.usdReached ? [String(caps.day.capUsd)] : [])].join(':');
       notice(`budget-cap:day:${day}:${which}`, null,
-        `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with /budget day <amount> (or off).`);
+        `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with ${raiseCapText(caps)} (or off).`);
       return cleared;
     }
     const warn = dayCapWarning(caps);
     if (warn) notice(`budget-cap:day-warn:${day}:${warn.key}`, null, warn.text, 'status');
     const capped = [...new Map(next.waiting.filter((w) => w.waitingOn === 'budget').map((w) => [w.taskId, w])).values()];
     for (const w of capped) {
-      const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with /budget task <amount> (or off).`;
+      const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with ${raiseCapText(caps, w.taskId)} (or off).`;
       const key = `budget-cap:task:${w.taskId}:${[...(caps.task.capTokens !== null ? [`tokens:${caps.task.capTokens}`] : []), ...(caps.task.capUsd !== null ? [String(caps.task.capUsd)] : [])].join(':')}`;
       if (notice(key, w.taskId, text) && !readHolds(this.d.db)[w.taskId]) {
         await this.hold(cfg, sched, { taskId: w.taskId, kind: 'budget-cap', leaseId: null,

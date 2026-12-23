@@ -238,17 +238,31 @@ describe('gateway: /budget', () => {
     await routeInbound(d, msg('/budget day 20M', { message_id: '720', user_id: '42' }));
     expect(sent[0]!.text).toMatch(/^Daily token cap set to 20M tokens \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily caps 20M tokens, off\.\nPer-task caps: off, off\.\nToken caps are enforced; USD caps are not/);
     await routeInbound(d, msg('/budget task 4M', { message_id: '721', user_id: '42' }));
-    await routeInbound(d, msg('/budget task $25', { message_id: '722', user_id: '42' }));
-    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: null, taskUsd: 25, dailyTokens: 20_000_000, taskTokens: 4_000_000 });
-    expect(readJournal(state).map((e) => e.keys)).toEqual([['budgets.dailyTokens'], ['budgets.taskTokens'], ['budgets.taskUsd']]);
+    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: null, taskUsd: null, dailyTokens: 20_000_000, taskTokens: 4_000_000 });
+    expect(readJournal(state).map((e) => e.keys)).toEqual([['budgets.dailyTokens'], ['budgets.taskTokens']]);
     await routeInbound(d, msg('/budget task off', { message_id: '723', user_id: '42' }));
-    expect(sent[3]!.text).toMatch(/^Per-task caps set to off/);
+    expect(sent[2]!.text).toMatch(/^Per-task caps set to off/);
     expect(withControl(cfg(), state).budgets).toMatchObject({ taskUsd: null, taskTokens: null, dailyTokens: 20_000_000 });
-    // USD only on a subscription: the summary points at token caps.
+    // No token cap on a subscription: the summary points at token caps.
     await routeInbound(d, msg('/budget day off', { message_id: '724', user_id: '42' }));
-    await routeInbound(d, msg('/budget day 40', { message_id: '725', user_id: '42' }));
+    await routeInbound(d, msg('/budget', { message_id: '725', user_id: '42' }));
     expect(sent.at(-1)!.text).toContain('Not enforced: this runtime uses a Claude subscription');
     expect(sent.at(-1)!.text).toContain('Set token caps instead, e.g. /budget day 20M.');
+  });
+
+  it('a bare or $ amount on a subscription changes nothing and names the token form; with API-key billing it is USD', async () => {
+    const { d, sent } = budgetGateway('42');
+    d.billing = 'subscription';
+    const ask = async (text: string) => { await routeInbound(d, msg(text, { message_id: '730', user_id: '42' })); return sent.at(-1)!.text; };
+    expect(await ask('/budget day 50')).toBe(`Nothing changed. Did you mean /budget day 50M (tokens)? USD caps are not enforced on a subscription. ${BUDGET_USAGE}`);
+    expect(await ask('/budget task $4')).toContain('Did you mean /budget task 4M (tokens)?');
+    expect(await ask('/budget task 4000000')).toContain('Did you mean /budget task 4000000 tokens?');
+    expect(readJournal(state)).toEqual([]);
+    expect(await ask('/budget day 50M')).toMatch(/^Daily token cap set to 50M tokens/);
+    expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: null, dailyTokens: 50_000_000 });
+    d.billing = 'api-key';
+    expect(await ask('/budget day $50')).toMatch(/^Daily cap set to \$50 /);
+    expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: 50, dailyTokens: 50_000_000 });
   });
 
   it('refuses a change from anyone but the paired owner (or without an owner check), and a poll vote is never a command', async () => {
