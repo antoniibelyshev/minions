@@ -287,7 +287,7 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     expect(v.runs.map((r) => r.key)).toEqual(['task-1']); // verification spends no tokens: still runs
     const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
     expect(notices.map((n) => [n.key, n.taskId])).toEqual([['budget-cap:task:task-1:tokens:2000000', 'task-1']]);
-    expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: 3M of 2M tokens\. Its reviewer stage waits/);
+    expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: 3M of 2M tokens\. Its reviewer stage waits .*Raise it with e\.g\. \/budget task 4M \(or off\)\.$/);
     expect(notified.map((h) => [h.taskId, h.kind])).toEqual([['task-1', 'budget-cap']]);
     expect(readHolds(env.db)['task-1']).toMatchObject({ kind: 'budget-cap', message: expect.stringContaining('ask the owner for a higher cap') });
     // The coordinator resumes it without a higher cap: the stage still waits and the task is not held again.
@@ -346,7 +346,7 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
       expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
       const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
       expect(notices.map((n) => n.key)).toEqual([expect.stringMatching(/^budget-cap:day:\d{4}-\d{2}-\d{2}:5$/)]);
-      expect(notices[0]!.text).toMatch(/^Daily spend cap reached: ~\$9\.00 of \$5 \(estimated\) today/);
+      expect(notices[0]!.text).toMatch(/^Daily spend cap reached: ~\$9\.00 of \$5 \(estimated\) today .*Raise it with \/budget day \$<amount> \(or off\)\.$/);
     } finally { vi.unstubAllEnvs(); }
   });
 

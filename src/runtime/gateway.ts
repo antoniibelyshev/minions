@@ -281,15 +281,16 @@ export type BudgetCommand =
 /** The gateway's own commands (never routed to a coordinator). */
 export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
-  { command: 'budget', description: 'spend vs caps; /budget day|task <usd|tokens|off>' },
+  { command: 'budget', description: 'spend vs caps; /budget day|task <amount|off> (on a subscription the amount needs a token unit: k/M/B or "tokens")' },
   { command: 'observe', description: 'file what you saw with the evidence (bare: the whole project) into the intake project' },
 ];
 
-export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps).';
+export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps). On a subscription the amount needs a token unit (k/M/B or "tokens"); USD caps are enforced with API-key billing only.';
 
 /**
  * `/budget [day|task <amount|off>]`; null when the message is not a /budget command. An amount with a k/M/B suffix or
- * the word "tokens" is a token cap (`budgets.dailyTokens` / `taskTokens`); a plain or $ amount is USD; off clears both.
+ * the word "tokens" is a token cap (`budgets.dailyTokens` / `taskTokens`); a plain or $ amount is USD (refused by
+ * budgetReply on a subscription, where USD caps are not enforced); off clears both.
  */
 export function parseBudgetCommand(text: string): BudgetCommand | null {
   const m = /^\/budget(?:@\w+)?(?:\s+(.*))?$/is.exec(text.trim());
@@ -320,6 +321,11 @@ const tokCapText = (n: number | null) => (n === null ? 'off' : `${shortTokens(n)
 /** Runs a /budget command and returns the reply. Changes need the paired owner and the control base. */
 export async function budgetReply(d: GatewayDeps, c: BudgetCommand, userId: string | undefined, now: Date): Promise<string> {
   if (c.kind === 'usage') return `${c.why}. ${BUDGET_USAGE}`;
+  if (c.kind === 'set' && c.usd !== null && (d.billing ?? billingOf()) !== 'api-key') {
+    // A small number was meant in millions; a large one (4000000) as plain tokens.
+    const meant = c.usd < 10_000 ? `${c.usd}M` : `${c.usd} tokens`;
+    return `Nothing changed. Did you mean /budget ${c.key === 'dailyUsd' ? 'day' : 'task'} ${meant}${c.usd < 10_000 ? ' (tokens)' : ''}? USD caps are not enforced on a subscription. ${BUDGET_USAGE}`;
+  }
   if (!d.controlBase) return 'Budget caps are unavailable here (no runtime config).';
   const base = await d.controlBase();
   if (c.kind === 'set' || c.kind === 'set-tokens' || c.kind === 'off') {
