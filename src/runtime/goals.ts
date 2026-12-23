@@ -148,6 +148,8 @@ export interface GoalsState {
   skips: GoalSkip[];
   /** The last retrospective, with the done-task count at the time. */
   retro: { at: string; done: number; summary: string } | null;
+  /** The last weekly review (Decision 29): the tasks landed since the one before, and the finding file it filed. */
+  review?: { at: string; landed: number; finding: string | null } | null;
   log: { at: string; what: string; id?: string; reason: string }[];
   /** Goal proposals by id (Decision 20). */
   proposals?: Record<string, GoalProposal>;
@@ -287,7 +289,7 @@ export function readGoalsState(state: string): GoalsState {
       marks: raw.marks && typeof raw.marks === 'object' ? raw.marks : {},
       exhausted: raw.exhausted ?? null,
       blocked: raw.blocked && typeof raw.blocked === 'object' ? raw.blocked : {}, skips: Array.isArray(raw.skips) ? raw.skips : [],
-      retro: raw.retro ?? null, log: Array.isArray(raw.log) ? raw.log : [],
+      retro: raw.retro ?? null, review: raw.review ?? null, log: Array.isArray(raw.log) ? raw.log : [],
       ...(raw.proposals && typeof raw.proposals === 'object' ? { proposals: raw.proposals } : {}),
     };
   } catch { return structuredClone(EMPTY_STATE); }

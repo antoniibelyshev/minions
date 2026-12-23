@@ -442,6 +442,10 @@ export const MinionsConfigSchema = z.object({
     overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
     /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
     blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
+    /** Days between two weekly reviews (docs/design/autonomy.md Decision 29; default 7, 0 = off). */
+    reviewEveryDays: z.number().int().min(0).max(365).optional(),
+    /** The hour in `timezone` from which a review is due on its day (default 8). */
+    reviewHour: z.number().int().min(0).max(23).optional(),
   }).strict().optional(),
   /**
    * The autopilot dispatcher (docs/design/autonomy.md Decisions 1 and 10; src/runtime/dispatcher.ts), the only way

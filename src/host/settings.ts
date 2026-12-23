@@ -274,6 +274,10 @@ const DECLARED: readonly DeclaredSetting[] = [
     description: 'local window HH:MM-HH:MM in routine.timezone (may cross midnight) when compute jobs you schedule overnight may start (default 01:00-07:00)' },
   { key: 'routine.blockedRecheckHours', group: 'Policy', label: 'Blocked goal recheck (hours)', type: 'int', min: 1, optional: true, apply: 'live',
     description: 'hours after which a goal blocked for another reason (not compute, not your decision) is planned again (default 24, at most 720)' },
+  { key: 'routine.reviewEveryDays', group: 'Policy', label: 'Days between process reviews', type: 'int', min: 0, optional: true, apply: 'live',
+    description: 'days between two reviews of how the work went, each once 3 tasks landed since the last one (default 7, at most 365; 0 = off)' },
+  { key: 'routine.reviewHour', group: 'Policy', label: 'Process review hour', type: 'int', min: 0, optional: true, apply: 'live',
+    description: 'hour of the day (0-23) in routine.timezone from which a review may start (default 8)' },
   { key: 'coordinator.disallowedTools', group: 'Policy', label: 'Coordinator tool trim', type: 'list', optional: true, apply: 'launch',
     description: 'Claude Code tools removed from the coordinator session (default: the built-in trim; none: keep every tool; tools it needs cannot be listed)',
     loosens: (f, t) => {
