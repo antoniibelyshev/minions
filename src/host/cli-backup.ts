@@ -9,7 +9,7 @@
 //   regular files and directories go in (symlinks and a top-level node_modules are left out, as npm pack does).
 //   For a linked install (a checkout) the update pass keeps only what the package ships (`only`).
 //   A backup that cannot be made stops the reinstall: nothing is installed then.
-// - Rolling back is `npm install -g <backup>` (scripts/dev/self-update.mjs and src/host/update-pass.ts do it after a failed health check).
+// - Rolling back is `npm install -g <backup>` (src/host/update-pass.ts does it after a failed health check).
 import { createWriteStream } from 'node:fs';
 import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
