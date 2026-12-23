@@ -90,8 +90,8 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
     firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
     usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
     repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
-    // A job-finished hold only hands a finished job to the coordinator: not an intervention.
-    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished'"),
+    // A job-finished or experiment-finished hold only hands a result to the coordinator: not an intervention.
+    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished')"),
     questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
     integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
   };
@@ -151,7 +151,7 @@ export interface OutcomeAggregate {
   interventionRate: number;
 }
 
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;

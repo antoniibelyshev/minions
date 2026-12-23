@@ -29,6 +29,8 @@ export interface JournalEntry {
   before: Obj;
   /** `undo`: the revision it undid. */
   undid?: number;
+  /** The process experiment that made or rolled back the change (./experiments.ts). */
+  experiment?: string;
 }
 /** When a changed key takes effect (from its setting class). */
 export type AppliesOn = 'next-command' | 'next-stage' | 'coordinator-restart' | 'setup';
@@ -108,6 +110,11 @@ export function setPath(o: Obj, segs: string[], v: unknown): Obj {
   return out;
 }
 
+/** The value at a path, or undefined. */
+export function getPath(o: Obj, segs: string[]): unknown {
+  return segs.reduce<unknown>((cur, k) => (isObj(cur) ? cur[k] : undefined), o);
+}
+
 /** Removes a key and every object left empty above it. */
 export function unsetPath(o: Obj, segs: string[]): Obj {
   const out = structuredClone(o);
@@ -175,6 +182,9 @@ async function withLock<T>(state: string, fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } finally { rmSync(p, { force: true }); }
 }
 
+/** A change about to be written (`keys` is empty when it changes nothing). */
+export interface ControlCommit { revision: number; at: string; reason: string; keys: string[]; before: Obj; after: Obj }
+
 export interface ControlDeps {
   state: string;
   /** The config below the overlay (the runtime config the host resolved). */
@@ -183,6 +193,12 @@ export interface ControlDeps {
   /** The owner's own change (the Telegram gateway's `/budget`): may touch OWNER_ONLY_KEYS. */
   owner?: boolean;
   now?: () => Date;
+  /** Checks the changed keys before anything else; a throw refuses the change (./experiments.ts). */
+  checkKeys?: (keys: string[]) => void;
+  /** Runs inside the lock on a validated change, before it is written; a throw refuses the change (./experiments.ts). */
+  onCommit?: (c: ControlCommit) => void;
+  /** Recorded in the journal entry. */
+  experiment?: string;
 }
 
 /**
@@ -206,7 +222,12 @@ async function commit(d: ControlDeps, op: ControlOp, reason: string, change: (cu
     const cur = readOverlay(d.state);
     const next = change(cur.config);
     const keys = changedKeys(cur.config, next);
-    if (!keys.length) return { revision: cur.revision, op, keys: [], message: `No change (control revision ${cur.revision}).` };
+    const at = (d.now ?? (() => new Date()))().toISOString();
+    if (!keys.length) {
+      d.onCommit?.({ revision: cur.revision, at, reason: why, keys, before: cur.config, after: next });
+      return { revision: cur.revision, op, keys: [], message: `No change (control revision ${cur.revision}).` };
+    }
+    d.checkKeys?.(keys);
     const owned = d.owner ? [] : keys.filter(ownerOnlyKey);
     if (owned.length) throw new MinionsError('POLICY_DENIED', `Only the owner changes ${owned.join(', ')}.`, 'The owner sets these on the host with `minions settings set` (the spend caps also with /budget in Telegram); leave them out of the change.');
     // A removed key (REMOVED_KEYS) is dropped when a config loads; setting one is an unknown field (unset and undo may clear it).
@@ -214,9 +235,9 @@ async function commit(d: ControlDeps, op: ControlOp, reason: string, change: (cu
     if (removed.length) throw invalidConfig(removed.map((path) => ({ path, message: 'unknown field' })), `control ${op}`);
     // Validate against the real base: an invalid overlay is never written.
     applyControl(d.base, next, `control ${op} (${keys.slice(0, 3).join(', ')}${keys.length > 3 ? ', ...' : ''})`);
-    const at = (d.now ?? (() => new Date()))().toISOString();
     const revision = cur.revision + 1;
-    const entry: JournalEntry = { revision, at, actor: d.actor ?? 'coordinator', reason: why, op, keys, before: cur.config, ...extra };
+    d.onCommit?.({ revision, at, reason: why, keys, before: cur.config, after: next });
+    const entry: JournalEntry = { revision, at, actor: d.actor ?? 'coordinator', reason: why, op, keys, before: cur.config, ...(d.experiment ? { experiment: d.experiment } : {}), ...extra };
     await appendFile(journalPath(d.state), JSON.stringify(entry) + '\n', { mode: 0o600 });
     await atomicWrite(overlayPath(d.state), JSON.stringify({ revision, updatedAt: at, config: next }, null, 2) + '\n', { mode: 0o600 });
     const classified = keys.map((key) => ({ key, ...appliesOn(key) }));
@@ -250,6 +271,28 @@ export async function controlUndo(d: ControlDeps, reason: string, revision?: num
   const target = revision === undefined ? journal.at(-1) : journal.find((e) => e.revision === revision);
   if (!target) throw new MinionsError('NOT_FOUND', revision === undefined ? 'Nothing to undo.' : `No control revision ${revision}.`, 'See `minions control log`.');
   return commit(d, 'undo', reason, () => target.before, { undid: target.revision });
+}
+
+/** One overlay key of a change: its overlay value before and after (absent: not set in the overlay). */
+export interface KeyChange { key: string; before?: unknown; after?: unknown }
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** Whether the overlay still holds every key as the change left it. */
+export function changeApplied(state: string, change: KeyChange[]): boolean {
+  const { config } = readOverlay(state);
+  return change.every((c) => same(getPath(config, parseKey(c.key)), c.after));
+}
+
+/**
+ * Undoes exactly one change, key by key, and nothing made after it (`controlUndo` restores a whole snapshot). A key that
+ * no longer has the change's value is left alone, so a repeated revert changes nothing.
+ */
+export async function controlRevert(d: ControlDeps, reason: string, revision: number, change: KeyChange[]): Promise<ControlChange> {
+  return commit(d, 'undo', reason, (cur) => change.reduce((o, c) => {
+    const segs = parseKey(c.key);
+    if (!same(getPath(o, segs), c.after)) return o;
+    return c.before === undefined ? unsetPath(o, segs) : setPath(o, segs, c.before);
+  }, cur), { undid: revision });
 }
 
 /** `minions control show`: the overlay, and the effective value of every key it sets. */
