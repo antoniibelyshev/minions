@@ -340,7 +340,7 @@ the installed CLI fingerprint differs from the snapshot the shim runs (`upgrade`
 differs (`coordinatorLaunch`, exists). `--sync-only` already works.
 
 **Self-update (dev project).** The same script and trigger (`minions settings requests add upgrade --sync --reason …`
-in the runtime, since task-144.6; the root `CLAUDE.md` section names it). In host mode:
+in the runtime, since task-144.6). In host mode:
 
 - **Refusals:** it also accepts runtime `host`. It still requires a packed install, `local` delivery, a minions
   checkout and a clean base branch.

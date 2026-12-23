@@ -408,12 +408,13 @@ retired the dev self-update script (so the D1 and D2 changes to it above are his
 executor, src/host/update-pass.ts. The merge keeps [autonomy.md](autonomy.md) Decision 25: the service applies an open
 upgrade request at the first idle moment without waiting for a tap. The poll shows the same request meanwhile: Not now
 cancels it, Approve marks it `confirmed`, and the pass takes owner-approved rows next to proposed ones. The pass reads
-the payload through `upgradePayloadOf`, so it expires unapproved `--sync` rows and old `fromContainer` rows alike and
-leaves an approved `--sync` one to the owner's `minions upgrade --from-container`. The chat control "update"
+the payload through `upgradePayloadOf`, so it leaves `--sync` rows and old `fromContainer` rows open, approved or not,
+for the owner's `minions upgrade --from-container` (main expired them, which would close the poll in the pass that asked
+it); `upgrade --all`, which never syncs, does not mark them `applied`. The chat control "update"
 (runtime/controls.ts) records through `settings requests add upgrade`.
 
 **Re-measured** after that merge against main at `ec502304`, both built with `npm run build`: command 1 gives
-**39,880** non-test lines in 152 files (base 39,758; +122), command 2 gives 7,304 comment lines (base 7,278). Command
+**39,879** non-test lines in 152 files (base 39,758; +121), command 2 gives 7,305 comment lines (base 7,278). Command
 3: **28** top-level commands plus `help` (base 28): 7 primary, 12 advanced, 9 internal. Command 4: **136** command
 paths, 116 leaves (base 135 and 115): `settings requests publish` is gone, `settings requests add` and `settings
 requests apply` are new. Command 5 finds no alias. `minions help --all` differs from the base only in the `upgrade`

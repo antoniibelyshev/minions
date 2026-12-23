@@ -996,13 +996,13 @@ Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [gui
 
 - **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
-  `--sync` requests (`--from-container` before task-144.6) are expired, because they would build the agents' commits
-  unreviewed.
+  the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
+  agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either.
 - **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
   the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
   the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it
-  `confirmed`, and the pass takes owner-approved requests too. An approved `--sync` request is left for the owner's
-  `minions upgrade --from-container`.
+  `confirmed`, and the pass takes owner-approved requests too.
 - **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
   the row, and the progress names the tarball a rollback installs.
 - **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
