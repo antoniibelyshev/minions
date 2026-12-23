@@ -484,7 +484,6 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   // The goals view carries the retro only when given the backlog; the state file has it either way.
   try { if (!retroAt && deps.state !== undefined) retroAt = readGoalsState(deps.state).retro?.at ?? null; } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
-  try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
   try { const running = listExperiments(d).filter((e) => !e.finishedAt); if (running.length) report.experiments = running; } catch { /* an older DB without experiments: omit */ }
   try {
     const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
@@ -500,6 +499,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch (e) {
     report.backlogError = (e as Error).message;
   }
+  try { report.outcomes = outcomesStatus(d, retroAt, tasks); } catch { /* an older DB without task_outcomes: omit */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }
