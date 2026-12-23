@@ -76,8 +76,6 @@ const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@\[\]-]*$/, 'must be 
 /** Git branch name; also passed to git argv, so it may not start with '-' or contain '..'. */
 const branchName = z.string().regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, 'must be a plain git branch name');
 const port = z.number().int().min(1).max(65535);
-/** A local clock time "HH:MM" (routine.digestAt). */
-export const DIGEST_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** A local time window "HH:MM-HH:MM" (routine.overnight); it may cross midnight. */
 export const OVERNIGHT_WINDOW = /^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** Whether Intl knows this IANA time zone (no dependency: the runtime's ICU data). */
@@ -426,12 +424,7 @@ export const MinionsConfigSchema = z.object({
     enabled: z.boolean().optional(),
     /** Minutes between routine passes (default 15). */
     tickMinutes: z.number().int().min(1).max(1440).optional(),
-    /**
-     * Local digest times, "HH:MM" in `timezone` (default ["08:00"], phase 4): the routine wakes the coordinator to
-     * send one digest with the held notifications and questions; a missed time is caught up at the next pass.
-     */
-    digestAt: z.array(z.string().regex(DIGEST_TIME, 'must be HH:MM (00:00 to 23:59)')).min(1).max(4).optional(),
-    /** IANA time zone of digestAt and of the routine's days (default Europe/Berlin). */
+    /** IANA time zone of the routine's days and the overnight window (default Europe/Berlin). */
     timezone: z.string().min(1).refine(isTimeZone, 'must be an IANA time zone such as Europe/Berlin').optional(),
     /**
      * Planning wakes (docs/design/autonomy.md Decision 16): with the queue empty and an open goal in the goals file, wake

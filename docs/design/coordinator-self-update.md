@@ -4,6 +4,9 @@ Status: **approved (owner, 2026-10-29, TG 465)** (task-99 design against main @ 
 are built (`scripts/dev/self-update.mjs`; phase 3 in task-99.3), and phase 4 is the coordinator instruction in the repo's `CLAUDE.md` (task-99.4); the live check of phase 3 is open. The
 build phases are in [Phases](#phases), and the former open questions are now [Decisions](#decisions).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Owner decisions so far:
 
 - TG 459 (2026-10-29): "I want you to be able to update yourself with the new version of main."

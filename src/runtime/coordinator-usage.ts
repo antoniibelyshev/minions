@@ -67,8 +67,6 @@ export interface CoordinatorSessionState {
    * (the plugin) or `<channel source="telegram"` (the task-67 server).
    */
   ownerMessages: number;
-  /** Set by states written before task-152.4 (the single coordinator's routine wake); nothing sets it now. */
-  woken?: boolean;
   recentIds: string[];
   ended?: { at: string; trigger: SessionEndTrigger; detail?: string };
 }

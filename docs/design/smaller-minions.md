@@ -6,6 +6,9 @@ tested, and every removal listed in a decision record. A removal that changes th
 proposed to the owner first (the [poll](#poll-for-the-owner) at the end); one that changes neither the coordinator can
 file directly. Each removal task writes its own decision record; this document only measures and proposes.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 ## Baseline (2026-11-14)
 
 Measured on `main` at `dfd4aff3` (the last merge of 2026-11-14), from the repository root, after `npm ci` and

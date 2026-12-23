@@ -1,12 +1,11 @@
 // Task outcome records (docs/design/autonomy.md Decision 19): the row the dispatcher writes once per terminal task, and
-// the aggregates status, the retrospective and the digest read. A fixed clock; no subprocess.
+// the aggregates status and the retrospective read. A fixed clock; no subprocess.
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { recordLeaseUsage } from '../../src/runtime/spend.js';
 import { humanOutcomes, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
-import { composeDigest, type DigestInput } from '../../src/runtime/digest.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { humanGoalsList } from '../../src/backlog/commands.js';
 import { goalsView, readGoalsState, writeGoalsState } from '../../src/runtime/goals.js';
@@ -183,14 +182,11 @@ describe('aggregates since the last retrospective', () => {
     expect(noGoals.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
   });
 
-  it('backlog goals shows the retro aggregates; the digest gets one line only when a task landed', () => {
+  it('backlog goals shows the retro aggregates', () => {
     const d = db();
     three(d);
     const g = goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []);
     const outcomes = outcomeAggregate(d, iso(50));
     expect(humanGoalsList({ ...g, retro: { ...g.retro!, outcomes } })).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
-    const base: DigestInput = { now: at(200), timezone: 'UTC', key: 'digest:x', since: iso(50), items: [], tasks: [], merged: [], approvals: [], spend: null, runnable: [] };
-    expect(composeDigest({ ...base, outcomes }).text).toContain('Task outcomes:\n- 2 landed, 1 cancelled, median 400k tokens');
-    expect(composeDigest({ ...base, outcomes: outcomeAggregate(d, iso(145)) }).text).not.toContain('Task outcomes');
   });
 });

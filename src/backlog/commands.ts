@@ -393,7 +393,7 @@ export function register(program: Command): void {
         const paths = runtimePaths();
         const r = await recordBlocked({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)) },
           { goalId, reason, detail: o.detail, job: o.job, jobTitle: o.jobTitle, question: o.question, session: process.env.MINIONS_SESSION?.trim() || null });
-        emit(r, { json: globalOpts(cmd).json, human: (d) => `Recorded: goal ${d.goalId} blocked (${d.reason}).${d.skipped ? ' The owner already skipped this job for the goal as it is: find another step, or record the goal exhausted.' : d.poll ? (d.poll.created ? ` Asked the owner (${d.poll.key}${d.poll.heldUntil ? `, held for the digest at ${d.poll.heldUntil}` : ''}).` : ` The owner was already asked (${d.poll.key}).`) : ''}` });
+        emit(r, { json: globalOpts(cmd).json, human: (d) => `Recorded: goal ${d.goalId} blocked (${d.reason}).${d.skipped ? ' The owner already skipped this job for the goal as it is: find another step, or record the goal exhausted.' : d.poll ? (d.poll.created ? ` Asked the owner (${d.poll.key}).` : ` The owner was already asked (${d.poll.key}).`) : ''}` });
         return;
       }
       if (goalId) throw new MinionsError('PRECONDITION', `\`record ${kind}\` takes no goal id.`);

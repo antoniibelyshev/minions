@@ -77,7 +77,7 @@ describe('notification outbox', () => {
     // The coordinator re-records the same events while the channel is down: dedup keeps one row each.
     expect(enqueue(db, { key: 'goal-ack:101', kind: 'goal-ack', text: 'Got it: dark mode. Planning now.' }, c.now).created).toBe(false);
     expect(enqueue(db, { key: 'delivered:task-7:abc123', kind: 'delivered', text: 'again' }, c.now).created).toBe(false);
-    expect(counts(db, c.now)).toMatchObject({ pending: 3, waiting: 1, held: 0, retrying: 1, due: 2, delivered: 0 });
+    expect(counts(db, c.now)).toMatchObject({ pending: 3, waiting: 1, due: 2, delivered: 0 });
 
     // A later wake during the outage: the backed-off item waits, the others are tried and fail again.
     const r2 = await flush(db, transport, {}, c.now);
@@ -109,26 +109,18 @@ describe('notification outbox', () => {
     db.close();
   });
 
-  it('counts and status split rows held for the digest from failed sends waiting to retry', () => {
+  it('an item held back by an earlier minions (never attempted, a future next_attempt_at) is due at once; a failed send waits', () => {
     const db = new RuntimeDb(dbPath());
     const c = clock();
-    const later = new Date(c.now().getTime() + 3_600_000).toISOString();
-    enqueue(db, { key: 'held:1', kind: 'delivered', text: 'held one', holdUntil: later }, c.now);
-    enqueue(db, { key: 'held:2', kind: 'delivered', text: 'held two', holdUntil: later }, c.now);
+    enqueue(db, { key: 'held:1', kind: 'delivered', text: 'held one' }, c.now);
+    db.exec("UPDATE outbox SET next_attempt_at = '2999-01-01T00:00:00.000Z' WHERE dedup_key = 'held:1'");
     enqueue(db, { key: 'retry:1', kind: 'blocker', text: 'failed one' }, c.now);
     fail(db, 'retry:1', 'network down', c.now);
-    enqueue(db, { key: 'due:1', kind: 'blocker', text: 'due one' }, c.now);
+    expect(pending(db, {}, c.now).map((i) => i.key)).toEqual(['held:1']);
     const n = counts(db, c.now);
-    expect(n).toMatchObject({ pending: 4, due: 1, waiting: 3, held: 2, retrying: 1 });
-    expect(formatCounts(n)).toBe(`notifications: 4 pending (2 held for digest, 1 waiting to retry), oldest ${n.oldestPendingAt}`);
-    // Only digest holds: no "waiting to retry".
-    expect(formatCounts({ ...n, waiting: 2, retrying: 0 })).toMatch(/\(2 held for digest\),/);
-    // An older status JSON without the split keeps its old wording.
-    const { held: _h, retrying: _r, ...old } = n;
-    expect(formatCounts(old as typeof n)).toMatch(/\(3 waiting to retry\)/);
-    // The hold (and the backoff) end: all due, nothing held.
-    c.advance(3_600_001);
-    expect(counts(db, c.now)).toMatchObject({ held: 0, waiting: 0, due: 4 }); // the retry's backoff ended too
+    expect(n).toMatchObject({ pending: 2, due: 1, waiting: 1 });
+    expect(formatCounts(n)).toBe(`notifications: 2 pending (1 waiting to retry), oldest ${n.oldestPendingAt}`);
+    expect(formatCounts({ ...n, waiting: 0 })).toBe(`notifications: 2 pending, oldest ${n.oldestPendingAt}`);
     db.close();
   });
 
@@ -237,14 +229,13 @@ describe('outbox files (task-177)', () => {
     expect(r.denied).toEqual(expect.arrayContaining(['/opt/sec', '/s/tg', '/home/n/.claude', '/cfg']));
   });
 
-  it('enqueue stores the files; refuses them on a poll, on a digest, and past 5', () => {
+  it('enqueue stores the files; refuses them on a poll and past 5', () => {
     const db = new RuntimeDb(dbPath());
     try {
       expect(enqueue(db, { key: 's:f', kind: 'status', text: 'x', files: ['/w/a.png'] }).item.files).toEqual(['/w/a.png']);
       expect(pending(db)[0]!.files).toEqual(['/w/a.png']);
       expect(enqueue(db, { key: 's:n', kind: 'status', text: 'x' }).item.files).toBeUndefined();
       expect(() => enqueue(db, { key: 'q:f', kind: 'question', text: 'x?', options: ['a', 'b'], files: ['/w/a.png'] })).toThrow(/cannot carry files/);
-      expect(() => enqueue(db, { key: 'digest:f', kind: 'digest', text: 'x', files: ['/w/a.png'] })).toThrow(/never carries files/);
       expect(() => enqueue(db, { key: 's:6', kind: 'status', text: 'x', files: ['1', '2', '3', '4', '5', '6'].map((n) => `/w/${n}`) })).toThrow(/At most 5/);
     } finally { db.close(); }
   });

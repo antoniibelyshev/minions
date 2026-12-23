@@ -21,7 +21,7 @@ import { recordOwnerMessageViaStop } from './transcript-shapes.js';
 
 const T0 = new Date('2026-10-27T12:00:00.000Z');
 const ago = (min: number, from = T0) => new Date(from.getTime() - min * 60_000).toISOString();
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
 const running = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: true, lockAcquiredAt: ago(120), exit: null, ...over });
 const down = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: false, lockAcquiredAt: null, exit: null, ...over });
 const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
@@ -34,9 +34,9 @@ const inputs = (over: Partial<WakeInputs> = {}): WakeInputs => ({
 describe('routine settings', () => {
   it('unset = off with the defaults; set fields win', () => {
     const plan = { planWhenIdle: false, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
-    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
-    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
-    expect(routineSettings({ routine: { digestAt: ['18:00', '08:00', '18:00'], timezone: 'America/New_York' } })).toMatchObject({ digestAt: ['08:00', '18:00'], timezone: 'America/New_York' });
+    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, timezone: 'Europe/Berlin', ...plan });
+    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, timezone: 'Europe/Berlin', ...plan });
+    expect(routineSettings({ routine: { timezone: 'America/New_York' } })).toMatchObject({ timezone: 'America/New_York' });
   });
 
   it('planWhenIdle: on by default in independent mode, off in supervised; an explicit value wins', () => {
@@ -172,21 +172,12 @@ describe('runRoutinePass', () => {
     expect(r).toMatchObject({ decision: { action: 'none', why: 'nothing needs a model' }, reasons: [] });
   });
 
-  it('a due digest is the router\'s (its coordinator wait sends it): no reason, no wake, also with the coordinator down', async () => {
-    const t = planningEnv();
-    for (const c of [running(), down({ exit: { at: ago(30), code: 1 } })]) {
-      t.setCoordinator(c);
-      const r = await runRoutinePass(t.deps, { trigger: 'manual', force: true });
-      expect(r.reasons!.some((x) => (x.kind as string) === 'digest')).toBe(false);
-    }
-  });
-
   it('the plan wake goes to the general session and is recorded as a wake and a plan wake', async () => {
     const t = planningEnv({ mtime: () => Date.parse(ago(40)) });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
     expect(r).toMatchObject({ decision: { action: 'wake' }, outcome: { ok: true, detail: 'queued for the general session' } });
     expect(t.planCalls.session).toBe(1);
-    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toMatchObject({ digest: false, reasons: ['plan'] });
+    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toEqual({ reasons: ['plan'], detail: 'queued for the general session' });
     expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
   });
 

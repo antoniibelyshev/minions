@@ -922,14 +922,6 @@
           "minimum": 1,
           "maximum": 1440
         },
-        "digestAt": {
-          "minItems": 1,
-          "maxItems": 4,
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/__schema18"
-          }
-        },
         "timezone": {
           "type": "string",
           "minLength": 1
@@ -983,10 +975,10 @@
     "env": {
       "type": "object",
       "propertyNames": {
-        "$ref": "#/$defs/__schema19"
+        "$ref": "#/$defs/__schema18"
       },
       "additionalProperties": {
-        "$ref": "#/$defs/__schema20"
+        "$ref": "#/$defs/__schema19"
       }
     }
   },
@@ -1184,13 +1176,9 @@
       "maximum": 65535
     },
     "__schema18": {
-      "type": "string",
-      "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$"
-    },
-    "__schema19": {
       "type": "string"
     },
-    "__schema20": {
+    "__schema19": {
       "type": "string",
       "maxLength": 4096
     }

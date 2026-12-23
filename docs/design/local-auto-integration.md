@@ -4,6 +4,9 @@ Status: **proposed** (task-82 design against main @ 35dd23b, 2026-10-29). Nothin
 before the build starts. The build phases are in [Phases](#phases), and the open points are
 [Decisions for the owner](#decisions-for-the-owner).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Build: phases 1-4 are implemented (task-82.1 to 82.4); the surface decisions are recorded in
 [bootstrap.md](autonomy.md#removed-designs).
 
