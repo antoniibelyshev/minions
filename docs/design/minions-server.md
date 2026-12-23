@@ -2,7 +2,7 @@
 
 Status: **design only (task-209), nothing built.** The owner settled S1 to S7 on 2026-12-23 (Telegram thread
 1000000000018); this document designs within them. The build tasks are under
-[Implementation tasks](#implementation-tasks). Summary: [autonomy.md Decision 25](autonomy.md#decision-25-the-minions-server-owner-2026-12-23-design).
+[Implementation tasks](#implementation-tasks). Summary: [autonomy.md Decision 26](autonomy.md#decision-26-the-minions-server-owner-2026-12-23-design).
 
 Goal (owner, 2026-12-23): "One minions server for all my projects". Measures:
 
@@ -12,7 +12,9 @@ Goal (owner, 2026-12-23): "One minions server for all my projects". Measures:
 - the owner's checkout sees minions' commits with at most one command.
 
 Read against `main` at `7f98431b`. Statements marked **(probe)** were not checked against a live Claude Code or Bot
-API; task 1 checks them before anything depends on them.
+API; task 1 checks them before anything depends on them. Two backlog tasks in flight are taken as landed: **task-210**
+(the host service applies "update" requests, `src/host/update-pass.ts`; read on its branch at `9ba9f9dc`) and
+**task-211** (retires `scripts/dev/self-update.mjs` and its `CLAUDE.md` instruction).
 
 Contents: [Settled decisions](#settled-decisions-the-owners-words) · [Overview](#overview) ·
 [S1](#s1-the-server) · [S2](#s2-one-bot-a-topic-per-project) · [S3](#s3-agents-work-from-the-owners-checkout) ·
@@ -86,8 +88,10 @@ dies later, nothing restarts it, and creating or parking a project needs a termi
   Retries wait 1, 5, then 15 minutes. After the third failure the server posts one notice in General and stops until
   `wake`, a reboot or a CLI change. The wrapper still owns its own helpers (gateway, dispatcher, supervisor); the
   server watches only the wrapper, so two supervisors never fight over one process.
-- **Slow work never blocks chat.** Starts, parks and project creation run in one serial background queue next to the
-  poll loop. A command is acknowledged at once and its result is posted when it ends.
+- **Slow work never blocks chat.** Starts, stops, project creation and task-210's update pass run in one serial
+  background queue next to the poll loop, so a start never meets a half-replaced CLI. A command is acknowledged at once
+  and its result is posted when it ends. A park that waits for running work does not hold the queue: the minute pass
+  checks it, and only its final stop is queued.
 - **Registry writes** gain a lock file around load-modify-save, because the server and a terminal command can now
   write at the same time.
 - **Publishing** keeps its own rules: off without a remote. The token is now needed for chat as well.
@@ -119,9 +123,9 @@ owns its DB schema version.
 limited to that project's topic**. The gateway's `BotApi` already takes an injected `fetch`, so the gateway keeps its
 long poll, offset file and send code; only the transport changes.
 
-- **Socket.** `<MINIONS_HOME>/server/<first 8 of project id>.sock`, mode 0600 in a 0700 directory. The socket itself
-  identifies the project. It is not under the project directory because that path exceeds macOS's 104-byte socket
-  limit; the server refuses to start with a clear message if a custom `MINIONS_HOME` makes even this one too long.
+- **Socket.** `<MINIONS_HOME>/service/<first 8 of project id>.sock`, mode 0600 in the 0700 directory that
+  task-210 already uses. The socket itself identifies the project. It is not under the project
+  directory because that path exceeds macOS's 104-byte socket limit; the server refuses to start with a clear message if a custom `MINIONS_HOME` makes even this one too long.
 - **Inbound.** The hub applies the gate below, then routes in this order:
 
   | Update | Goes to |
@@ -133,7 +137,7 @@ long poll, offset file and send code; only the transport changes.
   | `my_chat_member`, `migrate_to_chat_id` | the server: warn in the log and heartbeat, or store the new chat id |
   | anything else, or an unknown topic | dropped, with a log line |
 
-- **Delivery.** The hub writes an update to `<MINIONS_HOME>/server/queue/<project id>.json` before it advances
+- **Delivery.** The hub writes an update to `<MINIONS_HOME>/service/queue/<project id>.json` before it advances
   Telegram's offset. The project confirms by polling with a higher offset, as with Telegram itself. A crash of either
   side repeats an update at most; the gateway's saved offset drops the repeat. The queue keeps 500 updates per
   project; beyond that the oldest is dropped and the topic is told.
@@ -200,14 +204,15 @@ stay. Until a group is bound it keeps using the private chat.
 - *Give each project the token for sending, and let the server only poll.* It is less code, but it breaks Decision 17's
   rule that the token is never in a project's secrets: any team could post a fake publish prompt or take over polling.
 - *Spool files instead of a socket.* Sends need answers (message and poll ids), so it becomes a request protocol
-  over files, and agents with file access could read or plant messages. The sandbox already denies Unix sockets.
+  over files that agents would have to write. The sandbox already denies Unix sockets, and the hub's own queue files
+  are [denied to agents](#sandbox).
 - *Rewrite group updates to look like private chats.* No package change, but message links, logs and `chat_id`
   would lie.
 
 **Files and size.** New `src/host/topic-hub.ts` (+270: gate, routing, queues, poll map, socket, pacing), new
 `src/host/general.ts` (+110: command table and answers), `src/host/publisher.ts` (+35), `src/host/defaults-cli.ts` and
 `auth.ts` (+15), `src/runtime/gateway.ts`, `router.ts`, `db.ts`, `src/telegram/channel-config.ts` (+60). **About +490.** In the
-package, outside `src/`: about +60. The per-project bot code this replaces goes in [tasks 17 and 18](#implementation-tasks), about -640.
+package, outside `src/`: about +60. The per-project bot code this replaces goes in [tasks 28 to 32](#implementation-tasks), about -640.
 
 **Open points.**
 
@@ -281,7 +286,10 @@ stashes.
 **The notice.** One message per waiting period in the project's topic, never one per landing: "3 tasks landed on
 minions/main. Your main has uncommitted changes, so I left it alone. When ready: `git merge --ff-only minions/main`."
 
-**Publishing** plans from `minions/main` in the owner's repository; the bundle export before it goes.
+**Publishing** plans from `minions/main` in the owner's repository; the bundle export before it goes. After a direct
+push, `publishCommit` (`src/host/publish.ts`) calls `fastForwardBase` from `pull.ts` to move the owner's checkout. For a
+checkout project it calls the integrator's step 2, `moveMain()`, instead: the same six conditions, one implementation. The
+old call goes with `minions pull`.
 
 ### Sandbox
 
@@ -305,6 +313,11 @@ directory. The new rules, with `G` the owner's git common directory:
 - **File tools.** `blockReadsOutsideWorkingDirectories` stays on and the owner's repository is never an added
   directory. `Read` and `Edit` denies on the owner's repository path make it explicit. That these denies leave the
   re-opened git directory readable for Bash is a **(probe)** item; the data root uses the same pattern today.
+- **The server's own files.** `<MINIONS_HOME>/service/` holds the chat queues, the sockets and `update.json`, which names
+  the package a rollback installs. Bash cannot reach it, because the data root is in `denyRead` and outside `allowWrite`. The
+  file-tool rules in `hostSettings`, however, name each subdirectory (`manager`, `publisher`) and match only `*.json` at the
+  top level. So `service` gets the same explicit `Read` and `Edit` deny, for old and migrated projects alike. This lands
+  before the hub writes there.
 - **Stash.** `refs/stash` is shared by all worktrees of a repository, so it stays read only: an agent can neither add to
   nor drop the owner's stashes.
 - **`git gc`** is off for agents (`gc.auto=0`, `maintenance.auto=false`). After a landing the integrator runs
@@ -326,7 +339,8 @@ directory. The new rules, with `G` the owner's git common directory:
 
 **Files and size.** Additions: `src/runtime/integration.ts` and a new `src/runtime/team-base.ts` (+150),
 `integrator.ts` (+70), `worktree.ts` and `dispatcher.ts` (+55), `coordinator.ts` (+45), `host/runtime.ts` (+30), the gate
-profile (+90): **+440**. Removals in [tasks 15 and 16](#implementation-tasks), after the last migration: **about -570**.
+profile (+90): **+440**. `src/host/publish.ts` and `publisher.ts` change by a few lines, counted with `integrator.ts`.
+Removals in [tasks 21 to 23, 26 and 27](#implementation-tasks), after the last migration: **about -570**.
 
 **Open points.**
 
@@ -398,8 +412,8 @@ caught by the compare-and-swap and the landing is retried.
 
 1. mark the project not awake and `sleeping`;
 2. pause starts, remembering whether the owner had already paused them (the upgrade's `inheritedPause` rule);
-3. wait until there is no active lease, no running job and no held integration lock. Running stages **finish**: this is
-   a pause, not a drain, which would cut them short;
+3. wait, checked once a minute, until there is no active lease, no running job and no held integration
+   lock. Running stages **finish**: this is a pause, not a drain, which would cut them short;
 4. stop the coordinator and helpers with the existing `HostRuntime.down()`, then clear `sleeping`.
 
 The wait has no time limit, since a job may run for hours. `status` shows "falling asleep: 2 workers". In a terminal,
@@ -431,22 +445,54 @@ and start. A sleeping team stays asleep across a reboot. `minions start` in a te
 
 - **Inside a git repository that is not registered**, every one of these keeps today's error with the `minions setup`
   hint. A command never widens to the fleet because a repository was not recognised.
-- `--all` goes from the three commands with no hidden alias. `upgrade --rebuild-cli` still needs a minions checkout.
+- `--all` goes from `status` and `doctor` at once, with no hidden alias. `upgrade --all` goes in two steps, because
+  task-210's pass runs it: the *old* service drives the *new* CLI, so a CLI that rejects `--all` would make every update
+  roll back. Task 14 makes the pass run plain `minions upgrade` in the minions home and still accepts the flag; task 33
+  removes it, once the installed service has task 14.
+- `upgrade --rebuild-cli` still needs a minions checkout.
 - Removing the server keeps each project's awake mark, so a later `minions start` outside a repo brings back the
   teams that were awake.
-- `PRIMARY_COMMANDS` is unchanged. `ADVANCED_COMMANDS` loses `pull` (task 15) and `channel` (task 18). `import` stays
+- `PRIMARY_COMMANDS` is unchanged. `ADVANCED_COMMANDS` loses `pull` (task 21) and `channel` (task 31). `import` stays
   only as `import --state`.
 
 **General's table** is the same code: `new project <name> [path]`, `status [project]`, `sleep <project>`,
-`wake <project>`, `publish [project]`, `help`, each with or without a leading `/`. `/here` binds the group once.
+`wake <project>`, `update`, `publish [project]`, `help`, each with or without a leading `/`. `/here` binds the group once.
+
+### `update` from General
+
+The owner asked for this command on 2026-12-23. task-210 builds it for a project's chat: the coordinator records an
+`upgrade` request, and the host service's update pass waits until every project is idle, refreshes the CLI from its install
+source, upgrades all projects, checks their health for 5 minutes, rolls back if one is unhealthy, and reports once.
+**General adds a trigger, not a second mechanism.**
+
+- **Trigger.** `update` runs the existing `minions upgrade --reason "owner: update from General"` through the runtime
+  handle of the minions project, else of the first registered project with a prepared runtime. That records the same
+  `upgrade` request, also when the project sleeps. The pass takes it like any other.
+- **One at a time.** If an upgrade request is open or an update is running, General answers with its state and records
+  nothing. The pass already expires newer requests as superseded.
+- **Answers.** One line at once: "Recorded. Waiting for mailmind: 2 active worker lease(s)." The pass's single report goes
+  to General, because `PublisherCore` posts there.
+- **Idle wait.** All projects must be idle in the same minute, which gets rarer with more teams. `status` in General shows
+  what the update waits for. `sleep <project>` lets that team finish and start nothing new, so the update can proceed;
+  `wake` follows.
+- **Sleeping projects** hold no lease, so they never block the wait. The fleet upgrade skips them and the health check does
+  not cover them; they move to the installed CLI on `wake`, through the normal start. A project that is still falling asleep
+  counts as busy until its work ends. A `wake` or `sleep` sent during an update runs after it, in the same queue.
+- **Source.** For a linked CLI the pass builds the checkout as it is. When landings wait on `minions/main`, the checkout
+  lacks them, so the report adds "your main is 3 commits behind minions/main".
 
 **Rejected.** (a) *`minions server ...`*: a new top-level command, ruled out by S6. (b) *Keep `--all` as an alias*: two
-ways to say one thing, against the shrink goal.
+ways to say one thing, against the shrink goal. (c) *Let General start the upgrade directly, without a request*: a second
+path beside the pass, with its own progress, rollback and report.
 
-**Files and size.** `src/host/commands.ts`, `src/runtime/commands.ts`, `src/host/upgrade.ts`: +45, -45. **Net about 0.**
+**Files and size.** `src/host/commands.ts`, `src/runtime/commands.ts`, `src/host/upgrade.ts`: +45, -45. `update`:
+`src/host/general.ts` +15, `src/host/update-pass.ts` +10. **Net about +25.** The pass itself is task-210's.
 
-**Open point.** `doctor` or `upgrade` from General? *Recommended: not now.* S2 lists the commands, and an unattended
-upgrade is worth its own decision.
+**Open points.**
+
+1. `doctor` from General? *Recommended: not now.* `status` shows what is wrong; the details need a terminal anyway.
+2. Pause all teams automatically when an update waits long? *Recommended: not now.* `sleep` on the busy project does it
+   without new code.
 
 ## S7. Migration
 
@@ -487,7 +533,7 @@ minions last.
 
 A failure before step 6 moves the workspace back, deletes only the refs step 4 created and restarts the old team. After
 step 6 the retired workspace, the old token and the backups stay until the clean-up task, so a manual way back exists;
-[task 11](#implementation-tasks) documents it.
+[task 16](#implementation-tasks) documents it.
 
 ### Proof before minions itself
 
@@ -496,9 +542,11 @@ commit must have become a base, one landing must have waited on a dirty checkout
 completed one sleep and wake and survived one reboot. The coordinator records the result; minions migrates only after
 that.
 
-**minions is special** in three ways. Its team builds the very server it runs on, so it migrates from a released
-CLI while no upgrade is pending. Its self-update flow uses `minions pull` and `upgrade --from-container`, which task 13
-replaces first. And it runs with `coordinator.sandbox false`, which [must change](#security-and-git-safety).
+**minions is special** in three ways. Its team builds the very server it runs on, so it migrates while no update
+request is open or running. Its old self-update script used `minions pull` and `upgrade --from-container`; task-211 retires
+it, and [`update`](#update-from-general) takes its place: a landing fast-forwards the owner's checkout, and "update" builds
+that checkout. No other self-update flow is needed. And it runs with `coordinator.sandbox false`, which
+[must change](#security-and-git-safety).
 
 ### Removed afterwards
 
@@ -509,7 +557,7 @@ old bots in BotFather and, when satisfied, the retired workspaces with the comma
 **Rejected.** (a) *Migrate all three at once in `minions upgrade`*: no proof, and a fault would stop every team.
 (b) *Convert the clone in place*: its worktree metadata and config belong to another repository.
 
-**Files and size.** New `src/host/migrate-server.ts` (+190), deleted again by task 19 (-190). **Net 0.**
+**Files and size.** New `src/host/migrate-server.ts` (+190), deleted again by tasks 24 and 25 (-190). **Net 0.**
 
 **Open point.** How long to keep retired workspaces? *Recommended:* until the owner removes them; `doctor` reminds
 after 14 days.
@@ -547,9 +595,14 @@ after 14 days.
   `agent/*` branches, as today; reviews and landings are bound to exact commits.
 - **Agent commits enter the owner's checkout sooner.** They were reviewed and verified, and files that need a signed
   approval still do. Code the owner runs from the checkout is still agent-written code.
+- **An update builds agent-landed code as the owner.** For a CLI linked to the minions checkout, landed commits reach
+  that checkout without a pull, and the update pass builds it outside any sandbox. Upgrade requests are agent-writable, so
+  a compromised coordinator could trigger this without the owner. The owner accepted automatic self-update for the minions
+  project (TG 461, [coordinator-self-update.md](coordinator-self-update.md)); review, verification and signed approvals of
+  sensitive paths remain the gate. Other projects' code is never built this way.
 - **`coordinator.sandbox false` removes all of this.** Workers would then run as the owner with the working tree in
   reach. `minions upgrade --server` refuses such a project, and `doctor` fails a migrated one that turns the sandbox
-  off. The minions project uses this setting today, so task 13 must first make it work with the sandbox on.
+  off. The minions project uses this setting today, so task 18 must first make it work with the sandbox on.
 - **Any process of the owner's user** can open a project's socket and post in that topic. Sandboxed agents cannot use
   Unix sockets, and the token never passes through the socket.
 
@@ -585,11 +638,11 @@ Non-test lines under `src/`, estimated from the files as they are. Current size 
 | S3 checkout layout, landing, sandbox, gate | 440 | 0 | +440 |
 | S4 new project | 125 | 0 | +125 |
 | S5 sleep and wake | 95 | 10 | +85 |
-| S6 commands | 45 | 45 | 0 |
+| S6 commands, `update` trigger | 70 | 45 | +25 |
 | S7 migration command (temporary) | 190 | 190 | 0 |
-| Clean-up of the private clone (tasks 15, 16) | 0 | 570 | -570 |
-| Clean-up of the per-project bots (tasks 17, 18) | 0 | 640 | -640 |
-| **Total** | **1,510** | **1,485** | **+25** |
+| Clean-up of the private clone (tasks 21 to 23, 26, 27) | 0 | 570 | -570 |
+| Clean-up of the per-project bots (tasks 28 to 32) | 0 | 640 | -640 |
+| **Total** | **1,535** | **1,485** | **+50** |
 
 What the removals are:
 
@@ -605,134 +658,203 @@ Per-project bots, 640 lines: `bot-guard.ts` 95 of 122, `channel-cli.ts` 150 of 1
 90 of 120, token storage in `credentials.ts` 90, `auth telegram` and its texts 60, doctor checks 85, the setup step 60, and
 `telegram access` and poller status 10.
 
-**Verdict.** The removals pay for about 98% of the additions; the goal ends about **+25 lines (0.1%)**, at roughly 39,190,
-still 4.1% below the baseline. It does not advance "A smaller minions" in lines. It does remove two top-level commands
-(`pull`, `channel`) and several options, one clone and one bot per project. During the build the size peaks near +1,400,
-because the old path must keep working; tasks 15 to 19 are therefore part of this goal, not a follow-up. The package outside
-`src/` grows by about 60 lines. These are estimates: each task records its measured numbers.
+**Verdict.** The removals pay for about 97% of the additions; the goal ends about **+50 lines (0.1%)**, at roughly 39,220,
+still 4.0% below the baseline. It does not advance "A smaller minions" in lines. It does remove two top-level commands
+(`pull`, `channel`) and several options, one clone and one bot per project. During the build the size peaks near +1,450,
+because the old path must keep working; tasks 21 to 33 are therefore part of this goal, not a follow-up. The package outside
+`src/` grows by about 60 lines. Not counted: task-210, a separate task, adds about 430 lines under `src/`, and the script
+task-211 removes is outside `src/`. These are estimates: each task records its measured numbers.
 
 ## Implementation tasks
 
-Each task is at most about 400 changed lines, tests included. "Old path unchanged" means: a project without
+Each task is at most about 400 changed lines, added plus removed, tests included. **Size** gives the estimate; docs come
+on top. A task that turns out larger is split before review, not stretched. "Old path unchanged" means: a project without
 `layout` and `topicId` behaves as before, shown by its existing tests. Every task keeps `npm run typecheck` and
-`npm run test:unit` green and updates the docs of the commands it changes.
+`npm run test:unit` green and updates the docs of the commands it changes. task-210 and task-211 are existing backlog
+tasks; plain numbers are the tasks below.
 
-**1. Probes: sandbox and Telegram facts.** Depends: none. A record in this document, no product code. The coordinator
-runs the live parts.
+**1. Probes: sandbox and Telegram facts.** Depends: none. Size: no code, about 60 lines of record in this document.
+The coordinator runs the live parts.
 - With throwaway repositories and Claude Code's real sandbox: a commit in a linked worktree works with the
   [table's](#sandbox) rules; writes to `config`, `hooks`, `objects/pack`, `refs/heads/main` and the owner's working
   tree fail, as do reads of that tree.
 - Whether Claude Code opens the shared git directory by itself, and that the explicit denies win, is recorded.
-- With a disposable bot and group: thread ids in General and topics, the implicit reply to the topic root, `poll_answer`,
-  the error for a deleted topic, and that `can_manage_topics` alone is enough.
+- With a disposable bot and group: thread ids in General and topics, the implicit reply to the topic root,
+  `poll_answer`, the error for a deleted topic, and that `can_manage_topics` alone is enough.
 - A detached first start in a new folder answers a Telegram message without a terminal.
 - A failed probe names the fallback and the tasks it changes.
 
-**2. Team base and landing.** Depends: 1.
+**2. Team base.** Depends: 1. Size: src 120, tests 240.
 - `teamBase()` returns each row of its table; tests use real temporary repositories.
-- A landing moves `minions/main` first; `main` moves only under the six conditions, one test each.
-- A diverged base gives one verified merge; a conflict holds claims and queues one notice.
+- `moveMain()` moves `main` only under the six conditions, one test each. Nothing calls either function yet.
+
+**3. Landing.** Depends: 2. Size: src 100, tests 220.
+- A landing moves `minions/main` first and is `done` even when `main` waits; the watch retries `moveMain()` and queues
+  one notice per waiting period.
+- A diverged base gives one verified merge; a conflict holds claims and landings and queues one notice.
 - Active only with `layout: "checkout"`; old path unchanged.
 
-**3. Checkout layout.** Depends: 2.
+**4. Checkout layout.** Depends: 3. Size: src 85, tests 220.
 - With the layout set, `start` creates `workspace/repo` as a detached worktree, and claims create worktrees of the
   owner's repository under the minions home.
 - The owner's `.git/config` is byte-identical after start, claim, commit and landing; an owner `pre-commit` hook never
   runs.
-- `repoState()` covers the unsafe states not covered by task 2; a missing repository changes no registry entry.
-- Landed branches and their worktrees are removed.
+- `repoState()` covers the unsafe states not covered by tasks 2 and 3; a missing repository changes no registry entry.
+- Landed branches and their worktrees are removed. Publishing works from `minions/main` and calls `moveMain()`.
 
-**4. Sandbox rules and the gate profile.** Depends: 1, 3.
+**5. Sandbox rules.** Depends: 1, 4. Size: src 45, tests 130.
 - `hostSettings` and `withLeaseFences` produce the table's rules for a checkout project.
-- Verification commands run under the Seatbelt profile; a test command cannot write the owner's `.git` or read the
-  working tree (macOS integration test).
+- Every project's settings, old or migrated, deny `Read` and `Edit` on `<MINIONS_HOME>/service` and everything in it;
+  a test names `service/update.json` and `service/queue/<id>.json`.
+
+**6. The gate profile.** Depends: 1, 4. Size: src 90, tests 150.
+- Verification commands of a checkout project run under the Seatbelt profile; a test command cannot write the owner's
+  `.git` or read the working tree (macOS integration test).
 - If the profile cannot be applied, nothing is verified or landed and `doctor` fails.
 
-**5. Topic hub: inbound.** Depends: 1.
+**7. Topic hub: inbound.** Depends: 1, 5 (the `service` deny lands before the queue files). Size: src 130, tests 240.
 - One poller; updates split by topic, votes by poll id; every row of the routing table has a test with a fake Bot API.
 - Other senders, anonymous admins, forwards and other chats are dropped without an answer.
 - An update is queued on disk before Telegram's offset advances, and survives a crash before confirmation.
 
-**6. Topic hub: the project socket.** Depends: 5.
+**8. Topic hub: the project socket.** Depends: 7. Size: src 140, tests 230.
 - A project's request cannot reach another chat or topic, another project's poll or file, or an unlisted method.
 - The token appears in no response or log; the socket is 0600 and too long a path is refused.
 - Pacing honours `retry_after`, and one busy project does not starve another.
 
-**7. Project side of the topic.** Depends: 6.
-- The gateway uses the socket when `topicId` is set and has no token in its environment or secrets directory.
+**9. Project side of the topic.** Depends: 8. Size: src 60, package 60, tests 240.
+- The gateway uses the socket when `topicId` is set and has no token in its environment or secrets directory. `status`
+  reports its poller state, which the update pass's health check reads.
 - `groups` works in the package; the implicit topic reply is not a reply.
 - An old message id never routes a topic message to an old session (`chat_id` column and key offset).
 - `/budget`, goal votes, polls, files and `/observe` work in a topic; a project with its own bot is unchanged.
 
-**8. General and publish taps.** Depends: 6.
-- `/here` binds once and checks the rights; `status`, `publish` and `help` work as designed; a deleted topic is recreated
-  once.
+**10. General and publish taps.** Depends: 8. Size: src 125, tests 220.
+- `/here` binds once and checks the rights; `status`, `publish` and `help` work as designed; a deleted topic is
+  recreated once.
 - Publish prompts and presses work in General, and in the private chat while no group is bound.
 - Free text gets the command list; no command changes a project's configuration.
 
-**9. Sleep, wake and the team watch.** Depends: 8.
-- `sleep` and `wake` work from General. Sleep lets workers and jobs finish, survives a server restart and keeps an owner's
-  own pause.
-- A dead wrapper is restarted with backoff and one notice after the third failure; a sleeping project is not started.
+**11. Team watch.** Depends: 10. Size: src 155 (125 added, 30 removed), tests 210.
+- A dead wrapper is restarted with backoff and one notice after the third failure; a project that is not awake is not
+  started.
+- Starts run in the background queue; chat is answered meanwhile.
 - Two processes writing the registry at once lose no change.
 
-**10. Commands inside and outside a repo.** Depends: 9.
-- Every cell of the S6 table; an unregistered repository gives the setup hint, never a fleet action.
-- `--all` is gone from the three commands; `PRIMARY_COMMANDS` is unchanged.
+**12. Sleep and wake.** Depends: 11. Size: src 120, tests 210.
+- `sleep` and `wake` work from General and as `minions down` and `start` in a repo. Sleep lets workers and jobs
+  finish, survives a server restart and keeps an owner's own pause.
+- A park that waits does not hold up another project's `wake`.
 
-**11. `minions upgrade --server`.** Depends: 3, 4, 7, 9.
-- On a fixture project with landed, open and uncommitted work, everything in S7 step 5 is kept and row counts of the
-  runtime DB match.
+**13. `update` from General.** Depends: 10, 12, **task-210**. Size: src 25, tests 100.
+- `update` records one `upgrade` request through the existing runtime command, also when every project sleeps; task-210's
+  pass applies it and its one report arrives in General.
+- With a request open or an update running, `update` answers its state and records nothing; `status` names the project
+  it waits for.
+- The pass runs in the server's queue: chat is answered during an update, and a `wake` sent meanwhile runs after it. A
+  sleeping project does not block the wait, is not started, and gets the installed CLI on wake.
+- The report says how far the linked checkout is behind `minions/main`.
+
+**14. Commands inside and outside a repo.** Depends: 12, **task-210**. Size: src 90 (45 added, 45 removed), tests 200.
+- Every cell of the S6 table; an unregistered repository gives the setup hint, never a fleet action.
+- `--all` is gone from `status` and `doctor`; `PRIMARY_COMMANDS` is unchanged.
+- The update pass runs plain `upgrade` in the minions home; `upgrade --all` still works for a service that predates
+  this task.
+
+**15. `minions upgrade --server`: check, back up, copy.** Depends: 4, 5, 6, 12. Size: src 110, tests 220.
+- S7 steps 1 to 4: on a fixture project with landed, open and uncommitted work, every commit arrives in the owner's
+  repository and both bundles and the state archive exist.
+- Refuses a project with the sandbox off, a password in a remote URL, or an unsafe repository, before any write.
+- The option stays hidden until task 16: it stops after the copy and undoes it.
+
+**16. `minions upgrade --server`: switch and way back.** Depends: 9, 15. Size: src 80, tests 230.
+- S7 steps 5 to 7: everything step 5 lists is kept and row counts of the runtime DB match.
 - A failure injected at each step before the switch restores the old team.
-- Refuses a project with the sandbox off, a password in a remote URL, or an unsafe repository.
 - The guide has the owner's steps and the manual way back.
 
-**12. Migrate mailmind and chess-bot.** Depends: 10, 11. The owner runs the command; the coordinator observes.
-- Both meet the [proof](#proof-before-minions-itself); the record is added here, with any faults filed as tasks.
+**17. Migrate mailmind and chess-bot.** Depends: 13, 14, 16. Size: no code, about 40 lines of record here. The owner
+runs the command; the coordinator observes.
+- Both meet the [proof](#proof-before-minions-itself), and one `update` from General upgraded both; any fault is filed
+  as a task.
 
-**13. Prepare minions itself.** Depends: 11.
+**18. Prepare minions itself.** Depends: 16, **task-211**. Size: tests and settings, at most 200; a larger product
+change becomes its own task.
 - The full test suite passes for a worker and in the gate with the sandbox on; the owner then removes
   `coordinator.sandbox false` from the project's settings.
-- Self-update works without `minions pull` and `--from-container`: it builds the landed commit in its throwaway worktree.
-- The coordinator prompt and `CLAUDE.md` name the new request form. **`CLAUDE.md` is a sensitive path: owner approval.**
+- No document or prompt tells the coordinator to use `minions pull` or `--from-container` for a self-update. If
+  task-211 left such a line in `CLAUDE.md`, changing it needs owner approval (sensitive path).
 
-**14. New project from chat.** Depends: 3, 4, 7, 8, 9.
+**19. New project from chat.** Depends: 5, 6, 9, 12. Size: src 145, tests 220.
 - Both forms work with fakes; each refusal leaves no file behind; a repeated command continues after a failure.
+- `minions setup` in a terminal creates the same kind of project (checkout layout and topic) when a group is bound.
 - A live run from message to first answer in the topic is timed against the 5-minute measure.
 
-**15. Migrate minions, then remove `minions pull` and `--from-container`.** Depends: 12, 13. The owner migrates first; the
-removal lands only after that.
-- No project in the registry lacks `layout: "checkout"`; a leftover one gets a refusal that names the last CLI version able
-  to migrate it.
-- Both commands, their request payload and their docs are gone; publishing and self-update still work.
+**20. Migrate minions.** Depends: 17, 18. Size: no code, about 20 lines of record here. The owner runs the command.
+- No project in the registry lacks `layout: "checkout"` or `topicId`.
+- One landed change reached the running CLI through `update` alone. The removals below start only after that.
 
-**16. Remove the bundle import and export.** Depends: 15.
-- The clone's import and export code and the setup import step are gone; `export --state` and `import --state` work.
+**21. Remove `minions pull`.** Depends: 20. Size: src 130, tests 145.
+- The command and its docs are gone; `untrackedInTheWay` lives in `team-base.ts`; publishing still works, with
+  `moveMain()` as its only checkout step.
+- A leftover project without the layout gets a refusal that names the last CLI version able to migrate it.
 
-**17. Remove per-project tokens.** Depends: 15.
-- The bot guard, `auth telegram`, the token store entries and the setup step are gone; stored project tokens are deleted by
-  the next `upgrade`.
+**22. Remove the `--from-container` option.** Depends: 20. Size: src 45, tests 190.
+- The option, its request payload, the sync step of `upgrade` and the docs are gone; an old stored request with the
+  payload is expired, not applied.
+- `update` still works; `scripts/e2e-host.sh` no longer uses the option.
 
-**18. Remove channel selection and pairing.** Depends: 17.
-- `channel set`, the channel resolution, `telegram access` and their doctor checks are gone; the standalone Telegram
-  plugin still passes its tests.
+**23. Remove the sync code behind it.** Depends: 22. Size: src 120, tests 190.
+- `syncFromContainer`, its fast-forward helpers and their tests are gone; the CLI refresh half of `upgrade-source.ts`
+  is unchanged.
 
-**19. Remove `--server` and the two switches.** Depends: 14, 16, 18.
-- The migration command and every branch on an absent `layout` or `topicId` are gone.
+**24. Remove `--server`: the switch.** Depends: 20. Size: src 80, tests 230.
+- The option and the switch half of `migrate-server.ts` are gone.
+
+**25. Remove `--server`: the rest.** Depends: 24. Size: src 110, tests 220.
+- `migrate-server.ts` is gone.
+
+**26. Remove the bundle import.** Depends: 19, 20. Size: src 145, tests 130.
+- The clone's import code, `minions import` without `--state` and the setup import step are gone; `import --state`
+  works.
+
+**27. Remove the bundle export.** Depends: 21, 23, 25. Size: src 135, tests 110.
+- `exportRepo` and `exportWorkspace` are gone, with no caller left; `export --state` works.
+
+**28. Remove the bot step from setup and doctor.** Depends: 19, 20. Size: src 145, tests 170.
+- `setup` asks for no token and `doctor` checks the server's bot, group and topic instead.
+
+**29. Remove the bot guard.** Depends: 28. Size: src 95, tests 180.
+- `bot-guard.ts` is gone except its running-coordinator check; `start` and `status` work without it.
+
+**30. Remove `auth telegram` and stored tokens.** Depends: 28, 29. Size: src 150, tests 200.
+- The command and the project token entries are gone; the next `upgrade` deletes stored project tokens, and the
+  server's own token stays.
+
+**31. Remove `channel set`.** Depends: 28. Size: src 150, tests 205.
+- The `channel` command and its offer are gone.
+
+**32. Remove channel resolution and pairing.** Depends: 30, 31. Size: src 100, tests 200.
+- The channel resolution and `telegram access` are gone; the standalone Telegram plugin still passes its tests.
+
+**33. Remove the two switches and `upgrade --all`.** Depends: 14, 19, 27, 32. Size: src about 30, tests 150.
+- Every branch on an absent `layout` or `topicId` is gone.
+- The installed service has task 14 before `upgrade --all` goes, and one `update` onto the new CLI succeeds without a
+  rollback.
 - The size table is updated with measured numbers.
 
-Order: 1; then two parallel lines, 2 to 4 and 5 to 9; 10 and 11; **12 (mailmind, chess-bot)**; 13 and 14; **15 (minions)**;
-16 to 19.
+Order: 1; then two lines, 2 to 6 and 7 to 14 (7 waits for 5); 15 and 16; **17 (mailmind, chess-bot)**; 18 and 19;
+**20 (minions)**; 21 to 33. The `src/` numbers add up to the [size table](#size) within a few lines;
+task 33's 30 lines are edits and the end of `upgrade --all`, already counted under S6.
 
 ## Points for the coordinator
 
 None of these blocks filing the tasks; each has a default.
 
 1. **S3 against S5** (a clean checked-out `main` is fast-forwarded). Default: S3. Worth one confirmation from the owner
-   before task 2 lands, because it writes files in their checkout.
+   before task 3 lands, because it writes files in their checkout.
 2. **The owner's projects directory** is pending. Default: `~/projects`.
-3. **The sandbox for the minions project** must be on before it migrates. If task 13 finds that impossible, the owner
-   has to choose between keeping minions on the old path, which also keeps tasks 15 to 19 from landing, and accepting
+3. **The sandbox for the minions project** must be on before it migrates. If task 18 finds that impossible, the owner
+   has to choose between keeping minions on the old path, which also keeps tasks 21 to 33 from landing, and accepting
    the exposure.
 4. **Agents gain read access to all committed history** of each repository. The owner confirms this per project at
    migration.

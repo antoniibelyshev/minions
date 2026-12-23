@@ -989,7 +989,7 @@ Status: **built (task-208).**
 - **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
   version held back is due at once.
 
-## Decision 25. The minions server (owner, 2026-12-23, design)
+## Decision 26. The minions server (owner, 2026-12-23, design)
 
 Status: **design only (task-209), nothing built.** The owner settled seven points in polls;
 [minions-server.md](minions-server.md) records them verbatim and designs within them. Goal: "One minions server for all
@@ -1009,8 +1009,11 @@ my projects".
   D11 designed but nobody built. Agents can read all committed history, which the owner confirms at migration.
 - **`sleep` and `wake`** park and resume a team, with no locking. The fleet forms of `status`, `doctor`, `upgrade`, `start`
   and `down` are the same commands outside a repo; there is no new top-level command.
-- **Order.** 19 tasks: mailmind and chess-bot migrate first, minions last, and the old path works until then. About
-  +1,510 and -1,485 non-test lines under `src/`, net about +25.
+- **`update` in General** records the same `upgrade` request that task-210's update pass applies (refresh the CLI from its
+  install source, upgrade every awake project, roll back if unhealthy). There is no second mechanism. Sleeping projects
+  do not block it and move to the new CLI on wake.
+- **Order.** 33 tasks of at most about 400 changed lines: mailmind and chess-bot migrate first, minions last, and the old
+  path works until then. About +1,535 and -1,485 non-test lines under `src/`, net about +50.
 - **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
   replaced by the topics.
 
