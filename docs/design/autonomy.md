@@ -989,6 +989,31 @@ Status: **built (task-208).**
 - **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
   version held back is due at once.
 
+## Decision 25. The minions server (owner, 2026-12-23, design)
+
+Status: **design only (task-209), nothing built.** The owner settled seven points in polls;
+[minions-server.md](minions-server.md) records them verbatim and designs within them. Goal: "One minions server for all
+my projects".
+
+- **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
+  projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
+- **One bot, one forum group.** General takes the fleet commands and publish taps, and each project has a topic. Only
+  the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
+  token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
+  [telegram-threads.md](telegram-threads.md).
+- **Agents work from the owner's repository.** Their worktrees live under the minions home. Work lands on the local ref
+  `minions/main` first; the owner's `main` follows by strict fast-forward when that is safe. A hand-made commit on `main`
+  is the next task's base. `minions pull` and `upgrade --from-container` go.
+- **The only write to an owner checkout** is that fast-forward of a clean, checked-out `main`. Owner hooks never run for
+  agents, the working tree is denied to them, and verification commands get the Seatbelt profile that host-runtime.md
+  D11 designed but nobody built. Agents can read all committed history, which the owner confirms at migration.
+- **`sleep` and `wake`** park and resume a team, with no locking. The fleet forms of `status`, `doctor`, `upgrade`, `start`
+  and `down` are the same commands outside a repo; there is no new top-level command.
+- **Order.** 19 tasks: mailmind and chess-bot migrate first, minions last, and the old path works until then. About
+  +1,510 and -1,485 non-test lines under `src/`, net about +25.
+- **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
+  replaced by the topics.
+
 ## Reversed decisions
 
 - Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.
