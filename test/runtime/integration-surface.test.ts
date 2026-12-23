@@ -7,14 +7,28 @@ import { collectIntegrationStatus, integratorKickDecision, startIntegrationWatch
 import { makeUnitEnv } from './fixtures.js';
 
 describe('status integration block', () => {
+  const head = 'a'.repeat(40);
+  const inspect = async () => ({ path: null, state: 'not-checked-out' as const });
+
+  it('awaitingApproval lists only publications whose task is awaiting-human, not a cancelled or blocked one', async () => {
+    const { db, config } = makeUnitEnv((c) => { c.delivery = { merge: 'auto-when-eligible' }; });
+    const tasks = (['awaiting-human', 'cancelled', 'blocked', 'merging'] as const).map((status) => ({ id: `task-${status}`, status, dependencies: [] }));
+    for (const id of [...tasks.map((t) => t.id), 'task-missing']) {
+      db.upsertPublication({ task_id: id, branch: `agent/${id}`, head_sha: head, mode: 'local', config_revision: 1 });
+      db.setPublicationState(id, 'awaiting-approval', { error: 'needs approval' });
+    }
+    const listed = async (t: typeof tasks | null) => (await collectIntegrationStatus({ db, config, repo: '/repo', tasks: t, inspect }))!.awaitingApproval.map((a) => a.taskId);
+    expect(await listed(tasks)).toEqual(['task-awaiting-human']);
+    expect(await listed(null)).toEqual([]); // the backlog could not be read
+  });
+
   describe('awaitingApproval detail (the owner approves on it)', () => {
-    const head = 'a'.repeat(40);
     const reason = (paths: string[]) => `sensitive paths need a signed merge approval of ${head}: ${paths.join(', ')}`;
     const detailOf = async (error: string) => {
       const { db, config } = makeUnitEnv((c) => { c.delivery = { merge: 'auto-when-eligible' }; });
       db.upsertPublication({ task_id: 'task-1', branch: 'agent/task-1', head_sha: head, mode: 'local', config_revision: 1 });
       db.setPublicationState('task-1', 'awaiting-approval', { error });
-      const s = await collectIntegrationStatus({ db, config, repo: '/repo', inspect: async () => ({ path: null, state: 'not-checked-out' }) });
+      const s = await collectIntegrationStatus({ db, config, repo: '/repo', tasks: [{ id: 'task-1', status: 'awaiting-human', dependencies: [] }], inspect });
       expect(s!.awaitingApproval).toMatchObject([{ taskId: 'task-1', head }]);
       return s!.awaitingApproval[0]!.detail!;
     };
