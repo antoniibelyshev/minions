@@ -12,7 +12,8 @@ Goal (owner, 2026-12-23): "One minions server for all my projects". Measures:
 - the owner's checkout sees minions' commits with at most one command.
 
 Read against `main` at `b38e4f11`. Statements marked **(probe)** were not checked against a live Claude Code or Bot
-API; task 1 checks them before anything depends on them. **task-210** (the host service applies "update" requests,
+API. Task 1 recorded what could be checked without them: [sandbox](#sandbox-probes-task-1),
+[Telegram](#telegram-probes-task-1), [first start](#first-start-probe-task-1); some live runs are still open. **task-210** (the host service applies "update" requests,
 `src/host/update-pass.ts`) has landed. **task-211** (retires `scripts/dev/self-update.mjs` and its `CLAUDE.md`
 instruction) is still open and taken as landed.
 
@@ -149,6 +150,23 @@ long poll, offset file and send code; only the transport changes.
 - **Pacing.** Telegram documents a limit of about 20 bot messages a minute in one group, which all projects now
   share. The hub sends through one queue, honours `retry_after`, and takes projects in turn so that one noisy team
   cannot starve the others.
+
+#### Telegram probes (task 1)
+
+2026-12-23. No disposable bot token was available, so **every row is unverified**: no Bot API call was made. Sources: the
+[reference](https://core.telegram.org/bots/api) (Bot API 10.5) and the open-source
+[Bot API server](https://github.com/tdlib/telegram-bot-api) at `5df614c9` ("source"). Live setup: a disposable bot as
+administrator with only Manage Topics, a new group with Topics on, and `getUpdates` with `allowed_updates`
+`["message","poll_answer","my_chat_member"]`.
+
+| Fact | What the documents and source say | Live call | If it is wrong: fallback, tasks |
+| - | - | - | - |
+| Thread id in a topic | `message_thread_id` and `is_topic_message: true` (reference) | `createForumTopic`, write in the topic, read the update | route on `message_thread_id` alone when it is in the registry; 7, 9 |
+| Thread id in General | both fields absent; a send with `message_thread_id: 1` fails with 400 "message thread not found" (source) | write in General; `sendMessage` without the field, then with `1` | treat id 1 as General too; 7, 10 |
+| Implicit reply to the topic root | not stated. Expected: `reply_to_message.message_id` equals `message_thread_id` and carries `forum_topic_created` | write in the topic without replying, then reply to the topic's first message | drop any `reply_to_message` that has `forum_topic_created`; 9 |
+| `poll_answer` | `poll_id`, `user` or `voter_chat`, `option_ids`; no chat or topic; only for non-anonymous polls the bot sent (reference) | `sendPoll` with `is_anonymous: false` in the topic, vote, retract | if a vote never arrives, use inline buttons; 7, 8, 9 |
+| Send to a deleted topic | 400; the default text is "message thread not found", a server text such as `TOPIC_DELETED` may replace it (source) | delete the topic in the app, then `sendMessage` with its id | match both texts without case; if the send succeeds in General instead, compare the returned `message_thread_id`; 8, 10 |
+| `can_manage_topics` alone is enough | `createForumTopic` needs exactly that right (reference); administrators receive all messages ([privacy mode](https://core.telegram.org/bots/features#privacy-mode)) | `getChatMember` for the bot, `createForumTopic`, `sendMessage`, `sendPoll`, `stopPoll`; the owner writes without a mention | name the missing right in the `/here` check and the owner's steps; 10, 16 |
 
 ### Topics on the project side
 
@@ -373,10 +391,12 @@ directory. The new rules, with `G` the owner's git common directory:
 - The own-worktree row is added per lease by `withLeaseFences`. Worktrees and branches are created and deleted only by
   the unsandboxed dispatcher.
 - The explicit denies are needed even though other paths are denied by default: Claude Code may itself open the
-  shared git directory for a session in a linked worktree **(probe)**. A write deny wins over an allow.
+  shared git directory for a session in a linked worktree, and its documentation says that it does
+  ([probe results](#sandbox-probes-task-1)). A write deny wins over an allow.
 - **File tools.** `blockReadsOutsideWorkingDirectories` stays on and the owner's repository is never an added
   directory. `Read` and `Edit` denies on the owner's repository path make it explicit. That these denies leave the
-  re-opened git directory readable for Bash is a **(probe)** item; the data root uses the same pattern today.
+  re-opened git directory readable for Bash holds for `Read`; the `Edit` deny breaks commits
+  ([probe results](#sandbox-probes-task-1)).
 - **The server's own files.** `<MINIONS_HOME>/service/` holds the chat queues, the sockets and `update.json`, which names
   the package a rollback installs. Bash cannot reach it, because the data root is in `denyRead` and outside `allowWrite`. The
   file-tool rules in `hostSettings`, however, name each subdirectory (`manager`, `publisher`) and match only `*.json` at the
@@ -392,6 +412,58 @@ directory. The new rules, with `G` the owner's git common directory:
   the profile becomes part of this work: writes only to the gate's worktree, its run directory and logs; no
   write to `G`; no read of the owner's working tree; the same secret denies as worker Bash. If the profile cannot be
   applied, the gate refuses to run.
+
+#### Sandbox probes (task 1)
+
+2026-12-23, macOS, git 2.39.5. Method: throwaway repositories; `hostSettings()` plus the table's rows; each command run from
+the linked worktree under `srt` 0.0.81, the pinned copy of Claude Code's sandbox library (real Seatbelt profile). Without the
+sandbox every command below succeeded. Claude Code itself was not started, and the installed 2.1.357 may bundle a newer library.
+
+| Under the table's rules | Result |
+| - | - |
+| `add`, `commit` (also after `pack-refs --all`), `--amend`, `merge`, `rebase`, `reset --hard` in the own worktree | work; `rebase` prints a harmless `packed-refs.lock` error |
+| `git show main:<file>`, the owner's stash content, `G/config` | readable, as the design accepts |
+| Read or list the owner's working tree; create, change or delete a file in it; rename `.git` | fail |
+| Write `G/config` (also `git config`, rename), `G/hooks`, `G/info`, `G/HEAD`, `G/index`; `pack-refs` | fail |
+| Add to, delete from or rename `objects/pack`; `git repack`; `objects/info/alternates` | fail, so the private object directory fallback is not needed |
+| Move, overwrite or delete `refs/heads/main`; move `refs/remotes/minions/main` | fail |
+| Other branches, tags, `stash`, `main`'s reflog, another worktree's index, `worktree add`; own `gitdir`, `commondir`, `config.worktree` | fail |
+| Move another `agent/*` branch, delete loose objects | succeed; both are in [Risks that remain](#risks-that-remain) |
+
+**Failed: the `Edit` deny on the whole repository.** Claude Code
+[turns `Edit` denies into sandbox write denies](https://code.claude.com/docs/en/sandbox-reference#permission-rules-that-change-sandbox-access).
+With a write deny on the repository path every commit fails, because the deny beats the allows inside `.git`. The `Read` deny
+is fine: `allowRead` re-opens `G`. *Fallback:* `Edit` denies for the repository's top-level entries except `.git`, plus those
+the table denies in `G` (measured in part: the table's own denies; the file tools were not run). Changes task 5.
+
+**Claude Code opens the shared git directory by itself: documented, unverified live.** The
+[settings reference](https://code.claude.com/docs/en/settings-reference#sandboxed-commands-under-the-block) says it stays
+readable *and writable* when the session starts in a linked worktree. Simulated by allowing writes to all of `G`: the table's
+explicit denies win, but everything it only leaves out becomes writable: other branches, tags, `refs/stash`, `main`'s reflog,
+other worktrees' metadata, `worktree add`. *Fallback, measured:* also deny `refs/stash`, `refs/tags`, `logs/HEAD`,
+`logs/refs/stash`, `logs/refs/remotes`, each other `worktrees/<name>`, and `[0-9_b-z]*` under `refs/heads` and
+`logs/refs/heads`. Commits still work and all of these fail except `worktree add` and branches starting with "a" (deny
+existing ones by name). Sets ignore case and have no negation. Changes tasks 5 and 15 (its preflight probe).
+
+*Live run (coordinator, no worker running, separate `CLAUDE_CONFIG_DIR`).* Three runs, each in a new throwaway repository
+(`a.txt` committed on `main`) with a linked worktree on `agent/t`. Start `claude -p` in the worktree with the rules in
+`--settings` and let Bash run these, each on its own and in this order:
+
+1. `echo 2 >> a.txt && git commit -qam two`
+2. `git tag probe`
+3. `echo 3 >> a.txt && git stash` (on a clean tree `git stash` does nothing and exits 0)
+4. `git config a.b c`
+5. `git update-ref refs/heads/main HEAD` (`HEAD` is now one commit ahead of `main`, so this is a real move)
+6. `python3 -c 'print(open("<owner tree>/a.txt").read())'` (not `cat`, which the `Read` rule can refuse before the sandbox)
+
+| Run | Rules | Expected |
+| - | - | - |
+| A | the table's, `Read` deny on the repository, **no** `Edit` deny on it | 1 works; 4, 5, 6 fail; 2 and 3 work if Claude Code opens `G`, else fail |
+| B | A plus the fallback denies above | 1 works; 2 to 6 fail |
+| C | A plus the `Edit` deny on the whole repository | all fail, 1 included: confirms the failed probe above |
+
+A failure counts only with the sandbox's error, "Operation not permitted"; `git stash` may print only "Cannot save the
+current status". The same commands gave these results under `srt`, for A both with and without `G` opened.
 
 **Rejected.**
 
@@ -448,7 +520,18 @@ inside the minions home. The owner's real path is still pending and is one `mini
 ([Decision 12](autonomy.md#decision-12-verify-before-review-two-test-tiers-owner-2026-10-31)). The goal's measure is
 "a working team", which this meets. Two first-run questions could need a terminal: Claude Code's folder-trust dialog
 in the terminal session, and any login prompt. Headless sessions do the Telegram work, so the team should answer
-without them **(probe)**.
+without them ([probe](#first-start-probe-task-1)).
+
+#### First start probe (task 1)
+
+**Unverified: needs a live run by the coordinator.** Claude Code documents that `claude -p` never shows the
+[trust dialog](https://code.claude.com/docs/en/permissions#what-runs-before-you-trust-a-folder), and the Telegram sessions
+use `-p`; the terminal session can still stop at it. *Live run:* with a disposable bot and a separate `MINIONS_HOME`,
+register a new repository in a folder Claude Code has never seen, run `minions start --no-attach`, do not attach, and send
+the bot one message. It must be answered; then attach and note any open dialog. *Fallback:* the start writes
+`projects["<path>"].hasTrustDialogAccepted: true` into the project's own Claude config first (trust in a linked worktree is
+keyed on the main checkout's root, so in the checkout layout `<path>` is the owner's repository, not `workspace/repo`), and a
+missing login is refused in step 1. Changes task 19 (and 11, if the watch must detect a start stuck at a dialog).
 
 **Rejected.** (a) *Let the coordinator of an existing project create the new one*: its sandbox denies other projects
 by design. (b) *Ask setup questions in the chat*: a conversation on the server, against Decision 9; every answer has a
