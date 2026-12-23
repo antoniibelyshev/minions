@@ -127,7 +127,7 @@ const nonEmpty = (s: string) => { if (!s.trim()) throw new Error('required'); re
 /** The mode question (the first one; no default for a new project). */
 export async function askMode(io: WizardIO, def?: Mode): Promise<Mode> {
   io.info('Mode:');
-  io.info('  1) independent  the agents plan, decide, merge into the local base and report milestones (Docker, Telegram, daily digest)');
+  io.info('  1) independent  the agents plan, decide, merge into the local base and report milestones (Docker, Telegram)');
   io.info('  2) supervised   you review and merge all code; the agents experiment freely and ask about risky changes (host, terminal)');
   return askValid(io, 'Mode (independent/supervised)', def ?? '', choice(MODES));
 }

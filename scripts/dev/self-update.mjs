@@ -224,7 +224,7 @@ async function runtimeVerb(p, args, input) {
 const markRequest = (p, id, status, detail) => runtimeVerb(p, ['settings', 'requests', 'mark', id, '--status', status, '--detail', detail.slice(0, 900)]);
 /**
  * The owner notice through the runtime outbox (text on stdin, never in argv); the coordinator sends it. Kind
- * `status`: the outbox accepts only its fixed kinds (src/runtime/outbox.ts), and `status` is not held for the digest.
+ * `status`: the outbox accepts only its fixed kinds (src/runtime/outbox.ts).
  */
 const enqueueNotice = (p, key, text) => runtimeVerb(p, ['notify', 'enqueue', '--key', key, '--kind', 'status'], text);
 

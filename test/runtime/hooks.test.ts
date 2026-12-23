@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hookLog, MAX_LOG_BYTES, preAgentHook, preTelegramHook, PROMPT_NOTICES_MAX, promptNoticesHook, runHook, stopHook } from '../../src/runtime/hooks.js';
-import { enqueue, pending } from '../../src/runtime/outbox.js';
+import { enqueue, fail, pending } from '../../src/runtime/outbox.js';
 import { writeHolds, type DispatchHold } from '../../src/runtime/dispatch-state.js';
 import { commitFile, makeEnv, result, tmp, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
@@ -183,19 +183,19 @@ describe('tester: pre-telegram edge cases', () => {
 describe('prompt hook (UserPromptSubmit of the terminal session without Telegram)', () => {
   const notices = (env: Env) => async () => ({ db: env.db, config: env.config });
 
-  it('shows the due notifications to the owner and to claude, then acks them via terminal; held ones wait (routine on)', async () => {
+  it('shows the due notifications to the owner and to claude, then acks them via terminal; a failed send waits for its retry', async () => {
     const env = makeEnv();
-    env.config.routine = { ...env.config.routine, enabled: true };
     enqueue(env.db, { key: 'n1', kind: 'blocker', taskId: 'task-1', text: 'task-1 is blocked on a decision' });
     enqueue(env.db, { key: 'n2', kind: 'status', text: 'line one\nline two' });
-    enqueue(env.db, { key: 'held', kind: 'status', text: 'for the digest', holdUntil: '2999-01-01T00:00:00.000Z' });
+    enqueue(env.db, { key: 'retry', kind: 'status', text: 'failed before' });
+    fail(env.db, 'retry', 'network down');
     const r = await promptNoticesHook(notices(env));
     const out = JSON.parse(r.stdout!) as { systemMessage: string; hookSpecificOutput: { hookEventName: string; additionalContext: string } };
     expect(out.systemMessage).toBe('minions notifications (2):\n- [blocker task-1] task-1 is blocked on a decision\n- [status] line one\nline two');
     expect(out.hookSpecificOutput).toEqual({ hookEventName: 'UserPromptSubmit', additionalContext: `Shown to the owner at this prompt:\n${out.systemMessage}` });
     expect(r.reason).toBe('context: 2 notification(s) shown (n1, n2)');
     const via = (key: string) => env.db.get<{ delivered_via: string | null }>('SELECT delivered_via FROM outbox WHERE dedup_key = ?', key)?.delivered_via;
-    expect([via('n1'), via('n2'), via('held')]).toEqual(['terminal', 'terminal', null]);
+    expect([via('n1'), via('n2'), via('retry')]).toEqual(['terminal', 'terminal', null]);
     // Shown once: the next prompt has nothing to add.
     expect(await promptNoticesHook(notices(env))).toEqual({ reason: 'allow: no due notifications' });
   });

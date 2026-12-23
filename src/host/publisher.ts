@@ -468,7 +468,7 @@ const inRuntime = async <T>(h: Exec, args: string[], what: string, input?: strin
 export const markIn = (h: Exec, id: string, status: 'applied' | 'rejected', detail: string) =>
   inRuntime(h, ['minions', 'settings', 'requests', 'mark', id, '--status', status, '--detail', detail.slice(0, 900)], `settings requests mark ${id}`);
 /** One message in the source project's chat (dedup key per request: said once). */
-const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status', '--hold', 'none'], 'notify enqueue', text);
+const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status'], 'notify enqueue', text);
 
 /** Open observation requests the service files (proposed, not recorded by the terminal form). */
 export async function openObservations(h: Exec): Promise<ChangeRequestView[]> {

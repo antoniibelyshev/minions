@@ -973,8 +973,25 @@ submit, at record, in the worker tail and in outbound Telegram text. The measure
 project runs with `coordinator.sandbox false`, so `status` and `doctor` show isolation as off. Three packages of
 at most about 400 lines (a fourth for the broker option, not chosen).
 
+## Decision 24. No owner digest: every notification goes out at once (owner request, 2026-12-23)
+
+Status: **built (task-208).**
+
+- **Reason.** The owner: "the current digests are not useful; if we need some digests in the future, we'll add them".
+  It also serves the goal "A smaller minions". Nothing is kept behind a flag.
+- **Removed:** src/runtime/digest.ts, the outbox kind `digest`, `notify digest`, `notify enqueue --hold` and the
+  per-kind default holds, the routine's hold-back step, the digest block of `minions status`, `routine.digestAt`
+  (dropped when a config loads) and the numbered `Q<n> <answer>` route. Where an earlier decision mentions the digest,
+  that part is history.
+- **Now:** every item is due as soon as it is recorded and the gateway sends it on its next round, oldest first. A
+  question with options is a native poll (src/runtime/polls.ts), the compute poll of Decision 18.2 included; a vote, a
+  reply or a bare number (one open question) answers it.
+- **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
+  version held back is due at once.
+
 ## Reversed decisions
 
+- Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
 - roles-and-workflows.md D2 (roles only via owner-applied proposals) and host-manager.md Decision 4 (container
   requests need owner confirmation): the control layer applies coordinator changes directly.
@@ -1004,7 +1021,7 @@ what replaced them:
 - `bootstrap.md`: GitHub delivery, CI gates and the original bootstrap plan, removed by Decision 8 (its init profiles
   were replaced by Decision 11).
 - `unattended-delivery.md`: PR and CI sync, GitHub intake and `work advance`, removed by Decisions 8 and 10 (the
-  routine pass and the digest it designed are still built; see src/runtime/routine.ts and digest.ts).
+  routine pass it designed is still built, see src/runtime/routine.ts; its digest was removed by Decision 24).
 - `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
   (its D2 "buttons over polls" was reversed by Decision 5).
 

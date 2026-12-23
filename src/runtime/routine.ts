@@ -5,8 +5,8 @@
 //      (at most once per half tick unless --force; the watchdog only when the last pass is older than 2 ticks);
 //   2. the wake decision (decideWake, a pure function) and its action: the planning message to the general session;
 //   3. a `routine` event with the counts, the decision and the reasons (`--last` reads it back).
-// The autopilot dispatcher runs every stage (docs/design/autonomy.md Decision 10); a hold goes to its task session and
-// the router sends the digest, so only planning is left for the pass. No claude is ever restarted to wake it
+// The autopilot dispatcher runs every stage (docs/design/autonomy.md Decision 10); a hold goes to its task session,
+// so only planning is left for the pass. No claude is ever restarted to wake it
 // (docs/design/one-coordinator-context.md, option 1).
 // Every external effect (clock, process table, files, sessions) is an injected dependency, so tests run it with a
 // fake clock.
@@ -19,7 +19,7 @@ import { localDayStart } from './zoned-time.js';
 import { blockedSummary, type GoalsView } from './goals.js';
 
 export const ROUTINE_DEFAULTS = {
-  tickMinutes: 15, digestAt: ['08:00'] as readonly string[], timezone: 'Europe/Berlin',
+  tickMinutes: 15, timezone: 'Europe/Berlin',
   maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24,
 } as const;
 /** The main transcript must be idle this long before a wake (the prompt cache has expired by then). */
@@ -38,9 +38,7 @@ export const PLAN_PROMPT = '/minions:orchestrate plan';
 
 export interface RoutineSettings {
   enabled: boolean; tickMinutes: number;
-  /** Local digest times "HH:MM" (phase 4), sorted, in `timezone`. */
-  digestAt: string[];
-  /** IANA zone of the digest times and of the routine's days (plan wakes per day). */
+  /** IANA zone of the routine's days (plan wakes per day). */
   timezone: string;
   /** Plan when the queue is empty and a goal is open (default: on in independent mode, off in supervised). */
   planWhenIdle: boolean;
@@ -58,7 +56,6 @@ export function routineSettings(cfg: Pick<MinionsConfig, 'routine'> & { mode?: M
   return {
     enabled: r.enabled === true,
     tickMinutes: r.tickMinutes ?? ROUTINE_DEFAULTS.tickMinutes,
-    digestAt: [...new Set(r.digestAt?.length ? r.digestAt : ROUTINE_DEFAULTS.digestAt)].sort(),
     timezone: r.timezone ?? ROUTINE_DEFAULTS.timezone,
     planWhenIdle: r.planWhenIdle ?? cfg.mode === 'independent',
     maxPlanWakesPerDay: r.maxPlanWakesPerDay ?? ROUTINE_DEFAULTS.maxPlanWakesPerDay,
@@ -215,8 +212,6 @@ export interface RoutinePassDeps {
   budgetExhausted: () => boolean;
   /** An upgrade the host is applying (it starts the coordinator itself): treated like a drain. */
   upgradeInProgress?: () => string | null;
-  /** Phase 4: the outbox hold-back (reholdExpired): held items stay for the digest (routine off: released); returns the count. */
-  holdBack?: (now: Date) => number;
   mtime?: (path: string) => number | null;
   /** Planning (Decision 16): the goals and the queue, read only when the routine may plan. Default: never plans. */
   planFacts?: () => Promise<PlanFacts>;
@@ -236,8 +231,6 @@ export interface RoutineReport {
   nextAt: string | null;
   lastAt: string | null;
   durationMs?: number;
-  /** Held notifications moved on to the next digest by the hold-back step. */
-  reheld?: number;
   reasons?: WakeReason[];
   /** Why the pass did or did not add a plan reason (null: the routine does not plan). */
   plan?: string | null;
@@ -270,10 +263,7 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
   const coordinator = await deps.coordinator();
   const base = { trigger: opts.trigger, at, lastAt, nextAt, coordinator: coordinatorLine(coordinator) };
   if (!settings.enabled && opts.trigger !== 'manual') {
-    // Routine off: no digest is coming, so items held for it are released here too (as in `notify pending`).
-    let reheld: number | undefined;
-    if (deps.holdBack) { try { reheld = deps.holdBack(now); } catch { /* never stops the pass */ } }
-    return { ...base, ran: false, skipped: 'disabled', why: 'routine.enabled is off', ...(reheld ? { reheld } : {}) };
+    return { ...base, ran: false, skipped: 'disabled', why: 'routine.enabled is off' };
   }
   const age = minutesSince(now, lastAt);
   if (opts.trigger === 'watchdog') {
@@ -289,12 +279,9 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
   }
   try {
     const report: RoutineReport = { ...base, ran: true, why: '' };
-    // With the routine on it keeps held items for the digest; off (a manual pass), it releases them.
-    if (deps.holdBack) { try { report.reheld = deps.holdBack(now); } catch { /* the hold-back never stops the pass */ } }
     const c = await deps.coordinator();
     report.coordinator = coordinatorLine(c);
     const since = c.running ? coordinatorIdleSince(deps.db, c, deps.mtime) : null;
-    // Holds go to their task sessions and the router sends the digest (its `coordinator wait` returns for it).
     const reasons: WakeReason[] = [];
     report.plan = await planCheck(deps, settings, c, reasons);
     const day = localDayStart(deps.now(), settings.timezone);
@@ -311,7 +298,7 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
         const detail = await deps.planSession();
         report.outcome = { ok: true, detail };
         const at = deps.now().toISOString();
-        deps.db.addEvent(WAKE_EVENT, null, { digest: false, reasons: reasons.map((r) => r.kind), detail }, at);
+        deps.db.addEvent(WAKE_EVENT, null, { reasons: reasons.map((r) => r.kind), detail }, at);
         deps.db.addEvent(PLAN_WAKE_EVENT, null, { via: 'session', detail }, at);
       } catch (e) { report.outcome = { ok: false, detail: msg(e) }; }
     }
@@ -319,7 +306,7 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     report.durationMs = deps.now().getTime() - now.getTime();
     report.nextAt = settings.enabled ? plusMinutes(at, settings.tickMinutes) : null;
     deps.db.addEvent(ROUTINE_EVENT, null, {
-      trigger: report.trigger, durationMs: report.durationMs, reheld: report.reheld ?? 0,
+      trigger: report.trigger, durationMs: report.durationMs,
       reasons: reasons.slice(0, 50), plan: report.plan ?? null, decision, outcome: report.outcome ?? null, coordinator: report.coordinator,
     }, at);
     return report;

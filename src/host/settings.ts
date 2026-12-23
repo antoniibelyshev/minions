@@ -246,11 +246,8 @@ const DECLARED: readonly DeclaredSetting[] = [
     loosens: turnsOn('the runtime starts coordinator sessions on its own (planning in the general session): model spend without you') },
   { key: 'routine.tickMinutes', group: 'Policy', label: 'Routine interval (minutes)', type: 'int', min: 1, optional: true, apply: 'live',
     description: 'minutes between routine passes (default 15)' },
-  { key: 'routine.digestAt', group: 'Policy', label: 'Digest times', type: 'list', optional: true, apply: 'live',
-    description: 'local times (HH:MM, comma-separated, in routine.timezone) of the owner digest that batches held updates and questions (default 08:00)',
-    loosens: (f, t) => (Array.isArray(t) && t.length > (Array.isArray(f) ? f.length : 1) ? `more digests a day (${t.length}: one coordinator wake each)` : null) },
   { key: 'routine.timezone', group: 'Policy', label: 'Routine time zone', type: 'text', optional: true, apply: 'live',
-    description: 'IANA time zone of the digest times and the routine\'s days (default Europe/Berlin)' },
+    description: 'IANA time zone of the routine\'s days and the overnight window (default Europe/Berlin)' },
   // Spend caps (docs/design/autonomy.md Decisions 13 and 15): only the owner changes them (here or /budget in Telegram).
   { key: 'budgets.dailyTokens', group: 'Policy', label: 'Daily token cap', type: 'int', min: 1, optional: true, nullable: true, apply: 'live',
     description: 'tokens of the coordinator and workers per day (from midnight in routine.timezone); at the cap no new stage starts. Enforced on any billing; off = no cap',

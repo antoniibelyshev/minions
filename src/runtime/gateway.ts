@@ -8,8 +8,7 @@
 //   thread session too, told the candidates.
 // - Outbound: each due item goes out as a reply in its session's thread (a question with options as a poll), then is
 //   acked and recorded in tg_messages, so the owner's reply routes back. A failed send stops the round (retry backoff).
-//   Every question with 2+ options (structured, or `1. ...` lines in its text) is a native poll, the digest's too: the
-//   digest text goes first (acked with its other keys), then one poll per question, each acked after its own send.
+//   Every question with 2+ options (structured, or `1. ...` lines in its text) is a native poll.
 // - The sessions index (<state>/sessions/index.md): every open session and those closed in the last day, with its topic
 //   (`coordinator topic`), last activity and first owner message. Rewritten when it changes; `/sessions` in the chat
 //   shows it.
@@ -34,7 +33,6 @@ import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_E
 import { minionsChannelConfig } from '../telegram/channel-config.js';
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb, SessionRow } from './db.js';
-import { digestStatus, fitPoll, questionPoll, reholdExpired } from './digest.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
@@ -44,9 +42,9 @@ import { parseObserveCommand, recordObservation, repliedOutbox } from './observa
 import { ack, enqueue, fail, noteError, pending } from './outbox.js';
 import { checkOutboxFile, fileRoots, type FileRoots } from './outbox-files.js';
 import { runtimePaths } from './paths.js';
+import { questionPoll } from './polls.js';
 import { knownSecretValues } from './secrets.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
-import { routineSettings } from './routine.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
 import { parseSessionKey, sessionConfigDir, threadSettings } from './sessions.js';
 import { closeSession } from './task-sessions.js';
@@ -72,11 +70,6 @@ export interface GatewayDeps {
   sender: GatewaySender;
   /** Where an item's files may live (default: from the runtime paths); every file is checked again at send time. */
   fileRoots?: FileRoots;
-  /**
-   * Composes the due digest (`notify digest`, with polls): its text, the keys to ack, and its questions (each with 2+
-   * options goes out as a poll after the text, acked on its own).
-   */
-  digest?: () => Promise<{ text: string; keys: string[]; questions?: { key: string; question: string; options: string[]; multiple?: boolean }[] } | null>;
   log: (line: string) => void;
   now?: () => Date;
   /** The config below the control overlay (`/budget` writes the overlay); without it `/budget` changes are refused. */
@@ -242,14 +235,12 @@ function maskingSender(s: GatewaySender, values: readonly string[]): GatewaySend
   };
 }
 
-/** Sends every due outbox item (and a due digest); a failed send stops the round. */
+/** Sends every due outbox item; a failed send stops the round. */
 export async function deliverDue(deps: GatewayDeps): Promise<{ sent: string[]; failed: string | null }> {
   const values = deps.secretValues ? await deps.secretValues().catch(() => [] as string[]) : [];
   const d: GatewayDeps = values.length ? { ...deps, sender: maskingSender(deps.sender, values) } : deps;
   const now = d.now?.() ?? new Date();
-  const cfg = await d.config();
   const clock = () => now;
-  try { reholdExpired(d.db, cfg, now); } catch { /* sending never fails on the hold-back */ }
   if (d.sender.stopPoll) {
     for (const p of (() => { try { return pollsToStop(d.db, d.state); } catch { return []; } })()) {
       await d.sender.stopPoll(p.messageId).catch((e: unknown) => d.log(`minions gateway: stopping the poll of ${p.key} failed: ${(e as Error).message}`));
@@ -273,40 +264,6 @@ export async function deliverDue(deps: GatewayDeps): Promise<{ sent: string[]; f
       fail(d.db, item.key, msg, clock);
       d.log(`minions gateway: sending ${item.key} failed: ${msg}`);
       return { sent, failed: item.key };
-    }
-  }
-  if (d.digest && routineSettings(cfg).enabled && digestStatus(d.db, cfg, now).due) {
-    const dg = await d.digest().catch((e: unknown) => { d.log(`minions gateway: composing the digest failed: ${(e as Error).message}`); return null; });
-    if (dg?.text.trim()) {
-      // A question with a poll is acked only after its poll went out; the text covers the other keys.
-      const polls = (dg.questions ?? []).flatMap((q) => { const p = dg.keys.includes(q.key) ? fitPoll(q) : null; return p ? [{ key: q.key, ...p }] : []; });
-      const textKeys = dg.keys.filter((k) => !polls.some((p) => p.key === k));
-      let id: number;
-      try {
-        const ids = await sendText(d.sender, { text: dg.text, replyTo: null });
-        id = ids.at(-1)!;
-        for (const k of textKeys) ack(d.db, k, 'telegram', clock);
-        for (const mid of ids) recordSent(d.db, { messageId: mid, keys: textKeys, now });
-        sent.push(...textKeys);
-      } catch (e) {
-        d.log(`minions gateway: sending the digest failed: ${(e as Error).message}`);
-        return { sent, failed: dg.keys[0] ?? 'digest' };
-      }
-      for (const [n, p] of polls.entries()) {
-        try {
-          const pid = (await d.sender.sendPoll({ question: p.question, options: p.options, ...(p.multiple ? { multiple: true } : {}), replyTo: id })).messageId;
-          ack(d.db, p.key, 'telegram', clock);
-          recordSent(d.db, { messageId: pid, keys: [p.key], now });
-          sent.push(p.key);
-        } catch (e) {
-          const msg = (e as Error).message;
-          fail(d.db, p.key, msg, clock);
-          // The digest is delivered: the polls not sent yet go out on their own next round, not at the next digest.
-          for (const rest of polls.slice(n + 1)) d.db.exec('UPDATE outbox SET next_attempt_at = NULL WHERE dedup_key = ? AND delivered_at IS NULL', rest.key);
-          d.log(`minions gateway: sending the digest poll ${p.key} failed: ${msg}`);
-          return { sent, failed: p.key };
-        }
-      }
     }
   }
   return { sent, failed: null };

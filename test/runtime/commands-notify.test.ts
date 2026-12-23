@@ -108,6 +108,19 @@ describe('notify enqueue --multiple (task-175)', () => {
   });
 });
 
+describe('notify enqueue: nothing is held back (task-208)', () => {
+  it('delivered, feature and question items are listed by pending at once, with the routine on', async () => {
+    const t = join(root, 'now.txt');
+    writeFileSync(t, 'Which one?\n');
+    const keys = ['delivered', 'feature', 'question'].map((k) => `${k}:now`);
+    for (const key of keys) {
+      const r = await run('notify', 'enqueue', '--key', key, '--kind', key.split(':')[0]!, '--text-file', t);
+      expect(r).toMatchObject({ ok: true, data: { created: true, item: { nextAttemptAt: null } } });
+    }
+    expect((await run('notify', 'pending')).data.items.map((i: { key: string }) => i.key)).toEqual(expect.arrayContaining(keys));
+  });
+});
+
 describe('notify enqueue --file (task-177)', () => {
   it('records checked real paths (repeatable) in files_json; the item lists them', async () => {
     const dir = join(root, 'state', 'qa');
@@ -116,7 +129,7 @@ describe('notify enqueue --file (task-177)', () => {
     writeFileSync(join(dir, 'run.log'), 'log');
     const t = join(root, 'files.txt');
     writeFileSync(t, 'QA run: screenshot and log\n');
-    const r = await run('notify', 'enqueue', '--key', 'status:files', '--kind', 'status', '--hold', 'none', '--file', join(dir, 'shot.png'), '--file', join(dir, 'run.log'), '--text-file', t);
+    const r = await run('notify', 'enqueue', '--key', 'status:files', '--kind', 'status', '--file', join(dir, 'shot.png'), '--file', join(dir, 'run.log'), '--text-file', t);
     const real = realpathSync(dir);
     expect(r).toMatchObject({ ok: true, data: { created: true, item: { files: [join(real, 'shot.png'), join(real, 'run.log')] } } });
     const { RuntimeDb } = await import('../../src/runtime/db.js');
