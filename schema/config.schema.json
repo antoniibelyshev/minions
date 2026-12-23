@@ -292,6 +292,13 @@
             "commands"
           ],
           "additionalProperties": false
+        },
+        "preReview": {
+          "type": "string",
+          "enum": [
+            "always",
+            "trust-engineer"
+          ]
         }
       },
       "required": [
@@ -947,6 +954,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 720
+        },
+        "reviewEveryDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365
+        },
+        "reviewHour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
         }
       },
       "additionalProperties": false

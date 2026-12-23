@@ -36,8 +36,8 @@ import {
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
 import {
-  humanRoutine, humanRoutineReport, PLAN_PROMPT, ROUTINE_TRIGGERS, routineLast, routineSettings, runRoutinePass, startRoutineClock,
-  type CoordinatorView, type PlanFacts, type RoutineLast, type RoutineTrigger,
+  humanReview, humanRoutine, humanRoutineReport, reviewStatus, ROUTINE_TRIGGERS, routineLast, routineSettings, runRoutinePass, startRoutineClock,
+  type CoordinatorView, type PlanFacts, type ReviewStatus, type RoutineLast, type RoutineTrigger,
 } from './routine.js';
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { humanIdle, idleStatus } from './idle.js';
@@ -214,16 +214,26 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
-    planSession: async () => {
+    reviewFacts: async () => ({
+      ...reviewStatus(d, routineSettings(cfg), readGoalsState(paths.state).review, new Date()),
+      intakePaused: d.paused().intake, sessionBusy: generalSessionBusy(d),
+    }),
+    planSession: async (prompt) => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
-      enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, PLAN_PROMPT);
-      return `${PLAN_PROMPT} queued for the general session`;
+      enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, prompt);
+      return `${prompt} queued for the general session`;
     },
   };
 }
 
-/** Inbox source of the routine's planning message to the general session. */
+/** Inbox source of the routine's planning and review messages to the general session. */
 const PLAN_INBOX_SOURCE = 'routine';
+
+/** Why the general session cannot take a routine message now, else null. */
+function generalSessionBusy(d: RuntimeDb): string | null {
+  const pending = pendingInbox(d, 'general').length;
+  return pending ? `the general session has ${pending} message(s) waiting` : null;
+}
 
 /**
  * The goals as the runtime sees them: the host's copy next to the config, the coordinator's marks and planning's
@@ -239,10 +249,9 @@ async function planFacts(d: RuntimeDb, cfg: MinionsConfig, paths: ReturnType<typ
   const tasks = first.counts.open ? await b.listTasks() : [];
   // With the backlog: a block whose job task ended lapses.
   const goals = first.counts.open ? runtimeGoals(paths, tasks, d, cfg) : first;
-  const pending = pendingInbox(d, 'general').length;
   return {
     goals, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length, ideas: tasks.filter((t) => t.status === 'idea').length,
-    intakePaused: d.paused().intake, sessionBusy: pending ? `the general session has ${pending} message(s) waiting` : null,
+    intakePaused: d.paused().intake, sessionBusy: generalSessionBusy(d),
   };
 }
 
@@ -394,6 +403,8 @@ export interface StatusReport {
   contextReset?: Omit<ContextResetCheck, 'steps'>;
   /** The unattended routine (task-68.2): settings, the last pass and the next one (src/runtime/routine.ts). */
   routine?: RoutineLast;
+  /** The weekly review (Decision 29): the last one, when the next is due and the tasks landed since. */
+  review?: Omit<ReviewStatus, 'outcomes'>;
   /** Standing goals (Decision 16): counts and whether planning found nothing worthwhile left. */
   goals?: Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & {
     /** Idle with open goals (Decision 18.3): the current interval and the minutes per reason over the last 7 days. */
@@ -462,6 +473,12 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch { /* an older DB without change requests: omit */ }
   try { report.spend = spendReport({ db: d, config: cfg }); } catch { /* status never fails on the tally */ }
   try { report.routine = routineLast(d, cfg); } catch { /* status never fails on the routine */ }
+  try {
+    if (deps.state !== undefined) {
+      const { outcomes: _o, ...review } = reviewStatus(d, routineSettings(cfg), readGoalsState(deps.state).review, new Date());
+      report.review = review;
+    }
+  } catch { /* status never fails on the review */ }
   let retroAt: string | null = null;
   try { if (deps.goals) { const { present, counts, exhausted, retro } = deps.goals(); report.goals = { present, counts, exhausted }; retroAt = retro?.last?.at ?? null; } } catch { /* status never fails on the goals */ }
   // The goals view carries the retro only when given the backlog; the state file has it either way.
@@ -512,6 +529,7 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     ...(s.spend ? humanSpend(s.spend).split('\n') : []),
     ...(s.contextReset?.enabled ? [humanContextReset(s.contextReset)] : []),
     ...(s.routine ? [humanRoutine(s.routine)] : []),
+    ...(s.review ? [humanReview(s.review)] : []).filter((l): l is string => l !== null),
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),

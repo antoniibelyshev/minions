@@ -278,6 +278,10 @@ them.
   failing command and output tail as the engineer's finding. Timeout, exit 127 or a setup failure: blocked with a setup
   hint, as in the integrator. Green: `verify` evidence with the head's tree. Checked at the gate rather than at the
   producer's record, so a restart, a legacy task or a re-review can never skip it.
+- **`verification.preReview`** (`always` by default; `trust-engineer` for experiment H2, Decision 29). `trust-engineer`
+  skips the step when the engineer's latest result is for that head and reports every command passed. The skip is a
+  `verify-skipped` event (reason `trusted-engineer`) and `skipped` evidence, never `pass`, so the integrator still
+  verifies the merged tree.
 - **The integrator does not repeat it** when the merged tree is the verified tree (the base did not move); otherwise it
   verifies the merged tree as before.
 - **Slow tier: `verification.periodic`** (`commands`, `everyHours`, default 24), run by the dispatcher (it has the
@@ -1077,16 +1081,24 @@ Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the 
 
 ## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
 
-Status: design (task-251); **built: the experiment framework of point 6** (task-253, src/runtime/experiments.ts). Goal:
-`metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+Status: **point 1 and the finding procedure of point 2 (task-252) and the experiment framework of point 6
+(task-253, src/runtime/experiments.ts) are built, the rest is design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
 records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
 
 1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.
-   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason from Monday 08:00 in
-     `routine.timezone`, only when 3 or more tasks landed on this device since the last review.
+   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason that many calendar
+     days after the last review, from `routine.reviewHour` (default 8) in `routine.timezone` (the first review: from
+     that hour on any day), only when 3 or more tasks landed since. The count is this project's until the fleet
+     snapshot (point 7) adds the device's.
+   - Built without a fixed weekday (the design said Monday 08:00): the cadence counts from the last review, so a review
+     that a busy team delays moves the following ones with it.
+   - The gates are those of a plan wake, and the review ends with the plan step: it replaces a plan message in the same
+     pass and counts for the plan cap and gap (events `routine-wake`, `routine-plan-wake`, `routine-review-wake`).
+     Intake must be open, since the review files tasks.
    - The runtime queues `/minions:orchestrate review` to the general session, as `PLAN_PROMPT` in
      src/runtime/routine.ts does for planning.
-   - `minions backlog goals record review` writes the mark that ends the review; the next one counts from it.
+   - `minions backlog goals record review` writes the mark that ends the review (`review` in
+     `<state>/goals.json`); the next one counts from it. `backlog goals --json` has `review` with the outcomes since.
 2. **One finding file per week**, `docs/process/findings/NNNN-YYYY-MM-DD.md`, with a section per project on this device.
    - Each section has the numbers (landed, median tokens, median wall time, repair rate, holds, integration retries,
      regressions), what changed since last week, what is worth measuring next, and 1-3 hypotheses with a threshold.

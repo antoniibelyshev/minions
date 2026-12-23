@@ -1,11 +1,11 @@
 ---
 name: orchestrate
-description: The minions coordinator's loop - check state, handle the decisions the autopilot dispatcher holds (work autopilot status|resume), keep the backlog ready, plan toward the owner's goals (`plan`), run experiments and retrospectives, report. The dispatcher runs every stage; you never spawn workers.
+description: The minions coordinator's loop - check state, handle the decisions the autopilot dispatcher holds (work autopilot status|resume), keep the backlog ready, plan toward the owner's goals (`plan`), review the week (`review`), run experiments and retrospectives, report. The dispatcher runs every stage; you never spawn workers.
 ---
 
 # Orchestrate minions work
 
-The autopilot dispatcher claims, runs and records every stage. What is left for you: the decisions it holds, the backlog it works from, and the owner. Every durable step uses a `minions ... --json` helper; never edit backlog or state files, and never claim, spawn, record or release a worker. Invoked as `/minions:orchestrate plan` (the argument `plan`): go straight to step 4.
+The autopilot dispatcher claims, runs and records every stage. What is left for you: the decisions it holds, the backlog it works from, and the owner. Every durable step uses a `minions ... --json` helper; never edit backlog or state files, and never claim, spawn, record or release a worker. Invoked as `/minions:orchestrate plan` (the argument `plan`): go straight to step 4. As `/minions:orchestrate review`: go straight to step 5.
 
 ## 0. Woken by the routine (`/minions:orchestrate wake`)
 
@@ -66,6 +66,18 @@ The queue is empty and the owner's goals ({{goalsFile}}) have open items. One pa
    - A poll answer that reaches you as text (`[poll answer] Goal …: Run now`, or its number): `minions backlog goals answer <id> run-now|overnight|skip --json` (the gateway already applies votes itself).
 6. **Nothing worthwhile left** (the goals are met as far as you can measure, or what remains costs more than it brings): `minions backlog goals record idle --reason "<why>" --json` (it covers the open goals that are not blocked), so the routine does not wake you to plan them again until the goals change, and tell the owner in one line (a `feature` item, or a `question` with what the owner could add). Never record a goal exhausted when its next step is known but blocked. Never file filler work to keep the team busy.
 7. Stop. New tasks are not a milestone: report per the reporting rule.
+
+## 5. Review (`/minions:orchestrate review`)
+
+The weekly review of how the work went, one finding file per review. One pass, then stop. **Never message the owner for a finding**; only a decision you need from them is a `question` item.
+
+1. **Read, small.** `minions backlog goals --json` (`review.last`, `review.outcomes`: this project's numbers since the last review; `fleet`: the other projects on this device, when present, else review this project only) and `minions status --json`. Never read worker results.
+2. **Compare** with the previous finding (`review.last.finding`, else the newest file in `docs/process/findings/`; none: this is the first): what the numbers did, what changed in between, how its hypotheses fared.
+3. **Write the finding** to a temporary file, from the template in `docs/process/findings/README.md` when the project has one. Without it: the period, then per project a table (this week, last week) of landed tasks, median tokens, median wall time, repair rate, holds, integration retries and regressions (`n/a` when not available), what changed since last week, what is worth measuring next, and 1-3 hypotheses, each with a threshold over about 10 landed tasks. No secrets, private paths or message text from other projects.
+4. **File one docs task** that commits it as `docs/process/findings/NNNN-YYYY-MM-DD.md` (the next free number, today's date): `minions backlog create --title "Process finding <date>" --description-file <temp file> --label small --provenance agent-hypothesis --key finding:<date> --ac "<the path> holds the finding text of the description unchanged" --status <status> --json`. The temporary file starts with one line naming the path and has the full finding below it: the worker sees only the task. Status: `ready` when this project starts work without the owner (step 4), else `idea`.
+5. **File 1-3 experiment tasks** for the best hypotheses (labels `experiment` and `small`, key `experiment:<date>:<n>`, provenance `agent-hypothesis`, the same status), each with hypothesis, measurement, threshold and record (Experiments, below). A process experiment changes one config-level knob only (role models, effort, verification commands, workflows), runs for about 10 landed tasks and is rolled back when it misses its threshold; never policy, capabilities, sensitive paths or budgets. Nothing worth trying, or one still running: file none and say why in the mark (next step).
+6. **Mark the review**: `minions backlog goals record review --finding <the path> --reason "<one line: what you found and filed, or why no experiment>" --json`. The next one counts from this mark, so do it even when nothing was filed.
+7. **Plan** (step 4) when no task but the ones you just filed is ready or in flight, then stop.
 
 ## Experiments (label `experiment`)
 

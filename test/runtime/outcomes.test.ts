@@ -183,6 +183,20 @@ describe('aggregates since the last retrospective', () => {
     expect(noGoals.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
   });
 
+  it('minions status shows the next weekly review, counted from the mark in goals.json', async () => {
+    const env = makeDbEnv();
+    env.config.routine = { enabled: true };
+    three(env.db);
+    const state = join(env.root, 'state');
+    const last = { at: iso(50), landed: 4, finding: null };
+    await writeGoalsState(state, { ...readGoalsState(state), review: last });
+    const s = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog });
+    expect(s.review).toEqual({ last, dueAt: '2026-11-08T07:00:00.000Z', landedSince: 2 });
+    expect(humanStatus(s)).toContain(`review: last ${iso(50)}; next from 2026-11-08T07:00:00.000Z, once 3 tasks landed (2 since the last)`);
+    env.config.routine = { enabled: true, reviewEveryDays: 0 };
+    expect(humanStatus(await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog }))).not.toContain('review: last');
+  });
+
   it('backlog goals shows the retro aggregates', () => {
     const d = db();
     three(d);

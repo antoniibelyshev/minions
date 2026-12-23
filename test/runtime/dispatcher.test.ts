@@ -9,7 +9,7 @@ import { claimWithBrief, submitResult, type HandoffPaths } from '../../src/runti
 import { Scheduler, VERIFY_FULL_LABEL } from '../../src/runtime/scheduler.js';
 import { asWorkerInput, preBashHook, stopHook, WORKER_LEASE_ENV } from '../../src/runtime/hooks.js';
 import { parseStreamLine, summarizeWorkerLog, workerEnv } from '../../src/runtime/dispatch-launch.js';
-import type { VerifyResult } from '../../src/runtime/integrator.js';
+import { verifiedTree, type VerifyResult } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { PERIODIC_META, type VerifyRun } from '../../src/runtime/verify-step.js';
 import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
@@ -254,6 +254,66 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     expect(ev).toEqual([expect.objectContaining({ outcome: 'pass' })]);
     expect(JSON.parse(ev[0]!.details_json!)).toMatchObject({ tree: expect.stringMatching(/^[0-9a-f]{40}$/), commands: ['npm run test:unit'] });
     expect((await env.backlog.getTask('task-1')).status).toBe('delivered');
+  });
+
+  describe('verification.preReview', () => {
+    const commands = ['npm run typecheck', 'MINIONS_TEST_MAX_WORKERS=2 npm run test:unit'];
+    const green = [{ command: 'npm run typecheck', outcome: 'pass' }, { command: 'TMPDIR=/x npm run test:unit', outcome: 'pass' }];
+    async function run(preReview: MinionsConfig['verification']['preReview'], checks: unknown[], labels: string[] = []) {
+      const v = verifier();
+      const s = setup((i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : { checks }), (c) => {
+        c.verification.commands = commands;
+        if (labels.length) c.verification.periodic = { commands: ['npm run test:integration'] };
+        if (preReview) c.verification.preReview = preReview;
+      }, undefined, { verify: v.verify, now: () => new Date('2026-01-01T00:00:00Z') });
+      s.env.db.setMeta(PERIODIC_META, JSON.stringify({ base: s.env.baseSha, at: '2026-01-01T00:00:00Z', outcome: 'passed' })); // not due
+      s.env.backlog.add({ id: 'task-1', labels });
+      await drive(s.disp);
+      expect(s.launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+      const head = s.env.db.leases({ taskId: 'task-1', all: true })[0]!.head_sha!;
+      return { ...s, head, runs: v.runs, skips: s.env.db.events('task-1', 'verify-skipped') };
+    }
+
+    it('trust-engineer: skipped on a green engineer report, recorded once and never as a pass', async () => {
+      const { env, head, runs, skips } = await run('trust-engineer', green);
+      expect(runs).toEqual([]);
+      expect(skips.map((e) => e.data)).toEqual([{ head, commands, reason: 'trusted-engineer' }]);
+      // Repeated checks (a gate waiting for a slot) add nothing.
+      const sched = new Scheduler({ db: env.db, backlog: env.backlog, config: env.config, layout: env.layout, handoff: paths(env) });
+      expect(await sched.verificationDue('task-1', 'reviewer')).toBeNull();
+      expect(env.db.events('task-1', 'verify-skipped')).toHaveLength(1);
+      expect(verifiedTree(env.db, 'task-1', head, commands)).toBeNull(); // the integrator verifies the merged tree
+      // A head the engineer did not report on is verified.
+      const moved = commitFile(env.db.leases({ taskId: 'task-1', all: true })[0]!.worktree!, 'later.txt', 'work');
+      expect(await sched.verificationDue('task-1', 'reviewer')).toEqual({ head: moved, commands });
+    });
+
+    it('trust-engineer: runs when the report misses or skips a command', async () => {
+      for (const checks of [green.slice(1), [green[0], { command: 'npm run test:unit -- a.test.ts', outcome: 'pass' }], [...green.slice(0, 1), { command: 'npm test', outcome: 'pass' }, { command: 'npm run test:unit', outcome: 'skipped' }]]) {
+        const { runs, skips } = await run('trust-engineer', checks);
+        expect(runs).toHaveLength(1);
+        expect(skips).toEqual([]);
+      }
+      // verify:full: the periodic commands were not reported.
+      expect((await run('trust-engineer', green, [VERIFY_FULL_LABEL])).runs).toHaveLength(1);
+    });
+
+    it('trust-engineer: runs when the report has a failing check', async () => {
+      const { env, head } = await run('trust-engineer', green);
+      const lease = env.db.leases({ taskId: 'task-1', all: true })[0]!;
+      const failing = { ...JSON.parse(lease.result_json!), checks: [...green, { command: 'npm run lint', outcome: 'fail' }] };
+      env.db.exec('UPDATE leases SET result_json = ? WHERE id = ?', JSON.stringify(failing), lease.id);
+      const sched = new Scheduler({ db: env.db, backlog: env.backlog, config: env.config, layout: env.layout, handoff: paths(env) });
+      expect(await sched.verificationDue('task-1', 'reviewer')).toEqual({ head, commands });
+    });
+
+    it('always (the default): runs on a green engineer report too', async () => {
+      for (const mode of [undefined, 'always'] as const) {
+        const { runs, skips } = await run(mode, green);
+        expect(runs).toHaveLength(1);
+        expect(skips).toEqual([]);
+      }
+    });
   });
 
   it('a task at its per-task spend cap is still verified; its reviewer waits and the owner is told once', async () => {
