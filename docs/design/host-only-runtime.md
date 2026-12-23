@@ -290,6 +290,7 @@ packages 2 to 4. If package 2 has not landed, leave its 3 `container` keys alone
 - Estimate: about -1,400 lines. Expected `help --all` diff: `runtime` and `tools` gone, `init` without `--runtime`.
 
 **F-2. Host-only upgrade, doctor, start, down, import/export.** Depends on: F-1.
+- Delete A1 (docker.ts), which F-1 kept (see Removals: its remaining users are F-2 files).
 - B2 (`upgrade.ts`: drop `image`, `recreate`, `import`, compose paths, `UpgradeResult.image`), the rest of B1,
   B3, B6, B9, B13 and B15. `restartRequired` leaves `status`. The `upgrade --from-container` help is reworded (H6).
 - Tests: **port** upgrade.test.ts's drain, interrupt, pause-marker and plugin-regeneration cases to the host target
@@ -332,3 +333,88 @@ it changes `stripLegacyKeys`.
 Each package touches fewer than 25 source files and deletes more than it writes. The largest, F-1, is mostly deletion
 of whole files plus one guard, which fits one engineer attempt. If F-2's test port turns out larger than expected,
 split it into "F-2a upgrade.ts and its tests" and "F-2b doctor, transfer and the rest".
+
+## Removals
+
+### F-1 (task-144.7)
+
+Measured on the branch against base `47f01b52`.
+
+| Item | Status | Lines |
+|---|---|---|
+| H2/H3: `runtimeOf` 'host' only for an explicit `"host"`; `requireHostProject`/`loadHostProject` in host/project.ts with the migration hint; `init` writes `"runtime": "host"` and refuses to rerun on a Docker project | done | +~40 |
+| Guard at start, upgrade, down, import, export, pull, status (delegation), settings, auth, channel, mode, the publisher's runtime handle; doctor `runtime` fail; `status --all` row `docker (migrate)` | done | |
+| A2 restart-required.ts, A3 linux-host.ts, A4 tools.ts, A5 runtime-cli.ts, A6 runtime-kind.ts | deleted | -722 |
+| `minions runtime`, `minions tools`, `init --runtime` (also `setup --runtime`, which forwarded it) | deleted | |
+| doctor `docker.*`, `image`, `container`, `restart` checks, the container exec checks and `container.tmp` | deleted | |
+| doctor permission-mode reporting (`probePermission`) and doctor-permission-mode.test.ts | **deleted (deviation)**: B3 keeps the test, but only the container branch read the probe's permission field; the host `claude.capabilities` check never did, so the test had no host case to keep | -81 |
+| `test/docker/**` entry in test/tiers.ts | deleted (F-4 item, moved forward): test/docker/runtime.test.ts was the only file, and tiers.test.ts fails on an entry with no files | -1 |
+| Unit tests that assumed `init` writes Docker (setup, setup-edge, setup-harness, settings-cli) | expectations moved to the host runtime; the setup container step and wizard notes stay (B5, F-2) | |
+| Refusal tests: test/host/docker-refusal.test.ts (start, upgrade, down, import, export, pull, status, settings, auth, channel, mode through the CLI; doctor `runtime` fail; uninstall prints the volume names) and status-all.test.ts (`docker (migrate)`) | added | +~130 |
+| A1 docker.ts | **not deleted (deviation)**: upgrade.ts (F-2), transfer.ts, install.ts `composeYaml`, uninstall.ts, settings-cli.ts and autostart.ts still use `Compose` and the image functions. Deleting it needs F-2's upgrade rewrite and test port. `parseErrorEnvelope` moved to core/output.ts. | 386 kept |
+
+Baseline (smaller-minions.md), measured at the head of the branch against a build of `47f01b52`:
+- Command 1: 41,432 -> 40,254 non-test lines under `src/` (154 -> 149 files).
+- Command 3 (`help --all` and `help --all --json` diff against the base build): exactly `runtime` and `tools` gone from
+  the command list; per-command help additionally shows `init` and `setup` without `--runtime`. No other change.
+- Command 5: 0 aliases (unchanged).
+- Command 6: settings keys unchanged against the base (the `container` keys go in F-3).
+- Command 8: unit tier 152 files passed; 2,444 tests passed, 3 skipped (`npm run test:unit`).
+
+### F-2 (task-144.8)
+
+Measured on the branch against base `03b00664` (the merge base; two engineer attempts on one branch).
+
+| Item | Status | Lines |
+|---|---|---|
+| B2 upgrade.ts: `image`, `recreate` and `import` steps, the compose status/exec paths, the container-down marker check (`deferred`), `aptPackages`, the fingerprint/previous image, `UpgradeResult.image` (`upgrade --json`), the `imageTag`/`compose`/`runner`/`root`/`importRepo` options; `host` is required | done | -89 net |
+| upgrade.test.ts: drain, `--now`, timeout, status retries, interrupts (SIGINT/SIGTERM), pause marker and ownership, drain request and plugin regeneration cases ported to a `HostUpgradeTarget` fake; the compose fakes and the Docker-only cases (image rebuild, failed build, container not running/unknown, ownership after a recreate, no `compose down -v`) deleted. upgrade-all, upgrade-host and upgrade-source follow (`shim` in place of `recreate`) | done | -126 net (test) |
+| B6 transfer.ts: `composeTarget` and the `compose` option; `target` is required. state-transfer's compose/Runner case deleted; units.test.ts's export refusal ported to a host target | done | |
+| H6: `upgrade --from-container` help: "first export the agents' branches from the runtime workspace and fast-forward …" | done | |
+| Descriptions: `doctor`, `start`, `upgrade`, `down` no longer name the container; `work`, `hook`, `coordinator run/sync/restart/handoff/supervise`, `work integrate` say "(runtime only)" | done | |
+| B15 `status.restartRequired` | already gone with F-1 (A2); `status.channel.restartRequired` (configured channel differs from the running coordinator's) is not a Docker fact and stays. runtime/commands.ts: the remaining container texts (`workspace` description, `telegram` and `status` delegation comments, the live-run hint) | done | |
+| B3 doctor: the `runtime` parameter of `hostAuthChecks`, `telegramCredentialCheck` and `telegramReadiness` (Docker default), the `network-none` readiness case, the image hints (`telegram.access`, `backlog.cli`) | done | |
+| H8: `HOST_RUNTIME_WARNING` (the per-start warning on stderr and the block in `init`), `HOST_CONFIRM_WORD`, the doctor `runtime` warn check. `HOST_RUNTIME_SHORT` is reworded (no "Use Docker") and stays as the one `init` warning that states what agents can reach | done | |
+| B9 uninstall: `compose down` (with `-v` for `--delete-data`), `DOCKER_UNAVAILABLE`, the `container` field of `uninstall --json` and its "Container:" line; a Docker project still gets its volume names printed (H3). `--delete-data` help names the host data | done | |
+| B13 publisher (`preparePublish`'s runtime check), status-all (the "container is not running" row text), control-overlay (comment). publisher-cli has no Docker branch (only `type Runner`) | done | |
+| commands.ts: the dead `apply`/`needsRestart` branches of `auth telegram`/`codex` (`appliedToRunningContainer` stays in `--json`, always false) | done | |
+| `scripts/dev/self-update.mjs`: compose exec, the previous-image tag (`prevImageTag`, `tagPrevious`, `prevPin`), the image health check, the image re-tag in the rollback, `apply.previousImage`; a project whose runtime is not `host` is a start refusal. dev-self-update-unit runs against the host shim fake (image-only cases deleted: missing `-prev`, container on another image, `-prev` pin, image rebuilt without a CLI backup, `-prev` gone); dev-self-update (integration) runs against a fake shim | done | 1,050 -> 944 (script) |
+| A1 docker.ts | **not deleted (deviation)**: install.ts (`composeYaml`, `resolveGpus`) and settings-cli.ts (`Compose`) are F-3 files (B4, B10); autostart.ts (in no inventory row) still uses `Compose`; the other 15 importers use only `type Runner`/`packageRoot`, which move to core when it goes. Delete it with F-3 | 386 kept |
+
+Baseline (smaller-minions.md), measured at the head of the branch against a build of base `03b00664`:
+- Command 1: 40,318 -> 40,175 non-test lines under `src/` (150 files, unchanged). The estimate (-550) assumed A1
+  (386 lines) and the F-3 settings rows go here; see the A1 row.
+- Command 3: `help --all --json` is unchanged (same command lists). `help --all` and per-command help differ in
+  descriptions only: `start`, `upgrade`, `down`, `uninstall`, `doctor`, `work`, `hook`, `workspace`, the
+  `upgrade --from-container` option (H6) and the `uninstall --delete-data` option. No command or option added or
+  removed.
+- Command 5: 0 aliases (unchanged). Command 6: unchanged (no schema change).
+- Command 8: unit tier 153 files passed; 2,439 tests passed, 3 skipped (`npm run test:unit`).
+
+### F-3 (task-144.9)
+
+Measured on the branch against base `1e0ad9a0`.
+
+| Item | Status | Lines |
+|---|---|---|
+| B14: the `container` section of the schema (9 keys), its mode defaults, `APT_PACKAGE`/`AptPackagesSchema`, the `network none` check of `listUnavailable` | deleted | |
+| Old configs: `container` is one `REMOVED_KEYS` entry (replacing package 2's three `container.*` keys); a layer that holds it (the shared `.minions/config.json` too) loads, with one warning per process on stderr (`CONTAINER_SECTION_WARNING`) | done | |
+| H2: `project.json` drops `imageTag` and `container` on read (`ProjectJsonSchema` preprocess) and never writes them; `runtime/project.json` loses `imageTag` | done | |
+| H4: the `recreate` class and `container-recreate` appliesOn; `git.identity` is `restart` (`control set` reports `coordinator-restart`); `settings restart` (and the restart `settings set` offers) runs `minions workspace setup` through the shim before `coordinator restart --recover`, and stops on a failed setup. `settings --json` loses `needsUpgrade`, `takesEffect: upgrade` and `UPGRADE_LATER` | done | |
+| B4 install.ts: compose.yaml in the plan, `syncContainerLimits`/`CONTAINER_LIMIT_KEYS`, the Docker plan and next-step lines, the Dockerfile note; `init --json` loses `docker` and `plan.container` | done | |
+| B5 setup/wizard: the `container.network none` Telegram skip and the CPU/memory notes. The setup step id `container` and its Docker wording stay (JSON surface; F-4 rewords) | partly | |
+| B10 settings rows (the `Container` group), `UPGRADE_LATER`, the compose running check of settings-cli | deleted | |
+| B12 discovery: `dockerProbe`, `DockerStatus`, `composeMajor`, `dockerfile`; `runInit`/`runSetup` lose `dockerProbe` | deleted | |
+| B16: `network-none` in channel resolution, `ChannelFacts.network`, the network in `launchFingerprint` (a running coordinator reports one restart-required channel change after the upgrade) | deleted | |
+| A7 secrets-access.ts: group mode, rootless detection, passwd/group parsing; left: `SECRET_DIR_MODE`/`SECRET_FILE_MODE` and `prepareSecretsDir` (narrows an old 0750/0640 back) | done | 183 -> 22 |
+| A1 docker.ts (F-1/F-2 deviation): deleted; `Runner` moved to core/exec.ts, `packageRoot` to core/paths.ts; autostart loses its Docker wait (a Docker project's `start` refuses with the migration steps) | deleted | -386 |
+| B11 (auth plan): compose.yaml and the container recreate note left the `auth set` plan; `containerSettings` (the container `API_KEY_HELPER`), `containerEnv` and the loopback rewrite (`rewriteLoopback()`) are gone, the plan and `auth show` print `env:` (the masked `claudeAuth.env`) instead of `container env:`, and `AuthSummary.containerEnv` leaves `--json`. `auth set --no-rewrite-loopback` stays accepted and is ignored (no help change; F-4 drops it from the help); a stored `rewriteLoopback` still parses and is ignored. credentials.ts: `upClearingSecretsOnFailure` (compose up) and the `containerRunning` parameter of `clearStaleSecrets` | done | -25 |
+| Rest of B16: `COORDINATOR_TOOLS_GUIDANCE` and `ENGINEER_TOOLS_GUIDANCE` (`/opt/tools`) in plugin/generate.ts; the container `API_KEY_HELPER` in runtime/coordinator.ts (the apiKeyHelper is always `cat <runtime apiKeyFile>`) | done | -5 |
+| B17: `TOOLS_DIR`/`TOOLS_ENV`/`TOOLS_PATH`/`CONTAINER_PATH`/`withToolsPath` (core/paths.ts) and their use in the verify env (runtime/integrator.ts; sessions.ts keeps the toolchain variable names as a literal list); the `container` runtime mode (core/cli-helpers.ts: `MINIONS_RUNTIME=container` is now the host CLI, `requireMode('container')` is gone); `inMinionsContainer` and the filesystem-detected container branch of `approvalPublicKeyPath`/`missingApprovalKeyReason`/`runtimePaths` (runtime/paths.ts), and the container refusals of `work approve` (approvals.ts) and the publisher. **Kept**: the fail-closed approval-key rule: with `MINIONS_CONFIG` unset the key path is the literal `/opt/minions/config/approval-public-key.pem`, which never exists on the host (tested). **Kept (deviation)**: `composeProjectName`/`volumeNames`, because H3 prints a Docker project's volume names in the migration hint and in `uninstall` (docker-refusal.test.ts). Tests that ran the runtime with `MINIONS_RUNTIME=container` run it with `host` | done | -51 |
+| Tests: settings-container, gpus, secrets-access-qa and pin-secrets-access deleted; secrets-access reduced to the owner-only cases; the compose, relay (`spawnRelay`), image fingerprint and Docker-wait cases deleted with docker.ts; container-removal.test.ts added (old shared config with `container.cpus` loads with one warning, project.json read, git.identity class, `settings restart` runs workspace setup) | done | |
+
+Baseline (smaller-minions.md), measured at the head of the branch against a build of base `1e0ad9a0`:
+- Command 1: 40,641 -> 39,832 non-test lines under `src/` (151 -> 150 files).
+- Command 3: `help --all` and `help --all --json` identical to the base build.
+- Command 6: 113 -> **104** settings keys (9 fewer), 26 -> 25 sections.
+- Command 8: unit tier 157 files passed; 2,411 tests passed, 1 skipped (`npm run test:unit`).

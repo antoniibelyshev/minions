@@ -1,7 +1,7 @@
 // The host publisher (docs/design/autonomy.md Decision 17): one trusted process per machine that asks the owner, through
 // a Telegram bot of its own, whether to apply what a coordinator requested, and then runs the request kind's action:
 // a publish request is pushed (src/host/publish.ts); an upgrade request is marked `confirmed` (owner-approved) for the
-// host's executors, `minions upgrade` on the host and the dev self-update script. The publisher never upgrades itself.
+// host's executors: the service's update pass (update-pass.ts, which also takes unanswered ones) and `minions upgrade`.
 //
 // Why an agent cannot forge an approval:
 // - The bot token is host-only (PUBLISHER_CREDENTIAL in credentials.ts: Keychain / Secret Service / a 0600 file under
@@ -16,6 +16,8 @@
 //   change what is pushed. A newer request supersedes the prompt (its buttons stop working).
 // - Requests are only proposals: `settings requests add upgrade|publish` in the runtime records one, and anything it
 //   says (the summary or reason, task ids) is shown as the coordinator's words. Commit count, base and SHA come from git.
+// - Merge approvals (approval-pass.ts, Decision 27) use the same bot, owner check and nonce: the tap signs, on this host,
+//   for the task and full head this process stored when it asked.
 //
 // Commands to the bot (owner only): /publish <project> (ask now for the agents' current base), /publish (list the
 // projects), /help. The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
@@ -28,20 +30,20 @@ import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { publisherPaths } from '../core/paths.js';
-import { inMinionsContainer } from '../runtime/paths.js';
-import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
+import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { readPublisherToken } from './credentials.js';
 import { HOST_GIT } from './discovery.js';
-import { Compose } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
 import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
+import { updatePass } from './update-pass.js';
+import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
 export const POLL_REQUESTS_MS = 60_000;
@@ -51,11 +53,13 @@ export const LONG_POLL_SECS = 25;
 export const PROMPT_TTL_MS = 7 * 24 * 60 * 60_000;
 
 const NONCE = /^[0-9a-f]{24}$/;
-export const callbackData = (action: 'pub' | 'not', nonce: string) => `${action}:${nonce}`;
-export function parseCallback(data: unknown): { action: 'pub' | 'not'; nonce: string } | null {
+/** pub / not: a publish question; apr / nap: a merge approval question. */
+export type CallbackAction = 'pub' | 'not' | 'apr' | 'nap';
+export const callbackData = (action: CallbackAction, nonce: string) => `${action}:${nonce}`;
+export function parseCallback(data: unknown): { action: CallbackAction; nonce: string } | null {
   if (typeof data !== 'string') return null;
-  const m = /^(pub|not):([0-9a-f]{24})$/.exec(data);
-  return m ? { action: m[1] as 'pub' | 'not', nonce: m[2]! } : null;
+  const m = /^(pub|not|apr|nap):([0-9a-f]{24})$/.exec(data);
+  return m ? { action: m[1] as CallbackAction, nonce: m[2]! } : null;
 }
 
 // ---------------------------------------------------------------- state
@@ -97,10 +101,24 @@ export type UpgradePrompt = z.infer<typeof UpgradePromptSchema>;
 export type Prompt = PublishPrompt | UpgradePrompt;
 const kindOf = (p: Prompt) => p.kind ?? 'publish';
 
+const ApprovalPromptSchema = z.object({
+  nonce: z.string().regex(NONCE),
+  projectId: z.string(),
+  taskId: z.string(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+  messageId: z.number().int().nullable(),
+  askedAt: z.string(),
+  /** asked: buttons live; approving: a press is being handled (a crash leaves it here: never signed twice). */
+  status: z.enum(['asked', 'approving']),
+}).strict();
+export type ApprovalPrompt = z.infer<typeof ApprovalPromptSchema>;
+
 const StateSchema = z.object({
   version: z.literal(1),
   prompts: z.array(PromptSchema),
-  /** Requests already answered or refused here (`<projectId>/<requestId>`), so they are not asked again. */
+  /** Open merge approval questions (absent in files written before Decision 27). */
+  approvals: z.array(ApprovalPromptSchema).optional(),
+  /** Requests and merge approvals already answered or refused here (`<projectId>/<requestId>`, approvalKey), so they are not asked again. */
   handled: z.array(z.string()),
 }).strict();
 export type PublisherState = z.infer<typeof StateSchema>;
@@ -115,7 +133,8 @@ export const fileStateStore: StateStore = {
 
 // ---------------------------------------------------------------- per-project operations
 
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean }
+/** `project`: the project.json loaded by this pass's projects() (realOps reads it from here; a new pass reloads it). */
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean; project?: ProjectJson }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -154,15 +173,19 @@ export function promptText(p: { project: string; base: string; sha: string; comm
   ].join('\n');
 }
 
+const approvalKey = (a: { projectId: string; taskId: string; head: string }) => `${a.projectId}/merge:${a.taskId}:${a.head}`;
+const hostApprove = (a: { taskId: string; head: string }) => `On the host: \`minions work approve ${a.taskId} --head ${a.head}\`, then \`minions work publish ${a.taskId}\`.`;
+
 const keyboard = (nonce: string, approve = 'Publish'): InlineKeyboard => [[{ text: approve, callback_data: callbackData('pub', nonce) }, { text: 'Not now', callback_data: callbackData('not', nonce) }]];
 
 /** The question for an upgrade request: approving it lets the host apply it; the coordinator's reason is quoted. */
-export function upgradePromptText(p: { project: string; requestId: string; what: string; reason: string | null }): string {
+export function upgradePromptText(p: { project: string; requestId: string; what: string; next: string; reason: string | null }): string {
   return [
     `Upgrade ${displayText(p.project)}? (${displayText(p.what)})`,
     '',
     `Request: ${displayText(p.requestId)}`,
-    'Approve: the request is marked confirmed; `minions upgrade` on the host (or the self-update script) applies it.',
+    `Approve: the request is marked confirmed. ${p.next}`,
+    'Not now: cancels it, if it has not started yet.',
     '',
     `Coordinator's reason: ${quotedReason(p.reason)}`,
   ].join('\n');
@@ -172,13 +195,15 @@ export const HELP_TEXT = [
   'minions publisher. I ask before anything of yours is pushed, and push only what you approve.',
   '/publish <project> - ask now about the agents\' current base branch of that project',
   '/publish - list the projects',
-  'Publish and upgrade requests from the coordinators arrive here by themselves.',
+  'Publish and upgrade requests from the coordinators and merges that need your approval arrive here by themselves.',
 ].join('\n');
 
 export interface PublisherCoreOptions {
   bot: PublisherBot;
   ownerId: number;
   ops: PublisherOps;
+  /** Merge approvals: signing and the runtime (tests fake them). */
+  approvals?: ApprovalDeps;
   state?: StateStore;
   now?: () => Date;
   log?: (line: string) => void;
@@ -191,6 +216,7 @@ export class PublisherCore {
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private readonly nonce: () => string;
+  private readonly approvals: ApprovalDeps;
   /** Per-project problems of the last pass (heartbeat). */
   readonly lastErrors = new Map<string, string | null>();
 
@@ -199,9 +225,12 @@ export class PublisherCore {
     this.now = o.now ?? (() => new Date());
     this.log = o.log ?? (() => undefined);
     this.nonce = o.nonce ?? (() => randomBytes(12).toString('hex'));
+    this.approvals = o.approvals ?? realApprovalDeps();
   }
 
   private say(text: string, kb?: InlineKeyboard) { return this.o.bot.sendMessage(this.o.ownerId, text, kb ? { keyboard: kb } : {}); }
+  /** A plain message to the owner (the update pass's report). */
+  async notify(text: string): Promise<void> { await this.say(text); }
   private async edit(messageId: number | null, text: string): Promise<void> {
     if (messageId === null) { await this.say(text); return; }
     await this.o.bot.editMessageText(this.o.ownerId, messageId, text).catch(async () => { await this.say(text); });
@@ -288,7 +317,7 @@ export class PublisherCore {
     st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && p.kind === 'upgrade'));
     st.prompts.push(prompt);
     await this.state.save(st);
-    prompt.messageId = await this.say(upgradePromptText({ project: project.name, requestId: r.id, what, reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
+    prompt.messageId = await this.say(upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
     this.log(`publisher: ${project.name}: asked about upgrade request ${r.id}`);
   }
 
@@ -299,7 +328,8 @@ export class PublisherCore {
       if (cb.from?.id !== this.o.ownerId || cb.from.is_bot || cb.message?.chat?.id !== this.o.ownerId || typeof cb.id !== 'string') return;
       const parsed = parseCallback(cb.data);
       if (!parsed) return;
-      await this.press(cb.id, parsed.action, parsed.nonce);
+      if (parsed.action === 'apr' || parsed.action === 'nap') await this.pressApproval(cb.id, parsed.action, parsed.nonce);
+      else await this.press(cb.id, parsed.action, parsed.nonce);
       return;
     }
     const m = u.message;
@@ -372,24 +402,100 @@ export class PublisherCore {
 
   /** An upgrade prompt's press: approve marks the request `confirmed` for the host; "Not now" rejects it. Nothing runs here. */
   private async pressUpgrade(callbackId: string, action: 'pub' | 'not', prompt: UpgradePrompt, project: PublisherProject | undefined, name: string, done: (text: string) => Promise<void>): Promise<void> {
-    if (action === 'not') {
-      await this.o.bot.answerCallbackQuery(callbackId, 'Not approved.');
-      if (project) await this.o.ops.mark(project, prompt.requestId, 'rejected', 'the owner chose "Not now" in Telegram').catch(() => undefined);
-      await done(`${name}: upgrade request ${prompt.requestId} not approved. The coordinator can ask again later.`);
-      return;
-    }
     if (!project) { await this.o.bot.answerCallbackQuery(callbackId, 'That project is no longer registered.'); await done(`${name}: upgrade not approved (the project is no longer registered).`); return; }
-    await this.o.bot.answerCallbackQuery(callbackId, 'Approving…');
+    await this.o.bot.answerCallbackQuery(callbackId, action === 'not' ? 'Cancelling…' : 'Approving…');
     try {
       const r = (await this.o.ops.requests(project))?.find((x) => x.id === prompt.requestId);
       if (!r || r.status !== 'proposed') { await done(`${name}: upgrade request ${prompt.requestId} was superseded, taken or closed before the press; nothing changed.`); return; }
-      await this.o.ops.mark(project, prompt.requestId, 'confirmed', `${OWNER_APPROVED} in Telegram; the host applies it (\`minions upgrade\`)`);
-      await done(`${name}: upgrade request ${prompt.requestId} approved. Run \`minions upgrade\` on the host to apply it (the dev self-update script takes it by itself).`);
+      if (action === 'not') {
+        await this.o.ops.mark(project, prompt.requestId, 'rejected', 'the owner chose "Not now" in Telegram');
+        await done(`${name}: upgrade request ${prompt.requestId} not approved. The coordinator can ask again later.`);
+        return;
+      }
+      await this.o.ops.mark(project, prompt.requestId, 'confirmed', `${OWNER_APPROVED} in Telegram; the host applies it`);
+      await done(`${name}: upgrade request ${prompt.requestId} approved. ${upgradeNext(r.payload)}`);
       this.log(`publisher: ${name}: upgrade request ${prompt.requestId} approved`);
     } catch (e) {
       const msg = redact(e instanceof MinionsError ? e.message : String((e as Error)?.message ?? e)).slice(0, 600);
-      await done(`${name}: upgrade request ${prompt.requestId} NOT approved: ${msg}`);
+      await done(`${name}: upgrade request ${prompt.requestId} NOT ${action === 'not' ? 'cancelled' : 'approved'}: ${msg}`);
     }
+  }
+
+  /** Drops an approval question; `answered` remembers its (task, head), so it is not asked again. */
+  private async closeApproval(a: ApprovalPrompt, text: string, answered: boolean): Promise<void> {
+    const st = await this.state.load();
+    st.approvals = (st.approvals ?? []).filter((x) => x.nonce !== a.nonce);
+    if (answered && !st.handled.includes(approvalKey(a))) st.handled.push(approvalKey(a));
+    await this.state.save(st);
+    await this.edit(a.messageId, text);
+  }
+
+  /** The merge approval pass for one project: asks once per (task, head) that waits, retires questions that no longer apply. */
+  async scanApprovals(project: PublisherProject): Promise<void> {
+    const mine = async () => ((await this.state.load()).approvals ?? []).filter((a) => a.projectId === project.projectId);
+    const cutoff = this.now().getTime() - PROMPT_TTL_MS;
+    for (const a of await mine()) {
+      const what = `${project.name}: ${a.taskId} at ${short(a.head)}`;
+      // Presses and passes run one after the other in this process, so an `approving` seen here was left by a crash.
+      if (a.status === 'approving') await this.closeApproval(a, `${what}: the approval was interrupted; it may not be recorded. If the task still waits, approve it yourself. ${hostApprove(a)}`, true);
+      else if (Date.parse(a.askedAt) < cutoff) await this.closeApproval(a, `${what}: this question expired; nothing was approved. ${hostApprove(a)}`, true);
+    }
+    const waiting = await waitingApprovals(this.approvals, project);
+    if (waiting === null) return; // runtime down: nothing to read, questions stay
+    // Landed, approved on the host, or a new head: the old buttons stop working.
+    for (const a of await mine()) {
+      if (!waiting.some((w) => w.taskId === a.taskId && w.head === a.head)) await this.closeApproval(a, `${project.name}: ${a.taskId} no longer waits for an approval at ${short(a.head)}.`, false);
+    }
+    for (const w of waiting) {
+      const st = await this.state.load();
+      const a: ApprovalPrompt = { nonce: this.nonce(), projectId: project.projectId, taskId: w.taskId, head: w.head, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
+      if (st.handled.includes(approvalKey(a)) || st.approvals?.some((x) => approvalKey(x) === approvalKey(a))) continue;
+      // Saved before sending, as in ask(); a question that could not be sent is asked again on the next pass.
+      const others = st.approvals ?? [];
+      st.approvals = [...others, a];
+      await this.state.save(st);
+      try {
+        a.messageId = await this.say(approvalText(project, w), [[{ text: 'Approve merge', callback_data: callbackData('apr', a.nonce) }, { text: 'Not now', callback_data: callbackData('nap', a.nonce) }]]);
+      } catch (e) { await this.state.save({ ...st, approvals: others }); throw e; }
+      await this.state.save(st);
+      this.log(`publisher: ${project.name}: asked to approve merging ${w.taskId} at ${w.head}`);
+    }
+  }
+
+  private async pressApproval(callbackId: string, action: 'apr' | 'nap', nonce: string): Promise<void> {
+    const st = await this.state.load();
+    const a = st.approvals?.find((x) => x.nonce === nonce);
+    if (!a || (a.status === 'asked' && Date.parse(a.askedAt) < this.now().getTime() - PROMPT_TTL_MS)) {
+      await this.o.bot.answerCallbackQuery(callbackId, 'This question expired or was superseded; nothing was approved.');
+      return;
+    }
+    if (a.status !== 'asked') { await this.o.bot.answerCallbackQuery(callbackId, 'Already being handled.'); return; }
+    const project = (await this.o.ops.projects()).find((p) => p.projectId === a.projectId);
+    const what = `${project?.name ?? a.projectId}: ${a.taskId} at ${short(a.head)}`;
+    if (action === 'nap') {
+      await this.closeApproval(a, `${what}: not approved; the task keeps waiting. To approve it later: ${hostApprove(a)}`, true);
+      await this.o.bot.answerCallbackQuery(callbackId, 'Not approved.');
+      return;
+    }
+    if (!project) {
+      await this.closeApproval(a, `${what}: not approved (the project is no longer registered).`, true);
+      await this.o.bot.answerCallbackQuery(callbackId, 'That project is no longer registered.');
+      return;
+    }
+    a.status = 'approving';
+    await this.state.save(st);
+    let text: string;
+    try {
+      await this.o.bot.answerCallbackQuery(callbackId, `Approving ${a.taskId}…`).catch(() => undefined);
+      await this.edit(a.messageId, `${what}: approving…`);
+      const queueError = await signAndQueue(this.approvals, project, a);
+      text = queueError === null ? `${what}: approved, integration queued.`
+        : `${what}: approved, but the integration was NOT queued: ${queueError}\nOn the host: \`minions work publish ${a.taskId}\`.`;
+    } catch (e) {
+      text = `${what}: NOT approved: ${redact((e as Error)?.message ?? String(e)).slice(0, 600)}\n${hostApprove(a)}`;
+    }
+    this.log(`publisher: ${text.replace(/\n/g, ' ')}`);
+    await this.closeApproval(a, text, true);
   }
 
   private async publishCommand(arg: string): Promise<void> {
@@ -430,7 +536,7 @@ const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 
 /** `input` goes to the command's stdin (texts and bundles never travel as arguments). */
 export interface RuntimeHandle { exec(args: string[], input?: string): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
 
-/** The project's runtime when it can be reached (host runtime prepared, or the container running); null otherwise. */
+/** The project's host runtime when it has been prepared; null otherwise. */
 export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: number } = {}): Promise<RuntimeHandle | null> {
   const timeoutMs = opts.timeoutMs ?? 120_000;
   if (runtimeOf(project) === 'host') {
@@ -438,9 +544,7 @@ export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: nu
     if (!(await host.prepared().catch(() => false))) return null;
     return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
   }
-  const compose = new Compose(project.projectId);
-  if (!(await compose.isRunning().catch(() => false))) return null;
-  return { exec: (args, input) => compose.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, compose } };
+  return null; // a project of the removed Docker runtime is never reached (host-only-runtime.md H3)
 }
 
 /** Project config for publishing: mode and deploy key from the host's project and local config (never the overlay). */
@@ -452,8 +556,8 @@ export async function publishSettings(project: ProjectJson): Promise<{ mode: Pub
 /** Exports the agents' refs into the owner's checkout and plans publishing `sha` (null: the agents' base head). */
 export async function preparePublish(project: ProjectJson, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }> {
   const h = await runtimeHandle(project);
-  if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : 'the project container is not running' };
-  if (runtimeOf(project) === 'host') await prepareHostRuntime(project);
+  if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
+  await prepareHostRuntime(project);
   const exported = await exportRepo(project, h.exportTarget);
   const target = sha ?? await headOfRef(project.repoPath, `refs/remotes/minions/${project.baseBranch}`);
   if (!target) return { plan: null, tasks: [], error: `the agents have no ${project.baseBranch} branch yet` };
@@ -480,13 +584,13 @@ async function headOfRef(repo: string, ref: string): Promise<string | null> {
 }
 
 export function realOps(): PublisherOps {
-  const load = (p: PublisherProject) => loadProjectJson(p.projectId);
+  const load = async (p: PublisherProject) => p.project ?? loadProjectJson(p.projectId);
   return {
     async projects() {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}) });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}), project: pj });
       }
       return out;
     },
@@ -516,7 +620,11 @@ export function realOps(): PublisherOps {
 // ---------------------------------------------------------------- the host service's per-project passes
 
 /** What a pass gets besides the project: the publisher when publishing is on (token and owner id set), else null. */
-export interface PassContext { publisher: PublisherCore | null; log: (line: string) => void }
+export interface PassContext {
+  publisher: PublisherCore | null; log: (line: string) => void;
+  /** Every project of this tick (set by runProjectPasses). */
+  projects?: PublisherProject[];
+}
 
 /** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
 export interface ProjectPass { name: string; run(project: PublisherProject, ctx: PassContext): Promise<void> }
@@ -543,7 +651,7 @@ const inRuntime = async <T>(h: Exec, args: string[], what: string, input?: strin
 export const markIn = (h: Exec, id: string, status: 'applied' | 'rejected', detail: string) =>
   inRuntime(h, ['minions', 'settings', 'requests', 'mark', id, '--status', status, '--detail', detail.slice(0, 900)], `settings requests mark ${id}`);
 /** One message in the source project's chat (dedup key per request: said once). */
-const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status', '--hold', 'none'], 'notify enqueue', text);
+const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status'], 'notify enqueue', text);
 
 /** Open observation requests the service files (proposed, not recorded by the terminal form). */
 export async function openObservations(h: Exec): Promise<ChangeRequestView[]> {
@@ -597,13 +705,13 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
 }
 
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
   for (const project of projects) {
     for (const pass of passes) {
-      try { await pass.run(project, ctx); } catch (e) {
+      try { await pass.run(project, { ...ctx, projects }); } catch (e) {
         ctx.log(`host service: ${project.name}: ${pass.name} pass failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
       }
     }
@@ -637,7 +745,6 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
  * PUBLISHER_RESTART_EXIT_CODE after a CLI reinstall. Returns the exit code.
  */
 export async function runPublisher(o: RunPublisherOptions = {}): Promise<number> {
-  if (inMinionsContainer()) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'The publisher runs only on the host.');
   const log = o.log ?? ((l: string) => process.stdout.write(`${new Date().toISOString()} ${l}\n`));
   const sleep = o.sleep ?? pause;
   await ensureDir(publisherPaths().dir, 0o700);
@@ -738,13 +845,12 @@ export type TerminalApply = TerminalPublish | TerminalUpgrade;
 /**
  * `minions settings requests apply <id>` on the host, the terminal twin of the publisher's poll: the kind's action
  * after the same checks. Publish: confirmed in the owner's terminal (no flag skips the question; `confirm` returns
- * null without a terminal), then pushed. Upgrade: marked confirmed (owner-approved) for `minions upgrade` on the
- * host or the dev self-update script.
+ * null without a terminal), then pushed. Upgrade: marked confirmed (owner-approved) for the service's update pass or
+ * `minions upgrade` on the host.
  */
 export async function applyFromTerminal(project: ProjectJson, requestId: string, o: { confirm: (q: string) => Promise<boolean | null>; dryRun?: boolean; ops?: PublisherOps }): Promise<TerminalApply> {
-  if (inMinionsContainer()) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'Requests are applied only on the host.');
   const ops = o.ops ?? realOps();
-  const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch };
+  const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch, project };
   const open = await ops.requests(p);
   if (open === null) throw new MinionsError('PRECONDITION', 'The runtime is not reachable, so its requests cannot be read.', 'Run `minions start --no-attach` first.');
   const request = open.find((r) => r.id === requestId);
@@ -752,7 +858,7 @@ export async function applyFromTerminal(project: ProjectJson, requestId: string,
   if (request.kind === 'upgrade') {
     if (request.status !== 'proposed') throw new MinionsError('PRECONDITION', `Upgrade request ${requestId} is ${request.status}, not waiting for an approval.`, 'Run `minions upgrade` to apply it.');
     if (o.dryRun) return { kind: 'upgrade', request, approved: false };
-    await ops.mark(p, requestId, 'confirmed', `${OWNER_APPROVED} in the host terminal; the host applies it (\`minions upgrade\`)`);
+    await ops.mark(p, requestId, 'confirmed', `${OWNER_APPROVED} in the host terminal; the host applies it`);
     return { kind: 'upgrade', request, approved: true };
   }
   const payload = publishPayloadOf(request.payload);

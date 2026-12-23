@@ -25,16 +25,15 @@ ignored `.env` absent, volumes survive recreation. All test resources are remove
 
 `npm run e2e` (scripts/e2e.sh) drives the full terminal workflow without a Claude login: pack and
 install into a temp prefix, private and shared `init`, `doctor`, `start --no-attach`, the
-engineer → tester → reviewer lease flow, hooks, `export`, restart persistence, helper-mode Claude
+engineer → reviewer lease flow, hooks, `pull`, restart persistence, helper-mode Claude
 key provisioning (fake key script), and `uninstall`.
 It uses a temp `MINIONS_HOME` and disposable repos and removes its containers and volumes on exit.
 
-`npm run e2e:host` (scripts/e2e-host.sh) drives the host runtime with no Docker on `PATH`: init
-`--runtime host`, doctor host checks, `start --no-attach` (warning, separate clone, 0700 dirs), the lease
+`npm run e2e:host` (scripts/e2e-host.sh) drives the host runtime with no Docker on `PATH`: init,
+doctor host checks, `start --no-attach` (warning, separate clone, 0700 dirs), the lease
 flow through the shim, host-delegated status/pause/resume, a coordinator launch through a fake tmux and
 fake claude (dedicated `-L` server, sandbox settings, user `GH_TOKEN` dropped), a shim path with a space,
-`export`, helper-mode Claude key (`apiKeyHelper` quoting), `runtime
-set`, and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
+`pull`, helper-mode Claude key (`apiKeyHelper` quoting), and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
 
 ### Host runtime (no Docker)
 
@@ -142,6 +141,8 @@ Design for the open ownership cases (not implemented; needs live validation):
   `coordinator`, task-36) and may require keys removed since (docs/design/smaller-minions.md, "Removals
   (package 2)"). Before reinstalling an older build, make the project config match its schema, otherwise
   config validation fails. A newer build drops the removed keys when it loads a config.
+- **`routine.digestAt` is ignored**: the owner digest was removed in 2026-12. A config that still sets the key loads
+  unchanged otherwise; every notification goes out at once.
 - **Deferred features** (reported as unavailable by `minions doctor`): the notification outbox, config plan/apply
   transactions, backlog migration, upgrade plan and schema migration (drift checks, journal), budgets, companion
   containers, shared backlog versioned in Git.

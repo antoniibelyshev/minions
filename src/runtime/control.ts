@@ -31,7 +31,7 @@ export interface JournalEntry {
   undid?: number;
 }
 /** When a changed key takes effect (from its setting class). */
-export type AppliesOn = 'next-command' | 'next-stage' | 'coordinator-restart' | 'container-recreate' | 'setup';
+export type AppliesOn = 'next-command' | 'next-stage' | 'coordinator-restart' | 'setup';
 export interface ControlChange {
   revision: number; op: ControlOp; keys: { key: string; appliesOn: AppliesOn; hostOwned: boolean }[];
   /** One line for the coordinator. */
@@ -140,18 +140,17 @@ export function changedKeys(a: Obj, b: Obj, prefix: string[] = []): string[] {
   return out;
 }
 
-const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'communication'];
+const COORDINATOR_KEYS = ['coordinator', 'models.coordinator', 'models.effort', 'models.effortByRole.coordinator', 'communication', 'git.identity'];
 
 /**
  * When a key takes effect. Worker-facing restart-class settings (roles, workflows, models, turns, policy) apply to
  * the next stage: the dispatcher generates each worker's plugin from the current config. Coordinator launch and
- * prompt settings wait for its restart; compose settings for a container recreate.
+ * prompt settings and git.identity (workspace setup, run by the owner's `settings restart`) wait for its restart.
  */
 export function appliesOn(key: string): { appliesOn: AppliesOn; hostOwned: boolean } {
   const c = classifyKey(key);
   const hostOwned = c?.hostOwned ?? false;
   if (!c || c.class === 'live') return { appliesOn: 'next-command', hostOwned };
-  if (c.class === 'recreate') return { appliesOn: 'container-recreate', hostOwned };
   if (c.class === 'fixed') return { appliesOn: 'setup', hostOwned };
   const coord = COORDINATOR_KEYS.some((k) => key === k || key.startsWith(k + '.'));
   return { appliesOn: coord ? 'coordinator-restart' : 'next-stage', hostOwned };

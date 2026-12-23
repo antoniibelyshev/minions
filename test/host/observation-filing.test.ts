@@ -95,7 +95,7 @@ describe('intake mark (registry)', () => {
 
 describe('host service: observation pass', () => {
   it('is one of the per-project passes, after publishing', () => {
-    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations']);
+    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations', 'approvals', 'update']);
   });
 
   it('files one task per request into the intake runtime (bundle on stdin), marks it applied and acks in the source thread', async () => {
@@ -192,6 +192,18 @@ describe('settings requests observe (terminal form)', () => {
     // The service never files a terminal-recorded request again.
     shop.requests[0]!.status = 'proposed';
     await w.run();
+    expect(target.tasks.size).toBe(1);
+  });
+
+  it('without text or --task records a project observation (empty stdin, no --task) and files it', async () => {
+    const shop = fakeRuntime();
+    const target = fakeRuntime();
+    const w = world([SHOP, MINIONS], { [SHOP.projectId]: shop, [MINIONS.projectId]: target });
+    const r = await observeFromTerminal(pj, '', undefined, w.deps);
+    const rec = shop.execs.find((e) => e.args[3] === 'observe')!;
+    expect(rec.args).toEqual(['minions', 'settings', 'requests', 'observe', '--json']);
+    expect(rec.input).toBe('');
+    expect(r).toMatchObject({ requestId: shop.requests[0]!.id, intake: 'minions' });
     expect(target.tasks.size).toBe(1);
   });
 

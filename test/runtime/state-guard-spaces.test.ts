@@ -138,6 +138,7 @@ describe('runHook pre-bash with MINIONS_STATE_DIR="<tmp>/a b/state" (the QA repr
     vi.stubEnv('MINIONS_SECRETS_DIR', join(root, 'secrets'));
     vi.stubEnv('MINIONS_SCRATCH_DIR', '');
     vi.stubEnv('MINIONS_LOG_DIR', join(tmp, 'logs'));
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true); // runHook prints the decision for Claude Code
     try {
       const load = async () => { throw new Error('no context'); };
       const run = async (cmd: string) => denied(await runHook('pre-bash', load, JSON.stringify(bash(cmd))));
@@ -145,6 +146,6 @@ describe('runHook pre-bash with MINIONS_STATE_DIR="<tmp>/a b/state" (the QA repr
       expect(await run(`rm -rf "${s}/results"`)).toBe(true);
       expect(await run(`cat '${join(root, 'secrets', 'github-token')}'`)).toBe(true);
       expect(await run(`TMPDIR="${join(s, 'cache', 'tmp', 'leases', 'lease-1')}" npm test`)).toBe(false);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { vi.unstubAllEnvs(); out.mockRestore(); }
   });
 });

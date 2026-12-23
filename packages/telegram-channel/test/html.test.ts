@@ -65,9 +65,9 @@ describe('toTelegramHtml', () => {
     expect(toTelegramHtml('x\n```\ncode <1>')).toBe('x\n<pre>code &lt;1&gt;</pre>');
   });
 
-  it('the digest renders unchanged apart from bullets, inline code and bold', () => {
-    const digest = 'Digest 25 Nov 09:00 (UTC)\n\nWaiting for you:\n- task-1 **Fix** a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second <none>\n\nAnswer by number, e.g. `Q1 1`; for Other: `Q1 <n> <your answer>`.\n\nref: #digest';
-    expect(toTelegramHtml(digest)).toBe('Digest 25 Nov 09:00 (UTC)\n\nWaiting for you:\n• task-1 <b>Fix</b> a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second &lt;none&gt;\n\nAnswer by number, e.g. <code>Q1 1</code>; for Other: <code>Q1 &lt;n&gt; &lt;your answer&gt;</code>.\n\nref: #digest');
+  it('a plain report renders unchanged apart from bullets, inline code and bold', () => {
+    const report = 'Report 25 Nov 09:00 (UTC)\n\nWaiting for you:\n- task-1 **Fix** a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second <none>\n\nAnswer by number, e.g. `Q1 1`; for Other: `Q1 <n> <your answer>`.\n\nref: #report';
+    expect(toTelegramHtml(report)).toBe('Report 25 Nov 09:00 (UTC)\n\nWaiting for you:\n• task-1 <b>Fix</b> a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second &lt;none&gt;\n\nAnswer by number, e.g. <code>Q1 1</code>; for Other: <code>Q1 &lt;n&gt; &lt;your answer&gt;</code>.\n\nref: #report');
   });
 
   it('endsInFence tracks an open block across text', () => {

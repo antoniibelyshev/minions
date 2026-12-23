@@ -132,7 +132,7 @@ describe('planReason (pure)', () => {
   });
 });
 
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
 const running = (): CoordinatorView => ({ running: true, lockAcquiredAt: ago(300), exit: null });
 const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
 const inputs = (over: Partial<WakeInputs> = {}): WakeInputs => ({

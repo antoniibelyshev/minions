@@ -9,7 +9,7 @@ import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { listGrants, MAX_SECRET_BYTES, readManifest, secretManifestPath } from '../runtime/secrets.js';
-import { changeGrant, ownerSecrets, removeOwnerSecret, setOwnerSecret, strayValues } from './owner-secrets.js';
+import { changeGrant, ownerSecrets, removeOwnerSecret, setOwnerSecret, shortSecretWarning, strayValues } from './owner-secrets.js';
 import { projectForPath } from './registry.js';
 import { readSecret } from './wizard.js';
 
@@ -39,6 +39,8 @@ export function registerSecrets(program: Command): void {
       requireMode('host');
       const { projectId } = await projectForPath(process.cwd());
       const r = await setOwnerSecret(projectId, name, await readValue(name, o.stdin), { roles: o.role ?? [] });
+      const short = shortSecretWarning(r.name, r.bytes);
+      if (short) process.stderr.write(short + '\n');
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `${x.replaced ? 'Replaced' : 'Stored'} ${x.name} (${x.bytes} bytes). ${x.roles.length
         ? `Granted to ${x.roles.join(', ')}: their next worker gets it.` : `Not granted yet: \`minions secrets grant ${x.name} --role <role>\`.`}` });
     }));

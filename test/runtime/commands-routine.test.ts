@@ -46,7 +46,7 @@ beforeAll(async () => {
   root = tmp();
   state = join(root, 'state');
   mkdirSync(state, { recursive: true });
-  process.env.MINIONS_RUNTIME = 'container';
+  process.env.MINIONS_RUNTIME = 'host';
   process.env.MINIONS_STATE_DIR = state;
   process.env.MINIONS_CONFIG = join(root, 'config.json');
   process.env.MINIONS_WORKSPACE = join(root, 'workspace');

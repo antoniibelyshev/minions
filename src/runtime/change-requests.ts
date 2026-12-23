@@ -1,7 +1,7 @@
 /**
  * Upgrade and publish requests, recorded in the runtime DB (change_requests) by one verb in the agent runtime:
  * `settings requests add upgrade|publish` (recordRequest). Recording changes nothing. The host reads open requests
- * with `settings requests --json` (the publisher, scripts/dev/self-update.mjs, or the owner) and reports the outcome
+ * with `settings requests --json` (the publisher, the update pass in src/host/update-pass.ts, or the owner) and reports the outcome
  * with the hidden `settings requests mark <id> --status <s>`.
  *
  * Upgrade requests (`add upgrade --reason <text> [--sync [branch]]`): payload `{ sync }`, the branch the host's
@@ -185,12 +185,16 @@ export type RequestInput =
 /**
  * How an owner approval starts a `confirmed` row's detail (the publisher in Telegram, `settings requests apply` in the
  * host terminal). An owner-approved upgrade request is still waiting for a host executor: `minions upgrade` on the host
- * marks it applied, the dev self-update script takes it; a `confirmed` row with any other detail is being applied.
+ * marks it applied, the host service's update pass takes it; a `confirmed` row with any other detail is being applied.
  */
 export const OWNER_APPROVED = 'approved by the owner';
 export const ownerApproved = (r: { status?: unknown; detail?: unknown }) => r.status === 'confirmed' && typeof r.detail === 'string' && r.detail.startsWith(OWNER_APPROVED);
+/** The next step the owner is told: what applies an owner-approved upgrade request; the host service never syncs (Decision 25). */
+export const upgradeNext = (payload: Record<string, unknown>) => upgradePayloadOf(payload).sync
+  ? 'Run `minions upgrade --from-container` on the host to apply it.'
+  : 'The host service applies it once no worker runs; or run `minions upgrade` on the host.';
 
-const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The owner approves it in Telegram (the publisher bot) or applies it on the host.';
+const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The host service applies it once no worker runs (a --sync request only the owner, with `minions upgrade --from-container` on the host).';
 
 /**
  * `settings requests add <kind>` in the runtime: checks the kind's payload and records it. A new request supersedes
@@ -248,6 +252,6 @@ export function formatRecord(r: RecordResult): string {
   return [
     r.message,
     ...(r.expired.length ? [`replaces earlier request(s), now expired: ${r.expired.join(', ')}`] : []),
-    ...(r.request ? [`owner: approve it in Telegram (the publisher bot), or on the host: \`minions settings requests apply ${r.request.id}\`${publish ? '' : ' or `minions upgrade`'}`] : []),
+    ...(r.request ? [publish ? `owner: approve it in Telegram (the publisher bot), or on the host: \`minions settings requests apply ${r.request.id}\`` : 'the host service applies it when no worker runs; or the owner, on the host: `minions upgrade`'] : []),
   ].join('\n');
 }

@@ -40,7 +40,7 @@ beforeEach(() => {
   configFile = join(state, 'config.json');
   writeFileSync(configFile, JSON.stringify(defaults()));
   writeProject('git@github.com:owner/repo.git');
-  Object.assign(process.env, { MINIONS_RUNTIME: 'container', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: join(state, 'ws') });
+  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: configFile, MINIONS_WORKSPACE: join(state, 'ws') });
 });
 afterEach(() => rmSync(state, { recursive: true, force: true }));
 afterAll(() => { for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });

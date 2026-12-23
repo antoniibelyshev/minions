@@ -19,8 +19,7 @@ import { projectPaths } from '../core/paths.js';
 import {
   backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, provisionTelegramToken, telegramBotGuidance, type CredentialsJson, type Fetch,
 } from './credentials.js';
-import type { DockerProbe } from './discovery.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { harnessStep } from './harness-setup.js';
 import { loadDefaults } from './auth.js';
 import { runDefaultsSet } from './defaults-cli.js';
@@ -72,9 +71,6 @@ export interface SetupOptions {
   /** Tokens read from stdin by the CLI (never from argv). */
   tokens?: { telegram?: string };
   runtime: SetupRuntime;
-  /** --runtime: forwarded to runInit (same semantics as `minions init --runtime`). */
-  runtimeKind?: RuntimeKind;
-  dockerProbe?: DockerProbe;
   runner?: Runner;
   fetch?: Fetch;
   /** Publishing (Decision 17): stores the publisher token and installs the service; keeps an installed one current. Faked in tests. */
@@ -206,9 +202,9 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   if (interactive) say('\n== Project ==');
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
-    configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity, runtime: opts.runtimeKind,
+    configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity,
     io: interactive ? io : undefined, skipIntegrations: true, reconfigure,
-    dockerProbe: opts.dockerProbe, runner: opts.runner, fetch: opts.fetch,
+    runner: opts.runner, fetch: opts.fetch,
   });
   const projectId = init.plan.projectId;
   const written = init.applied ? init.applied.written.length + init.applied.removed.length : 0;
@@ -249,8 +245,6 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   if (hostRuntime) {
     step({ id: 'telegram', status: 'skipped', detail: `the host runtime has no Telegram (no user plugins or MCP servers); the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
       later: `Telegram needs the Docker runtime: ${cmds.inRepo('minions runtime set docker')}.` });
-  } else if (config.container.network === 'none') {
-    step({ id: 'telegram', status: 'skipped', detail: `container.network is none; the Telegram plugin needs api.telegram.org and the npm registry${opts.tokens?.telegram ? unused('telegram') : ''}`, later: LATER.telegram });
   } else {
     if (interactive) say('  Optional: talk to the coordinator from your phone through a Telegram bot of your own; without it you use the terminal.');
     type TgAction = 'keep' | 'change' | 'disable' | 'setup' | 'reuse' | 'skip';
@@ -335,7 +329,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       }
     }
     // Same code path as a rerun of init: regenerates the plugin and runtime config with the new layer.
-    await runInit({ path: opts.path, yes: true, skipIntegrations: true, dockerProbe: opts.dockerProbe, runner: opts.runner, fetch: opts.fetch });
+    await runInit({ path: opts.path, yes: true, skipIntegrations: true, runner: opts.runner, fetch: opts.fetch });
   }
 
   // ---------------------------------------------------------------- 6. container, import, coordinator

@@ -6,6 +6,9 @@ tested, and every removal listed in a decision record. A removal that changes th
 proposed to the owner first (the [poll](#poll-for-the-owner) at the end); one that changes neither the coordinator can
 file directly. Each removal task writes its own decision record; this document only measures and proposes.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 ## Baseline (2026-11-14)
 
 Measured on `main` at `dfd4aff3` (the last merge of 2026-11-14), from the repository root, after `npm ci` and
@@ -398,12 +401,21 @@ points and two host approval paths for one of each, but the publisher gained the
 and `apply`, because it had two meanings).
 
 **Kept:** `minions upgrade --from-container` on the host (removed with Docker by the host-only tasks); the hidden
-`settings requests mark` (the executors' outcome); the dev self-update script's own take (`mark confirmed`).
+`settings requests mark` (the executors' outcome).
 
-**Re-measured** on this branch against its base `c7906aed` (main after task-144.4), both built with `npm run build`:
-command 1 gives **41,366** non-test lines in 153 files (base 41,251; +115), command 2 gives 7,532 comment lines (base
-7,508). Command 3: **30** top-level commands plus `help` (base 30): 7 primary, 14 advanced, 9 internal. Command 4:
-**142** command paths, 120 leaves (base 141 and 119): `settings requests publish` is gone, `settings requests add`
-and `settings requests apply` are new. Command 5 finds no alias. `minions help --all` differs from the base only in
-the `upgrade` description, which no longer says "in the runtime: record an upgrade request for the owner";
-`help --all --json` is identical. Unit tier: 157 files, 2,525 passed, 3 skipped.
+**Merged with the host service's update pass (task-210, task-211).** While this package waited for approval, main
+retired the dev self-update script (so the D1 and D2 changes to it above are history) and gave upgrade requests a new
+executor, src/host/update-pass.ts. The merge keeps [autonomy.md](autonomy.md) Decision 25: the service applies an open
+upgrade request at the first idle moment without waiting for a tap. The poll shows the same request meanwhile: Not now
+cancels it, Approve marks it `confirmed`, and the pass takes owner-approved rows next to proposed ones. The pass reads
+the payload through `upgradePayloadOf`, so it expires unapproved `--sync` rows and old `fromContainer` rows alike and
+leaves an approved `--sync` one to the owner's `minions upgrade --from-container`. The chat control "update"
+(runtime/controls.ts) records through `settings requests add upgrade`.
+
+**Re-measured** after that merge against main at `ec502304`, both built with `npm run build`: command 1 gives
+**39,880** non-test lines in 152 files (base 39,758; +122), command 2 gives 7,304 comment lines (base 7,278). Command
+3: **28** top-level commands plus `help` (base 28): 7 primary, 12 advanced, 9 internal. Command 4: **136** command
+paths, 116 leaves (base 135 and 115): `settings requests publish` is gone, `settings requests add` and `settings
+requests apply` are new. Command 5 finds no alias. `minions help --all` differs from the base only in the `upgrade`
+description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
+`c7906aed`, `src/` grew by 115 lines (the table above).

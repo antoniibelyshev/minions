@@ -1,8 +1,16 @@
 # Coordinator self-update from main (dev installs): design
 
-Status: **approved (owner, 2026-10-29, TG 465)** (task-99 design against main @ c64b721, 2026-10-29). Phases 1 to 3
+Status: **superseded by the host service update pass (task-210, task-211, 2026-12-23).** `scripts/dev/self-update.mjs`,
+its tests and the `CLAUDE.md` trigger are removed; the host service applies upgrade requests instead. See
+[autonomy.md, Decision 25](autonomy.md#decision-25-update-from-telegram-the-host-service-applies-upgrade-requests-owner-request-2026-12-23)
+and the [guide, Update from Telegram](../guide.md#update-from-telegram). The rest of this document is history.
+
+Former status: **approved (owner, 2026-10-29, TG 465)** (task-99 design against main @ c64b721, 2026-10-29). Phases 1 to 3
 are built (`scripts/dev/self-update.mjs`; phase 3 in task-99.3), and phase 4 is the coordinator instruction in the repo's `CLAUDE.md` (task-99.4); the live check of phase 3 is open. The
 build phases are in [Phases](#phases), and the former open questions are now [Decisions](#decisions).
+
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
 
 Owner decisions so far:
 

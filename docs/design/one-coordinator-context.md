@@ -7,6 +7,9 @@ facts and tables below describe the code before the change. Goal: "A smaller
 minions" ([smaller-minions.md](smaller-minions.md), "Gap to the goal"). Read against `main` at `17ed552f`. Related:
 [coordinator-sessions.md](coordinator-sessions.md), [autonomy.md](autonomy.md) Decisions 1, 6, 7, 10 and 18.2.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 ## Facts from the code
 
 - **Which launch runs is one predicate.** The wrapper (`coordinatorWrapper`, src/runtime/coordinator.ts) starts

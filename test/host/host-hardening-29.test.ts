@@ -10,7 +10,6 @@ import { MAX_FINGERPRINT_DEPTH, MAX_FINGERPRINT_FILES, sourceFingerprint } from 
 import { createControlStripper, relayStripped, stripControlChars, stripTerminalEscapes } from '../../src/core/control-chars.js';
 import { emit, reportError } from '../../src/core/output.js';
 import { MinionsError } from '../../src/core/errors.js';
-import { spawnRelay } from '../../src/host/docker.js';
 import { manualReinstallCommand, packedTarball } from '../../src/host/upgrade-source.js';
 import { scheduleDetachedRestart, type DetachedSpawn } from '../../src/runtime/coordinator.js';
 
@@ -95,14 +94,6 @@ describe('control characters (shared helper)', () => {
     expect(out).toBe('abc\n');
   });
 
-  it('non-TTY relay of a child process (the docker exec -T path) strips its stdout and stderr', async () => {
-    let out = ''; let err = '';
-    const code = await spawnRelay(process.execPath, ['-e', 'process.stdout.write("hi\\x1b[2J\\x1b]0;t\\x07!\\n"); process.stderr.write("e\\x1b[31mr\\r\\n"); process.exitCode = 3'],
-      { filter: true, out: { write: (s: string) => { out += s; return true; } }, err: { write: (s: string) => { err += s; return true; } } });
-    expect(code).toBe(3);
-    expect(out).toBe('hi!\n');
-    expect(err).toBe('er\n');
-  });
 
   it('human output and errors printed by the CLI are stripped (container text in messages)', () => {
     const out: string[] = []; const err: string[] = [];

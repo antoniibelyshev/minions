@@ -10,9 +10,12 @@
 // - callRetry waits out one 429 (at most 30 s) and tries once more.
 // - getFile + downloadFile fetch an owner's photo or document (https://api.telegram.org/file/bot<token>/<file_path>):
 //   same timeout and error mapping as a call, streamed to a 0600 temp file and renamed, aborted past maxBytes.
+// - sendPhoto / sendDocument upload a local file as multipart/form-data (read at send time with fs.openAsBlob): the same
+//   error mapping and redaction as a JSON call, a longer timeout (UPLOAD_TIMEOUT_MS) since a file is up to 50 MB.
 // - OffsetFile persists the getUpdates offset per bot (0600 file, 0700 dir), so a restart does not replay updates.
 import { randomBytes } from 'node:crypto';
-import { chmod, open, rename, rm } from 'node:fs/promises';
+import { openAsBlob } from 'node:fs';
+import { chmod, open, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { displayText, truncateCodePoints } from './util/control-chars.js';
 import { ChannelError } from './util/errors.js';
@@ -111,6 +114,11 @@ export class FileTooLargeError extends ChannelError {
   }
 }
 
+/** Telegram's caption limit (a photo or document caption). */
+export const CAPTION_MAX_CHARS = 1024;
+/** The timeout of one file upload (sendPhoto / sendDocument); a JSON call has 15 s. */
+export const UPLOAD_TIMEOUT_MS = 120_000;
+
 export type InlineKeyboard = { text: string; callback_data: string }[][];
 
 /** The caller-specific wording of the two errors a human acts on. */
@@ -160,12 +168,34 @@ export class BotApi {
 
   /** One Bot API call. Errors are ChannelErrors without the token; `details.retryAfterMs` on 429. */
   async call(method: string, body: Record<string, unknown>, timeoutMs = 15_000, signal?: AbortSignal): Promise<unknown> {
+    return this.post(method, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs, signal);
+  }
+
+  /**
+   * One Bot API call as multipart/form-data: the string `fields` plus the local file at `file.path` (read now, at send
+   * time). Same error mapping and redaction as call; a file that cannot be opened is a PRECONDITION error.
+   */
+  async callMultipart(method: string, fields: Record<string, string>, file: { field: string; path: string; name?: string }, timeoutMs = UPLOAD_TIMEOUT_MS): Promise<unknown> {
+    let blob: Blob;
+    try {
+      if (!(await stat(file.path)).isFile()) throw Object.assign(new Error('not a regular file'), { code: 'not a regular file' });
+      blob = await openAsBlob(file.path);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code;
+      throw new ChannelError('PRECONDITION', `could not read ${basename(file.path)}: ${code ?? oneLine(this.redact(String((e as Error)?.message ?? e)), 120)}`);
+    }
+    const form = new FormData();
+    for (const [k, v] of Object.entries(fields)) form.append(k, v);
+    form.append(file.field, blob, file.name ?? basename(file.path));
+    return this.post(method, { body: form }, timeoutMs);
+  }
+
+  private async post(method: string, init: { headers?: Record<string, string>; body: string | FormData }, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
     const timeout = AbortSignal.timeout(timeoutMs);
     let res: Response;
     try {
       res = await this.f(`https://api.telegram.org/bot${this.opts.token}/${method}`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        method: 'POST', ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (e) {
       throw new ChannelError('NETWORK_RETRYABLE', `could not reach the Telegram Bot API (${method}): ${truncateCodePoints(this.redact(String((e as Error)?.message ?? e)), 200)}`);
@@ -183,11 +213,15 @@ export class BotApi {
 
   /** A call that waits out one 429 (at most 30 s) and tries once more. */
   async callRetry(method: string, body: Record<string, unknown>): Promise<unknown> {
-    try { return await this.call(method, body); } catch (e) {
+    return this.retryOnce(() => this.call(method, body));
+  }
+
+  private async retryOnce<T>(attempt: () => Promise<T>): Promise<T> {
+    try { return await attempt(); } catch (e) {
       const retry = retryAfterMs(e);
       if (typeof retry !== 'number' || retry > 30_000) throw e;
       await this.sleep(Math.max(retry, 1000));
-      return this.call(method, body);
+      return attempt();
     }
   }
 
@@ -221,6 +255,26 @@ export class BotApi {
       ...(o.replyTo !== undefined ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
     }) as TelegramMessage | null;
     return typeof r?.message_id === 'number' && typeof r.poll?.id === 'string' ? { messageId: r.message_id, pollId: r.poll.id } : null;
+  }
+
+  /** sendPhoto: uploads the image at `path` (Telegram's photo limit is 10 MB); the new message id, or null when Telegram sent none. */
+  async sendPhoto(chatId: number | string, path: string, o: { replyTo?: number; caption?: string } = {}): Promise<number | null> {
+    return this.sendFile('sendPhoto', 'photo', chatId, path, o);
+  }
+
+  /** sendDocument: uploads the file at `path` as a document (up to 50 MB); the new message id, or null when Telegram sent none. */
+  async sendDocument(chatId: number | string, path: string, o: { replyTo?: number; caption?: string } = {}): Promise<number | null> {
+    return this.sendFile('sendDocument', 'document', chatId, path, o);
+  }
+
+  private async sendFile(method: string, field: string, chatId: number | string, path: string, o: { replyTo?: number; caption?: string }): Promise<number | null> {
+    const fields: Record<string, string> = {
+      chat_id: String(chatId),
+      ...(o.caption ? { caption: truncateCodePoints(o.caption, CAPTION_MAX_CHARS) } : {}),
+      ...(o.replyTo !== undefined ? { reply_parameters: JSON.stringify({ message_id: o.replyTo, allow_sending_without_reply: true }) } : {}),
+    };
+    const r = await this.retryOnce(() => this.callMultipart(method, fields, { field, path })) as { message_id?: unknown } | null;
+    return typeof r?.message_id === 'number' ? r.message_id : null;
   }
 
   /** setMyCommands: the bot's "/" menu in every chat. */

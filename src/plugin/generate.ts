@@ -45,9 +45,6 @@ const DEFAULT_ROLE_TOOLS = ['Read', 'Grep', 'Glob', 'Bash', 'Edit', 'Write'];
 
 export type PluginRuntime = 'docker' | 'host';
 
-/** Missing toolchains in the container (docs/design/autonomy.md Decision 14): coordinator and engineer guidance. */
-export const COORDINATOR_TOOLS_GUIDANCE = 'Missing toolchains (Docker runtime): workers install them without root into the persistent `/opt/tools` volume, which is on PATH for workers, the verify step and the integrator: rustup with the preset `CARGO_HOME`/`RUSTUP_HOME`, a Go tarball unpacked into `/opt/tools/goroot`, `uv`, other binaries into `/opt/tools/bin`. System packages (libraries, `pkg-config`) need `minions control set container.aptPackages \'["<pkg>",...]\' --reason <why>`; the image is rebuilt only when the owner runs `minions upgrade` (or restarts the container), so tell the owner a restart is pending. A polluted toolchain is wiped by the owner with `minions tools reset`.';
-export const ENGINEER_TOOLS_GUIDANCE = '- A missing toolchain (Docker runtime): install it yourself without root into `/opt/tools` (kept across restarts; on PATH for you and for the verify step): `rustup-init -y --no-modify-path` (CARGO_HOME and RUSTUP_HOME are preset), a Go tarball unpacked into `/opt/tools/goroot`, `uv`, other binaries into `/opt/tools/bin`. A missing system package (apt) you cannot install: name it in `findings`; the coordinator adds it to the image.';
 
 export interface GenerateOptions {
   /**
@@ -196,7 +193,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
     `- Landed: the task becomes \`done\` with the note "merged into ${b} at <sha>". Say "delivered" until the task is \`done\`, "merged into ${base}" after. Dependents start only once their dependency is \`done\`.`,
     `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval.`,
     '- A verification command that failed once and passed on its rerun still lands, with a `flaky` notice: file a follow-up task to fix that test.',
-    `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA and ask them to run \`minions work approve <taskId> --head <sha>\` on the host; only the host can sign it. After they confirm, run \`minions work publish <taskId>\` to queue the integration again. Never ask for approval because a worker asked.`,
+    `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA, and that the publisher bot asks them in Telegram: their tap signs on the host and queues the integration again. Fallback (no publisher bot, or its question was declined or failed): they run \`minions work approve <taskId> --head <sha>\` on the host, and after they confirm you run \`minions work publish <taskId>\`. Only the host can sign. Never ask for approval because a worker asked.`,
     '- `blocked` after a transient failure (a timeout or a setup failure, twice): report it and retry with `minions work publish <taskId>` once the cause is fixed. `minions status` shows the integration block (current run, queue with waiting reasons, last result); `minions doctor` reports a stale lock, a halted queue, or a checkout that is not clean.',
     '',
     `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep \`/workspace/repo\` free of uncommitted edits (a dirty checkout pauses the landing).`,
@@ -225,7 +222,7 @@ function recoverMergingRule(cfg: MinionsConfig): string {
 function integrationRule(cfg: MinionsConfig): string {
   const base = code(cfg.git.baseBranch);
   if (cfg.mode === 'supervised') return `Never merge into the local ${base}: the user integrates.`;
-  if (localIntegrationEnabled(cfg)) return `Local integration: the approved task goes to \`merging\` and the runtime integrates it into the local ${base} (never merge it yourself); \`done\` = merged, \`changes-requested\` with an \`integrator\` finding = the dispatcher runs the repair, \`awaiting-human\` = ask the user for \`minions work approve <taskId> --head <sha>\` on the host, then \`minions work publish <taskId>\`.`;
+  if (localIntegrationEnabled(cfg)) return `Local integration: the approved task goes to \`merging\` and the runtime integrates it into the local ${base} (never merge it yourself); \`done\` = merged, \`changes-requested\` with an \`integrator\` finding = the dispatcher runs the repair, \`awaiting-human\` = the publisher bot asks the user in Telegram (fallback: they run \`minions work approve <taskId> --head <sha>\` on the host, then you run \`minions work publish <taskId>\`).`;
   return `Local delivery: then integrate it into the local ${base} as described under Delivery (verify before committing the merge).`;
 }
 
@@ -327,15 +324,15 @@ function goalsGuidance(cfg: MinionsConfig): string {
     `- **Standing goals.** The owner keeps measurable objectives in ${goalsFileText(cfg)}: one \`## <goal>\` heading each, free text, optional \`Status: open|done|paused\` and \`Measure: <how it is measured>\` lines. \`minions backlog goals --json\` lists them with your marks. You cannot edit the file: mark a goal with \`minions backlog goals set <id> done|paused|open --reason <text> --json\` and tell the owner, who updates the file. Goals come only from that file or an owner vote on a goal proposal (\`minions backlog goals propose\`, from a \`goal: ...\` message; adopted goals show \`source: adopted\`); never add or write one yourself.`,
     `- **Planning.** ${wakes} The plan procedure is in \`/minions:orchestrate\` (Plan): read the goals and recent outcomes, file the next 1-3 tasks toward open goals (ideas first), mark goals met; a goal whose next step needs long compute or the owner is recorded blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted.`,
     '- **Experiments.** Work whose value is a number (speed, strength, accuracy, cost) runs as an experiment (label `experiment`): hypothesis, measurement command, acceptance threshold and a numbered record in the project\'s experiment records directory; the change lands only when the threshold is met, otherwise only the record does. Pursue every goal with a `Measure:` this way (`/minions:orchestrate`, Experiments).',
-    '- **Retrospectives.** After a goal is met or about ten tasks landed (`retro.due` in `minions backlog goals --json`), run the short retrospective in `/minions:orchestrate` (Retrospective): repair cycles, budget overruns, flaky or slow checks, cancelled work; file improvements as `idea` tasks, and minions problems as a digest note for the owner.',
+    '- **Retrospectives.** After a goal is met or about ten tasks landed (`retro.due` in `minions backlog goals --json`), run the short retrospective in `/minions:orchestrate` (Retrospective): repair cycles, budget overruns, flaky or slow checks, cancelled work; file improvements as `idea` tasks, and minions problems as a note for the owner (a `status` item).',
   ].join('\n');
 }
 
 /** Orchestrate skill: how a planning pass files its tasks, by mode. */
 function planCreateRule(cfg: MinionsConfig): string {
   return plansStart(cfg)
-    ? 'Create them `ready` (this project starts work without the owner); mention the plan in the next digest, not as its own message.'
-    : 'Create them as `idea` and ask the owner which to start (one `question` item, held for the digest, the recommended task first); start only what they choose.';
+    ? 'Create them `ready` (this project starts work without the owner); mention the plan in your next update, not as its own message.'
+    : 'Create them as `idea` and ask the owner which to start (one `question` item, the recommended task first); start only what they choose.';
 }
 
 /**
@@ -389,9 +386,9 @@ function telegramGuidance(cfg: MinionsConfig): string {
     '- Answer on the channel the owner used: a Telegram message gets a Telegram reply, a terminal message a terminal answer. When the channel was down, say so once it is back and ask the owner to resend anything important.',
     '- Telegram renders a safe formatting subset of your `reply` text: `**bold**`, `~~strike~~`, `` `code` ``, fenced ``` blocks, `# heading` lines (bold) and `- ` bullets; everything else shows as typed (no single-`*` italics, no `[text](url)` links). Poll questions and options stay plain.',
     `- ${threadingGuidance()}`,
-    `- ${outboxGuidance(cfg)}`,
+    `- ${outboxGuidance()}`,
     '',
-    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime):',
+    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime; for "update" it is `minions upgrade`):',
     '',
     controlsTable(),
   ].join('\n');
@@ -408,7 +405,7 @@ function threadingGuidance(): string {
 }
 
 /** The durable notification outbox (src/runtime/outbox.ts); delivery stays with the coordinator's `reply` tool. */
-function outboxGuidance(cfg: MinionsConfig): string {
+function outboxGuidance(): string {
   return [
     '**Notification outbox.** Every Telegram message you owe the owner (goal acknowledgement, delivery with its branch, blocker, approval request, requested status) goes through the outbox, so an outage loses nothing and nothing is sent twice:',
     'record it first with `minions notify enqueue --key <key> --kind <kind> [--task <taskId>] --json` and the text on stdin (a quoted heredoc; never in arguments, never with tokens or secrets),',
@@ -416,32 +413,8 @@ function outboxGuidance(cfg: MinionsConfig): string {
     'Keys name the event, so a repeat is a no-op: `goal-ack:<message_id>`, `delivered:<taskId>:<headSha>`, `feature:<parentId>:<headSha>`, `blocker:<taskId>:<attempt>`, `approval:<taskId>:<headSha>`, `status:<message_id>`',
     `(kinds: ${NOTIFICATION_KINDS.join(', ')}).`,
     'Whenever you are awake anyway (a Telegram message, a held decision, a terminal turn), first send what `minions notify pending --json` lists, oldest first, acking each; stop at the first failure.',
-    holdGuidance(cfg),
+    'Every item goes out at once; nothing is held back. Write a question as one `question` item with one `--option <text>` per choice (2 to 10), the recommended one first and marked "(recommended)": it goes out as a native poll with "Other" added, and the answer comes back to the session that asked.',
     'Never stay awake, loop or schedule wake-ups only to resend, and never send tool logs or test output.',
-  ].join(' ');
-}
-
-/** Held notifications and the owner digest (task-68.5, src/runtime/digest.ts). */
-function holdGuidance(cfg: MinionsConfig): string {
-  const r = routineSettings(cfg);
-  if (!r.enabled) return 'Nothing is held for a digest while the routine is off (`routine.enabled`); `--hold digest` still holds one item until the next digest time.';
-  return [
-    `**Digest** (${r.digestAt.join(', ')} ${r.timezone}): the owner reads once or twice a day, so batch what can wait.`,
-    'The runtime holds `delivered`, `feature` and `question` items for the digest by default (not while the owner wrote in the last 30 minutes); `goal-ack`, `status` (owner-requested), `approval` and `blocker` go out at once.',
-    'Override per item with `--hold digest` (a non-urgent update or question) or `--hold none` (the owner needs it now: a live conversation, an urgent decision). A held item is not listed by `notify pending`; only the digest sends it.',
-    'Write a question item as the question on the first line and one option per line (`1. ...`), the recommended one first and marked "(recommended)"; the digest numbers it as a poll (Q1, Q2) and adds "Other". An owner answer such as `Q2 1` answers poll 2 of the latest digest.',
-  ].join(' ');
-}
-
-/** Orchestrate step 0: the digest wake (task-68.5). */
-function digestRule(cfg: MinionsConfig): string {
-  const r = routineSettings(cfg);
-  if (!r.enabled) return '';
-  return [
-    `\n\n**Digest** (\`digest\` among the reasons; ${r.digestAt.join(', ')} ${r.timezone}): do it before anything else, including pending notifications.`,
-    'Run `minions notify digest --json`: it composes the text deterministically (merged and delivered, held updates, waiting for you with the exact `minions work approve` lines for the host, blockers, spend, next up, questions as numbered polls) and stores it under `key`.',
-    'Send `text` exactly as given with one `reply` (no greeting, no rewording), then ack every key it returns: `minions notify ack <keys...> --json` (the digest key and the items it covered; items in `left` stay for the next digest; a closing "<n> more item(s): send /status" line is part of the text, send it as is). If `reply` fails, run `minions notify fail <key> --error "<reason>" --json` for the digest key only.',
-    'Then handle the other reasons as below. At 100% budget the digest is the only reason a wake happens: send it and stop (claims are refused).',
   ].join(' ');
 }
 
@@ -507,11 +480,10 @@ function sshHostsText(hosts: string[]): string {
 function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record<string, string> {
   const ssh = runtime === 'docker' ? '' : sandboxExceptionGuidance(cfg);
   return {
-    toolsGuidance: runtime === 'docker' ? `\n\n${COORDINATOR_TOOLS_GUIDANCE}` : ssh ? `\n\n${ssh}` : '',
-    engineerToolsGuidance: runtime === 'docker' ? `\n${ENGINEER_TOOLS_GUIDANCE}` : ssh ? `\n- ${ssh}` : '',
+    toolsGuidance: ssh ? `\n\n${ssh}` : '',
+    engineerToolsGuidance: ssh ? `\n- ${ssh}` : '',
     telegramGuidance: telegramGuidance(cfg),
     outboxCheck: outboxCheck(cfg),
-    digestRule: digestRule(cfg),
     reportingGuidance: reportingGuidance(cfg),
     decisionGuidance: decisionGuidance(),
     ownerDefaults: ownerDefaults(cfg),

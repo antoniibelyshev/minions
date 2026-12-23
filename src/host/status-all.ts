@@ -2,8 +2,8 @@
 // of every project registered on this machine, one row each.
 //
 // Architecture decisions:
-// - Each project is asked through its own runtime (`minions status --json` via the publisher's runtimeHandle, Docker
-//   or host), never by opening its database: the runtime owns its DB and its schema version.
+// - Each project is asked through its own runtime (`minions status --json` via the publisher's runtimeHandle, through
+//   the host shim), never by opening its database: the runtime owns its DB and its schema version.
 // - Projects are asked in parallel (at most STATUS_ALL_CONCURRENCY at a time), each with a short timeout
 //   (STATUS_ALL_TIMEOUT_MS), so hung runtimes cost about one timeout, not one each; a runtime that is not running is
 //   reported, never started, and a bad or late answer becomes `reachable: false` with a short error (exit 0).
@@ -12,6 +12,7 @@
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
 import { basename } from 'node:path';
 import type { RunResult } from '../core/exec.js';
+import { MinionsError } from '../core/errors.js';
 import { displayText } from '../core/control-chars.js';
 import type { TaskStatus } from '../backlog/types.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
@@ -24,7 +25,8 @@ import { runtimeOf } from './runtime.js';
 import { parseEnvelope } from './transfer.js';
 
 export interface StatusAllProject {
-  projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host'; error?: string;
+  /** `unknown` when project.json cannot be read (the registry does not record the runtime). */
+  projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; error?: string;
   /** The loaded project.json (real ops), reused by status() so it is read once per project. */
   project?: ProjectJson;
 }
@@ -42,7 +44,7 @@ export interface StatusAllOps {
 export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 'tokens' | 'estimatedUsd'>; total: Pick<SpendFigures, 'tokens' | 'estimatedUsd'> }
 
 export interface StatusAllRow {
-  projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host'; reachable: boolean;
+  projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; reachable: boolean;
   outcomes: OutcomesStatus | null;
   spend: StatusAllSpend | null;
   /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
@@ -69,7 +71,7 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime };
   const down = (error: string): StatusAllRow => ({ ...base, reachable: false, outcomes: null, spend: null, error: shortError(error) });
   if (p.error) return down(p.error);
-  if (!r) return down(p.runtime === 'host' ? 'not running (the host runtime has not been started)' : 'not running (the project container is not running)');
+  if (!r) return down('not running (the host runtime has not been started)');
   let s: Record<string, unknown>;
   try {
     const d = parseEnvelope<unknown>(r, 'status');
@@ -131,15 +133,28 @@ export async function collectStatusAll(
   };
 }
 
+const PROJECT_JSON_HINT = 're-run `minions init` in the repository, or remove its entry from the registry';
+
+/** The row error for a registry entry whose project.json could not be loaded: missing and corrupt are told apart. */
+export function projectJsonError(e: unknown): string {
+  return e instanceof MinionsError && e.code === 'NOT_FOUND'
+    ? `project.json missing; ${PROJECT_JSON_HINT}`
+    : `project.json unreadable (not valid JSON or invalid fields); ${PROJECT_JSON_HINT}`;
+}
+
 /** The registry's projects (name: basename of the repository) and their runtimes' status runs. */
 export function realStatusAllOps(): StatusAllOps {
   return {
     async projects() {
       const out: StatusAllProject[] = [];
       for (const [id, e] of Object.entries((await loadRegistry()).projects)) {
-        const pj = await loadProjectJson(id).catch(() => null);
-        if (!pj) { out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'docker', error: 'project.json missing or unreadable' }); continue; }
-        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: runtimeOf(pj) === 'host' ? 'host' : 'docker', project: pj });
+        let pj: ProjectJson;
+        try { pj = await loadProjectJson(id); } catch (err) {
+          out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'unknown', error: projectJsonError(err) });
+          continue;
+        }
+        const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
+        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;
     },
@@ -152,10 +167,16 @@ export function realStatusAllOps(): StatusAllOps {
 
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
+/** The row error of a project set up for the removed Docker runtime. */
+export const DOCKER_MIGRATE = 'uses the Docker runtime, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+
+/** The runtime column: a Docker project shows `docker (migrate)`. */
+const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);
+
 export function humanStatusAll(r: StatusAllReport): string {
   if (!r.projects.length) return 'No projects registered on this machine (`minions init` in a repository registers one).';
   const lines = r.projects.map((p) => {
-    const head = `${displayText(p.name)} (${p.runtime})`;
+    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})`;
     if (!p.reachable) return `${head}: ${p.error ?? 'not running'}`;
     const parts = [
       `outcomes since the last retrospective: ${(p.outcomes && outcomeLine(p.outcomes.sinceRetro)) ?? 'none'}`,

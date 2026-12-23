@@ -8,7 +8,7 @@
 import type { RuntimeDb } from './db.js';
 import { MinionsError } from '../core/errors.js';
 
-export const NOTIFICATION_KINDS = ['goal-ack', 'delivered', 'feature', 'blocker', 'approval', 'question', 'status', 'digest', 'other'] as const;
+export const NOTIFICATION_KINDS = ['goal-ack', 'delivered', 'feature', 'blocker', 'approval', 'question', 'status', 'other'] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** Telegram's message limit is 4096 characters; keep notifications short and below it. */
@@ -32,12 +32,14 @@ export interface OutboxItem {
   options?: string[];
   /** A poll that allows several answers (only with options). */
   multiple?: boolean;
+  /** Files sent after the text, each as a reply to it (absolute paths checked at enqueue, src/runtime/outbox-files.ts). */
+  files?: string[];
 }
 
 interface OutboxRow {
   dedup_key: string; kind: string; task_id: string | null; text: string; created_at: string;
   attempts: number; last_error: string | null; next_attempt_at: string | null; delivered_at: string | null; delivered_via: string | null;
-  session: string | null; answered_at: string | null; options_json?: string | null; poll_multiple?: number | null;
+  session: string | null; answered_at: string | null; options_json?: string | null; poll_multiple?: number | null; files_json?: string | null;
 }
 
 const toItem = (r: OutboxRow): OutboxItem => ({
@@ -46,6 +48,7 @@ const toItem = (r: OutboxRow): OutboxItem => ({
   session: r.session ?? null, answeredAt: r.answered_at ?? null,
   ...(r.options_json ? { options: parseOptions(r.options_json) } : {}),
   ...(r.options_json && r.poll_multiple ? { multiple: true } : {}),
+  ...(r.files_json ? { files: parseOptions(r.files_json) } : {}),
 });
 
 function parseOptions(json: string): string[] {
@@ -53,6 +56,8 @@ function parseOptions(json: string): string[] {
 }
 
 export const MAX_POLL_OPTIONS = 10;
+/** At most this many files per notification (`notify enqueue --file`). */
+export const MAX_FILES = 5;
 export const MAX_POLL_OPTION_LENGTH = 100;
 export const MAX_POLL_QUESTION_LENGTH = 300;
 
@@ -302,17 +307,14 @@ function requireItem(db: RuntimeDb, key: string): OutboxItem {
 
 export interface EnqueueInput {
   key: string; kind: string; taskId?: string | null; text: string;
-  /**
-   * Held for the digest (task-68.5, src/runtime/digest.ts): `next_attempt_at` is set to this instant, so
-   * pending() does not return the item before it. A held row is one with no attempt yet and a next_attempt_at.
-   */
-  holdUntil?: string | null;
   /** The enqueuing coordinator session (task-57 phase 8): an answer to its question routes back to it. */
   session?: string | null;
   /** A question's choices: sent as a native poll (the text is the poll question, at most 300 characters). */
   options?: string[] | null;
   /** The poll allows several answers (needs options). */
   multiple?: boolean;
+  /** Files sent after the text (absolute paths, already checked by checkOutboxFiles; never with options). */
+  files?: string[] | null;
 }
 export interface EnqueueResult { created: boolean; item: OutboxItem }
 
@@ -337,31 +339,34 @@ export function enqueue(db: RuntimeDb, input: EnqueueInput, clock: Clock = syste
     if (new Set(options).size !== options.length) throw new MinionsError('PRECONDITION', 'The options must be distinct.');
     if ([...text].length > MAX_POLL_QUESTION_LENGTH) throw new MinionsError('PRECONDITION', `A poll question is at most ${MAX_POLL_QUESTION_LENGTH} characters (got ${[...text].length}).`, 'Shorten the question; put the context in a separate status message first.');
   }
+  const files = input.files?.length ? input.files : null;
+  if (files) {
+    if (options) throw new MinionsError('PRECONDITION', 'A question with options (a poll) cannot carry files.', 'Send the files with a separate status notification first, then the question.');
+    if (files.length > MAX_FILES) throw new MinionsError('PRECONDITION', `At most ${MAX_FILES} files per notification (got ${files.length}).`, 'Send the most useful ones; put the rest in a second notification.');
+  }
   return db.transaction(() => {
     const existing = get(db, key);
     if (existing) return { created: false, item: existing };
-    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, next_attempt_at, session, options_json, poll_multiple) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
-      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.holdUntil ?? null, input.session ?? null, options ? JSON.stringify(options) : null, options && input.multiple ? 1 : 0);
-    db.addEvent('notify-enqueue', input.taskId ?? null, { key, kind: input.kind, ...(input.holdUntil ? { holdUntil: input.holdUntil } : {}), ...(input.session ? { session: input.session } : {}) });
+    db.exec('INSERT INTO outbox (dedup_key, kind, task_id, text, created_at, attempts, session, options_json, poll_multiple, files_json) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)',
+      key, input.kind, input.taskId ?? null, text, clock().toISOString(), input.session ?? null, options ? JSON.stringify(options) : null, options && input.multiple ? 1 : 0, files ? JSON.stringify(files) : null);
+    db.addEvent('notify-enqueue', input.taskId ?? null, { key, kind: input.kind, ...(input.session ? { session: input.session } : {}) });
     return { created: true, item: get(db, key)! };
   });
 }
 
 /**
  * Undelivered notifications, oldest first. By default only those due now (not inside a retry backoff);
- * `includeWaiting` lists every undelivered one.
+ * `includeWaiting` lists every undelivered one. An item never attempted is always due, whatever its
+ * `next_attempt_at` (an earlier minions set it to hold an item back).
  */
 export function pending(db: RuntimeDb, opts: { includeWaiting?: boolean; limit?: number } = {}, clock: Clock = systemClock): OutboxItem[] {
   const now = clock().toISOString();
   const rows = opts.includeWaiting
     ? db.all<OutboxRow>('SELECT * FROM outbox WHERE delivered_at IS NULL ORDER BY created_at, rowid')
-    : db.all<OutboxRow>('SELECT * FROM outbox WHERE delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at, rowid', now);
+    : db.all<OutboxRow>('SELECT * FROM outbox WHERE delivered_at IS NULL AND (attempts = 0 OR next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY created_at, rowid', now);
   const items = rows.map(toItem);
   return opts.limit !== undefined ? items.slice(0, opts.limit) : items;
 }
-
-/** Held for the digest: undelivered, never attempted, with a next attempt time (a failed send has attempts > 0). */
-export const isHeld = (i: Pick<OutboxItem, 'attempts' | 'nextAttemptAt' | 'deliveredAt'>): boolean => !i.deliveredAt && i.attempts === 0 && i.nextAttemptAt !== null;
 
 /** Marks a notification delivered. Acknowledging an already delivered key is a no-op (it keeps the first delivery). */
 export function ack(db: RuntimeDb, key: string, via = 'unknown', clock: Clock = systemClock): { item: OutboxItem; alreadyDelivered: boolean } {
@@ -372,6 +377,11 @@ export function ack(db: RuntimeDb, key: string, via = 'unknown', clock: Clock = 
     db.addEvent('notify-delivered', item.taskId, { key, via });
     return { item: get(db, key)!, alreadyDelivered: false };
   });
+}
+
+/** Keeps an error on a delivered item (a file that was not sent after its text), without scheduling a retry. */
+export function noteError(db: RuntimeDb, key: string, error: string): void {
+  db.exec('UPDATE outbox SET last_error = ? WHERE dedup_key = ?', redactError(error) || 'send failed', key);
 }
 
 /** Records a failed send: counts the attempt and schedules the next one after a backoff. The row is never dropped. */
@@ -386,23 +396,19 @@ export function fail(db: RuntimeDb, key: string, error: string, clock: Clock = s
   });
 }
 
-/**
- * waiting: pending but not due yet (held + retrying, kept for older readers). held: held for the digest (no attempt
- * yet, isHeld); retrying: failed sends waiting for their backoff (attempts > 0). Only `retrying` are failures.
- */
-export interface OutboxCounts { pending: number; due: number; waiting: number; held: number; retrying: number; delivered: number; oldestPendingAt: string | null }
+/** waiting: failed sends waiting for their backoff (pending but not due yet). */
+export interface OutboxCounts { pending: number; due: number; waiting: number; delivered: number; oldestPendingAt: string | null }
 
 export function counts(db: RuntimeDb, clock: Clock = systemClock): OutboxCounts {
   const now = clock().toISOString();
-  const r = db.get<{ pending: number; due: number; held: number; delivered: number; oldest: string | null }>(
+  const r = db.get<{ pending: number; due: number; delivered: number; oldest: string | null }>(
     `SELECT SUM(delivered_at IS NULL) AS pending,
-            SUM(delivered_at IS NULL AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) AS due,
-            SUM(delivered_at IS NULL AND attempts = 0 AND next_attempt_at > ?) AS held,
+            SUM(delivered_at IS NULL AND (attempts = 0 OR next_attempt_at IS NULL OR next_attempt_at <= ?)) AS due,
             SUM(delivered_at IS NOT NULL) AS delivered,
             MIN(CASE WHEN delivered_at IS NULL THEN created_at END) AS oldest
-     FROM outbox`, now, now);
-  const p = Number(r?.pending ?? 0), d = Number(r?.due ?? 0), h = Number(r?.held ?? 0);
-  return { pending: p, due: d, waiting: p - d, held: h, retrying: p - d - h, delivered: Number(r?.delivered ?? 0), oldestPendingAt: r?.oldest ?? null };
+     FROM outbox`, now);
+  const p = Number(r?.pending ?? 0), d = Number(r?.due ?? 0);
+  return { pending: p, due: d, waiting: p - d, delivered: Number(r?.delivered ?? 0), oldestPendingAt: r?.oldest ?? null };
 }
 
 export interface FlushReport { sent: string[]; failed: { key: string; error: string }[]; remaining: number }
@@ -438,10 +444,5 @@ export function formatItems(items: OutboxItem[]): string {
   return items.map((i) => `${i.key}  [${i.kind}${i.taskId ? ` ${i.taskId}` : ''}] attempts=${i.attempts}${i.lastError ? ` last error: ${i.lastError}` : ''}\n  ${i.text.split('\n').join('\n  ')}`).join('\n');
 }
 
-export const formatCounts = (c: OutboxCounts): string => {
-  // An older status JSON (relayed from a container) has only `waiting`: show it as before.
-  const held = c.held ?? 0;
-  const retrying = c.retrying ?? (c.held === undefined ? c.waiting : 0);
-  const parts = [...(held ? [`${held} held for digest`] : []), ...(retrying ? [`${retrying} waiting to retry`] : [])];
-  return `notifications: ${c.pending} pending${parts.length ? ` (${parts.join(', ')})` : ''}${c.oldestPendingAt ? `, oldest ${c.oldestPendingAt}` : ''}`;
-};
+export const formatCounts = (c: OutboxCounts): string =>
+  `notifications: ${c.pending} pending${c.waiting ? ` (${c.waiting} waiting to retry)` : ''}${c.oldestPendingAt ? `, oldest ${c.oldestPendingAt}` : ''}`;

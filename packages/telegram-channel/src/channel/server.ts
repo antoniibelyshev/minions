@@ -27,7 +27,7 @@
 //   any failure the message is still delivered, with a placeholder. The inbox keeps the newest 200 files of the last 7 days.
 import { appendFile, chmod, link, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { truncateCodePoints } from '../util/control-chars.js';
@@ -361,7 +361,7 @@ function htmlChunks(bodies: string[], open: boolean, ref: string | null, split: 
 
 export interface ChannelServerOptions {
   config: ChannelConfig;
-  api: Pick<BotApi, 'getUpdates' | 'sendMessage' | 'sendPoll' | 'stopPoll' | 'redact' | 'getFile' | 'downloadFile'>;
+  api: Pick<BotApi, 'getUpdates' | 'sendMessage' | 'sendPoll' | 'sendPhoto' | 'sendDocument' | 'stopPoll' | 'redact' | 'getFile' | 'downloadFile'>;
   botId: string;
   proc: ChannelProc;
   /** Who may take the lock under pollerPolicy `lock` (default: anyone, first live session wins). */
@@ -681,6 +681,23 @@ export class ChannelServer {
       await this.saveMessages(map);
     }
     return ids;
+  }
+
+  /**
+   * Uploads a local file (the caller checked the path) as a photo or a document, without a caption, and records it in
+   * the message map (see send for `replyTo`, except that undefined means none). Returns its message id.
+   */
+  async sendFile(o: { path: string; photo?: boolean; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number> {
+    if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
+    const chatId = assertAllowedChat(await this.access(), o.chatId);
+    const ref = this.ref(o.ref);
+    const replyTo = o.replyTo ?? undefined;
+    const id = o.photo ? await this.opts.api.sendPhoto(chatId, o.path, { replyTo }) : await this.opts.api.sendDocument(chatId, o.path, { replyTo });
+    if (id === null) throw new ChannelError('INTERNAL', 'Telegram did not return a message id');
+    const map = await this.messageMap();
+    map.record({ messageId: id, chatId, ref, textHead: textHead(`(${o.photo ? 'photo' : 'file'}) ${basename(o.path)}`), sentAt: new Date(this.now()).toISOString() });
+    await this.saveMessages(map);
+    return id;
   }
 
   /** One chunk: as HTML when it has any, resent once as plain text when Telegram rejects the markup (400 "can't parse entities"). */

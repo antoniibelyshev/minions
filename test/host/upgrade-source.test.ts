@@ -7,9 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 import { run, type RunOptions, type RunResult } from '../../src/core/exec.js';
 import { MinionsError } from '../../src/core/errors.js';
-import { Compose } from '../../src/host/docker.js';
 import type { ExportResult } from '../../src/host/transfer.js';
-import { formatUpgrade, runUpgrade, type UpgradeResult } from '../../src/host/upgrade.js';
+import { formatUpgrade, runUpgrade, type HostUpgradeTarget, type UpgradeResult } from '../../src/host/upgrade.js';
 import { backupInstalledCli, listCliBackups } from '../../src/host/cli-backup.js';
 import { shellQuote } from '../../src/host/setup.js';
 import { applyCli, checkCli, isMinionsCheckout, runSourcePhase, syncFromContainer, upgradeSourceMode, type SourcePhaseOptions } from '../../src/host/upgrade-source.js';
@@ -274,8 +273,7 @@ function phaseBase(over: Partial<SourcePhaseOptions> = {}): SourcePhaseOptions {
 }
 const childResult = (): UpgradeResult => ({
   projectId: ID, dryRun: false, ok: true, interrupted: [], coordinator: null,
-  image: { tag: 't', rebuild: false, fingerprint: null, previous: null },
-  steps: [{ id: 'cli', status: 'skipped', detail: 'matches' }, { id: 'preflight', status: 'done', detail: 'container running' }],
+  steps: [{ id: 'cli', status: 'skipped', detail: 'matches' }, { id: 'preflight', status: 'done', detail: 'host runtime prepared' }],
 });
 
 describe('installed CLI check', () => {
@@ -671,40 +669,44 @@ describe('upgradeSourceMode', () => {
 });
 
 describe('runUpgrade with the source phase', () => {
-  const docker: string[][] = [];
-  const runner = async (cmd: string, args: string[]): Promise<RunResult> => { docker.push([cmd, ...args]); return { code: 1, stdout: '', stderr: 'no docker in this test' }; };
-  const base = { projectId: ID, imageTag: 'minions-runtime:test', compose: new Compose(ID, runner), runner, timeoutSec: 0,
-    refresh: async () => [], importRepo: async () => { throw new Error('unused'); } };
-  beforeEach(() => { docker.length = 0; });
+  const runtime: string[][] = [];
+  const touched = (what: string) => async () => { runtime.push([what]); throw new Error(`no ${what} in this test`); };
+  const host: HostUpgradeTarget = {
+    exec: async (args) => { runtime.push(args); return { code: 1, stdout: '', stderr: 'no runtime in this test' }; },
+    prepared: touched('prepared'), cliProblem: touched('cliProblem'), shimPlan: 'unused', regenerate: touched('regenerate'),
+    helpers: { live: () => { runtime.push(['helpers']); return null; }, stop: async () => false },
+  };
+  const base = { projectId: ID, host, timeoutSec: 0, refresh: async () => [] };
+  beforeEach(() => { runtime.length = 0; });
 
-  it('stops before any container step and prints the command (human and --json shapes)', async () => {
+  it('stops before any runtime step and prints the command (human and --json shapes)', async () => {
     const stop = { reason: 'installed 0.1.0 != checkout 0.2.0', command: 'cd /src && npm ci && npm uninstall -g minions && npm install -g ./minions-0.2.0.tgz', rerun: 'minions upgrade' };
     const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'cli', status: 'failed', detail: 'x' }], sync: null, cli: null, stop, continued: null }) });
-    expect(docker).toEqual([]);
+    expect(runtime).toEqual([]);
     expect(r).toMatchObject({ ok: false, stopped: stop });
     expect(r.steps.map((s) => s.id)).toEqual(['cli']);
     const text = formatUpgrade(r);
     expect(text).toContain('stopped');
     expect(text).toContain(stop.command);
-    expect(text).toContain('nothing in the container changed');
+    expect(text).toContain('nothing in the runtime changed');
     expect(JSON.parse(JSON.stringify(r))).toMatchObject({ stopped: { command: stop.command } });
   });
 
-  it('returns the continued result with the source steps first and runs no container step itself', async () => {
+  it('returns the continued result with the source steps first and runs no runtime step itself', async () => {
     const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'sync', status: 'done', detail: 'ff' }, { id: 'cli', status: 'done', detail: 'reinstalled' }], sync: null, cli: null, stop: null, continued: childResult() }) });
-    expect(docker).toEqual([]);
+    expect(runtime).toEqual([]);
     expect(r.continued).toBe(true);
     // The continued CLI's own "matches" cli step is not repeated.
     expect(r.steps.map((s) => `${s.id}:${s.status}`)).toEqual(['sync:done', 'cli:done', 'preflight:done']);
     expect(formatUpgrade(r)).toContain('newly installed CLI');
   });
 
-  it('propagates a sync refusal before any container step', async () => {
+  it('propagates a sync refusal before any runtime step', async () => {
     const s = syncRepo();
     writeFileSync(join(s.repo, 'README.md'), 'dirty\n');
     await expect(runUpgrade({ ...base, source: () => runSourcePhase(phaseBase({ sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo } })) }))
       .rejects.toMatchObject({ code: 'PRECONDITION' });
-    expect(docker).toEqual([]);
+    expect(runtime).toEqual([]);
   });
 });
 

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectPaths } from '../../src/core/paths.js';
 import { MinionsError } from '../../src/core/errors.js';
 import type { ProjectJson } from '../../src/host/project.js';
-import { Compose, type Runner } from '../../src/host/docker.js';
-import { composeTarget, exportState, importRepo, importState, type TransferTarget } from '../../src/host/transfer.js';
+import type { Runner } from '../../src/core/exec.js';
+import { exportState, importRepo, importState, type TransferTarget } from '../../src/host/transfer.js';
 import { buildProgram } from '../../src/program.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -16,12 +16,11 @@ import { withHome } from './fixtures.js';
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const project: ProjectJson = {
   version: 1, projectId: ID, repoPath: '/Users/x/repo', gitCommonDir: '/Users/x/repo/.git', visibility: 'private',
-  mode: 'supervised', imageTag: 'minions-runtime:0.1.0', baseBranch: 'main', remoteUrl: null,
+  mode: 'supervised', baseBranch: 'main', remoteUrl: null,
   gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-  container: { cpus: 4, memoryMiB: 6144, pidsLimit: 512, publishPorts: [], network: 'outbound-internet' },
 };
 
-const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv, { inContainer: false });
+const rtPaths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') } as NodeJS.ProcessEnv);
 
 /** A fake runtime: exec runs the runtime-side state commands in-process against `root`. */
 function fakeRuntime(root: string): TransferTarget & { puts: string[]; execs: string[][] } {
@@ -89,33 +88,6 @@ describe('minions export --state / import --state (host side)', () => {
     const d = openDb(p.db);
     expect(d.all<{ id: string }>('SELECT id FROM leases').map((l) => l.id)).toEqual(['l1']);
     d.close();
-  });
-
-  it('works through a compose/Runner fake (container paths are never lstat-ed on the host)', async () => {
-    const src = fakeRuntime(join(env.root, 'src'));
-    seedRuntime(join(env.root, 'src'));
-    const dstRoot = join(env.root, 'dst');
-    const dst = fakeRuntime(dstRoot);
-    openDb(rtPaths(dstRoot).db).close();
-    // Container paths do not exist on the host: map them onto the fake runtime dirs.
-    const calls: string[][] = [];
-    const mk = (t: TransferTarget): Runner => async (_cmd, args) => {
-      calls.push(args);
-      const mapPath = (x: string) => x.replace(/^[^:/]*:/, '').replace('/state/exports', t.dirs.exports).replace('/state/import', t.dirs.import);
-      if (args.includes('exec')) return t.exec(args.slice(args.indexOf('minions')).map(mapPath));
-      if (args.includes('cp')) {
-        const [a, b] = args.slice(-2) as [string, string];
-        await copyFile(mapPath(a), mapPath(b));
-        return { code: 0, stdout: '', stderr: '' };
-      }
-      throw new Error('unexpected ' + args.join(' '));
-    };
-    const out = await exportState(project, { target: composeTarget(new Compose(ID, mk(src))) });
-    expect(existsSync(out.archive)).toBe(true);
-    expect(calls.some((a) => a.includes('cp'))).toBe(true);
-    const r = await importState(project, out.archive, { target: composeTarget(new Compose(ID, mk(dst))) });
-    expect(r.files).toBe(out.files);
-    expect(readFileSync(join(rtPaths(dstRoot).notes, 'n.md'), 'utf8')).toBe('note\n');
   });
 
   it('host runtime (hostFs) refuses a non-regular backup before copying it', async () => {

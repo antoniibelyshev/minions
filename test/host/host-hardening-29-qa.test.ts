@@ -8,7 +8,6 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 import { createControlStripper, stripControlChars } from '../../src/core/control-chars.js';
-import { spawnRelay } from '../../src/host/docker.js';
 import { manualReinstallCommand, packedTarball } from '../../src/host/upgrade-source.js';
 
 const dirs: string[] = [];
@@ -31,23 +30,6 @@ describe('quoted tarball survives a real shell unchanged', () => {
   });
 });
 
-describe('non-TTY exec relay (spawnRelay)', () => {
-  it('keeps a zero exit, maps a signal death to 128 and rejects ENOENT (mapped to DOCKER_UNAVAILABLE by execInherit)', async () => {
-    const o = sink(); const e = sink();
-    expect(await spawnRelay('sh', ['-c', 'printf ok'], { filter: true, out: o.w, err: e.w })).toBe(0);
-    expect(o.get()).toBe('ok');
-    expect(await spawnRelay('sh', ['-c', 'kill -TERM $$'], { filter: true, out: o.w, err: e.w })).toBe(128);
-    await expect(spawnRelay(join(tmp('minions-x-'), 'missing-bin'), [], { filter: true, out: o.w, err: e.w })).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('relays large output completely before resolving', async () => {
-    let n = 0;
-    const code = await spawnRelay(process.execPath, ['-e', 'process.stdout.write("a".repeat(3_000_000))'],
-      { filter: true, out: { write: (s: string) => { n += s.length; return true; } }, err: sink().w });
-    expect(code).toBe(0);
-    expect(n).toBe(3_000_000);
-  });
-});
 
 describe('control stripper edge cases', () => {
   it('ESC-terminated OSC split on every boundary, then CSI split mid-parameters', () => {

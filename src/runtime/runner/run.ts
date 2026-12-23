@@ -24,6 +24,7 @@ import { MAX_ROLE_PROMPT_BYTES, resolveRolePrompt } from '../../plugin/generate.
 import type { MinionsConfig } from '../../config/schema.js';
 import { MinionsError } from '../../core/errors.js';
 import { redact } from '../../core/output.js';
+import { maskJsonText, maskValues } from '../../core/redact.js';
 import type { Lease, RuntimeDb } from '../db.js';
 import { fetchBrief, scratchDirOf, submitResult, type HandoffPaths } from '../handoff.js';
 import { runnerGit } from '../git-hardening.js';
@@ -197,16 +198,11 @@ async function rolePromptOf(def: RoleDef, dir: string | undefined): Promise<stri
 }
 
 /**
- * A worker's result text with credential-shaped substrings masked (the CLI-wide redact()) and every value in
- * `secrets` (the keys passed to this worker) replaced, raw or JSON-escaped. Masks keep JSON text valid JSON.
+ * A worker's result text with every value in `secrets` (the keys passed to this worker, 8+ bytes) masked in its
+ * encoded forms too, and credential-shaped substrings scrubbed (core/redact.ts maskValues). Masks keep JSON text valid JSON.
  */
 export function redactSecrets(text: string, secrets: readonly string[]): string {
-  let out = redact(text);
-  for (const s of secrets) {
-    if (s.length < 4) continue;
-    for (const form of new Set([s, JSON.stringify(s).slice(1, -1)])) out = out.split(form).join('[REDACTED]');
-  }
-  return out;
+  return maskJsonText(text, secrets).text;
 }
 
 const isObjectJson = (s: string): boolean => { try { const v = JSON.parse(s) as unknown; return !!v && typeof v === 'object' && !Array.isArray(v); } catch { return false; } };
@@ -422,7 +418,7 @@ export async function runLease(leaseId: string, deps: RunnerDeps): Promise<RunOu
       const final = norm(fm);
       raw = file && isObjectJson(file) ? file : final && isObjectJson(final) ? final : null;
       if (!raw) {
-        const tail = redact(sup.stderrTail).slice(-2048);
+        const tail = maskValues(sup.stderrTail, secretValues).text.slice(-2048);
         raw = synthesized(rec, post.head, 'blocked', `The ${harness} worker ended without a result (exit ${sup.code ?? sup.signal ?? sup.spawnError ?? 'unknown'}).`,
           [`runner: no WorkerResult in $MINIONS_RESULT_FILE or the final message`, ...(sup.spawnError ? [`spawn: ${redact(sup.spawnError)}`] : []), ...(tail.trim() ? [`stderr: ${tail}`] : [])],
           'Inspect the worker output and dispatch the task again.');

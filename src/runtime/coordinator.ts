@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
-import { CLAUDE_HEADLESS_TOKEN_FILE, CONTAINER, credentialStoreDir } from '../core/paths.js';
+import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import { checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
@@ -78,8 +78,6 @@ export function runtimeAuthMethod(env: NodeJS.ProcessEnv = process.env): Runtime
 /** Quotes a value for a POSIX shell command line (kept bare when it has only safe characters). */
 export const shQuote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 
-/** In-container apiKeyHelper: reads the host-provisioned key from the read-only secrets mount. */
-export const API_KEY_HELPER = `cat ${CONTAINER.apiKeyFile}`;
 /** apiKeyHelper for a runtime (the host runtime reads <project>/secrets/anthropic-api-key; the path may contain spaces). */
 export const apiKeyHelperFor = (paths: Pick<RuntimePaths, 'apiKeyFile'>) => `cat ${shQuote(paths.apiKeyFile)}`;
 
@@ -290,6 +288,44 @@ function withOwnerSandbox(sandbox: Record<string, unknown>, excluded: string[], 
   };
 }
 
+/** One worker's paths for its per-lease fences (docs/design/security-gaps.md B1). */
+export interface LeaseFence {
+  /** Dirs holding every lease's files: <state>/run/dispatch (config dirs, logs, run records), <state>/run/sessions, the results dir, the scratch root. */
+  shared: string[];
+  /** Readable inside `shared` for every worker: the live plugin dirs (<state>/run/dispatch/plugin). */
+  readable: string[];
+  /** The lease's own: its CLAUDE_CONFIG_DIR, log, scratch dir and results subdir (readable and writable). */
+  own: string[];
+}
+
+/**
+ * Per-lease read fences of a worker's sandbox (security-gaps.md B1): its sandboxed Bash cannot read another lease's
+ * transcripts, log, run record, submission or scratch, nor a coordinator session's config; its own are re-opened.
+ * Each shared dir is denied as the region glob `<dir>/**\/*`: the Claude Code sandbox (sandbox-runtime 0.0.81)
+ * re-emits a literal deny that lies inside an allowed dir (the state dir) after every allow, which would close the
+ * re-opens too, while a glob deny keeps the allows it covers (measured; the dirs' own listings of lease ids stay
+ * readable). Seatbelt refuses a rename inside a read-denied dir, so a write-only results dir breaks the atomic
+ * `work submit`: each lease writes its own results subdir instead (handoff.ts leaseResultsDir). Unchanged without
+ * a sandbox (coordinator.sandbox false, container runtime).
+ */
+export function withLeaseFences(settings: Record<string, unknown>, f: LeaseFence): Record<string, unknown> {
+  const sandbox = settings.sandbox as { filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[] } } | undefined;
+  if (!sandbox) return settings;
+  const fs = sandbox.filesystem;
+  return {
+    ...settings,
+    sandbox: {
+      ...sandbox,
+      filesystem: {
+        ...fs,
+        denyRead: [...fs.denyRead, ...f.shared.map((d) => `${d}/**/*`)],
+        allowRead: [...new Set([...fs.allowRead, ...f.readable, ...f.own])],
+        allowWrite: [...new Set([...fs.allowWrite, ...f.own])],
+      },
+    },
+  };
+}
+
 /** Shell metacharacters and globs a verification command may not contain in the host runtime. */
 const UNSAFE_COMMAND = /[*?;&|`$<>(){}\[\]\\!#~'"\n\r]/;
 /**
@@ -377,7 +413,7 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
-    ...(auth === 'login' ? {} : { apiKeyHelper: opts.paths ? apiKeyHelperFor(opts.paths) : host ? apiKeyHelperFor(runtimePaths()) : API_KEY_HELPER }),
+    ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
     ...(sandboxed && hs ? { sandbox: withOwnerSandbox(hs.sandbox, ssh, cfg.coordinator?.allowedDomains ?? []) } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
@@ -599,11 +635,11 @@ export interface TelegramDecision {
   server?: TelegramServer;
 }
 
-/** Channel facts inside the runtime: the mounted token, the runtime kind, the network, and the probe (when run). */
+/** Channel facts inside the runtime: the mounted token, the runtime kind and the probe (when run). */
 export function runtimeChannelFacts(cfg: MinionsConfig, token: MountedToken, probe: ChannelFacts['probe'], hostRuntime = runtimeMode() === 'host-runtime'): ChannelFacts {
   return {
     token: token.state, ...(token.state === 'invalid' ? { tokenDetail: `mounted but ${token.detail}` } : {}),
-    runtime: hostRuntime ? 'host' : 'docker', network: cfg.container.network, probe,
+    runtime: hostRuntime ? 'host' : 'docker', probe,
   };
 }
 
@@ -625,7 +661,7 @@ export function decideTelegram(cfg: MinionsConfig, token: MountedToken, probe: C
  */
 export function launchFingerprint(cfg: MinionsConfig, token: MountedToken): string {
   const tok = token.state === 'ok' ? createHash('sha256').update(token.token).digest('hex').slice(0, 16) : token.state;
-  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, network: cfg.container.network, token: tok })).digest('hex').slice(0, 16);
+  return createHash('sha256').update(JSON.stringify({ channel: cfg.communication.channel, token: tok })).digest('hex').slice(0, 16);
 }
 
 export interface LaunchRecord {

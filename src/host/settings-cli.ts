@@ -6,8 +6,8 @@
 // `settings requests [--all]` lists the upgrade and publish requests recorded in the runtime (src/runtime/change-requests.ts);
 // `settings requests add upgrade|publish` records one in the runtime; `settings requests apply <id>` on the host
 // approves one from the terminal (a publish request is pushed after a confirmation); the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
-// `settings requests observe <text>` on the host builds the observation bundle in this project's runtime and files it
-// into the intake project directly (docs/design/multi-project.md part 5).
+// `settings requests observe [text]` on the host builds the observation bundle in this project's runtime and files it
+// into the intake project directly (docs/design/multi-project.md part 5); without text and --task, a project observation.
 import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { projectOverlayText } from './control-overlay.js';
@@ -20,10 +20,10 @@ import { readJson } from '../core/fsutil.js';
 import { openBacklog } from '../backlog/factory.js';
 import { validateConfig } from '../config/resolve.js';
 import { withControl } from '../runtime/control.js';
-import { observationSections, recordObservationRequest, renderObservation, resolveObservationTask } from '../runtime/observation.js';
+import { recordObservation } from '../runtime/observation.js';
 import {
   FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
-  runtimeProjectFacts, TASK_ID_PATTERN, withRequestDb, type ChangeRequestView, type RecordResult,
+  runtimeProjectFacts, TASK_ID_PATTERN, upgradeNext, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, headOf } from '../runtime/worktree.js';
@@ -31,10 +31,9 @@ import { fileObservation, markIn, NO_INTAKE, applyFromTerminal, realObservationD
 import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
-import { Compose } from './docker.js';
-import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime } from './runtime.js';
 import {
   SETTING_GROUPS, formatValue, listSettings, loadSettingsContext, parseSettingValue, planSetting, requireSetting, takesEffectOf, writeSetting,
   type SettingChange, type SettingClass, type SettingLayer, type SettingView, type SettingsContext, type TakesEffect,
@@ -47,9 +46,8 @@ export interface SettingsRuntime {
 }
 
 export const defaultSettingsRuntime: SettingsRuntime = {
-  running: (p) => (runtimeOf(p) === 'host' ? new HostRuntime(p).isRunning() : new Compose(p.projectId).isRunning()).catch(() => false),
-  exec: (p, args) => (runtimeOf(p) === 'host' ? new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000 })
-    : new Compose(p.projectId).exec(args, { allowFailure: true, timeoutMs: 120_000 })),
+  running: (p) => new HostRuntime(p).isRunning().catch(() => false),
+  exec: (p, args) => new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000 }),
 };
 
 export interface SettingsApplyDeps {
@@ -73,9 +71,18 @@ export interface RestartOutcome { action: 'restarted' | 'refused' | 'not-running
 
 export const RESTART_LATER = 'Restart the coordinator later with `minions settings restart` (graceful: waits for no active workers).';
 
-/** Graceful coordinator restart in the runtime: refused (not forced) while worker leases are active. */
+/**
+ * Graceful coordinator restart in the runtime: refused (not forced) while worker leases are active. Runs the
+ * `workspace setup` step of `minions start` first, through the shim (outside the sandbox), so git.identity applies
+ * (docs/design/host-only-runtime.md H4).
+ */
 export async function restartCoordinator(project: ProjectJson, runtime: SettingsRuntime): Promise<RestartOutcome> {
   if (!(await runtime.running(project))) return { action: 'not-running', detail: 'the runtime is not running; the next `minions start` uses the new settings' };
+  const setup = await runtime.exec(project, ['minions', 'workspace', 'setup', '--json']);
+  if (setup.code !== 0) {
+    const env = lastJson(setup.stdout);
+    return { action: 'failed', detail: `workspace setup failed: ${env?.error?.message ?? ((setup.stderr || setup.stdout).trim().split('\n').at(-1) ?? 'no output')}` };
+  }
   const r = await runtime.exec(project, ['minions', 'coordinator', 'restart', '--recover', '--json']);
   const env = lastJson<{ action?: string; reason?: string }>(r.stdout);
   if (env?.ok) return { action: 'restarted', detail: `${env.data?.action ?? 'restarted'} (${env.data?.reason ?? ''})` };
@@ -112,13 +119,11 @@ export interface SetResult {
   dryRun: boolean;
   loosens: string | null;
   needsRestart: boolean;
-  /** The change needs `minions upgrade` (class recreate); never run from here, only offered as a next step. */
-  needsUpgrade: boolean;
-  /** How a change of this setting takes effect (live / restart / recreate). */
+  /** How a change of this setting takes effect (live / restart / fixed). */
   class: SettingClass;
   /** Host-owned setting (policy, permissions, isolation). */
   hostOwned: boolean;
-  /** When this change takes effect: now, after a coordinator restart, or after an upgrade; null when nothing changed. */
+  /** When this change takes effect: now or after a coordinator restart; null when nothing changed. */
   takesEffect: TakesEffect | null;
   /** One-line explanation of takesEffect (empty when nothing changed). */
   effect: string;
@@ -127,14 +132,11 @@ export interface SetResult {
   nextSteps: string[];
 }
 
-export const UPGRADE_LATER = 'Run `minions upgrade` to recreate the container with the new value (volumes are kept).';
-
 /** The one-line explanation of when a change takes effect. */
 export function effectText(t: TakesEffect | null, dryRun = false): string {
   const w = dryRun ? 'would take' : 'takes';
   if (t === 'now') return `${w} effect now: the runtime reads the regenerated config on its next command (the coordinator prompt catches up at its next restart)`;
   if (t === 'restart') return `${w} effect after a coordinator restart (\`minions settings restart\`; graceful, refused while workers are active)`;
-  if (t === 'upgrade') return `${w} effect after \`minions upgrade\` (the container is recreated, volumes kept)`;
   return '';
 }
 
@@ -148,7 +150,7 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
     if (o.expectRevision !== undefined) throw new MinionsError('PRECONDITION', `--expect-revision applies to configuration settings; ${key} is a runtime control.`);
     const which = key === 'pause.intake' ? 'intake' : 'starts';
     const from = ctx.paused ? (ctx.paused[which] ? 'paused' : 'running') : null;
-    const base = { key, from, to: value, layer: 'runtime' as const, file: null, dryRun, loosens: null, needsRestart: false, needsUpgrade: false,
+    const base = { key, from, to: value, layer: 'runtime' as const, file: null, dryRun, loosens: null, needsRestart: false,
       class: def.class, hostOwned: def.hostOwned, restart: null, warnings: [] };
     const now = (changed: boolean) => ({ takesEffect: changed ? 'now' as const : null, effect: changed ? `${dryRun ? 'would take' : 'takes'} effect now: applied to the running runtime` : '' });
     if (!(await deps.runtime.running(project))) {
@@ -166,7 +168,7 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
   if (o.expectRevision !== undefined && change.revision !== o.expectRevision) throw revisionConflict(change.file, o.expectRevision, change.revision);
   const result: SetResult = {
     key, from: change.from, to: change.to, layer, file: change.file, changed: change.changed, written: false, dryRun,
-    loosens: change.loosens, needsRestart: change.needsRestart, needsUpgrade: change.needsUpgrade, class: change.class, hostOwned: change.hostOwned,
+    loosens: change.loosens, needsRestart: change.needsRestart, class: change.class, hostOwned: change.hostOwned,
     takesEffect: change.changed ? takesEffectOf(change.class) : null, effect: '', restart: null, warnings: [...change.warnings], nextSteps: [],
   };
   result.effect = effectText(result.takesEffect, dryRun);
@@ -180,7 +182,6 @@ export async function applySetting(ctx: SettingsContext, key: string, input: str
   result.written = true;
   if (layer === 'shared') result.nextSteps.push(`Commit ${change.file} so the change reaches everyone using this repository.`);
   if (change.needsRestart) result.restart = await maybeRestart(project, o, deps);
-  if (change.needsUpgrade) result.nextSteps.push(UPGRADE_LATER);
   return result;
 }
 
@@ -203,7 +204,7 @@ export function formatList(views: SettingView[]): string {
     const items = views.filter((v) => v.group === g);
     if (!items.length) continue;
     out.push(`${g}:`);
-    for (const v of items) out.push(`  ${v.key} = ${formatValue(v.value)}  (${v.source}${v.needsRestart ? '; restart' : ''}${v.needsUpgrade ? '; upgrade' : ''}${v.hostOwned ? '; host-owned' : ''})`);
+    for (const v of items) out.push(`  ${v.key} = ${formatValue(v.value)}  (${v.source}${v.needsRestart ? '; restart' : ''}${v.hostOwned ? '; host-owned' : ''})`);
   }
   return out.join('\n');
 }
@@ -228,7 +229,7 @@ export interface SettingsCliIO {
 
 async function currentProject(): Promise<ProjectJson> {
   const { projectId } = await projectForPath(process.cwd());
-  return loadProjectJson(projectId);
+  return loadHostProject(projectId);
 }
 
 export function registerSettings(program: Command, io: SettingsCliIO): Command {
@@ -267,7 +268,7 @@ export function registerSettings(program: Command, io: SettingsCliIO): Command {
 
 /**
  * `settings requests [--all]` (runtime: its own DB; host: through the runtime) and the hidden runtime-only
- * `settings requests mark <id> --status <s>` the host calls with its outcome (scripts/dev/self-update.mjs).
+ * `settings requests mark <id> --status <s>` the host calls with its outcome.
  */
 function registerRequests(settings: Command, runtime: SettingsRuntime): void {
   const requests = settings.command('requests')
@@ -298,7 +299,7 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       emit(await recordFromRuntime(kind, o, dryRun), { json, human: formatRecord });
     }));
   requests.command('apply <requestId>')
-    .description('Host: approve an open request <requestId> here instead of in Telegram (publish: pushed after a confirmation; upgrade: marked confirmed for `minions upgrade`)')
+    .description('Host: approve an open request <requestId> here instead of in Telegram (publish: pushed after a confirmation; upgrade: marked confirmed for the host service or `minions upgrade`)')
     .option('--dry-run', 'show the checks; change nothing')
     .action(action(async (requestId: string, _o: unknown, c: Command) => {
       const { json, dryRun } = globalOpts(c);
@@ -307,13 +308,12 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       emit(r, { json, human: formatTerminalApply });
     }));
   requests.command('observe [text]')
-    .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); prints the new task id')
+    .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); without text, the whole project (or the --task); prints the new task id')
     .option('--task <id>', 'the task it is about (default: a task-N in the text)')
     .action(action(async (text: string | undefined, o: { task?: string }, c: Command) => {
       const { json } = globalOpts(c);
       if (runtimeMode() !== 'host') { emit(await recordTerminalObservation(await stdinText(), o.task), { json, human: formatRequestLine }); return; }
-      if (!text?.trim()) throw new MinionsError('PRECONDITION', 'Say what you saw: `minions settings requests observe "<text>" [--task <id>]`.');
-      const r = await observeFromTerminal(await currentProject(), text.trim(), o.task);
+      const r = await observeFromTerminal(await currentProject(), text?.trim() ?? '', o.task);
       emit(r, { json, human: (x: typeof r) => `Filed as ${x.taskId} in ${x.intake} (request ${x.requestId}).` });
     }));
   requests.command('serve', { hidden: true })
@@ -389,18 +389,21 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
   }
 }
 
-/** Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it). */
+/**
+ * Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it).
+ * The text on stdin; empty with no --task: a project observation, as a bare `/observe` (src/runtime/observation.ts).
+ */
 async function recordTerminalObservation(text: string, task: string | undefined): Promise<ChangeRequestView> {
-  if (!text.trim()) throw new MinionsError('PRECONDITION', 'The observation text is empty (pass it on stdin).');
   if (task !== undefined && !TASK_ID_PATTERN.test(task)) throw new MinionsError('PRECONDITION', `--task: "${displayText(task).slice(0, 40)}" is not a task id (task-<n>).`);
   const paths = runtimePaths();
   const config = withControl(validateConfig(await readJson(paths.configJson), paths.configJson), paths.state);
   return withRequestDb(async (db) => {
-    const taskId = resolveObservationTask({ explicit: task ?? null, replied: null, text });
     const backlog = openBacklog(config, { idempotency: { get: (k) => db.idempotency.get(k), put: (k, t) => db.idempotency.put(k, t) }, root: paths.backlog });
-    const t = taskId ? await backlog.getTask(taskId).catch(() => null) : null;
-    const bundle = renderObservation(observationSections({ db, state: paths.state, config, text: text.trim(), taskId, reply: null, task: t, now: new Date() }));
-    return recordObservationRequest(db, { text, taskId, bundle, via: 'terminal' });
+    const r = await recordObservation({
+      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, via: 'terminal',
+      tasks: () => backlog.listTasks(), getTask: (id) => backlog.getTask(id),
+    });
+    return r.request;
   });
 }
 
@@ -409,7 +412,7 @@ const stdinText = async (): Promise<string> => { const parts: Buffer[] = []; for
 function formatTerminalApply(r: TerminalApply): string {
   if (r.kind === 'upgrade') {
     return r.approved
-      ? `Upgrade request ${r.request.id} approved (confirmed). Run \`minions upgrade\` to apply it (the dev self-update script takes it by itself).`
+      ? `Upgrade request ${r.request.id} approved (confirmed). ${upgradeNext(r.request.payload)}`
       : `dry run: upgrade request ${r.request.id} (${r.request.summary}) would be approved; nothing changed.`;
   }
   if (!r.result) return `dry run: ${r.plan.commits} commit(s) to ${r.plan.base} at ${r.plan.sha.slice(0, 12)} pass the checks (${r.mode}); nothing was pushed.`;
@@ -441,7 +444,7 @@ async function hostRequests(project: ProjectJson, runtime: SettingsRuntime, all:
 async function listAction(project: ProjectJson, json: boolean, runtime: SettingsRuntime): Promise<void> {
   const ctx = await loadSettingsContext(project, {
     pausedState: (p) => runtimePaused(p, runtime),
-    controlOverlay: (p) => projectOverlayText(p, { running: () => runtime.running(p), exec: (args) => runtime.exec(p, args) }),
+    controlOverlay: (p) => projectOverlayText(p),
   });
   const views = listSettings(ctx);
   emit({ projectId: project.projectId, settings: views, ...(ctx.overlayWarning ? { overlayWarning: ctx.overlayWarning } : {}) },

@@ -1,11 +1,10 @@
-// Runtime selection (host-controlled `runtime` in project.json / defaults.json) and the host runtime:
-// agents run directly on the Mac, without Docker. This is LESS SAFE and is never the default.
+// The host runtime, the only runtime (docs/design/host-only-runtime.md H1): agents run directly on the Mac.
 //
 // - The selection lives only in host-side files (project.json, <MINIONS_HOME>/defaults.json). The
 //   strict MinionsConfig schema has no such field, so a repository's .minions/config.json cannot
 //   downgrade isolation.
 // - Agents never work in the user's checkout: they get their own clone and state under
-//   <project>/host/{workspace,state}, seeded from a Git bundle of the base branch (as in the container).
+//   <project>/host/{workspace,state}, seeded from a Git bundle of the base branch.
 // - Every runtime process (coordinator, hooks, helpers, git credential helper) gets the same environment
 //   from the `minions` shim in <project>/host/bin, which pins MINIONS_RUNTIME=host and the paths.
 // - The coordinator runs in a dedicated tmux server (`tmux -L minions-<id>`), never the user's default one.
@@ -24,25 +23,15 @@ import { shQuote } from '../runtime/coordinator.js';
 import { hardenedGitArgs, hardenedGitEnv } from '../runtime/git-hardening.js';
 import { moveKeychainTokensToFileStore, type MovedToken } from './credentials.js';
 import { KEY_HELPER_TTL_MS, authOf, isKeyAuth } from './auth.js';
-import { packageRoot, type Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
+import { packageRoot } from '../core/paths.js';
 import type { ProjectJson } from './project.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 
-export { RUNTIMES, RuntimeKindSchema, runtimeOf, type RuntimeKind } from './runtime-kind.js';
+export { runtimeOf, type RuntimeKind } from './project.js';
 
-/** Shown by the wizard, `minions runtime set host`, every `minions start` in host mode, and doctor. */
-export const HOST_RUNTIME_WARNING = [
-  'WARNING: host runtime (no Docker) is less safe than the container.',
-  '  Agents run as your macOS user: they can use your files, Keychain, SSH keys, network and credentials.',
-  '  There are no container limits (CPU, memory, processes, read-only filesystem).',
-  '  Prompt injection in repository, issue or web content could act on your machine.',
-  '  minions enables the Claude Code sandbox and denies common credential paths; that narrows, but is not, a container boundary.',
-  '  Use Docker (`minions runtime set docker`) for repositories and tasks you do not fully trust.',
-];
-export const HOST_RUNTIME_SHORT = 'host runtime (no Docker): agents run as your macOS user with access to your files, Keychain, SSH keys, network and credentials; no container limits. Use Docker for untrusted repositories.';
-
-/** What the user types to confirm switching to the host runtime. */
-export const HOST_CONFIRM_WORD = 'host';
+/** What agents can reach, stated once at setup (host-only-runtime.md H8: no per-start warning, no typed confirmation). */
+export const HOST_RUNTIME_SHORT = 'agents run as your macOS user with access to your files, Keychain, SSH keys, network and credentials; the Claude Code sandbox (coordinator.sandbox, on by default) and the credential deny rules narrow that.';
 
 // ---------------------------------------------------------------- environment + shims
 

@@ -170,8 +170,8 @@ describe('work run with the Codex adapter (gate pilot, fake codex)', () => {
     const raw = readFileSync(submissionPath(r.paths, b.leaseId), 'utf8');
     for (const s of [KEY, gh, 'abcdefgh12345678']) expect(raw).not.toContain(s);
     const s = submitted(r, b);
-    expect(s.summary).toBe('Reviewed with sk-[REDACTED].');
-    expect(s.findings).toEqual(['env had GH_TOKEN=gh*_[REDACTED]', 'Authorization: Bearer [REDACTED]']);
+    expect(s.summary).toBe('Reviewed with [REDACTED].');
+    expect(s.findings).toEqual(['env had GH_TOKEN=[REDACTED]', 'Authorization: Bearer [REDACTED]']);
     expect(await recordSubmitted(r.sched, r.paths, b.leaseId)).toMatchObject({ valid: true, approved: true });
   });
 

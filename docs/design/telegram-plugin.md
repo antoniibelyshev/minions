@@ -6,6 +6,9 @@ filed phase tasks 182-184 instead of proposing them from scratch. Background: [t
 (server, token isolation, one poller, inbound/outbound formats, threading), [telegram.md](telegram.md),
 [coordinator-sessions.md](coordinator-sessions.md) (threads and refs), [smaller-minions.md](smaller-minions.md) (the size goal).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Every section below states a **decision** and the **reason**. Code is out of scope here.
 
 ## What moves and what stays

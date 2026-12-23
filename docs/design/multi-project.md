@@ -4,6 +4,9 @@ Status: **design only (task-149), nothing built.** The owner picks parts in the 
 picked part becomes the tasks listed under [Implementation tasks](#implementation-tasks). Summary in
 [autonomy.md Decision 21](autonomy.md#decision-21-one-owner-many-projects-design).
 
+**Removed 2026-12 (owner request):** the per-project owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 The owner runs several minions projects on one Mac and manages each by hand: a doctor, an upgrade, a `/budget`, a
 bot and a `minions start` per project, and nothing comes back after a reboot. This document also covers the second half
 of the goal "Observations from real use": filing an observation from any project into this team's intake in one action.
@@ -162,7 +165,7 @@ the coordinator wrapper detached, the dispatcher and supervisor through the wrap
 recorded interrupted by the existing recovery and re-queued by its rule. **Telegram is the gap:** Claude Code asks to
 confirm the development channel at every start (host-runtime.md "Telegram on the host"), so a detached start has no
 poller until the owner attaches once. The host bot then says "project X is back; attach once for Telegram:
-`minions start` in <repo>". Until then the team works and its notices queue in the outbox.
+`minions start` in <repo>" (a project without a Telegram token just gets "is back after the restart"). Until then the team works and its notices queue in the outbox.
 
 **Failure modes.** A stale coordinator or helper lock: the locks carry pid, start time and boot id, so a lock from
 before the reboot is already stale to `start`; a live holder means the project is running and the pass skips it.
@@ -211,6 +214,16 @@ dispatcher log tail filtered to the task (40 lines). **No secrets:** the whole b
 (src/runtime/context-reset.ts: `redact` from src/core/output.ts plus the key=value masking), the home directory is
 replaced by `~`, and env, secrets, credentials and `access.json` are never read. **Size:** at most 8 KB of
 description; sections are cut tail-first in the order log, notes, leases, and the cut is stated.
+
+**Project observation** (task-202). A bare `/observe` (no text, no `--task`), or `settings requests observe` without
+text, captures the whole project as it is now instead of one incident: the header ("project observation (no text)",
+the replied-to message), outcomes since the last retrospective (the status outcome line) and the last five outcome
+records; the tasks that are awaiting-human, blocked or changes-requested with their last note line, and the
+dispatcher's open holds; spend today against the caps (tokens, attempts, cap reached or not) and the owner budget
+percent; the last integration and the queue; open owner questions (count and keys); and the last 20 error or warning
+lines of `logs/dispatcher.log` and `logs/telegram-gateway.log`. Same redaction and 8 KB cut, in the order logs, then
+task lists, then the rest; the header and the spend stay. `--task` without text files that task's bundle with "task
+observation (no text)"; the usage line is only the answer to a `--task` that is not a task id.
 
 **Rejected.** (a) The source coordinator files into the target's backlog itself: its sandbox denies other projects'
 dirs by design, and opening that would let any project's agents write another team's backlog. (b) Forward to the

@@ -76,8 +76,6 @@ const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@\[\]-]*$/, 'must be 
 /** Git branch name; also passed to git argv, so it may not start with '-' or contain '..'. */
 const branchName = z.string().regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, 'must be a plain git branch name');
 const port = z.number().int().min(1).max(65535);
-/** A local clock time "HH:MM" (routine.digestAt). */
-export const DIGEST_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** A local time window "HH:MM-HH:MM" (routine.overnight); it may cross midnight. */
 export const OVERNIGHT_WINDOW = /^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** Whether Intl knows this IANA time zone (no dependency: the runtime's ICU data). */
@@ -112,12 +110,6 @@ export const SECRET_NAME = /^[A-Z][A-Z0-9_]{1,63}$/;
  * it reads code and config (the worker's unsandboxed hooks inherit the env).
  */
 export const RESERVED_ENV = /^(CLAUDE_|ANTHROPIC_|MINIONS_|TELEGRAM_|GIT_|GH_|SSH_|LD_|DYLD_|NODE_(?!ENV$)|NPM_CONFIG_|PYTHON|PERL|RUBY|XDG_|BASH|ZDOTDIR$|ENV$|SHELL|IFS$|PS4$|PROMPT_COMMAND$|PATH$|HOME$|TMPDIR$|USER$|LOGNAME$|(HTTPS?|ALL|NO|FTP)_PROXY$|SSL_CERT_|CURL_|CARGO_HOME$|RUSTUP_HOME$|GO(PATH|ROOT|BIN|TOOLCHAIN)$|UV_(INSTALL_DIR|TOOL_DIR|TOOL_BIN_DIR|PYTHON_INSTALL_DIR)$)/;
-
-/** A Debian package name (Debian Policy 5.6.1), as `container.aptPackages` takes it: no version, no architecture. */
-export const APT_PACKAGE = /^[a-z0-9][a-z0-9+.-]{1,99}$/;
-export const MAX_APT_PACKAGES = 50;
-export const AptPackagesSchema = z.array(z.string().regex(APT_PACKAGE, 'must be a Debian package name (lowercase letters, digits, + - .)'))
-  .max(MAX_APT_PACKAGES);
 
 /** A project-defined worker role (D3). */
 
@@ -243,23 +235,6 @@ export const MinionsConfigSchema = z.object({
       requiredLabels: z.array(nonEmpty),
       allowedPaths: z.array(nonEmpty).min(1),
     }).strict(),
-  }).strict(),
-  container: z.object({
-    workspace: z.literal('named-volume'),
-    cpus: z.number().positive(),
-    memoryMiB: z.number().int().min(512),
-    pidsLimit: z.number().int().min(64),
-    /** Size cap (MiB) of the container's /tmp tmpfs, which is RAM counted against memoryMiB; unset = 1024. Large temp data goes to TMPDIR on disk. */
-    tmpSizeMiB: z.number().int().min(64).optional(),
-    publishPorts: z.array(z.object({ host: port, container: port }).strict()),
-    network: z.enum(['outbound-internet', 'none']),
-    /** Docker runtime: Debian packages added to the image (a derived image, rebuilt by `minions start` / `upgrade`). */
-    aptPackages: AptPackagesSchema.optional(),
-    /**
-     * Docker runtime: GPUs in the container. Unset/"auto" = every NVIDIA GPU when the host has the NVIDIA container
-     * toolkit (Linux); "nvidia" always; "none" never. Docker on macOS cannot pass Metal (MPS) through.
-     */
-    gpus: z.enum(['auto', 'nvidia', 'none']).optional(),
   }).strict(),
   execution: z.object({
     maxActiveTasks: z.number().int().min(1),
@@ -449,12 +424,7 @@ export const MinionsConfigSchema = z.object({
     enabled: z.boolean().optional(),
     /** Minutes between routine passes (default 15). */
     tickMinutes: z.number().int().min(1).max(1440).optional(),
-    /**
-     * Local digest times, "HH:MM" in `timezone` (default ["08:00"], phase 4): the routine wakes the coordinator to
-     * send one digest with the held notifications and questions; a missed time is caught up at the next pass.
-     */
-    digestAt: z.array(z.string().regex(DIGEST_TIME, 'must be HH:MM (00:00 to 23:59)')).min(1).max(4).optional(),
-    /** IANA time zone of digestAt and of the routine's days (default Europe/Berlin). */
+    /** IANA time zone of the routine's days and the overnight window (default Europe/Berlin). */
     timezone: z.string().min(1).refine(isTimeZone, 'must be an IANA time zone such as Europe/Berlin').optional(),
     /**
      * Planning wakes (docs/design/autonomy.md Decision 16): with the queue empty and an open goal in the goals file, wake

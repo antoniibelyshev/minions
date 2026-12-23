@@ -18,7 +18,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { HOST_GIT } from './discovery.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { fastForwardBase, type FfResult } from './pull.js';
 import { secretLikePaths } from './transfer.js';
 

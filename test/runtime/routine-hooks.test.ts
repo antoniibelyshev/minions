@@ -222,18 +222,12 @@ describe('routine.* settings', () => {
   });
 });
 
-describe('routine.digestAt and routine.timezone settings (task-68.5)', () => {
-  it('declared live and not host-owned; parsed as a list and a text; more digests loosen', () => {
-    const at = settingDef('routine.digestAt')!;
+describe('routine.timezone setting (task-68.5)', () => {
+  it('declared live and not host-owned; parsed as a text', () => {
     const tz = settingDef('routine.timezone')!;
-    expect(viewSetting(at, settingsCtx())).toMatchObject({ type: 'list', class: 'live', hostOwned: false, value: undefined });
     expect(viewSetting(tz, settingsCtx())).toMatchObject({ type: 'text', class: 'live', hostOwned: false, value: undefined });
-    expect(parseSettingValue(at, '08:00, 18:00')).toEqual(['08:00', '18:00']);
-    expect(parseSettingValue(at, 'default')).toBeUndefined();
     expect(parseSettingValue(tz, 'Europe/Berlin')).toBe('Europe/Berlin');
     expect(parseSettingValue(tz, '  ')).toBeUndefined(); // optional: empty = default; an unknown zone fails the config schema
-    expect(at.loosens!(undefined, ['08:00', '18:00'])).toMatch(/more digests a day \(2/);
-    expect(at.loosens!(['08:00', '18:00'], ['09:00'])).toBeNull();
   });
 });
 

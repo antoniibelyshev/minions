@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Command } from 'commander';
-import { buildProgram } from '../src/program.js';
+import { buildProgram, fromCommanderError, throwCommanderErrors } from '../src/program.js';
+import { reportError } from '../src/core/output.js';
 import { generatePlugin } from '../src/plugin/generate.js';
 import { MODES } from '../src/config/schema.js';
 import {
@@ -27,7 +28,7 @@ async function run(args: string[]): Promise<{ out: string; code: number | undefi
 }
 
 /** Like run(), but with MINIONS_RUNTIME forced to `mode` (only for commands that fail closed before touching state). */
-async function runIn(mode: 'container', args: string[]): Promise<{ out: string; code: number | undefined }> {
+async function runIn(mode: 'host', args: string[]): Promise<{ out: string; code: number | undefined }> {
   const runtime = process.env.MINIONS_RUNTIME;
   process.env.MINIONS_RUNTIME = mode;
   try { return await runHost(args); } finally {
@@ -147,14 +148,15 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
-  it('`setup --help` and `init --help` give the mode-dependent --runtime default (host for supervised)', async () => {
+  it('`setup` and `init` have no --runtime option; `runtime` and `tools` are gone (host-only-runtime.md F-1)', async () => {
     for (const cmd of ['setup', 'init']) {
       const { out, code } = await run([cmd, '--help']);
       expect(code, cmd).toBe(0);
-      const flat = out.replace(/\s+/g, ' ');
-      expect(flat, cmd).toContain('default: host for supervised mode, docker otherwise');
-      expect(flat, cmd).not.toContain('docker (default)');
+      expect(out, cmd).not.toContain('--runtime');
     }
+    const names = buildProgram().commands.map((c) => c.name());
+    expect(names).not.toContain('runtime');
+    expect(names).not.toContain('tools');
   });
 
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
@@ -202,16 +204,49 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(JSON.parse(help.out).error.code).toBe('NOT_FOUND');
   });
 
-  it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the container (no stack trace)', async () => {
+  it('with --json, commander errors are an ok:false envelope on stdout (the src/cli.ts path)', async () => {
+    const runJson = async (args: string[]) => {
+      const program = buildProgram();
+      throwCommanderErrors(program);
+      let out = '';
+      const write = process.stdout.write.bind(process.stdout);
+      const writeErr = process.stderr.write.bind(process.stderr);
+      const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
+      process.stdout.write = sink;
+      process.stderr.write = sink;
+      let code = 0;
+      try {
+        await program.parseAsync(['node', 'minions', ...args]);
+      } catch (err) {
+        code = reportError(fromCommanderError(err), { json: true });
+      } finally {
+        process.stdout.write = write;
+        process.stderr.write = writeErr;
+      }
+      return { out, code };
+    };
+    const unknown = await runJson(['stop', '--json']);
+    expect(unknown.code).toBe(8);
+    expect(JSON.parse(unknown.out)).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', message: expect.stringContaining("unknown command 'stop'") } });
+    const missing = await runJson(['backlog', 'goals', 'propose', '--draft', '{}', '--json']);
+    expect(missing.code).toBe(11);
+    expect(JSON.parse(missing.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('--session') } });
+    const option = await runJson(['status', '--bogus', '--json']);
+    expect(JSON.parse(option.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: expect.stringContaining('--bogus') } });
+    const sub = await runJson(['work', '--json']);
+    expect(JSON.parse(sub.out)).toMatchObject({ ok: false, error: { code: 'PRECONDITION', message: 'A subcommand is required.' } });
+  });
+
+  it('`doctor` fails closed with INCOMPATIBLE_RUNTIME inside the agent runtime (no stack trace)', async () => {
     // requireMode('host') runs before any runtime state is opened, so this never touches /state.
     for (const args of [['doctor']]) {
-      const { out, code } = await runIn('container', [...args, '--json']);
+      const { out, code } = await runIn('host', [...args, '--json']);
       expect(code, args.join(' ')).toBe(6);
       const parsed = JSON.parse(out) as { ok: boolean; error: { code: string; hint?: string } };
       expect(parsed.ok).toBe(false);
       expect(parsed.error.code).toBe('INCOMPATIBLE_RUNTIME');
       expect(parsed.error.hint).toMatch(/host/);
-      const human = await runIn('container', [...args]);
+      const human = await runIn('host', [...args]);
       expect(human.code).toBe(6);
       expect(human.out).toContain('error [INCOMPATIBLE_RUNTIME]');
       expect(human.out).not.toMatch(/\n\s+at /);
@@ -238,7 +273,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('the removed `mode show` and `channel show` are unknown commands; `runtime show` stays', async () => {
+  it('the removed `mode show` and `channel show` are unknown commands', async () => {
     for (const parent of ['mode', 'channel']) {
       const { out, code } = await run([parent, 'show']);
       expect(code, parent).not.toBe(0);
@@ -248,7 +283,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     const subs = (n: string) => program.commands.find((c) => c.name() === n)!.commands.map((c) => c.name());
     expect(subs('mode')).toEqual(['set']);
     expect(subs('channel')).toEqual(['set']);
-    expect(subs('runtime')).toEqual(['show', 'set']);
   });
 
   it('`minions help <unknown>` fails with NOT_FOUND', async () => {

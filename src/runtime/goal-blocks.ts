@@ -2,7 +2,7 @@
 // owner's compute poll (Run now / Schedule overnight / Skip) and applying its answer, without a model turn.
 //
 // - `record blocked compute` makes the runtime (not the model) enqueue one `question` outbox item, key
-//   `compute:<goalId>:<fingerprint>.<goal hash>`, held per the owner's holds (questions: the digest by default). Never asked again
+//   `compute:<goalId>:<fingerprint>.<goal hash>`. Never asked again
 //   while the key exists, and never when the owner already skipped the same job for the unchanged goal.
 // - `answer run-now|overnight` creates the job task once (idempotency key = the poll key, labels `job` and
 //   `goal:<id>`, provenance user-decision), records the choice and, for overnight, the next window start; `skip`
@@ -16,7 +16,6 @@ import type { BacklogAdapter, Task } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import type { RuntimeDb } from './db.js';
-import { holdFor } from './digest.js';
 import { activeJobOf, cancelJob, queueJob } from './jobs.js';
 import {
   COMPUTE_OPTIONS, computeKey, goalHashOf, goalsView, jobFingerprint, JobDraftSchema, readAdoptedGoals, readGoalsState, withGoalsLock, writeGoalsState,
@@ -66,8 +65,8 @@ export function computePollText(goalTitle: string, jobTitle: string, spec: Pick<
 
 /**
  * The compute choice an owner answer stands for, else null: a poll vote by its option ids (one option: 0 Run now,
- * 1 Schedule overnight, 2 Skip), else the text: an option label, `[poll answer] <question>: <label>`, or a digest
- * answer `Q1 2`.
+ * 1 Schedule overnight, 2 Skip), else the text: an option label, `[poll answer] <question>: <label>`, or its
+ * number (1 to 3).
  */
 export function choiceOfVote(text: string, optionIds?: string): ComputeChoice | null {
   const keys = Object.keys(COMPUTE_OPTIONS) as ComputeChoice[];
@@ -76,7 +75,7 @@ export function choiceOfVote(text: string, optionIds?: string): ComputeChoice | 
   if (t.startsWith('[poll answer]')) t = t.slice(t.lastIndexOf(': ') + 2).trim();
   const byLabel = keys.find((k) => COMPUTE_OPTIONS[k].toLowerCase() === t.toLowerCase());
   if (byLabel) return byLabel;
-  const n = /^(?:Q\d+\s+)?([1-3])$/i.exec(t);
+  const n = /^([1-3])$/.exec(t);
   return n ? keys[Number(n[1]) - 1]! : null;
 }
 
@@ -103,7 +102,7 @@ export interface RecordBlockedInput {
 export interface RecordBlockedResult {
   goalId: string; reason: BlockReason; record: BlockRecord;
   /** compute: the poll (created now, or already asked). */
-  poll: { key: string; created: boolean; heldUntil: string | null } | null;
+  poll: { key: string; created: boolean } | null;
   /** compute: the owner already skipped this job for the goal as it is: not asked again. */
   skipped: boolean;
 }
@@ -160,10 +159,9 @@ async function recordBlockedLocked(d: BlockDeps, input: RecordBlockedInput): Pro
       // The same job for the unchanged goal keeps its poll, the owner's choice and its task.
       if (same) record = { ...record, at: prev.at, ...(prev.poll ? { poll: prev.poll } : {}), ...(prev.taskId ? { taskId: prev.taskId } : {}) };
       if (!record.poll?.choice) {
-        const heldUntil = holdFor(d.db, d.cfg, 'question', undefined, now);
-        const r = enqueue(d.db, { key, kind: 'question', text: computePollText(g.title, job.title, spec), holdUntil: heldUntil,
+        const r = enqueue(d.db, { key, kind: 'question', text: computePollText(g.title, job.title, spec),
           session: input.session ?? null, options: Object.values(COMPUTE_OPTIONS) }, () => now);
-        poll = { key, created: r.created, heldUntil: r.created ? heldUntil : r.item.nextAttemptAt };
+        poll = { key, created: r.created };
         record.poll = record.poll ?? { key, askedAt: r.item.createdAt };
       }
     }
@@ -252,8 +250,8 @@ async function answerComputeLocked(d: BlockDeps & { backlog: () => Promise<Backl
 }
 
 /**
- * Marks the goal's compute poll questions (`compute:<goalId>:*`) answered, so neither the digest nor the sender asks
- * again: answered_at is set, and a still-undelivered (held) question is closed as delivered via `answered`.
+ * Marks the goal's compute poll questions (`compute:<goalId>:*`) answered, so the sender does not ask
+ * again: answered_at is set, and a still-undelivered question is closed as delivered via `answered`.
  */
 function markComputeAnswered(db: RuntimeDb, goalId: string, at: string): void {
   db.transaction(() => {

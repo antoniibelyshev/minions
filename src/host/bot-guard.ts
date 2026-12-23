@@ -6,7 +6,7 @@
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { loadCredentialRefs, projectsUsingBot, type CredentialsJson } from './credentials.js';
-import { Compose, type Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import { hostChannel } from './channel-cli.js';
@@ -19,7 +19,7 @@ export interface BotGuardDeps {
   /** Whether that project's coordinator is running and polling Telegram. */
   coordinatorPollsBot?: (projectId: string) => Promise<boolean>;
   /** Channel resolution (wantsTelegram) of the project being started. */
-  wantsTelegram?: (project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>) => Promise<boolean>;
+  wantsTelegram?: (project: ProjectJson, config: Pick<MinionsConfig, 'communication'>) => Promise<boolean>;
   runner?: Runner;
 }
 
@@ -38,23 +38,7 @@ function launchedWithTelegram(st: { stdout: string } | null): boolean {
 }
 
 /**
- * Whether a registered Docker-runtime project's coordinator is running with Telegram: container running, tmux
- * session `coordinator` present, and its launch record says Telegram is enabled. A running session whose launch
- * record is unreadable counts as polling (fail safe). Host-runtime projects: hostCoordinatorPollsBot.
- */
-export async function dockerCoordinatorPollsBot(projectId: string, runner?: Runner): Promise<boolean> {
-  let project: ProjectJson;
-  try { project = await loadProjectJson(projectId); } catch { return false; }
-  if (runtimeOf(project) === 'host') return false;
-  const compose = new Compose(projectId, runner);
-  if (!(await compose.isRunning().catch(() => false))) return false;
-  const has = await compose.exec(['tmux', 'has-session', '-t', 'coordinator'], { allowFailure: true, timeoutMs: 15_000 }).catch(() => null);
-  if (!has || has.code !== 0) return false;
-  return launchedWithTelegram(await compose.exec(['minions', 'telegram', 'status', '--json'], { allowFailure: true, timeoutMs: 30_000 }).catch(() => null));
-}
-
-/**
- * The same for a host-runtime project (docs/design/host-runtime.md, "Bot guard"): the `coordinator` session on the
+ * Whether a host-runtime project's coordinator is running with Telegram (docs/design/host-runtime.md, "Bot guard"): the `coordinator` session on the
  * project's dedicated tmux server, and `minions telegram status --json` through the project's shim. A running
  * session whose launch record is unreadable counts as polling (fail safe).
  */
@@ -64,11 +48,11 @@ export async function hostCoordinatorPollsBot(project: ProjectJson, runner?: Run
   return launchedWithTelegram(await host.exec(['minions', 'telegram', 'status', '--json'], { allowFailure: true, timeoutMs: 30_000 }).catch(() => null));
 }
 
-/** Whether a registered project's coordinator (either runtime) is running with Telegram; unknown projects: false. */
+/** Whether a registered project's coordinator is running with Telegram; unknown and Docker projects (never started here): false. */
 export async function coordinatorPollsBot(projectId: string, runner?: Runner): Promise<boolean> {
   let project: ProjectJson;
   try { project = await loadProjectJson(projectId); } catch { return false; }
-  return runtimeOf(project) === 'host' ? hostCoordinatorPollsBot(project, runner) : dockerCoordinatorPollsBot(projectId, runner);
+  return runtimeOf(project) === 'host' ? hostCoordinatorPollsBot(project, runner) : false;
 }
 
 /** Other projects whose running coordinator (Docker or host runtime) polls the same bot as `projectId`'s stored token; null when none. */
@@ -98,7 +82,7 @@ export const botConflictError = (c: BotConflict) => new MinionsError('CONFLICT',
  * coordinator polls the same bot. Terminal mode (channel terminal, or auto without a token) is never
  * checked and always starts.
  */
-export async function assertBotFree(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>, deps: BotGuardDeps = {}): Promise<void> {
+export async function assertBotFree(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>, deps: BotGuardDeps = {}): Promise<void> {
   const wants = await (deps.wantsTelegram ?? (async (p, c) => (await hostChannel(p, c)).wantsTelegram))(project, config);
   if (!wants) return;
   const conflict = await findBotConflict(project.projectId, deps);
@@ -106,17 +90,12 @@ export async function assertBotFree(project: ProjectJson, config: Pick<MinionsCo
 }
 
 /**
- * Whether `projectId`'s own coordinator session is running. Docker runtime: container up, tmux session present. Host
- * runtime: the `coordinator` session on the project's dedicated tmux server. `project` saves reading project.json;
- * without either the Docker check runs.
+ * Whether `projectId`'s own coordinator session is running: the `coordinator` session on the project's dedicated tmux
+ * server. `project` saves reading project.json. A Docker project (never started by this version) or none: false.
  */
 export async function ownCoordinatorRunning(projectId: string, runner?: Runner, project?: ProjectJson): Promise<boolean> {
   const p = project ?? await loadProjectJson(projectId).catch(() => null);
-  if (p && runtimeOf(p) === 'host') return new HostRuntime(p, runner).isRunning();
-  const compose = new Compose(projectId, runner);
-  if (!(await compose.isRunning().catch(() => false))) return false;
-  const has = await compose.exec(['tmux', 'has-session', '-t', 'coordinator'], { allowFailure: true, timeoutMs: 15_000 }).catch(() => null);
-  return !!has && has.code === 0;
+  return !!p && runtimeOf(p) === 'host' ? new HostRuntime(p, runner).isRunning() : false;
 }
 
 export type StartBotCheck = { action: 'launch' } | { action: 'attach-existing'; warning: string };
@@ -126,7 +105,7 @@ export type StartBotCheck = { action: 'launch' } | { action: 'attach-existing'; 
  * coordinator is already running: attaching to it adds no second poller, so start only warns and
  * attaches (it must not relaunch or sync that coordinator). Conflict otherwise: refused (CONFLICT).
  */
-export async function startBotCheck(project: ProjectJson, config: Pick<MinionsConfig, 'communication' | 'container'>,
+export async function startBotCheck(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>,
   deps: BotGuardDeps & { ownRunning?: (projectId: string) => Promise<boolean> } = {}): Promise<StartBotCheck> {
   try {
     await assertBotFree(project, config, deps);

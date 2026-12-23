@@ -207,7 +207,7 @@ describe('tested version helpers and doctor hints', () => {
   it('doctor backlog.cli: ok for 1.54.x, warn with a hint otherwise, fail when unusable', () => {
     expect(backlogCliCheck({ code: 0, stdout: '1.54.0\n', stderr: '' })).toEqual({ name: 'backlog.cli', status: 'ok', detail: 'backlog.md 1.54.0' });
     const warn = backlogCliCheck({ code: 0, stdout: '1.60.0\n', stderr: '' });
-    expect(warn).toMatchObject({ name: 'backlog.cli', status: 'warn', hint: expect.stringContaining('minions upgrade') });
+    expect(warn).toMatchObject({ name: 'backlog.cli', status: 'warn', hint: expect.stringContaining('npm install -g backlog.md@1.54.0') });
     expect(warn.detail).toMatch(/^backlog\.md 1\.60\.0: untested .*1\.54\.x/);
     expect(backlogCliCheck({ code: 127, stdout: '', stderr: 'not found' })).toMatchObject({ status: 'fail', detail: 'backlog CLI not usable: not found' });
   });

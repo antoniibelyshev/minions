@@ -394,13 +394,14 @@ describe('preFileHook', () => {
   it('runHook pre-file uses the runtime state dir from the environment and denies unparseable input', async () => {
     vi.stubEnv('MINIONS_STATE_DIR', state);
     vi.stubEnv('MINIONS_LOG_DIR', join(tmp, 'logs'));
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true); // runHook prints the decision for Claude Code
     try {
       const load = async () => { throw new Error('no context'); };
       expect(denied(await runHook('pre-file', load, '{broken'))).toBe(true);
       expect(denied(await runHook('pre-file', load, JSON.stringify(file('Write', { file_path: join(state, 'minions.db'), content: '' }))))).toBe(true);
       expect((await runHook('pre-file', load, JSON.stringify(file('Write', { file_path: join(worktree, 'x'), content: '' })))).stdout).toBeUndefined();
       expect(denied(await runHook('pre-bash', load, JSON.stringify(bash(`sqlite3 ${shq(`${state}/minions.db`)}`, sub))))).toBe(true);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { vi.unstubAllEnvs(); out.mockRestore(); }
   });
 });
 

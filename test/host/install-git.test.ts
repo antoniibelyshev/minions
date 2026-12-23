@@ -23,14 +23,14 @@ vi.mock('../../src/plugin/generate.js', async () => {
 const { runInit } = await import('../../src/host/install.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { dockerUp, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 beforeEach(() => { env = withHome(); });
 afterEach(() => env.cleanup());
 
 const init = (path: string, extra: Partial<Parameters<typeof runInit>[0]> = {}) =>
-  runInit({ mode: 'independent', path, yes: true, dockerProbe: dockerUp, ...extra });
+  runInit({ mode: 'independent', path, yes: true, ...extra });
 
 describe('init against real git', () => {
   it('private init leaves git status unchanged, including dirty files', async () => {
@@ -43,9 +43,10 @@ describe('init against real git', () => {
     expect(r.plan.writes.some((w) => w.inRepo)).toBe(false);
     expect(existsSync(repoPaths(repo).dir)).toBe(false);
     const paths = projectPaths(r.plan.projectId);
-    for (const p of [paths.projectJson, paths.configJson, paths.composeYaml, paths.runtimeConfigJson, join(paths.pluginDir, 'coordinator.md')]) {
+    for (const p of [paths.projectJson, paths.configJson, paths.runtimeConfigJson, join(paths.pluginDir, 'coordinator.md')]) {
       expect(existsSync(p), p).toBe(true);
     }
+    expect(existsSync(paths.composeYaml)).toBe(false); // the host runtime (the only one) writes no compose.yaml
     const manifest = JSON.parse(readFileSync(paths.manifestJson, 'utf8'));
     expect(manifest.files.map((f: { path: string }) => f.path)).toContain(join(paths.pluginDir, 'agents', 'engineer.md'));
   });

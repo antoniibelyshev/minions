@@ -45,10 +45,12 @@ describe('telegram-channel package boundary', () => {
 
   it('flags an import that resolves into the repo src/', () => {
     const file = join(pkgSrc, 'channel', 'server.ts');
-    expect(specifiers("import { MinionsError } from '../../../../src/core/errors.js';\nconst m = await import('../../../../src/cli.js');"))
-      .toEqual(['../../../../src/core/errors.js', '../../../../src/cli.js']);
-    expect(boundaryViolation(file, '../../../../src/core/errors.js')).toMatch(/minions src\/ tree/);
-    expect(boundaryViolation(join(pkgSrc, 'bot-api.ts'), '../../../src/core/output.js')).toMatch(/minions src\/ tree/);
+    // Built, not literal: no package test file contains a relative path into the repo src/ (task-199).
+    const up = (n: number) => '../'.repeat(n);
+    expect(specifiers(`import { MinionsError } from '${up(4)}src/core/errors.js';\nconst m = await import('${up(4)}src/cli.js');`))
+      .toEqual([`${up(4)}src/core/errors.js`, `${up(4)}src/cli.js`]);
+    expect(boundaryViolation(file, `${up(4)}src/core/errors.js`)).toMatch(/minions src\/ tree/);
+    expect(boundaryViolation(join(pkgSrc, 'bot-api.ts'), `${up(3)}src/core/output.js`)).toMatch(/minions src\/ tree/);
     expect(boundaryViolation(file, '../../test/x.js')).toMatch(/outside/);
     expect(boundaryViolation(file, 'zod')).toMatch(/no dependencies/);
     expect(boundaryViolation(file, '../util/errors.js')).toBeNull();

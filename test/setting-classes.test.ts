@@ -1,5 +1,5 @@
 // task-53.2 (host-manager phase 1): the settings classification guard. Every key of MinionsConfigSchema has
-// a class (live / restart / recreate / fixed) and a host-owned flag (src/config/setting-classes.ts); the
+// a class (live / restart / fixed) and a host-owned flag (src/config/setting-classes.ts); the
 // schema is walked, so a new key without an entry fails here. Also: the settings model (src/host/settings.ts)
 // agrees with the table, and the classes match the code that applies the keys (restart-by-prompt keys
 // change the generated plugin, so a coordinator restart is what applies them).
@@ -24,7 +24,7 @@ describe('schema walk', () => {
   it('finds the leaf keys of every section (so the guard below is not vacuous)', () => {
     expect(paths.length).toBeGreaterThan(60);
     for (const k of ['schemaVersion', 'execution.maxActiveTasks', 'execution.maxByRole', 'verification.commands', 'models.effortByRole.coordinator',
-      'container.cpus', 'container.network', 'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
+      'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
       'coordinator.contextReset.enabled', 'coordinator.contextReset.contextTokens', 'intake.scope.allowedPaths',
       'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'budgets.dailyUsd']) {
       expect(paths, k).toContain(k);
@@ -78,13 +78,10 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
       'delivery.merge', 'verification.reviewerRequired', 'coordinator.permissionMode',
       'coordinator.disallowedTools', 'coordinator.bundledSkills', 'roles.engineer.tools', 'roles.researcher', 'workflows',
       'harnesses.default']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
-    for (const k of ['git.identity.email', 'container.cpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB'])
-      expect([cls(k), owned(k)], k).toEqual(['recreate', false]);
-    for (const k of ['container.network', 'container.publishPorts'])
-      expect([cls(k), owned(k)], k).toEqual(['recreate', true]);
+    for (const k of ['git.identity.name', 'git.identity.email']) expect([cls(k), owned(k)], k).toEqual(['restart', false]);
     for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility',
-      'git.baseBranch', 'container.workspace']) expect(cls(k), k).toBe('fixed');
-    // The most specific entry wins: git.identity (recreate) under git, effortByRole.coordinator (launch) next to the worker roles.
+      'git.baseBranch']) expect(cls(k), k).toBe('fixed');
+    // The most specific entry wins: git.identity (restart) under git, effortByRole.coordinator (launch) next to the worker roles.
     expect(classifyKey('git.identity.name')?.key).toBe('git.identity');
     expect(classifyKey('models.effortByRole.coordinator')?.reason).toMatch(/--effort/);
     expect(classifyKey('delivery.merge')).toMatchObject({ key: 'delivery', class: 'restart', hostOwned: true });
@@ -106,7 +103,7 @@ describe('the settings model agrees with the classification', () => {
 
   it('prompt and launch both mean restart; non-schema items declare their flag', () => {
     for (const d of SETTINGS) {
-      expect(d.class, d.key).toBe(d.apply === 'live' ? 'live' : d.apply === 'recreate' ? 'recreate' : 'restart');
+      expect(d.class, d.key).toBe(d.apply === 'live' ? 'live' : 'restart');
       expect(typeof d.hostOwned, d.key).toBe('boolean');
     }
     const byKey = (k: string) => SETTINGS.find((d) => d.key === k)!;
@@ -116,11 +113,6 @@ describe('the settings model agrees with the classification', () => {
     expect(byKey('execution.maxActiveTasks')).toMatchObject({ class: 'live', hostOwned: false });
   });
 
-  it('the container resource limits are recreate items (task-53.9: `minions upgrade` copies them into project.json)', () => {
-    const recreate = SETTINGS.filter((d) => d.class === 'recreate').map((d) => d.key).sort();
-    expect(recreate).toEqual(['container.aptPackages', 'container.cpus', 'container.gpus', 'container.memoryMiB', 'container.pidsLimit', 'container.tmpSizeMiB']);
-    for (const k of recreate) expect(SETTINGS.find((d) => d.key === k), k).toMatchObject({ apply: 'recreate', hostOwned: false });
-  });
 });
 
 /** A different valid value for a setting (for the plugin comparison). */

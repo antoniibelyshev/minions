@@ -1,22 +1,22 @@
 // task-29 repair: --json output must survive the host's control-character handling. The emitter escapes
 // DEL/C1 (JSON.stringify leaves U+007F-U+009F raw; U+009B is CSI and U+009D is OSC to a terminal), and
-// the docker exec relay passes stdout through byte-exact when the delegated command is --json.
+// the exec relay passes stdout through byte-exact when the delegated command is --json. The host runtime (the only
+// one) runs the delegated command with inherited stdio, so its stdout reaches the caller unfiltered.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const execInherit = vi.fn(async (_args: string[], _opts: { tty: boolean; rawStdout?: boolean }) => 0);
-vi.mock('../../src/host/docker.js', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../../src/host/docker.js')>();
-  class FakeCompose { constructor(_id: string) {} isRunning = async () => true; execInherit = execInherit; }
-  return { ...real, Compose: FakeCompose };
-});
+const execInherit = vi.fn(async (_args: string[]) => 0);
 vi.mock('../../src/host/registry.js', () => ({ projectForPath: async () => ({ projectId: 'p1' }) }));
-vi.mock('../../src/host/project.js', () => ({ loadProjectJson: async () => ({ id: 'p1' }) }));
-vi.mock('../../src/host/runtime.js', async (importOriginal) => ({ ...(await importOriginal<object>()), runtimeOf: () => 'docker' }));
+vi.mock('../../src/host/project.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()), loadHostProject: async () => ({ projectId: 'p1', runtime: 'host' }),
+}));
+vi.mock('../../src/host/runtime.js', async (importOriginal) => {
+  class FakeHostRuntime { constructor(_p: unknown) {} prepared = async () => true; execInherit = execInherit; }
+  return { ...(await importOriginal<object>()), HostRuntime: FakeHostRuntime, prepareHostRuntime: async () => ({ movedToFileStore: [], keychainWarnings: [] }) };
+});
 
 const { emit, jsonLine, reportError } = await import('../../src/core/output.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { stripControlChars } = await import('../../src/core/control-chars.js');
-const { spawnRelay } = await import('../../src/host/docker.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
 
 afterEach(() => { vi.restoreAllMocks(); execInherit.mockClear(); });
@@ -66,31 +66,15 @@ describe('JSON emitter escapes every control character', () => {
 const bufSink = () => { const parts: Buffer[] = []; return { w: { write: (c: string | Buffer) => { parts.push(Buffer.from(c)); return true; } }, get: () => Buffer.concat(parts) }; };
 
 describe('exec relay keeps --json stdout intact', () => {
-  it('rawStdout copies even raw C1 JSON byte-exact while stderr stays filtered', async () => {
-    const raw = JSON.stringify({ ok: true, data: PAYLOAD }) + '\n'; // worst case: an emitter without escaping
-    const o = bufSink(); const e = bufSink();
-    const script = `process.stdout.write(${JSON.stringify(raw)}); process.stderr.write("w\\x1b[2J\\u009b1mx\\n")`;
-    expect(await spawnRelay(process.execPath, ['-e', script], { filter: true, rawStdout: true, out: o.w, err: e.w })).toBe(0);
-    expect(o.get().equals(Buffer.from(raw))).toBe(true);
-    expect(JSON.parse(o.get().toString('utf8'))).toEqual({ ok: true, data: PAYLOAD });
-    expect(e.get().toString('utf8')).toBe('wx\n');
-  });
 
-  it('the filtered relay also passes emitter JSON through unchanged (belt and braces)', async () => {
-    const line = jsonLine({ ok: true, data: PAYLOAD }) + '\n';
-    const o = bufSink();
-    expect(await spawnRelay(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(line)})`], { filter: true, out: o.w, err: bufSink().w })).toBe(0);
-    expect(o.get().toString('utf8')).toBe(line);
-    expect(JSON.parse(o.get().toString('utf8'))).toEqual({ ok: true, data: PAYLOAD });
-  });
 
-  it('delegateToRuntime requests raw stdout for --json and the filter otherwise', async () => {
+  it('delegateToRuntime adds --json once under --json and passes the argv through otherwise', async () => {
     await delegateToRuntime(['status'], { json: true });
-    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'status', '--json'], { tty: false, rawStdout: true });
-    await delegateToRuntime(['task', 'list', '--json'], { json: false });
-    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'task', 'list', '--json'], { tty: false, rawStdout: true });
+    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'status', '--json']);
+    await delegateToRuntime(['task', 'list', '--json'], { json: true });
+    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'task', 'list', '--json']);
     await delegateToRuntime(['status'], { json: false });
-    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'status'], { tty: false, rawStdout: false });
+    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'status']);
   });
 });
 
@@ -98,14 +82,14 @@ describe('exec relay keeps --json stdout intact', () => {
 // while the runtime prints human output. That is safe only because the human emitter strips control
 // characters itself, including C1; these tests pin both halves of that argument.
 describe('--json detection cannot expose unfiltered human output', () => {
-  it('an option value that merely contains --json (--opt=--json) keeps the filter', async () => {
+  it('an option value that merely contains --json (--opt=--json) is passed through unchanged', async () => {
     await delegateToRuntime(['pause', '--drain', '--reason=--json'], { json: false });
-    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'pause', '--drain', '--reason=--json'], { tty: false, rawStdout: false });
+    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'pause', '--drain', '--reason=--json']);
   });
 
-  it('a positional --json after `--` selects raw stdout (documented: human output must already be clean)', async () => {
+  it('a positional --json after `--` is passed through unchanged (human output must already be clean)', async () => {
     await delegateToRuntime(['notify', 'ack', '--', '--json'], { json: false });
-    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'notify', 'ack', '--', '--json'], { tty: false, rawStdout: true });
+    expect(execInherit).toHaveBeenLastCalledWith(['minions', 'notify', 'ack', '--', '--json']);
   });
 
   it('human emit/reportError strip C1 (U+009B CSI, U+009D OSC, U+0085) and DEL, so a raw relay of human output is still clean', () => {
@@ -119,11 +103,4 @@ describe('--json detection cannot expose unfiltered human output', () => {
     expect(err.join('')).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
   });
 
-  it('rawStdout does not apply to stderr even when the child writes human output there', async () => {
-    const o = bufSink(); const e = bufSink();
-    const script = 'process.stderr.write("e\\u009b2J\\u009d0;t\\u0007\\x1b[31mz\\n")';
-    expect(await spawnRelay(process.execPath, ['-e', script], { filter: true, rawStdout: true, out: o.w, err: e.w })).toBe(0);
-    expect(e.get().toString('utf8')).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
-    expect(o.get().length).toBe(0);
-  });
 });

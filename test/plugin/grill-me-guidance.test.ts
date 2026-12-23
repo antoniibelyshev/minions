@@ -34,8 +34,8 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
     expect(skill).toMatch(/Build no task and record no design before they confirm/);
     expect(skill).toContain('❓ **Q1** - **<title>**');
     expect(skill).toContain('➡️ <recommended answer>');
-    expect(skill).toContain('--kind question --hold none');
-    expect(skill).toMatch(/--kind other --hold none --json` with the round as text on stdin \(no `--option`/);
+    expect(skill).toContain('--kind question');
+    expect(skill).toMatch(/--kind other --json` with the round as text on stdin \(no `--option`/);
     expect(skill).not.toMatch(/\{\{\w+\}\}/);
   });
 
@@ -65,8 +65,8 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
 
 describe('grilling rounds from headless sessions', () => {
   it('general and thread sessions send a round as one free-text outbox item', () => {
-    expect(GENERAL_SESSION_NOTE).toContain('`minions notify enqueue --key other:general:<n> --kind other --hold none --json` with the round on stdin (no options)');
+    expect(GENERAL_SESSION_NOTE).toContain('`minions notify enqueue --key other:general:<n> --kind other --json` with the round on stdin (no options)');
     const thread = threadSessionNote('thread:7');
-    expect(thread).toMatch(/A grilling round \(`\/minions:grill-me`.*\) is free text, not a poll: `--kind other --hold none` with the round on stdin and no `--option`/);
+    expect(thread).toMatch(/A grilling round \(`\/minions:grill-me`.*\) is free text, not a poll: `--kind other` with the round on stdin and no `--option`/);
   });
 });

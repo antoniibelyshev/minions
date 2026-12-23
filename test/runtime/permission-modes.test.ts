@@ -40,7 +40,7 @@ const modeOf = (args: string[]) => args[args.indexOf('--permission-mode') + 1];
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const savedEnv = { ...process.env };
-beforeEach(() => { process.env.MINIONS_RUNTIME = 'container'; });
+beforeEach(() => { process.env.MINIONS_RUNTIME = 'host'; });
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k]; Object.assign(process.env, savedEnv); });
 
 function pluginPaths() {

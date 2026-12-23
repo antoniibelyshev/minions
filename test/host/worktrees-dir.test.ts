@@ -28,7 +28,7 @@ const { loadProjectJson } = await import('../../src/host/project.js');
 const { HostRuntime, ensureHostWorktreesDir, hostWorktreesDirState, prepareHostRuntime } = await import('../../src/host/runtime.js');
 const { hostSettings } = await import('../../src/runtime/coordinator.js');
 const { ensureBranchWorktree, ensureGitWorktreesDir, ensureReviewWorktree, workspaceLayout } = await import('../../src/runtime/worktree.js');
-const { dockerDown, git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -106,7 +106,7 @@ describe('ensureHostWorktreesDir (host CLI, outside the sandbox)', () => {
 
   it('prepareHostRuntime (every start/restart) and the transfer target (first import) create it', async () => {
     const path = makeRepo(env.root);
-    const r = await runInit({ mode: 'independent', path, yes: true, visibility: 'private', runtime: 'host', dockerProbe: dockerDown });
+    const r = await runInit({ mode: 'independent', path, yes: true, visibility: 'private' });
     const project = await loadProjectJson(r.plan.projectId);
     const hp = hostRuntimePaths(project.projectId);
     await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/x' }, runner: async () => ok() });

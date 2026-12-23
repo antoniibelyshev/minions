@@ -2,7 +2,7 @@
 // Intl.DateTimeFormat gives the local fields of an instant; the reverse (a local date and time to an instant) is
 // found by correcting a UTC guess with the zone offset twice, which is exact outside the DST changes and lands on
 // the first valid instant after a spring-forward gap (02:30 on a 02:00 -> 03:00 day becomes 03:30). A repeated
-// hour (autumn) resolves to one of its two instants; the digest times (default 08:00) are never inside either.
+// hour (autumn) resolves to one of its two instants.
 
 export interface ZonedParts { year: number; month: number; day: number; hour: number; minute: number; second: number; weekday: string }
 
@@ -58,15 +58,8 @@ export function localDayStart(d: Date, tz: string): string {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** "YYYY-MM-DDTHH:MM", the local wall-clock time of `d` in `tz` (stable keys and labels). */
+/** "YYYY-MM-DDTHH:MM", the local wall-clock time of `d` in `tz` (stable keys). */
 export function localStamp(d: Date, tz: string): string {
   const p = zonedParts(d, tz);
   return `${p.year}-${pad(p.month)}-${pad(p.day)}T${pad(p.hour)}:${pad(p.minute)}`;
-}
-
-/** "Tue 27 Oct 08:00", for the owner. */
-export function localLabel(d: Date, tz: string): string {
-  const p = zonedParts(d, tz);
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  return `${p.weekday} ${p.day} ${months[p.month - 1]} ${pad(p.hour)}:${pad(p.minute)}`;
 }

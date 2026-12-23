@@ -23,7 +23,6 @@ const { overlayPath } = await import('../../src/runtime/control.js');
 const { loadEffectiveConfig, loadProjectJson, projectConfigPath } = await import('../../src/host/project.js');
 const { mergeOverlay, projectOverlayText } = await import('../../src/host/control-overlay.js');
 const { mergeReadiness, setupGapsCheck } = await import('../../src/host/doctor.js');
-const { READ_OVERLAY } = await import('../../src/host/tools.js');
 const S = await import('../../src/host/settings.js');
 const { initFromTemplate, withHome } = await import('./fixtures.js');
 
@@ -62,7 +61,7 @@ describe('control overlay on the host', () => {
     expect(mergeOverlay(eff, JSON.stringify({ config: { delivery: { merge: 'yolo' } } }))).toMatchObject({ config: eff.config, warning: expect.stringMatching(/does not validate/) });
   });
 
-  it('reads the overlay file on the host runtime, and through the running container on Docker', async () => {
+  it('reads the overlay file on the host runtime, and none for a Docker project', async () => {
     const project = await install();
     const host = { projectId: project.projectId, runtime: 'host' as const };
     expect(await projectOverlayText(host)).toBeNull();
@@ -70,14 +69,7 @@ describe('control overlay on the host', () => {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, OVERLAY);
     expect(await projectOverlayText(host)).toBe(OVERLAY);
-    const docker = { projectId: project.projectId, runtime: 'docker' as const };
-    const calls: string[][] = [];
-    const exec = async (args: string[]) => { calls.push(args); return { code: 0, stdout: OVERLAY, stderr: '' }; };
-    expect(await projectOverlayText(docker, { running: async () => false, exec })).toBeNull();
-    expect(calls).toEqual([]);
-    expect(await projectOverlayText(docker, { running: async () => true, exec })).toBe(OVERLAY);
-    expect(calls).toEqual([READ_OVERLAY]);
-    await expect(projectOverlayText(docker, { running: async () => true, exec: async () => ({ code: 1, stdout: '', stderr: 'x' }) })).rejects.toThrow(/exit 1/);
+    expect(await projectOverlayText({ projectId: project.projectId, runtime: 'docker' as const })).toBeNull();
   });
 
   it('the settings listing shows overlay values with source "coordinator overlay"; without the reader nothing changes', async () => {

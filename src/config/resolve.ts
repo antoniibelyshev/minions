@@ -22,9 +22,6 @@ export function listUnavailable(config: MinionsConfig): Unavailable[] {
   const out: Unavailable[] = [];
   const has = (list: readonly string[], v: string) => list.includes(v);
   if (!has(SUPPORTED.communication, config.communication.channel)) out.push({ path: 'communication.channel', value: config.communication.channel, reason: 'this communication channel is not supported in v0.1' });
-  if (config.communication.channel === 'telegram' && config.container.network === 'none') {
-    out.push({ path: 'communication.channel', value: 'telegram', reason: 'Telegram needs outbound network (api.telegram.org, and the npm registry for the plugin\'s dependencies) but container.network is none; the coordinator runs terminal-only' });
-  }
   if (config.delivery.merge === 'auto-when-eligible') {
     const why = autoMergeConfigReasons(config);
       if (why.length) out.push({ path: 'delivery.merge', value: config.delivery.merge, reason: `local integration is unavailable: ${why.join('; ')}` });
@@ -59,30 +56,74 @@ export const REMOVED_KEYS: readonly string[] = [
   'backlog',
   'intake.sources',
   'intake.scope.externalAssignee',
-  'container.required',
-  'container.mountHostRepository',
-  'container.mountDockerSocket',
+  // The whole section (the Docker runtime, docs/design/host-only-runtime.md F-3); a layer that holds it gets one warning.
+  'container',
   'execution.oneActiveStagePerTask',
   'harnesses.junie',
   // Sessions are always on (task-152.1); the routine never restarts a claude to wake it (task-152.3).
   'coordinator.sessions.enabled',
   'routine.minWakeGapMinutes',
   'routine.maxWakesPerDay',
+  // Every notification goes out at once (docs/design/autonomy.md, Decision 24).
+  'routine.digestAt',
+  // The old-config shims (LEGACY_KEYS, before smaller-minions B7) dropped these silently; they still do (task-190).
+  // GitHub delivery and issue capabilities (docs/design/autonomy.md Decision 8): capability names hold a dot.
+  'intake.github',
+  'delivery.provider',
+  'delivery.mode',
+  'delivery.method',
+  'delivery.deleteMergedBranches',
+  'delivery.identityMode',
+  'delivery.requireIndependentApproval',
+  'delivery.requiredChecksConfigured',
+  'verification.ciAuthority',
+  'verification.ciPendingTimeoutMinutes',
+  'verification.testerRequired',
+  'verification.qaLabels',
+  'capabilities.git.push',
+  'capabilities.pr.create',
+  'capabilities.pr.review',
+  'capabilities.pr.merge',
+  'capabilities.external.read',
+  'capabilities.external.comment',
+  'capabilities.external.changeStatus',
+  'capabilities.external.create',
+  // The dispatch mode (Decision 10) and its barrier.
+  'dispatch.mode',
+  'coordinator.contextReset.barrierTokens',
+  // Short-lived keys of the autonomy work (#21).
+  'execution.maxRebaseCycles',
+  'routine.maxBaseUpdatesPerTask',
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */
 export const isRemovedKey = (key: string) => REMOVED_KEYS.some((k) => key === k || key.startsWith(k + '.'));
 
+/**
+ * Deletes the dotted path `segs` from `obj`. A key may hold dots itself (capability names such as `pr.merge`), so every
+ * split of the path is tried: `capabilities.pr.merge` removes `capabilities["pr.merge"]` (and `capabilities.pr.merge`).
+ */
+function dropPath(obj: Obj, segs: string[]): void {
+  for (let i = 1; i <= segs.length; i++) {
+    const k = segs.slice(0, i).join('.');
+    if (i === segs.length) delete obj[k];
+    else if (isObj(obj[k])) dropPath(obj[k], segs.slice(i));
+  }
+}
+
+/** Warned once per process: a config layer still holds the `container` section of the removed Docker runtime. */
+export const CONTAINER_SECTION_WARNING = 'the `container` settings section belongs to the removed Docker runtime and is ignored; delete it from the config file.';
+let containerWarned = false;
+
 /** A copy of a config (or a layer of one) without REMOVED_KEYS. Anything that is not an object is returned as is. */
 export function dropRemovedKeys(raw: unknown): unknown {
   if (!isObj(raw)) return raw;
-  const out = structuredClone(raw);
-  for (const key of REMOVED_KEYS) {
-    const segs = key.split('.');
-    let cur: unknown = out;
-    for (const s of segs.slice(0, -1)) cur = isObj(cur) ? cur[s] : undefined;
-    if (isObj(cur)) delete cur[segs.at(-1)!];
+  if (raw.container !== undefined && !containerWarned) {
+    containerWarned = true;
+    process.stderr.write(`warning: ${CONTAINER_SECTION_WARNING}\n`);
   }
+  const out = structuredClone(raw);
+  for (const key of REMOVED_KEYS) dropPath(out, key.split('.'));
   return out;
 }
 

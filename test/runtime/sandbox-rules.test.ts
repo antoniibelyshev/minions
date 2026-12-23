@@ -196,17 +196,4 @@ describe('docker/Dockerfile builds the helper (owner-approved infrastructure cha
     expect(dockerfile).toContain(`/out/minions-sandbox --version | grep -q "^minions-sandbox ${helperVersion!} "`);
   });
 
-  it('is part of the image build fingerprint, so a helper change rebuilds the image', async () => {
-    const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
-    const { tmpdir } = await import('node:os');
-    const { buildFingerprint } = await import('../../src/host/docker.js');
-    const root = mkdtempSync(join(tmpdir(), 'sbx-fp-'));
-    for (const f of ['dist/cli.js', 'docker/Dockerfile', 'docker/gh-wrapper.sh', 'docker/minions-sandbox/minions-sandbox.c', 'package.json']) {
-      mkdirSync(join(root, f, '..'), { recursive: true });
-      writeFileSync(join(root, f), f);
-    }
-    const before = buildFingerprint(root);
-    writeFileSync(join(root, 'docker/minions-sandbox/minions-sandbox.c'), 'changed');
-    expect(buildFingerprint(root)).not.toBe(before);
-  });
 });

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { RunResult } from '../core/exec.js';
 import { run } from '../core/exec.js';
 import { HOST_GIT } from './discovery.js';
-import type { Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
 
 export interface FfFacts {
   base: string;

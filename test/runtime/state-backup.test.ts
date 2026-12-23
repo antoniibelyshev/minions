@@ -19,7 +19,7 @@ const SECRET = 'ghp_TESTSECRETVALUE0123456789';
 const LONG = `backlog/backlog/tasks/task-20 - ${'State-backup-restore-and-a-troubleshooting-guide-'.repeat(3)}é.md`;
 
 function paths(root: string) {
-  return runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+  return runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 }
 
 function put(file: string, content: string | Buffer): void {

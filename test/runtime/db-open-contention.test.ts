@@ -9,7 +9,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup } from '../../src/runtime/state-backup.js';
 import { tmp } from './fixtures.js';
 
-const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv, { inContainer: false });
+const paths = (root: string) => runtimePaths({ MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_WORKSPACE: join(root, 'ws') } as NodeJS.ProcessEnv);
 
 /** Runs fn while a second connection holds the write lock (BEGIN IMMEDIATE) on dbPath. */
 async function withWriteLockHeld<T>(dbPath: string, fn: () => Promise<T> | T): Promise<T> {

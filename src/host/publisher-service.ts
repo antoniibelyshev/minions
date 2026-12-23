@@ -24,7 +24,8 @@ import { run } from '../core/exec.js';
 import { atomicWrite, ensureDir, readJsonIfExists, sha256, writeJson } from '../core/fsutil.js';
 import { hostRoot, publisherPaths } from '../core/paths.js';
 import { pidAlive } from '../runtime/db.js';
-import { packageRoot, type Runner } from './docker.js';
+import type { Runner } from '../core/exec.js';
+import { packageRoot } from '../core/paths.js';
 
 /** Exit code of the publisher after a CLI reinstall (EX_TEMPFAIL): "start me again on the new CLI". */
 export const PUBLISHER_RESTART_EXIT_CODE = 75;

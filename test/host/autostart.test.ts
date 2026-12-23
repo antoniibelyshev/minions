@@ -1,7 +1,7 @@
 // The host service's start pass (docs/design/multi-project.md part 4) with fakes for the boot id, the state file,
 // Docker readiness, the coordinator check, the start runner, the outbox and the clock: nothing real is started.
 import { afterEach, describe, expect, it } from 'vitest';
-import { DOCKER_WAIT_MS, autostartPass, type AutostartDeps, type AutostartState } from '../../src/host/autostart.js';
+import { autostartPass, type AutostartDeps, type AutostartState } from '../../src/host/autostart.js';
 import { PROJECT_PASSES, runProjectPasses, startPass, type PublisherProject } from '../../src/host/publisher.js';
 import { loadRegistry, saveRegistry, setAutostart } from '../../src/host/registry.js';
 import { withHome } from './fixtures.js';
@@ -22,11 +22,10 @@ function fake(over: Partial<AutostartDeps> & { docker?: Set<string> } = {}) {
     bootId: async () => boot,
     load: async () => (state ? structuredClone(state) : null),
     save: async (s) => { state = structuredClone(s); },
-    isDocker: async (p) => over.docker?.has(p.projectId) ?? false,
-    dockerReady: async () => true,
     coordinatorLive: async () => false,
     start: async (p) => { active++; maxActive = Math.max(maxActive, active); await Promise.resolve(); started.push(p.name); active--; return { ok: true, detail: 'started' }; },
     upgradePending: async () => false,
+    telegramToken: async () => true,
     notify: async (p, key, text) => { notices.push({ project: p.name, key, text }); return true; },
     now: () => clock,
     sleep: async (ms) => { clock += ms; },
@@ -70,6 +69,13 @@ describe('autostart pass', () => {
     expect(f.notices[1]!.text).toContain('An upgrade is pending (not applied automatically)');
   });
 
+  it('the attach-for-Telegram hint only goes to projects with a Telegram token', async () => {
+    const f = fake({ telegramToken: async (p) => p.projectId === 'a' });
+    await f.run([A, B]);
+    expect(f.notices[0]!.text).toContain('attach once for Telegram');
+    expect(f.notices[1]!.text).toBe('is back after the restart.');
+  });
+
   it('does nothing for unmarked projects (homes without autostart entries read and write nothing)', async () => {
     const touched: string[] = [];
     const pass = autostartPass({ bootId: async () => { touched.push('boot'); return 'x'; }, load: async () => { touched.push('load'); return null; }, save: async () => { touched.push('save'); } });
@@ -105,28 +111,6 @@ describe('autostart pass', () => {
     expect(f.notices).toHaveLength(1);
     expect(f.notices[0]!.text).toContain('did not come back after the restart: boom');
     expect(f.notices[0]!.text).toContain('Run `minions start` in /repo/shop');
-  });
-
-  it('waits for Docker up to 5 minutes, then gives up on the project for this boot (and later Docker projects do not wait again)', async () => {
-    let probes = 0;
-    const f = fake({ docker: new Set(['a', 'b']), dockerReady: async () => { probes++; return false; } });
-    await f.run([A, B]);
-    expect(f.started).toEqual([]);
-    expect(f.clock()).toBeGreaterThanOrEqual(DOCKER_WAIT_MS);
-    expect(f.clock()).toBeLessThan(DOCKER_WAIT_MS + 10_000);
-    expect(probes).toBeLessThanOrEqual(DOCKER_WAIT_MS / 5_000 + 1); // the second Docker project did not wait again
-    expect(f.notices.map((n) => n.project)).toEqual(['shop', 'blog']);
-    expect(f.notices[0]!.text).toContain('Docker did not answer within 5 minutes');
-    await f.run([A, B]);
-    expect(f.started).toEqual([]);
-  });
-
-  it('starts a Docker project once Docker answers within the wait', async () => {
-    let calls = 0;
-    const f = fake({ docker: new Set(['a']), dockerReady: async () => ++calls >= 3 });
-    await f.run([A]);
-    expect(f.started).toEqual(['shop']);
-    expect(f.clock()).toBeLessThan(DOCKER_WAIT_MS);
   });
 
   it('without a readable boot id it starts nothing (logged once)', async () => {

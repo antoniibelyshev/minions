@@ -1,43 +1,34 @@
-import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { APPROVAL_PUBLIC_KEY_NAME } from '../core/approval.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, containerPaths } from '../core/paths.js';
 
 /**
- * Literal container paths for the approval verifier. Deliberately not derived from containerPaths()
- * (MINIONS_CONTAINER_ROOT) or any other env var: in-container code can set those.
+ * Where the approval verifier looks when MINIONS_CONFIG is unset: a literal path under /opt/minions, which
+ * never exists on the host and is not agent-writable, so verification fails closed. Deliberately not derived
+ * from containerPaths() (MINIONS_CONTAINER_ROOT) or any other env var an agent process can set.
  */
 export const CONTAINER_CONFIG_DIR = '/opt/minions/config';
 export const CONTAINER_APPROVAL_PUBLIC_KEY = `${CONTAINER_CONFIG_DIR}/${APPROVAL_PUBLIC_KEY_NAME}`;
 
 /**
- * True inside the minions container, decided by the filesystem (the read-only config bind exists),
- * not by MINIONS_RUNTIME, which an agent can unset. The host runtime has no such directory.
+ * Public key verifying host-signed publication approvals: next to the runtime config, which the shim pins via
+ * MINIONS_CONFIG. With MINIONS_CONFIG unset it is CONTAINER_APPROVAL_PUBLIC_KEY (fails closed, see above).
  */
-export const inMinionsContainer = (): boolean => existsSync(CONTAINER_CONFIG_DIR);
-
-/**
- * Public key verifying host-signed publication approvals. In the container (detected from the
- * filesystem, or MINIONS_RUNTIME=container) it is always the literal read-only bind path, whatever
- * MINIONS_CONTAINER_ROOT, MINIONS_CONFIG or MINIONS_RUNTIME say. Only the host runtime (no container
- * dir) uses its runtime config dir, which the shim pins via MINIONS_CONFIG. `inContainer` is
- * injectable for tests (which may themselves run inside a minions container).
- */
-export function approvalPublicKeyPath(env: NodeJS.ProcessEnv = process.env, inContainer: boolean = inMinionsContainer()): string {
-  if (inContainer || env.MINIONS_RUNTIME === 'container' || !env.MINIONS_CONFIG) return CONTAINER_APPROVAL_PUBLIC_KEY;
+export function approvalPublicKeyPath(env: NodeJS.ProcessEnv = process.env): string {
+  if (!env.MINIONS_CONFIG) return CONTAINER_APPROVAL_PUBLIC_KEY;
   return join(dirname(env.MINIONS_CONFIG), APPROVAL_PUBLIC_KEY_NAME);
 }
 
 /**
  * Why no approval public key could be read from `file`, naming the path tried. The host runtime with
- * MINIONS_CONFIG unset falls back to the container's literal path, which never exists on the host:
- * that is a misconfigured launch (the shim always sets MINIONS_CONFIG), not a missing first approval.
- * Verification fails closed either way; this only makes the reason accurate.
+ * MINIONS_CONFIG unset falls back to a path that never exists: that is a misconfigured launch (the shim
+ * always sets MINIONS_CONFIG), not a missing first approval. Verification fails closed either way; this
+ * only makes the reason accurate.
  */
-export function missingApprovalKeyReason(file: string, env: NodeJS.ProcessEnv = process.env, inContainer: boolean = inMinionsContainer()): string {
-  if (!inContainer && env.MINIONS_RUNTIME === 'host' && !env.MINIONS_CONFIG) {
-    return `no approval public key at ${file}: this is the host runtime but MINIONS_CONFIG is unset, so the verifier fell back to the container path; ` +
+export function missingApprovalKeyReason(file: string, env: NodeJS.ProcessEnv = process.env): string {
+  if (env.MINIONS_RUNTIME === 'host' && !env.MINIONS_CONFIG) {
+    return `no approval public key at ${file}: this is the host runtime but MINIONS_CONFIG is unset, so the verifier fell back to a path that does not exist; ` +
       'start the host runtime through `minions start` (its shim sets MINIONS_CONFIG to the runtime config dir that holds the key)';
   }
   return `no approval public key at ${file} (the host writes it on the first \`minions work approve\`)`;
@@ -51,7 +42,7 @@ export function missingApprovalKeyReason(file: string, env: NodeJS.ProcessEnv = 
  * MINIONS_TMUX_SOCKET (dedicated `tmux -L` server; unset = default server) and MINIONS_SCRATCH_DIR
  * (scratch root, default the container TMPDIR). Tests use them too.
  */
-export function runtimePaths(env: NodeJS.ProcessEnv = process.env, opts: { inContainer?: boolean } = {}) {
+export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
   const c = containerPaths();
   const state = env.MINIONS_STATE_DIR || c.state;
   const workspace = env.MINIONS_WORKSPACE || c.workspace;
@@ -93,8 +84,8 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env, opts: { inCon
     /** The dispatcher's detached verification worktree (the verify step and the periodic run; src/runtime/verify-step.ts). */
     verify: join(workspace, 'verify'),
     configJson: env.MINIONS_CONFIG || c.configJson,
-    /** Public key verifying host-signed publication approvals (see approvalPublicKeyPath; never env-redirectable in the container). */
-    approvalPublicKey: approvalPublicKeyPath(env, opts.inContainer ?? inMinionsContainer()),
+    /** Public key verifying host-signed publication approvals (see approvalPublicKeyPath). */
+    approvalPublicKey: approvalPublicKeyPath(env),
     pluginDir,
     secretsDir,
     telegramTokenFile: join(secretsDir, 'telegram-bot-token'),

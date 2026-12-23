@@ -52,6 +52,7 @@ function fakeRuntime(o: { running?: boolean; restart?: 'ok' | 'refused' } = {}) 
       calls.push(args);
       const ok = (data: unknown) => ({ code: 0, stdout: JSON.stringify({ ok: true, data }) + '\n', stderr: '' });
       if (args[1] === 'status') return ok({ paused });
+      if (args[1] === 'workspace') return ok({});
       if (args[1] === 'pause' || args[1] === 'resume') { paused[args[2] === '--intake' ? 'intake' : 'starts'] = args[1] === 'pause'; return ok({ paused }); }
       if (args[1] === 'coordinator') {
         return o.restart === 'refused'
@@ -186,7 +187,7 @@ describe('settings set', () => {
     const ok = fakeRuntime();
     const r = await SC.applySetting(await ctxOf(project), 'communication.progress', 'tasks', {}, { runtime: ok.runtime, confirm: async (q) => /Restart the coordinator now\? \(Y\/n\)/.test(q) });
     expect(r.restart).toMatchObject({ action: 'restarted' });
-    expect(ok.calls).toEqual([['minions', 'coordinator', 'restart', '--recover', '--json']]);
+    expect(ok.calls).toEqual([['minions', 'workspace', 'setup', '--json'], ['minions', 'coordinator', 'restart', '--recover', '--json']]);
     expect(ok.calls.flat()).not.toContain('--force');
 
     const busy = fakeRuntime({ restart: 'refused' });

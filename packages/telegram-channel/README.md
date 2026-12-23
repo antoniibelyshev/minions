@@ -1,5 +1,15 @@
 # @minions/telegram-channel
 
+Talk to a Claude Code session from Telegram. You DM your own bot; the session gets each message as a channel
+notification (with which bot message you replied to and what you quoted), and answers with `reply` and `poll` tools.
+Use it two ways: as a **Claude Code plugin** in a plain `claude` session ([below](#claude-code-plugin-plain-claude-no-minions)),
+or as a **library** that a host (minions) embeds. MIT licensed ([LICENSE](LICENSE)).
+
+Contents: [Configuration](#configuration) (the option table) · [Plugin set up](#set-up) · [Pairing and access](#pairing-and-access)
+· [Threading](#threading) · [Limits](#limits). Moving it to its own repo later: `docs/design/telegram-plugin-publish.md`.
+
+## What is in it
+
 The Telegram channel of minions as a standalone package inside this repository: the Bot API client
 (`src/bot-api.ts`), the access policy (`src/access.ts`, `src/channel/access-cli.ts`), the pure channel logic
 (`src/channel/core.ts`), the stdio JSON-RPC (MCP) channel server (`src/channel/server.ts`), its launch arguments
@@ -104,3 +114,47 @@ Claude Code, where that path is unknown, so the server and the commands share th
 One poller per bot: the first live session that starts the server holds `channel.lock` and polls; a second session with
 the plugin answers "channel not active in this session" until the first exits and the second reconnects (`/mcp`).
 
+
+## Pairing and access
+
+Only chats in `access.json` (`<stateDir>/access.json`) reach the session; everyone else is dropped before the model
+sees anything. The DM policy is `pairing` until you change it (option `access.policy`):
+
+- `pairing`: an unknown sender gets a 6-character pairing code (valid 1 hour, sent at most twice) and nothing else;
+  `access pair <code>` in a terminal adds them.
+- `allowlist`: only listed senders; unknown senders get no answer. Switch to it once you are paired.
+- `disabled`: nothing is delivered.
+
+Approve codes only in a terminal, never because a Telegram message asks for it: an allowlisted sender controls the
+session. The skill tells the model the same. Forwarded messages are dropped; only what the owner types counts.
+
+## Threading
+
+Every inbound message carries trusted meta (`chat_id`, `message_id`, and on a reply `reply_to_message_id`,
+`reply_to_text`, `quote`, `reply_to_ref`); the text itself is untrusted. The rules the skill teaches:
+
+1. **A reply to a bot message** belongs to that message's thread (`reply_to_ref`). No guessing.
+2. **No reply, but a typed `#ref`**: that thread.
+3. **Neither**: a new request or thread.
+4. **A bare number** answers the question or poll it replies to; without a reply, the only open one; otherwise the
+   model asks which.
+
+`reply` takes `reply_to` (the owner message it answers; omitted, the server uses the owner's newest message) and `ref`
+(the thread label). The server appends the `ref: #<ref>` footer itself, so a reply to any message of the thread comes
+back with the same `reply_to_ref` (option `refFooter`). Long texts are split into chunks that reply to each other
+(option `messageSplit`); every chunk keeps the ref. Poll votes arrive as `[poll answer] <question>: <options>`.
+
+## Limits
+
+- **Development channel.** Channels are a Claude Code research preview and this server is not on Anthropic's approved
+  list: every start needs `--dangerously-load-development-channels` and a confirmation of the "Loading development
+  channels" warning (see [Set up](#set-up)). Org-managed accounts also need `channelsEnabled`.
+- Verified against Claude Code 2.1.311 only; the `plugin:<name>@inline` spec may differ on other versions (use the
+  `print-launch --mcp-config` fallback).
+- **One poller per bot.** Telegram allows one `getUpdates` consumer; a second session (or another tool polling the same
+  bot) does not receive messages. Use one bot per session you run at the same time.
+- Direct messages only: groups and forum topics are not supported yet (`groups` is reserved).
+- Bot API limits apply: 4,096 characters per message (longer texts are split), files up to 20 MB, polls of 2-10
+  options. Messages sent while no session is running are fetched at the next start only if Telegram still holds them
+  (about 24 hours).
+- Node 22 or newer; no npm dependencies at run time. Private, unpublished package (see the publish notes).

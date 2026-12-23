@@ -3,19 +3,19 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { MinionsConfig } from '../../../src/config/schema.js';
-import type { RunOptions, RunResult } from '../../../src/core/exec.js';
+import type { MinionsConfig } from '../../src/config/schema.js';
+import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import {
   buildClaudeCommand, buildTerminalCommand, decideTelegram, launchFingerprint, readMountedToken, runCoordinator, syncCoordinator,
   coordinatorSettings, coordinatorWrapper, exitCodeOf, readExitRecord, TELEGRAM_HOOK_COMMAND,
   TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, type SignalTarget, type SpawnLike,
-} from '../../../src/runtime/coordinator.js';
-import { hangGuarded } from '../../../src/runtime/hook-guard.js';
-import { runtimePaths } from '../../../src/runtime/paths.js';
-import type { TelegramProbeReport } from '../../../src/telegram/probe.js';
-import { hostChannelServerProbe, MINIONS_TELEGRAM_TOOLS } from '../src/channel/launch.js';
-import { defaults, FAKE_MINIONS, runHookCommand } from '../../../test/helpers.js';
-import { tmp } from '../../../test/runtime/fixtures.js';
+} from '../../src/runtime/coordinator.js';
+import { hangGuarded } from '../../src/runtime/hook-guard.js';
+import { runtimePaths } from '../../src/runtime/paths.js';
+import type { TelegramProbeReport } from '../../src/telegram/probe.js';
+import { hostChannelServerProbe, MINIONS_TELEGRAM_TOOLS } from '../../packages/telegram-channel/src/channel/launch.js';
+import { defaults, FAKE_MINIONS, runHookCommand } from '../helpers.js';
+import { tmp } from '../runtime/fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const TOKEN2 = '123456789:BBHotherotherotherotherotherother_-9876';
@@ -31,10 +31,9 @@ const version = (v: string | null = '2.1.308 (Claude Code)') => ({ claudeVersion
 const autoModes = async () => ['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk', 'plan'];
 const terminalCfg = (): MinionsConfig => { const c = defaults(); c.communication.channel = 'terminal'; return c; };
 
-const telegramCfg = (over: Partial<MinionsConfig['container']> = {}): MinionsConfig => {
+const telegramCfg = (): MinionsConfig => {
   const c = defaults();
   c.communication.channel = 'telegram';
-  Object.assign(c.container, over);
   return c;
 };
 
@@ -80,10 +79,9 @@ function fakeSpawn() {
 
 describe('Telegram launch decision', () => {
   const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
-  it('enables Telegram only when selected, networked, provisioned and the channel server can run', () => {
+  it('enables Telegram only when selected, provisioned and the channel server can run', () => {
     expect(decideTelegram(telegramCfg(), tok, available())).toMatchObject({ enabled: true, server: 'minions' });
     expect(decideTelegram(terminalCfg(), tok, available())).toEqual({ enabled: false, reason: 'communication.channel is terminal' });
-    expect(decideTelegram(telegramCfg({ network: 'none' }), tok, available()).reason).toMatch(/network is none/);
     expect(decideTelegram(telegramCfg(), { state: 'missing' }, available()).reason).toMatch(/not provisioned; run `minions auth telegram`/);
     expect(decideTelegram(telegramCfg(), { state: 'invalid', detail: 'not a Telegram bot token' }, available()).reason).toMatch(/not a Telegram bot token/);
     expect(decideTelegram(telegramCfg(), tok, oldClaude()).enabled).toBe(false);
@@ -298,7 +296,7 @@ describe('tester edge cases: terminal mode through the wrapper', () => {
 
   it('tmux argv is only the wrapper: no env, no token, no claude flags', async () => {
     const { paths } = layout();
-    const { buildCoordinatorCommand } = await import('../../../src/runtime/coordinator.js');
+    const { buildCoordinatorCommand } = await import('../../src/runtime/coordinator.js');
     const c = await buildCoordinatorCommand(telegramCfg(), paths);
     expect(c.cmd).toBe('tmux');
     expect(c.args.slice(-3)).toEqual(['minions', 'coordinator', 'run']);

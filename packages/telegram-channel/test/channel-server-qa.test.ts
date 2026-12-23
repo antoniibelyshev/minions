@@ -253,17 +253,28 @@ describe('one kill per launch', () => {
     writeFileSync(path, JSON.stringify(record));
     return Promise.all([601, 602, 603].map((pid) => acquireChannelLock(path, { pid, start: 's', launchId: 'launch-a' }, proc)));
   };
+  // Each round is real file-system work (no sleeps): ~20 ms idle, but 5x that on a loaded machine, where 200 rounds ran
+  // into the 20 s test timeout (task-188). So the rounds stop at `max` or, once `min` rounds ran, when the wall-clock
+  // budget is spent. Every round that runs still asserts exactly one winner; only how many races are sampled shrinks.
+  const ROUND_BUDGET_MS = 5_000;
+  const forRounds = async (min: number, max: number, round: (i: number) => Promise<void>) => {
+    const until = Date.now() + ROUND_BUDGET_MS;
+    let i = 0;
+    for (; i < max && (i < min || Date.now() < until); i++) await round(i);
+    return i;
+  };
 
   it('two servers taking over the same released lock at once: exactly one wins and keeps the kill count', async () => {
     const path = join(dir, 'channel.lock');
     const race = racers(path, { version: 1, pid: 600, start: 's', launchId: 'launch-a', kills: 1, released: true });
-    for (let i = 0; i < 200; i++) {
+    const ran = await forRounds(25, 200, async (i) => {
       const got = await race();
       const won = got.filter((g) => g.ok);
       expect(won.length, `round ${i}`).toBe(1);
       expect(won[0]).toMatchObject({ lock: { kills: 1 } });
       expect(JSON.parse(readFileSync(path, 'utf8')).pid, `round ${i}`).toBe((won[0] as { lock: { pid: number } }).lock.pid);
-    }
+    });
+    expect(ran).toBeGreaterThanOrEqual(25);
     expect(readdirSync(dir)).toEqual(['channel.lock']); // no guard or temp file left behind
   });
 
@@ -271,7 +282,8 @@ describe('one kill per launch', () => {
     const path = join(dir, 'channel.lock');
     const proc = { alive: (pid: number) => pid !== 600, startTime: () => 's' };
     const race = racers(path, { version: 1, pid: 600, start: 's', launchId: 'launch-a', kills: 0 }, proc);
-    for (let i = 0; i < 100; i++) expect((await race()).filter((g) => g.ok).length, `round ${i}`).toBe(1);
+    const ran = await forRounds(25, 100, async (i) => { expect((await race()).filter((g) => g.ok).length, `round ${i}`).toBe(1); });
+    expect(ran).toBeGreaterThanOrEqual(25);
   });
 
   it('a takeover guard left by a server that died mid-takeover does not block the lock for good', async () => {

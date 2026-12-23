@@ -227,7 +227,7 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     expect(h.marks).toEqual([['cr_0000000u', 'confirmed', expect.stringMatching(/^approved by the owner in Telegram/)]]);
     expect(h.published).toEqual([]);
     expect(h.prepared).toEqual([]);
-    expect(h.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u approved\. Run `minions upgrade` on the host/);
+    expect(h.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u approved\. Run `minions upgrade --from-container` on the host/);
     expect(h.state().prompts).toEqual([]);
     expect(h.state().handled).toContain(`${project.projectId}/cr_0000000u`);
     await h.core.scan(); // confirmed: not asked again
@@ -243,10 +243,18 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     const t = harness({ requests: [upgrade()] });
     await t.core.scan();
     const nonce = nonceOf(t, 'upgrade');
-    t.setRequests([upgrade({ status: 'confirmed', detail: 'taken by the host self-update script' })]);
+    t.setRequests([upgrade({ status: 'confirmed', detail: 'the host service is applying it' })]);
     await t.core.handleUpdate(press(callbackData('pub', nonce)));
     expect(t.marks).toEqual([]);
     expect(t.edits.at(-1)!.text).toMatch(/superseded, taken or closed before the press/);
+    // The update pass applied it while the question was open: "Not now" must not claim it was cancelled.
+    const late = harness({ requests: [upgrade({ payload: { sync: null } })] });
+    await late.core.scan();
+    expect(late.sent[0]!.text).toContain('The host service applies it once no worker runs');
+    late.setRequests([]);
+    await late.core.handleUpdate(press(callbackData('not', nonceOf(late, 'upgrade'))));
+    expect(late.marks).toEqual([]);
+    expect(late.edits.at(-1)!.text).toMatch(/taken or closed before the press; nothing changed/);
     const r = harness({ requests: [upgrade()] });
     await r.core.scan();
     r.setRequests([upgrade({ status: 'applied' })]);

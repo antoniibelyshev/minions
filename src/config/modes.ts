@@ -27,10 +27,6 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
       startReady: true,
       scope: { milestone: null, requiredLabels: [], allowedPaths: ['**'] },
     },
-    container: {
-      workspace: 'named-volume', cpus: 4, memoryMiB: 6144, pidsLimit: 512,
-      publishPorts: [], network: 'outbound-internet',
-    },
     execution: {
       maxActiveTasks: independent ? 3 : 2, maxEngineers: independent ? 2 : 1,
       maxRepairCyclesBeforeReplan: 3, attemptMaxTurns: 80,
@@ -47,14 +43,14 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     // coordinator.permissionMode and contextReset stay unset: auto permission mode, routine context resets on.
     ...(independent ? {
       coordinator: { sessions: { threads: true } },
-      routine: { enabled: true, digestAt: ['09:00'] },
+      routine: { enabled: true },
     } : {}),
   };
 }
 
 /**
  * Keys a mode decides; `minions mode set` rewrites them in the project layer. Visibility is fixed at install, and
- * everything else (verification, container, models, roles, workflows) belongs to the project. Of the budgets only the
+ * everything else (verification, models, roles, workflows) belongs to the project. Of the budgets only the
  * USD caps: the token caps are unset in every mode and stay the owner's (docs/design/autonomy.md Decision 15).
  */
 export const MODE_KEYS = [

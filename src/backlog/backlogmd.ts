@@ -4,6 +4,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { exists, sha256 } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
+import { scrubCredentials } from '../core/redact.js';
 import { AUTHORIZED_LABEL, cycleIfAdded, filterReady } from './ready.js';
 import { fastPathVersionOk, matchesSummary, type ParsedTaskFile, parseTaskFile } from './taskfile.js';
 import { jobSpecOf } from './job-spec.js';
@@ -208,6 +209,13 @@ export function toTask(raw: RawTask, opts: { startReady?: boolean; notes?: boole
 
 type Patch = Parameters<BacklogAdapter['updateTask']>[2];
 
+/**
+ * Credential-shaped text is masked here, at the one place every writer passes through (task-195): the CLI commands
+ * and the runtime's own notes (scheduler, controls, jobs, which embed worker summaries) alike, so a token never
+ * reaches a task file. Same rules as the /observe scrub (src/core/redact.ts).
+ */
+const scrub = (t: string): string => scrubCredentials(t).text;
+
 export class BacklogMdAdapter implements BacklogAdapter {
   readonly root: string;
   readonly bin: string;
@@ -380,7 +388,7 @@ export class BacklogMdAdapter implements BacklogAdapter {
         if (!(e instanceof MinionsError && e.code === 'NOT_FOUND')) throw e;
       }
     }
-    const title = input.title?.trim();
+    const title = scrub(input.title ?? '').trim();
     if (!title || /[\r\n]/.test(title)) throw new MinionsError('PRECONDITION', 'Task title must be a non-empty single line');
     const labels = input.labels ?? [];
     checkLabels(labels);
@@ -388,8 +396,8 @@ export class BacklogMdAdapter implements BacklogAdapter {
     if (input.externalLinks?.length) meta.externalLinks = [...input.externalLinks];
     if (input.workflow) meta.workflow = input.workflow;
     if (input.job) meta.job = input.job;
-    const args = ['task', 'create', `--description=${composeDescription(input.description ?? '', meta)}`];
-    for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${ac}`);
+    const args = ['task', 'create', `--description=${composeDescription(scrub(input.description ?? ''), meta)}`];
+    for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${scrub(ac)}`);
     if (input.priority) args.push(`--priority=${input.priority}`);
     if (labels.length) args.push(`--labels=${labels.join(',')}`);
     if (input.dependencies?.length) args.push(`--dep=${input.dependencies.map(backendId).join(',')}`);
@@ -404,7 +412,10 @@ export class BacklogMdAdapter implements BacklogAdapter {
     return { task: await this.getTask(id), created: true };
   }
 
-  async updateTask(id: string, expectedVersion: string, patch: Patch): Promise<Task> {
+  async updateTask(id: string, expectedVersion: string, input: Patch): Promise<Task> {
+    const patch: Patch = { ...input };
+    if (patch.title !== undefined) patch.title = scrub(patch.title);
+    if (patch.description !== undefined) patch.description = scrub(patch.description);
     const raw = await this.viewRaw(id);
     const cur = this.task(raw);
     if (cur.version !== expectedVersion) {
@@ -468,7 +479,7 @@ export class BacklogMdAdapter implements BacklogAdapter {
 
   async addNote(id: string, text: string): Promise<void> {
     if (!text.trim()) throw new MinionsError('PRECONDITION', 'Note text is empty');
-    await this.cli(['task', 'edit', backendId(id), `--append-notes=${text}`]);
+    await this.cli(['task', 'edit', backendId(id), `--append-notes=${scrub(text)}`]);
   }
 
   async closeTask(id: string, status: 'done' | 'delivered' | 'cancelled'): Promise<Task> {

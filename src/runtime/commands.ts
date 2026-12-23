@@ -16,8 +16,7 @@ import { readJson } from '../core/fsutil.js';
 import { emit, redact, reportError } from '../core/output.js';
 import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js';
 import { approveOnHost } from '../host/approvals.js';
-import { delegateToRuntime } from '../host/delegate.js';
-import { formatRestartRequired, hostStatus, parseErrorEnvelope } from '../host/restart-required.js';
+import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -47,10 +46,12 @@ import { currentBudget, spendCaps } from './spend.js';
 import { openDb, type DrainNotice, type DrainRequest, type Lease, type PauseChange, type RuntimeDb } from './db.js';
 import { clearDrain, requestDrain } from './drain.js';
 import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorkerRole, submissionPath, submitResult, sweepScratchOnStart, type CompactClaim } from './handoff.js';
+import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
+import { checkOutboxFiles, fileRoots } from './outbox-files.js';
 import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange } from './control.js';
 import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
 import { handoffPathFor, sessionScope } from './session-scope.js';
@@ -60,7 +61,6 @@ import { deliveredTaskBranches, exportWorkspace, importWorkspace, setupState, ty
 import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './state-backup.js';
 import { cancelWork, formatCancel } from './controls.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
-import { digestStatus, holdFor, humanDigest, humanDigestStatus, prepareDigest, reholdExpired, type DigestStatus } from './digest.js';
 import { workspaceLayout } from './worktree.js';
 import { containerPaths } from '../core/paths.js';
 import { formatWorkProbe, workProbe } from './sandbox/probe.js';
@@ -82,6 +82,7 @@ import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { worktreeVerifier } from './verify-step.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
+import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
@@ -172,7 +173,7 @@ function notifySession(explicit: string | undefined): string | null {
 
 /**
  * With coordinator sessions on (task-57 phase 8) the coordinator is the router: leases held by a headless session run
- * under the supervisor, so they never block a router restart, reset or digest wake. Live runs still count every lease.
+ * under the supervisor, so they never block a router restart or reset. Live runs still count every lease.
  */
 export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'lease'>, leases: () => T[], o: { exceptSessions?: boolean } = {}): () => T[] {
   // The dispatcher's workers (docs/design/autonomy.md Decision 1) are never the coordinator's: they run on without it.
@@ -209,7 +210,6 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     activeLeases: async () => leases(),
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
-    holdBack: (now) => reholdExpired(d, cfg, now),
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
     planSession: async () => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
@@ -228,11 +228,6 @@ const PLAN_INBOX_SOURCE = 'routine';
  */
 export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null, db?: RuntimeDb | null, cfg?: MinionsConfig | null): GoalsView {
   return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null), readAdoptedGoals(paths.state));
-}
-
-/** The goals view for the digest's blocked-goal lines; null when it cannot be read. */
-function digestGoals(tasks: Task[] | null, d: RuntimeDb, cfg: MinionsConfig): GoalsView | null {
-  try { return runtimeGoals(runtimePaths(), tasks, d, cfg); } catch { return null; }
 }
 
 /** What the routine pass needs to decide on planning (Decision 16; blocked goals, Decision 18.2). */
@@ -403,12 +398,12 @@ export interface StatusReport {
   };
   /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
   outcomes?: OutcomesStatus;
-  /** The owner digest (task-68.5): its times, the last one and whether it was sent, held items. */
-  digest?: DigestStatus;
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
   integration?: IntegrationStatus;
+  /** Sandbox-backed isolation (docs/design/security-gaps.md): off when the sandbox is off or an owner setting runs commands outside it. */
+  isolation?: IsolationStatus;
   backlogError?: string;
 }
 
@@ -449,6 +444,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     coordinatorLock: d.coordinatorLock() ?? null,
   };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
+  report.isolation = isolationStatus(cfg);
   if (deps.channel) report.channel = await deps.channel().catch(() => undefined);
   if (deps.launch) report.coordinatorLaunch = await deps.launch().catch(() => undefined);
   if (deps.poller) report.telegramPoller = await deps.poller().catch(() => undefined);
@@ -465,7 +461,6 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { if (!retroAt && deps.state !== undefined) retroAt = readGoalsState(deps.state).retro?.at ?? null; } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
-  try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
     const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
@@ -492,12 +487,13 @@ function roleCapacityLine(c: NonNullable<StatusReport['capacity']>): string {
   return roles.map(([r, x]) => (x.limited ? `${x.active}/${x.max} ${r}` : `${x.active} ${r}`)).join(', ');
 }
 
-export function humanStatus(s: StatusReport): string {
+export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): string {
   const out = [
     `config revision ${s.configRevision}  mode ${s.mode}`,
     `paused: intake=${s.paused.intake} starts=${s.paused.starts}`,
     ...(s.draining ? [`draining: ${s.draining.reason} since ${s.draining.requestedAt} (${s.activeLeases.length} lease(s) winding down)`] : []),
     ...(s.lastDrainNotice ? [`last drain notice: ${s.lastDrainNotice.at} to ${s.lastDrainNotice.agentType} ${s.lastDrainNotice.agentId} (lease ${s.lastDrainNotice.leaseId}, ${s.lastDrainNotice.taskId ?? '-'}, drain event ${s.lastDrainNotice.eventId}, via ${s.lastDrainNotice.via})`] : []),
+    ...(s.isolation ? [humanIsolation(s.isolation, o.color)] : []),
     ...(s.channel ? [`channel: configured ${s.channel.configured}, effective ${s.channel.effective} (${s.channel.source === 'launch' ? 'running coordinator' : 'predicted'}: ${s.channel.reason})${s.channel.restartRequired ? '; restart required: `minions upgrade`' : ''}`] : []),
     ...(s.telegramPoller && s.telegramPoller.state !== 'not-applicable' ? [humanPoller(s.telegramPoller)] : []),
     s.capacity ? `capacity: ${s.capacity.activeTasks}/${s.capacity.maxActiveTasks} tasks, ${roleCapacityLine(s.capacity)}` : 'capacity: unknown',
@@ -510,7 +506,6 @@ export function humanStatus(s: StatusReport): string {
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),
-    ...(s.digest ? [humanDigestStatus(s.digest)] : []),
     ...(s.integration ? humanIntegration(s.integration) : []),
   ];
   if (s.backlogError) out.push(`backlog error: ${s.backlogError}`);
@@ -559,24 +554,7 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
 }
 
-/** Host CLI: run the same command in the project runtime (container or host runtime) and exit with its code. */
-/**
- * Relays the container's `minions status --json` output the host cannot use as a report. Human mode shows an
- * `ok:false` envelope as a formatted error (message and hint); everything else is passed through with control
- * characters stripped. The container's exit code is kept (1 when it reported none).
- */
-export function relayRawStatus(result: { code: number; stdout: string; stderr: string }, opts: { json: boolean }): void {
-  const env = opts.json ? null : parseErrorEnvelope(result.stdout);
-  if (env) {
-    const known = Object.hasOwn(EXIT_CODES, env.code) ? env.code as ErrorCode : 'INTERNAL';
-    reportError(new MinionsError(known, env.message, env.hint), { json: false });
-  } else {
-    if (result.stdout) process.stdout.write(stripControlChars(result.stdout));
-    if (result.stderr) process.stderr.write(stripControlChars(result.stderr));
-  }
-  process.exitCode = result.code || 1;
-}
-
+/** Host CLI: run the same command in the project's host runtime and exit with its code. */
 async function delegate(cmd: Command, o: { tty?: boolean } = {}): Promise<void> {
   const code = await delegateToRuntime(process.argv.slice(2), { json: globalOpts(cmd).json, ...o });
   process.exit(code);
@@ -706,7 +684,7 @@ export function register(program: Command): void {
     }));
 
   // work
-  const work = program.command('work').description('Claim, record and release worker leases (container only)');
+  const work = program.command('work').description('Claim, record and release worker leases (runtime only)');
   work.command('next').description('List the stages that can be claimed now (task, role, agent type, workflow position, suggested model, reason), in dispatch order')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
@@ -739,7 +717,9 @@ export function register(program: Command): void {
       const cfg = await getConfig();
       requireWorkerRole(cfg, o.role); // before reading the result: an unknown role never gets that far
       const raw = await readInput(o.resultFile);
-      const r = await submitResult(getDb(), runtimePaths(), leaseId, raw, { role: o.role, cwd: process.cwd(), config: cfg });
+      // The worker's sandboxed Bash cannot read the secrets dir but holds its role's granted values in its env: mask those.
+      const secretValues = grantedEnvValues(secretManifestPath(runtimePaths().configJson), o.role, process.env);
+      const r = await submitResult(getDb(), runtimePaths(), leaseId, raw, { role: o.role, cwd: process.cwd(), config: cfg }, { secretValues });
       emit(r, { json: globalOpts(cmd).json, human: (d) => d.message });
     }));
   work.command('record <leaseId>').description('Record a worker result (submitted file, JSON on stdin, or --result-file)')
@@ -859,7 +839,7 @@ export function register(program: Command): void {
     }));
   // Task-82.2: the local integrator (src/runtime/integrator.ts). Hidden: phase 3 starts it detached after a local
   // approval; the worker hooks refuse it to subagents like `work run`.
-  work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (container only)')
+  work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (runtime only)')
     .option('--adopt-base', 'clear a halted queue and take the current base branch as the integration base (after checking the reset or rewrite is intended)')
     .action(action(async (o: { adoptBase?: boolean }, cmd: Command) => {
       requireMode('runtime');
@@ -917,6 +897,7 @@ export function register(program: Command): void {
         stopOrphans: async () => orphanStopLines(await stopStateDirOrphans(paths.state, paths.db, ['dispatcher'])),
         scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) } }),
         launch: launchWorker(d, { paths, log }),
+        secretValues: () => knownSecretValues(paths),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,
         notify: (hold) => notifyHold(d, hold),
         // An unknown start time counts as alive (never release a lease a worker may still write to).
@@ -1015,21 +996,22 @@ export function register(program: Command): void {
   const notify = program.command('notify').description('Notification outbox: record owner notifications before sending, list pending ones, acknowledge or fail them (no LLM is woken to resend)');
   notify.command('enqueue').description('Record a notification (text on stdin) under a dedup key; an existing key is a no-op')
     .requiredOption('--key <key>', 'dedup key, e.g. delivered:<taskId>:<headSha>, goal-ack:<messageId>, blocker:<taskId>:<attempt>')
-    .requiredOption('--kind <kind>', 'goal-ack | delivered | feature | blocker | approval | question | status | digest | other')
+    .requiredOption('--kind <kind>', 'goal-ack | delivered | feature | blocker | approval | question | status | other')
     .option('--task <taskId>', 'related task')
     .option('--text-file <path>', 'read the text from a file ("-" = stdin, the default)')
-    .addOption(new Option('--hold <hold>', 'digest: hold it for the next owner digest; none: send now; default: per kind (delivered, feature and question are held while routine.enabled and the owner is not in the chat)'))
     .option('--session <key>', 'the coordinator session it comes from (general | task:<id> | thread:<id>; default: MINIONS_SESSION): an answer to a question routes back to it')
     .option('--option <text>', 'a question\'s choice (repeat: 2 to 10, recommended first): sent as a Telegram poll', (v: string, acc: string[] = []) => [...acc, v])
     .option('--multiple', 'the poll allows several answers (only with --kind question and --option)')
-    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; hold?: string; session?: string; option?: string[]; multiple?: boolean }, cmd: Command) => {
+    .option('--file <path>', 'a file sent after the text, as a reply to it (repeat: at most 5; absolute, at most 50 MB, under the workspace, the state dir or the temp dir; images up to 10 MB as photos). Not with --option', (v: string, acc: string[] = []) => [...acc, v])
+    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; session?: string; option?: string[]; multiple?: boolean; file?: string[] }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const session = notifySession(o.session);
       const text = await readInput(o.textFile, 'the notification text', 'Pipe the text in (never pass it as an argument) or use --text-file <path>.');
+      if (o.file?.length && o.option?.length) throw new MinionsError('PRECONDITION', 'A question with options (a poll) cannot carry files.', 'Send the files with a separate status notification first, then the question.');
+      const files = o.file?.length ? await checkOutboxFiles(o.file, fileRoots(runtimePaths())) : null;
       const d = getDb();
-      const holdUntil = holdFor(d, await getConfig(), o.kind, o.hold);
-      const r = { ...enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, holdUntil, session, options: o.option ?? null, multiple: o.multiple === true }), heldUntil: holdUntil };
-      emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => (x.created ? `queued ${x.item.key}${x.item.nextAttemptAt && x.item.attempts === 0 ? ` (held for the digest at ${x.item.nextAttemptAt})` : ''}` : `${x.item.key} already ${x.item.deliveredAt ? 'delivered' : 'queued'} (no-op)`) });
+      const r = enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, session, options: o.option ?? null, multiple: o.multiple === true, files });
+      emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => (x.created ? `queued ${x.item.key}` : `${x.item.key} already ${x.item.deliveredAt ? 'delivered' : 'queued'} (no-op)`) });
     }));
   notify.command('pending').description('List undelivered notifications due now, oldest first (send each, then ack it)')
     .option('--all', 'include those waiting for a retry backoff')
@@ -1037,8 +1019,6 @@ export function register(program: Command): void {
     .action(action(async (o: { all?: boolean; limit?: number }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const d = getDb();
-      // The hold-back first: while the routine is on, a held item whose time came waits for the digest.
-      try { reholdExpired(d, await getConfig()); } catch { /* listing never fails on the hold-back */ }
       // A session's item replies into its thread (docs/design/autonomy.md Decision 6): `replyTo` is the thread's newest message.
       const items = pending(d, { includeWaiting: !!o.all, limit: o.limit }).map((i) => {
         const replyTo = threadReplyTarget(d, i.session);
@@ -1046,26 +1026,6 @@ export function register(program: Command): void {
       });
       const r = { items, counts: outboxCounts(d) };
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `${formatItems(x.items)}\n${formatCounts(x.counts)}` });
-    }));
-  notify.command('digest').description('Compose the owner digest (held updates, waiting approvals, blockers, spend, next up, questions as numbered polls) and store it under its key; send the text with one reply, then ack the returned keys')
-    .option('--status', 'only show whether a digest is due (times, the last one, held items)')
-    .action(action(async (o: { status?: boolean }, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd);
-      const d = getDb();
-      const cfg = await getConfig();
-      if (o.status) {
-        const st = digestStatus(d, cfg);
-        emit(st, { json: globalOpts(cmd).json, human: humanDigestStatus });
-        return;
-      }
-      let tasks: Awaited<ReturnType<BacklogAdapter['listTasks']>> | null = null;
-      try { tasks = await (await getBacklog()).listTasks(); } catch { tasks = null; }
-      let runnable: { taskId: string; role: string }[] = [];
-      try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
-      let spend: SpendReport | null = null;
-      try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-      const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg) });
-      emit(r, { json: globalOpts(cmd).json, human: humanDigest });
     }));
   notify.command('ack <keys...>').description('Mark notifications delivered (after the send succeeded); repeating it is a no-op')
     .option('--via <transport>', 'the transport that delivered it', 'telegram')
@@ -1086,7 +1046,7 @@ export function register(program: Command): void {
     }));
 
   // hooks (never fail toward Claude Code: always exit 0)
-  const hook = program.command('hook').description('Claude Code hook handlers (container only)');
+  const hook = program.command('hook').description('Claude Code hook handlers (runtime only)');
   // Exit explicitly once the decision is written: an open stdin or DB handle must not keep node alive (a hang
   // would defeat the fail-closed gates). The empty write's callback fires after earlier stdout writes flushed.
   const exitHook = () => { process.stdout.write('', () => process.exit(0)); };
@@ -1134,7 +1094,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       process.exitCode = await launchCoordinator(cfg);
     }));
-  coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (container only)')
+  coord.command('run').description('Exec wrapper started by tmux: decides Telegram, then runs claude (runtime only)')
     .option('--recover', 'start claude with the recovery prompt (recover skill, then resume the queue)')
     .action(action(async (o: { recover?: boolean }) => {
       requireMode('runtime');
@@ -1161,7 +1121,7 @@ export function register(program: Command): void {
         exitAfterSignal: (c) => process.exit(c),
       });
     }));
-  coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (container only)')
+  coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (runtime only)')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--start-detached', 'start the coordinator session without attaching when it is not running')
     .action(action(async (o: { force?: boolean; startDetached?: boolean }, cmd: Command) => {
@@ -1175,7 +1135,7 @@ export function register(program: Command): void {
       }, o);
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
-  coord.command('restart').description('Kill the coordinator session and relaunch it detached (container only; used by the host upgrade)')
+  coord.command('restart').description('Kill the coordinator session and relaunch it detached (runtime only; used by the host upgrade)')
     .option('--recover', 'start with the recovery prompt: reconcile leases, re-dispatch, resume the queue')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--detach', 'advanced: run the restart in a detached process and return at once (the coordinator restarting itself; output in <state>/logs/context-reset.log)')
@@ -1201,7 +1161,7 @@ export function register(program: Command): void {
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
 
-  coord.command('handoff').description(`Advanced (used by the coordinator itself): write the context-reset handoff from stdin (at most ${HANDOFF_MAX_BYTES} bytes, secrets redacted, replaces the previous one), --read it at startup, or --check whether a reset is due (container only)`)
+  coord.command('handoff').description(`Advanced (used by the coordinator itself): write the context-reset handoff from stdin (at most ${HANDOFF_MAX_BYTES} bytes, secrets redacted, replaces the previous one), --read it at startup, or --check whether a reset is due (runtime only)`)
     .option('--read', 'print the stored handoff (a fresh coordinator reads it at startup)')
     .option('--check', 'report whether a context reset is due: triggers, blockers (active leases, drain) and the steps')
     .action(action(async (o: { read?: boolean; check?: boolean }, cmd: Command) => {
@@ -1229,7 +1189,7 @@ export function register(program: Command): void {
 
   // Task-57 phase 5: the session supervisor (src/runtime/supervisor.ts). Hidden: the wrapper starts it detached; the
   // worker hooks refuse it to subagents like live-run.
-  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached; starts and stops the headless coordinator sessions (container only)')
+  coord.command('supervise', { hidden: true }).description('Internal: the session supervisor the wrapper starts detached; starts and stops the headless coordinator sessions (runtime only)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
       const paths = runtimePaths();
@@ -1306,7 +1266,7 @@ export function register(program: Command): void {
     }));
   // Task-96: the coordinator's controlled live Claude run. Coordinator-only (the pre-bash hook refuses it to every
   // subagent, like `work run|claim|release`), refused while any worker lease is active, fresh CLAUDE_CONFIG_DIR.
-  coord.command('live-run').description('Coordinator only: run one headless claude for a controlled live check in a fresh CLAUDE_CONFIG_DIR with the runtime\'s Claude credential (claude args after --, prompt on stdin); refused while any worker lease is active (container only)')
+  coord.command('live-run').description('Coordinator only: run one headless claude for a controlled live check in a fresh CLAUDE_CONFIG_DIR with the runtime\'s Claude credential (claude args after --, prompt on stdin); refused while any worker lease is active (runtime only)')
     .argument('[claudeArgs...]', 'arguments for claude, after --')
     .option('--cwd <dir>', 'absolute working directory of the run (default: the current one)')
     .option('--keep-dir', 'keep the run dir (the fresh config dir with its transcripts) instead of removing it')
@@ -1315,7 +1275,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       if (runtimeMode() === 'host-runtime') {
         throw new MinionsError('PRECONDITION', 'Live Claude runs are not available in the host runtime: its Bash commands are sandboxed (no secrets dir, no Anthropic API network), and it has no Telegram channel to protect.',
-          'Run the check from your own terminal on the host, or use the Docker runtime.');
+          'Run the check from your own terminal on the host.');
       }
       const { json, dryRun } = globalOpts(cmd);
       const d = getDb();
@@ -1334,7 +1294,7 @@ export function register(program: Command): void {
       process.exitCode = liveRunExitCode(r);
     }));
 
-  // telegram: credential-free capability probe. Host mode delegates to the container, where Claude Code runs.
+  // telegram: credential-free capability probe. Host mode delegates to the runtime, where Claude Code runs.
   const tg = program.command('telegram').description('Telegram channel support (docs/design/telegram.md, docs/design/telegram-channel.md)');
   tg.command('probe').description('Report whether the minions Telegram channel server can run (Claude Code version, token file, command); needs no credentials')
     .action(action(async (_o: unknown, cmd: Command) => {
@@ -1369,18 +1329,7 @@ export function register(program: Command): void {
         controlBase: async () => validateConfig(await readJson(paths.configJson), paths.configJson),
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
         task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
-        digest: async () => {
-          const d = getDb();
-          const cfg = await getConfig();
-          let tasks: Awaited<ReturnType<BacklogAdapter['listTasks']>> | null = null;
-          try { tasks = await (await getBacklog()).listTasks(); } catch { tasks = null; }
-          let runnable: { taskId: string; role: string }[] = [];
-          try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
-          let spend: SpendReport | null = null;
-          try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-          const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg), polls: true });
-          return { text: r.text, keys: r.keys, questions: r.questions.map((q) => ({ key: q.key, question: q.question, options: q.options, ...(q.multiple ? { multiple: true } : {}) })) };
-        },
+        tasks: async () => { try { return await (await getBacklog()).listTasks(); } catch { return null; } },
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {
           const k = parseComputeKey(key);
@@ -1428,7 +1377,7 @@ export function register(program: Command): void {
     .action(accessAction(() => ({ kind: 'list' })));
 
   // workspace
-  const ws = program.command('workspace').description('Container workspace and state setup (container only)');
+  const ws = program.command('workspace').description('Runtime workspace and state setup (runtime only)');
   ws.command('setup').description('Create /state layout, runtime DB and Backlog.md config (idempotent)')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('runtime');
@@ -1509,7 +1458,7 @@ export function register(program: Command): void {
       emit(r, { json: globalOpts(cmd).json, human: humanRoutineReport });
     }));
 
-  // status / pause / resume (host mode delegates to the container)
+  // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --all: every project on this machine (host)')
     .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
     .action(action(async (o: { all?: boolean }, cmd: Command) => {
@@ -1521,26 +1470,16 @@ export function register(program: Command): void {
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
-      if (runtimeMode() === 'host') {
-        // Docker runtime: the container's status plus the host-side restart-required check (`minions upgrade`).
-        const h = await hostStatus({ cwd: process.cwd(), args: cmd.args });
-        if (h.kind === 'delegate') return delegate(cmd); // the host runtime answers itself
-        if (h.kind === 'raw') {
-          relayRawStatus(h.result, { json: globalOpts(cmd).json });
-          return;
-        }
-        emit({ ...h.status, restartRequired: h.restartRequired }, { json: globalOpts(cmd).json, human: () => {
-          let base: string;
-          try { base = humanStatus(h.status as unknown as StatusReport); } catch { base = JSON.stringify(h.status, null, 2); }
-          return [base, ...formatRestartRequired(h.restartRequired)].join('\n');
-        } });
-        return;
+      if (runtimeMode() === 'host') { // the host runtime answers itself (a Docker project is refused there)
+        const warning = await invalidConfigWarning(); // on stderr, so --json stdout stays one envelope
+        if (warning) process.stderr.write(warning + '\n');
+        return delegate(cmd);
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
-      emit(r, { json: globalOpts(cmd).json, human: humanStatus });
+      emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });
     }));
   const pauseLike = (name: 'pause' | 'resume') => {
     const c = program.command(name)

@@ -32,9 +32,15 @@ describe('output', () => {
 
   it('requireMode throws INCOMPATIBLE_RUNTIME', () => {
     expect(runtimeMode()).toBe('host');
-    expect(() => requireMode('container')).toThrow(expect.objectContaining({ code: 'INCOMPATIBLE_RUNTIME' }));
+    expect(() => requireMode('runtime')).toThrow(expect.objectContaining({ code: 'INCOMPATIBLE_RUNTIME' }));
+    // The Docker runtime's `container` value is gone: it is the host CLI now, not an agent runtime.
     process.env.MINIONS_RUNTIME = 'container';
+    expect(runtimeMode()).toBe('host');
+    expect(() => requireMode('runtime')).toThrow(MinionsError);
+    process.env.MINIONS_RUNTIME = 'host';
+    expect(runtimeMode()).toBe('host-runtime');
     expect(() => requireMode('host')).toThrow(MinionsError);
+    requireMode('runtime');
   });
 });
 
