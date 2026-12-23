@@ -217,7 +217,7 @@ came with branch or pull-request delivery becomes `disabled`.
 The coordinator talks to the owner through the minions Telegram channel and owns the configuration through the control
 layer, so the host manager bot (with its assistant, service and tokens), config change requests, the config history,
 role proposals (`minions config roles`), the setup assistant (`minions setup assist`) and the interactive settings menu
-are gone. Merge approvals are signed in the host terminal (`minions work approve`). One request kind stays: `upgrade`
+are gone. Merge approvals are signed in the host terminal (`minions work approve`; since Decision 27 also from Telegram). One request kind stays: `upgrade`
 (`minions upgrade --reason` in the runtime, `settings requests` and the hidden `settings requests mark`), which the
 self-update script reads and marks. `settings set` and `settings restart` are host-only; a `coordinator-restart` key
 applies at the coordinator's next context reset. Old databases keep their `change_requests` and `role_proposals`
@@ -1035,6 +1035,23 @@ my projects".
   path works until then. About +1,615 and -1,485 non-test lines under `src/`, net about +130.
 - **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
   replaced by the topics.
+
+## Decision 27. Merge approvals from Telegram (owner request, 2026-12-23)
+
+Status: **built (task-212).** Code: src/host/approval-pass.ts and `PublisherCore` in src/host/publisher.ts.
+
+- **What.** The host service asks in the publisher bot about each integration that waits for a merge approval, once per
+  (task, head): [Approve merge] [Not now]. The tap signs the approval on the host, records it with `work approve
+  --signature` and runs `work publish`. A question whose head no longer waits loses its buttons. If the same head waits
+  again without an answer, it is asked again.
+- **Why.** The owner does not want to open a terminal for each sensitive-path change. The publisher bot already gives an
+  approval that agents cannot forge (Decision 17): same token, owner check, nonce and state file.
+- **What stays host-only.** The signing key and the signing; the token format, its lifetime and the runtime's
+  verification are unchanged. The runtime's report is a claim: the token covers the task and full head in the host's own
+  record, and the title and reason are only shown.
+- **A crash during a press** is never retried: the next pass tells the owner that the approval may not be recorded.
+- **`minions work approve` on the host stays** as the fallback: no publisher bot, or a declined, expired or failed
+  question.
 
 ## Reversed decisions
 

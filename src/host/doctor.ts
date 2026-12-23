@@ -82,7 +82,7 @@ export function autoMergeReadiness(
   if (why.length) return { ready: false, enabled, reasons: why, detail: `local integration enabled but not usable: ${why.join('; ')}` };
   const ask = config.capabilities && config.sensitivePaths ? can({ capabilities: config.capabilities, sensitivePaths: config.sensitivePaths }, 'base.merge') === 'ask' : false;
   const cmds = config.verification?.commands ?? [];
-  return { ready: true, enabled, reasons: [], detail: `local integration ready: the runtime merges each approved head, runs the verification (${cmds.join(', ')}) on the merged tree and lands it on the base when it passes${ask ? '; base.merge "ask": each landing needs \`minions work approve <taskId> --head <sha>\` on the host' : '; sensitive paths need \`minions work approve <taskId> --head <sha>\` on the host'}` };
+  return { ready: true, enabled, reasons: [], detail: `local integration ready: the runtime merges each approved head, runs the verification (${cmds.join(', ')}) on the merged tree and lands it on the base when it passes${ask ? '; base.merge "ask": each landing needs your approval in Telegram (publisher bot) or \`minions work approve <taskId> --head <sha>\` on the host' : '; sensitive paths need your approval in Telegram (publisher bot) or \`minions work approve <taskId> --head <sha>\` on the host'}` };
 }
 
 /** merge.readiness: local integration off, ready, or enabled-but-not-usable with reasons. Nothing is ever pushed. */
