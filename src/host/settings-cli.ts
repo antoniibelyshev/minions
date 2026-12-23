@@ -8,6 +8,7 @@
 // approves one from the terminal (a publish request is pushed after a confirmation); the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
 // `settings requests observe [text]` on the host builds the observation bundle in this project's runtime and files it
 // into the intake project directly (docs/design/multi-project.md part 5); without text and --task, a project observation.
+// `settings requests file-task` in the runtime records a task for another project (part 6).
 import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { projectOverlayText } from './control-overlay.js';
@@ -21,13 +22,15 @@ import { openBacklog } from '../backlog/factory.js';
 import { validateConfig } from '../config/resolve.js';
 import { withControl } from '../runtime/control.js';
 import { recordObservation } from '../runtime/observation.js';
+import { formatFileTask, recordFileTask, reportToOf } from '../runtime/file-task.js';
+import { isWorkerCaller } from '../backlog/commands.js';
 import {
   FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
   runtimeProjectFacts, TASK_ID_PATTERN, upgradeNext, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, headOf } from '../runtime/worktree.js';
-import { fileObservation, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
+import { fileObservation, observationTarget, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
 import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
@@ -316,6 +319,22 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       const r = await observeFromTerminal(await currentProject(), text?.trim() ?? '', o.task);
       emit(r, { json, human: (x: typeof r) => `Filed as ${x.taskId} in ${x.intake} (request ${x.requestId}).` });
     }));
+  requests.command('file-task')
+    .description('Runtime (the coordinator): file a task into another project on this device (the description on stdin); the host service creates it there as `ready` and marks the request applied with the task id, or rejected with the reason')
+    .requiredOption('--project <name>', 'the target project: its name or projectId')
+    .requiredOption('--title <text>', 'task title (at most 120 characters)')
+    .requiredOption('--key <key>', 'idempotency key: repeating it never creates a second task')
+    .option('--label <label>', 'label (repeatable, at most 10)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--ac <text>', 'acceptance criterion (repeatable)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--provenance <p>', 'external-requirement | user-decision | agent-hypothesis | observed-result (default agent-hypothesis)')
+    .action(action(async (o: { project: string; title: string; key: string; label: string[]; ac: string[]; provenance?: string }, c: Command) => {
+      requireMode('runtime');
+      if (isWorkerCaller()) throw new MinionsError('POLICY_DENIED', 'Workers cannot file tasks into other projects.', 'Report the idea in your findings; the coordinator files it.');
+      const paths = runtimePaths();
+      const { projectId } = validateConfig(await readJson(paths.configJson), paths.configJson);
+      const input = { project: o.project, title: o.title, description: await stdinText(), labels: o.label, acceptanceCriteria: o.ac, key: o.key, provenance: o.provenance };
+      emit(await withRequestDb((db) => recordFileTask(db, projectId, input)), { json: globalOpts(c).json, human: formatFileTask });
+    }));
   requests.command('serve', { hidden: true })
     .description('Host only: run the host publisher for every registered project (the publisher service runs this)')
     .action(action(async () => {
@@ -382,7 +401,12 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
   if (!ih) throw down(intake.name);
   const request = parseEnvelope<ChangeRequestView>(await sh.exec(['minions', 'settings', 'requests', 'observe', ...(task ? ['--task', task] : []), '--json'], text), 'settings requests observe');
   try {
-    return { requestId: request.id, taskId: await fileObservation(source, sh, intake, ih, request), intake: intake.name };
+    if (request.payload.reportTo === undefined) return { requestId: request.id, taskId: await fileObservation(source, sh, intake, ih, request), intake: intake.name };
+    const { target, refusal } = observationTarget(projects, request);
+    if (!target) throw new MinionsError('PRECONDITION', refusal);
+    const th = await deps.handle(target);
+    if (!th) throw down(target.name);
+    return { requestId: request.id, taskId: await fileObservation(source, sh, target, th, request), intake: target.name };
   } catch (e) {
     await markIn(sh, request.id, 'rejected', `not filed: ${redact((e as Error).message)}`).catch(() => undefined);
     throw e;
@@ -392,6 +416,8 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
 /**
  * Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it).
  * The text on stdin; empty with no --task: a project observation, as a bare `/observe` (src/runtime/observation.ts).
+ * A --task another project filed (`report-to:` in its description) is recorded for the service instead, which files it
+ * into that project: how the coordinator returns a result.
  */
 async function recordTerminalObservation(text: string, task: string | undefined): Promise<ChangeRequestView> {
   if (task !== undefined && !TASK_ID_PATTERN.test(task)) throw new MinionsError('PRECONDITION', `--task: "${displayText(task).slice(0, 40)}" is not a task id (task-<n>).`);
@@ -399,8 +425,9 @@ async function recordTerminalObservation(text: string, task: string | undefined)
   const config = withControl(validateConfig(await readJson(paths.configJson), paths.configJson), paths.state);
   return withRequestDb(async (db) => {
     const backlog = openBacklog(config, { idempotency: { get: (k) => db.idempotency.get(k), put: (k, t) => db.idempotency.put(k, t) }, root: paths.backlog });
+    const reportTo = task ? reportToOf((await backlog.getTask(task).catch(() => null))?.description) : null;
     const r = await recordObservation({
-      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, via: 'terminal',
+      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, ...(reportTo ? { reportTo } : { via: 'terminal' as const }),
       tasks: () => backlog.listTasks(), getTask: (id) => backlog.getTask(id),
     });
     return r.request;

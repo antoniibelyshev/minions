@@ -20,6 +20,7 @@ import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
+import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
@@ -411,6 +412,8 @@ export interface StatusReport {
   };
   /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
   outcomes?: OutcomesStatus;
+  /** What the host's fleet snapshot shows of this project (src/runtime/fleet.ts). */
+  fleet?: FleetFacts;
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
@@ -496,6 +499,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch (e) {
     report.backlogError = (e as Error).message;
   }
+  try { if (deps.state !== undefined) report.fleet = fleetFacts(d, deps.state, tasks, new Date()); } catch { /* an older DB without task_outcomes: omit */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }

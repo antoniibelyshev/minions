@@ -16,6 +16,8 @@
  *
  * Observation requests (docs/design/multi-project.md part 5): `/observe` in the chat stores the owner's text and an
  * evidence bundle (src/runtime/observation.ts); the host files it into the intake project. They never supersede.
+ *
+ * File-task requests (part 6): a task for another project's backlog (src/runtime/file-task.ts). They never supersede.
  */
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -96,6 +98,7 @@ export function requestSummary(payload: Record<string, unknown>, kind: ChangeReq
     const size = typeof payload.bundle === 'string' ? ` (${Math.ceil(Buffer.byteLength(payload.bundle) / 1024)} KB bundle)` : ' (no bundle)';
     return displayText(`observation${t}${size}`);
   }
+  if (kind === 'file-task') return displayText(`file-task ${String(payload.key ?? '')} for ${String(payload.project ?? '(no project)')}`);
   const { sync } = upgradePayloadOf(payload);
   return displayText(`upgrade${sync === true ? ' --sync' : typeof sync === 'string' ? ` --sync ${sync}` : ''}`);
 }
@@ -132,7 +135,7 @@ function cleanReason(reason: string | undefined): string | null {
   return r.length > REASON_MAX ? r.slice(0, REASON_MAX) : r;
 }
 
-/** Upgrade, publish and observation requests: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
+/** The requests of every kind: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
 export const listChangeRequests = (db: RuntimeDb, o: { all?: boolean } = {}): ChangeRequestView[] =>
   db.changeRequests(o).filter((r) => (CHANGE_REQUEST_KINDS as readonly string[]).includes(r.kind)).map(requestView);
 

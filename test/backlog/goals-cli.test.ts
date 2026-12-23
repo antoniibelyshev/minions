@@ -83,6 +83,17 @@ describe('backlog goals', () => {
     expect(readGoalsState(state).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
   });
 
+  it('shows the host-written fleet snapshot; null when it is absent or malformed', async () => {
+    const fleet = async () => ((await cli(['backlog', 'goals'])).body.data as { fleet: unknown }).fleet;
+    const file = join(state, 'fleet-outcomes.json');
+    expect(await fleet()).toBeNull();
+    const snapshot = { version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [{ projectId: 'p', name: 'shop', reachable: false, sinceReview: null, last30Days: null, experiments: [], error: 'not running' }] };
+    writeFileSync(file, JSON.stringify(snapshot));
+    expect(await fleet()).toEqual(snapshot);
+    for (const bad of ['{"version":1', '{"version":1,"writtenAt":"x","projects":{}}']) { writeFileSync(file, bad); expect(await fleet()).toBeNull(); }
+    rmSync(file);
+  });
+
   it('record review stores the mark with the tasks landed since the one before; goals and status show the next review', async () => {
     const land = (id: string, at: string) => {
       const db = openDb(runtimePaths().db);
