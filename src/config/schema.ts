@@ -312,6 +312,18 @@ export const MinionsConfigSchema = z.object({
      */
     preReview: z.enum(['always', 'trust-engineer']).optional(),
   }).strict(),
+  /** Test maturity (docs/design/autonomy.md Decision 29 point 5; src/runtime/maturity.ts): how much testing a component needs. */
+  testing: z.object({
+    maturity: z.object({
+      /** Components (`src/<dir>`, `packages/<name>`, `src root`) that are active or stable whatever their churn; in both lists = active. */
+      active: z.array(nonEmpty).optional(),
+      stable: z.array(nonEmpty).optional(),
+      /** Days of landed tasks counted (default 30). */
+      windowDays: z.number().int().min(1).max(365).optional(),
+      /** Landed tasks in the window from which a component is active (default 3). */
+      activeTasks: z.number().int().min(1).optional(),
+    }).strict().optional(),
+  }).strict().optional(),
   communication: z.object({
     /** "auto": Telegram when a bot token is stored and the runtime supports it, else terminal (src/telegram/channel.ts). */
     channel: z.enum(CHANNELS),

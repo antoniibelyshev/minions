@@ -17,6 +17,8 @@ import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 import { withControl } from '../runtime/control.js';
 import { runtimePaths } from '../runtime/paths.js';
+import { maturityReport } from '../runtime/maturity.js';
+import { BRANCH_PREFIX, workspaceLayout } from '../runtime/worktree.js';
 import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
 import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
@@ -517,6 +519,18 @@ export function register(program: Command): void {
       }
       const adopted = readAdoptedGoals(state);
       emit({ adopted }, { json: globalOpts(cmd).json, human: () => adopted.map((a) => `${a.id.padEnd(24)} ${a.exportedAt ? `exported ${a.exportedAt}` : 'not exported'} ${a.title}${a.replaces ? ` (replaces ${a.replaces})` : ''}`).join('\n') || '(no adopted goals)' });
+    }));
+
+  bl.command('maturity').description('Test maturity per component (src/<dir>, src root, packages/<name>): the landed tasks that touched it in the window, and active or stable (config testing.maturity)')
+    .action(action(async (_opts: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const { cfg, backlog } = await open();
+      const report = await maturityReport(workspaceLayout().repo, cfg);
+      // Branch -> task id from the backlog; a branch no task records keeps its name.
+      const ids = new Map((await backlog.listTasks()).map((t) => [t.branch, t.id]));
+      const components = report.components.map((c) => ({ ...c, tasks: c.tasks.map((b) => ids.get(BRANCH_PREFIX + b) ?? b) }));
+      emit({ ...report, components }, { json: globalOpts(cmd).json, human: (d: typeof report) =>
+        d.components.map((c) => `${c.name.padEnd(28)} ${c.class.padEnd(7)} ${c.source.padEnd(7)} ${c.tasks.length} task(s) in ${d.windowDays} days`).join('\n') || '(no components)' });
     }));
 
   bl.command('export').description('Export all tasks as JSON')

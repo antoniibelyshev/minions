@@ -307,6 +307,40 @@
       ],
       "additionalProperties": false
     },
+    "testing": {
+      "type": "object",
+      "properties": {
+        "maturity": {
+          "type": "object",
+          "properties": {
+            "active": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "stable": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "windowDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            },
+            "activeTasks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
     "communication": {
       "type": "object",
       "properties": {
