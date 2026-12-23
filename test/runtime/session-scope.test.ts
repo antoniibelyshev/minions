@@ -17,7 +17,7 @@ import { commitFile, makeDefaultEnv, result, tmp, type Env } from './fixtures.js
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
-afterEach(() => { delete process.env.MINIONS_SESSION; });
+afterEach(() => { vi.useRealTimers(); delete process.env.MINIONS_SESSION; });
 
 const paths = (env: Env): HandoffPaths => ({ briefs: join(env.root, 'state', 'briefs'), results: join(env.root, 'state', 'results') });
 const loader = (env: Env) => () => ({ db: env.db, backlog: env.backlog, config: env.config });
@@ -82,7 +82,11 @@ describe('two sessions on one DB', () => {
 
     writeHolds(env.db, { 'task-1': hold('task-1'), 'task-2': hold('task-2') });
     // Stop hooks of both sessions: their own transcript records and usage states, never the single coordinator's.
+    // The task session starts a second earlier: the baseline lists roles by session start, and two starts in the same
+    // millisecond would tie (then ordered by session id, general first).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 1000 });
     const taskStop = await stopHook(stopInput('claude-t1', t1), loader(env), sessionEnv('task:task-1'));
+    vi.useRealTimers();
     const generalStop = await stopHook(stopInput('claude-g1', g1), loader(env), sessionEnv('general'));
     expect(env.db.getMeta(TRANSCRIPT_META)).toBeUndefined();
     expect(JSON.parse(env.db.getMeta(`${TRANSCRIPT_META}:task:task-1`)!)).toMatchObject({ path: t1, sessionId: 'claude-t1' });
