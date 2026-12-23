@@ -1,0 +1,189 @@
+// The team base of a checkout project (docs/design/minions-server.md, "Team base and landing"): teamBase() relates the
+// owner's branch to refs/remotes/minions/<branch>, ensureTeamRef() creates that ref, and moveMain() fast-forwards the
+// owner's branch when that is safe. A library only: nothing calls it yet (the landing, task 3a, will). The shared point
+// and the last landed commit live in the runtime DB: callers pass them in and store what is returned.
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { MinionsError } from '../core/errors.js';
+import { run } from '../core/exec.js';
+import { gateGit } from './git-hardening.js';
+import { land } from './integration.js';
+import { isolatedMergeTree, withIsolatedRepo } from './isolated-git.js';
+import { parseWorktreeList } from './worktree.js';
+import { HOST_GIT } from '../host/discovery.js';
+import { inTheWayList, untrackedInTheWay } from '../host/pull.js';
+
+export interface TeamState {
+  /** The owner's branch (`main`). */
+  branch: string;
+  /** The newest commit known to be in both refs (null: never recorded). */
+  shared: string | null;
+}
+
+export interface TeamBase {
+  /** The row of the design's table, in its order. */
+  relation: 'missing' | 'rewritten' | 'contained' | 'ahead' | 'diverged' | 'unmergeable';
+  /** The commit to build on; null: none (yet). `diverged` needs the verified merge of `minions` and `main` first. */
+  base: string | null;
+  main: string;
+  /** What minions/<branch> held at this read (also set when `missing` means a leftover that is not trusted). */
+  minions: string | null;
+  /** The shared point to record: advanced for `contained` and `ahead`, otherwise as given. */
+  shared: string | null;
+}
+
+const teamRef = (branch: string) => `refs/remotes/minions/${branch}`;
+const short = (sha: string) => sha.slice(0, 12);
+
+async function commitOf(repo: string, rev: string): Promise<string | null> {
+  const r = await gateGit(repo, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], true);
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+async function isAncestor(repo: string, a: string, b: string): Promise<boolean> {
+  const r = await gateGit(repo, ['merge-base', '--is-ancestor', a, b], true);
+  if (r.code > 1) throw new MinionsError('INTERNAL', `git merge-base --is-ancestor failed: ${r.stderr.trim().slice(0, 300)}`);
+  return r.code === 0;
+}
+
+async function readRefs(repo: string, branch: string): Promise<{ main: string; minions: string | null }> {
+  const main = await commitOf(repo, `refs/heads/${branch}`);
+  if (!main) throw new MinionsError('PRECONDITION', `${repo} has no branch ${branch}.`, 'Restore it, or change git.baseBranch.');
+  return { main, minions: await commitOf(repo, teamRef(branch)) };
+}
+
+/**
+ * The commit that claims, verification and integration build on. Moves nothing; the first matching row wins.
+ * `failedMerge`: the pair whose merge failed verification, so the same pair is `unmergeable`, not `diverged` again.
+ */
+export async function teamBase(repo: string, o: TeamState & { failedMerge?: { main: string; minions: string } | null }): Promise<TeamBase> {
+  const { main, minions } = await readRefs(repo, o.branch);
+  const row = (relation: TeamBase['relation'], base: string | null, shared = o.shared): TeamBase => ({ relation, base, main, minions, shared });
+  if (!minions || !o.shared) return row('missing', main);
+  // Before `ahead` and `diverged`, which a reset or amended main also matches. A pruned shared point is gone from main too.
+  if (!(await commitOf(repo, o.shared)) || !(await isAncestor(repo, o.shared, main))) return row('rewritten', null);
+  if (await isAncestor(repo, minions, main)) return row('contained', main, minions);
+  if (await isAncestor(repo, main, minions)) return row('ahead', minions, main);
+  if (o.failedMerge?.main === main && o.failedMerge.minions === minions) return row('unmergeable', null);
+  const merge = await withIsolatedRepo(repo, (iso) => isolatedMergeTree(iso, minions, main, 'the team base'));
+  if (merge.state === 'error') throw new MinionsError('INTERNAL', merge.message);
+  return row(merge.state === 'clean' ? 'diverged' : 'unmergeable', null);
+}
+
+export interface TeamRefChange { action: 'created' | 'restored' | 'reset'; at: string; old: string | null; shared: string }
+
+/**
+ * The integrator's create step: makes minions/<branch> when it is absent (at `landed` when the team had one, else at
+ * main) and resets a leftover that has no shared point to main. Null: nothing to do. `landed`: the last commit the
+ * integrator gave the ref by a landing or a merge; null when there is none, or none since the last adoption.
+ */
+export async function ensureTeamRef(repo: string, o: TeamState & { landed: string | null }): Promise<TeamRefChange | null> {
+  const { main, minions } = await readRefs(repo, o.branch);
+  if (minions && o.shared) return null;
+  const restore = !minions && o.shared && o.landed ? { at: o.landed, shared: o.shared } : null;
+  const action = restore ? 'restored' : minions ? 'reset' : 'created';
+  const at = restore?.at ?? main;
+  // The old value guards the write; '' means the ref must still be absent.
+  const r = await gateGit(repo, ['update-ref', '--no-deref', '--create-reflog', '-m', `minions: ${action}`, teamRef(o.branch), at, minions ?? ''], true);
+  if (r.code !== 0) throw new MinionsError('CONFLICT', `${teamRef(o.branch)} was not ${action}: ${r.stderr.trim().slice(0, 300)}`);
+  return { action, at, old: minions, shared: restore?.shared ?? main };
+}
+
+type Condition = 1 | 2 | 3 | 4 | 5 | 6;
+export type MoveMainResult =
+  | { state: 'moved' | 'up-to-date'; from: string; to: string }
+  /** `condition`: which of the design's six does not hold (null: git failed or refused). Nothing was moved. */
+  | { state: 'waiting'; condition: Condition | null; reason: string };
+
+const IN_PROGRESS = ['rebase-merge', 'rebase-apply', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'sequencer', 'BISECT_LOG'];
+const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+/** `path` relative to `dir` ('' for `dir` itself), or null when it is outside. */
+const inside = (path: string, dir: string): string | null => {
+  const r = relative(dir, path);
+  return r === '..' || r.startsWith('../') || isAbsolute(r) ? null : r;
+};
+
+/** The paths with a `filter` attribute in either commit. Read through a temporary index: `check-attr --source` needs git 2.40. */
+async function filteredPaths(repo: string, revs: string[], paths: string[]): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), 'minions-attr-'));
+  try {
+    const hits = new Set<string>();
+    for (const rev of revs) {
+      const git = (args: string[], input?: string) => run('git', [...HOST_GIT, '-c', 'core.splitIndex=false', ...args],
+        { cwd: repo, env: { ...process.env, GIT_INDEX_FILE: join(dir, rev) }, timeoutMs: 120_000, ...(input ? { input } : {}) });
+      await git(['read-tree', rev]);
+      const out = (await git(['check-attr', '--cached', '--stdin', '-z', 'filter'], paths.map((p) => `${p}\0`).join(''))).stdout.split('\0');
+      for (let i = 0; i + 2 < out.length; i += 3) if (!['unspecified', 'unset'].includes(out[i + 2]!)) hits.add(out[i]!);
+    }
+    return [...hits];
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+/** The changed paths inside a hooks directory that the owner's own core.hooksPath names in one of `trees`. */
+async function hookPaths(trees: string[], paths: string[]): Promise<string[]> {
+  const hits = new Set<string>();
+  for (const tree of trees) {
+    // Not HOST_GIT: it overrides core.hooksPath.
+    const r = await run('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: tree, allowFailure: true, timeoutMs: 15_000 });
+    if (r.code > 1) throw new Error(`core.hooksPath was not read in ${tree}: ${r.stderr.trim()}`);
+    if (r.code === 1 || !r.stdout.trim()) continue;
+    let hooks = resolve(tree, r.stdout.trim());
+    // husky 9 names `.husky/_`, whose generated hooks run the tracked ones in `.husky`.
+    if (basename(hooks) === '_') hooks = dirname(hooks);
+    for (const dir of trees.flatMap((t) => [inside(hooks, t), inside(real(hooks), real(t))])) {
+      // Case-insensitive, as the owner's file system may be.
+      if (dir !== null) for (const p of paths) if (!dir || `${p}/`.toLowerCase().startsWith(`${dir}/`.toLowerCase())) hits.add(p);
+    }
+  }
+  return [...hits];
+}
+
+/**
+ * Fast-forwards the owner's `branch` to `to` when the design's six conditions hold ("When main moves"); otherwise it
+ * waits and says why. Never throws. `agentsDir`: the directory of the agents' worktrees (the minions home); a merge in
+ * progress there does not block.
+ */
+export async function moveMain(repo: string, o: { branch: string; to: string; agentsDir: string }): Promise<MoveMainResult> {
+  const { branch, to } = o;
+  const wait = (condition: Condition | null, reason: string): MoveMainResult => ({ state: 'waiting', condition, reason });
+  try {
+    const { main: from } = await readRefs(repo, branch);
+    if (await isAncestor(repo, to, from)) return { state: 'up-to-date', from, to };
+    if (!(await isAncestor(repo, from, to))) return wait(1, `${short(to)} is not a fast-forward of ${branch} (${short(from)})`);
+
+    // A prunable worktree is gone from the disk: nothing can finish in it.
+    const list = (await gateGit(repo, ['worktree', 'list', '--porcelain'])).stdout.split('\n\n').filter((w) => !/^prunable/m.test(w)).join('\n\n');
+    const trees = parseWorktreeList(list);
+    const checkouts = trees.filter((w) => w.branch === branch).map((w) => w.path);
+    if (checkouts.length > 1) return wait(2, `${branch} is checked out in several worktrees: ${checkouts.join(', ')}`);
+    const owner = trees.map((w) => w.path).filter((p) => inside(real(p), real(o.agentsDir)) === null);
+    for (const { path } of trees) {
+      const gitDir = (await gateGit(path, ['rev-parse', '--absolute-git-dir'])).stdout.trim();
+      const busy = owner.includes(path) ? IN_PROGRESS.find((f) => existsSync(join(gitDir, f))) : undefined;
+      const rebased = ['rebase-merge', 'rebase-apply'].map((d) => join(gitDir, d, 'head-name'))
+        .some((f) => existsSync(f) && readFileSync(f, 'utf8').trim() === `refs/heads/${branch}`);
+      if (busy || rebased) return wait(3, `${path} has a git operation in progress (${rebased ? `a rebase of ${branch}` : busy})`);
+    }
+
+    // `:<old mode> <new mode> <old sha> <new sha> <status>`, then the path.
+    const raw = (await gateGit(repo, ['diff-tree', '-r', '-z', '--raw', '--no-renames', '--ignore-submodules=none', from, to])).stdout.split('\0');
+    const paths = raw.filter((_, i) => i % 2 === 1);
+    const [checkout] = checkouts;
+    const inTheWay = checkout ? await untrackedInTheWay((args) => gateGit(checkout, args, true), checkout, from, to) : [];
+    if (inTheWay.length) return wait(4, `untracked files are in the way in ${checkout}: ${inTheWayList(inTheWay)}`);
+    const special = [...paths.filter((_, i) => /^:(\d+ )?160000 /.test(raw[2 * i]!)), ...(paths.length ? await filteredPaths(repo, [from, to], paths) : [])];
+    if (special.length) return wait(5, `the range changes submodules or files with a filter (Git LFS): ${inTheWayList(special)}`);
+    const hooks = await hookPaths(owner, paths);
+    if (hooks.length) return wait(6, `the range changes your git hooks: ${inTheWayList(hooks)}`);
+
+    // Condition 2 for a single checkout, and the compare-and-swap from `from`.
+    const l = await land(repo, { candidate: to, base: from, baseBranch: branch });
+    if (l.state === 'landed') return { state: 'moved', from, to };
+    if (l.state === 'dirty') return wait(2, `${l.checkout} has uncommitted changes: ${inTheWayList(l.paths)}`);
+    return l.state === 'moved' ? wait(1, `${branch} moved during the check`) : wait(null, l.message);
+  } catch (e) {
+    return wait(null, `${branch} was not moved: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+  }
+}
