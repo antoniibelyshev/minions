@@ -469,7 +469,7 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
  * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts.
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
+  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, state: o.state, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
   const { token, botId } = await readChannelToken(config.token, o.env, config.hints);
   const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
