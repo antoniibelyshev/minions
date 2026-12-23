@@ -33,6 +33,9 @@
 //   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
 // - Outcome records (Decision 19): after each pass the dispatcher records one row per task it first sees in a terminal
 //   status (./outcomes.ts), from deps.terminalTasks; a row is never rewritten.
+// - Worktrees (Decision 28): after each pass one background step of ./worktree-cleanup.ts checks at most one worktree and
+//   removes it when its work landed. None starts while the previous one runs, during a drain, or while an exclusive job
+//   waits for or uses the machine.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -51,8 +54,9 @@ import type { NextReport, NextStage, RecordResponse, Scheduler } from './schedul
 import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
-import { JobRunner, type JobHost, type JobPass } from './jobs.js';
+import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
+import { cleanWorktreesStep } from './worktree-cleanup.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
@@ -171,6 +175,8 @@ export class Dispatcher {
   private readonly recording = new Set<string>();
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
+  /** Whether a worktree cleanup step runs now. */
+  private cleaning = false;
   private readonly jobs: JobRunner | null;
   /** Whether this dispatcher has evaluated idleness yet (the first evaluation closes a leftover interval). */
   private idleSeen = false;
@@ -288,10 +294,22 @@ export class Dispatcher {
   /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
     // The backlog is listed once per pass (fresh each tick): the scheduler, the idle metrics and the outcomes share it.
-    const { report, tasks } = await this.runPass();
+    const { report, tasks, cfg, sched } = await this.runPass();
     await this.observeIdle(report, tasks);
     await this.observeOutcomes(tasks);
+    this.cleanWorktrees(cfg, sched, tasks);
     return report;
+  }
+
+  /** Starts one worktree cleanup step in the background (./worktree-cleanup.ts), tracked like an exit. */
+  private cleanWorktrees(cfg: MinionsConfig, sched: Scheduler, tasks: Task[]): void {
+    if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
+    this.cleaning = true;
+    const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
+    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
+      .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
+      .finally(() => { this.cleaning = false; this.settling.delete(p); });
+    this.settling.add(p);
   }
 
   /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
@@ -318,7 +336,7 @@ export class Dispatcher {
     } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
   }
 
-  private async runPass(): Promise<{ report: PassReport; tasks: Task[] }> {
+  private async runPass(): Promise<{ report: PassReport; tasks: Task[]; cfg: MinionsConfig; sched: Scheduler }> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);
@@ -342,7 +360,7 @@ export class Dispatcher {
       // nor while an exclusive job waits for or uses the machine).
       if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
       report.blocked = next.startsBlocked.message;
-      return { report, tasks };
+      return { report, tasks, cfg, sched };
     }
     for (const stage of next.runnable) {
       if (holds[stage.taskId] || busy.has(stage.taskId)) continue;
@@ -383,7 +401,7 @@ export class Dispatcher {
     }
     report.verifying ??= await this.verifyCapped(cfg, sched, next.waiting.filter((w) => w.waitingOn === 'budget'), holds, busy);
     if (this.d.verify && !this.verifying && await this.startPeriodicIfDue(cfg, sched)) report.verifying = 'periodic';
-    return { report, tasks };
+    return { report, tasks, cfg, sched };
   }
 
   /** Verifies the first stage among `stages` (held back by a spend cap, a cap hold included) whose head needs it, if the slot is free. */

@@ -2,7 +2,7 @@
 
 One file per weekly review: how the work went in each project on this device, and what to try next. The coordinator
 writes it from the task outcome records, and a `small` docs task lands it. Design:
-[autonomy.md, Decision 28](../../design/autonomy.md#decision-28-metrics-driven-process-experiments-owner-2026-12-23).
+[autonomy.md, Decision 29](../../design/autonomy.md#decision-29-metrics-driven-process-experiments-owner-2026-12-23).
 
 - **File name:** `NNNN-YYYY-MM-DD.md`, the next free number and the date of the review, for example
   `0001-2027-01-04.md`.

@@ -1060,7 +1060,22 @@ Status: **built (task-212).** Code: src/host/approval-pass.ts and `PublisherCore
 - **`minions work approve` on the host stays** as the fallback: no publisher bot, or a declined, expired or failed
   question.
 
-## Decision 28. Metrics-driven process experiments (owner, 2026-12-23)
+## Decision 28. Worktrees of finished tasks are removed automatically (owner request, 2026-12-23)
+
+Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the dispatcher.
+
+- **What.** After each pass the dispatcher starts one background step that checks at most one directory of `worktrees/`
+  or `review/`: first those whose task status changed (a landing), then never-checked leftovers, then kept ones last
+  checked 6 hours ago. No step runs during a drain or while an exclusive job waits for or uses the machine.
+- **Removed only when** a lease names it and git has it registered as minions created it, no lease, job or run uses it,
+  its task is done, delivered, cancelled or blocked, nothing is uncommitted or untracked, and its HEAD is in the base
+  branch or in a head recorded as landed (a landed integration; `merge` evidence of an old squash-merged pull request).
+  `git worktree remove` runs without `--force`. Branches stay, so a reopened task gets a new worktree.
+- **Kept** worktrees are in the meta row `worktree_cleanup` with size and reason, shown by `minions status`. Each
+  removal is a `worktree-removed` event and a dispatcher log line.
+- **Left out.** Removing only `node_modules` from kept worktrees.
+
+## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
 
 Status: **design only (task-251), nothing built.** Goal: `metrics-driven-process-experiments`, which replaces
 "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
