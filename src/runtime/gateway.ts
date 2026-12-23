@@ -476,7 +476,7 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
  * telegram-hub key in the token's place the hub is read instead of a bot (src/telegram/hub-gateway.ts).
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
+  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, state: o.state, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
   const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
   const hub = 'file' in config.token ? parseHubCredential(await readFile(config.token.file, 'utf8').catch(() => '')) : null;

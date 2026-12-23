@@ -25,7 +25,7 @@
 // - Owner photos (the largest size) and documents are downloaded into the config's inbox dir (0700; files 0600, named
 //   `<message_id>-<sanitised name>`) and the notification says `(photo saved: <absolute path>)`; over the size cap or on
 //   any failure the message is still delivered, with a placeholder. The inbox keeps the newest 200 files of the last 7 days.
-import { appendFile, chmod, link, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, link, lstat, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
@@ -615,6 +615,8 @@ export class ChannelServer {
       const dest = resolve(root, t.fileName);
       if (dirname(dest) !== root) throw new ChannelError('INTERNAL', 'unsafe file name');
       await ensureDir(root, 0o700);
+      // A link could point the chmod and the pruning at any dir of the user.
+      if ((await lstat(root)).isSymbolicLink()) throw new ChannelError('INTERNAL', 'the inbox dir is a symlink');
       await chmod(root, 0o700);
       await this.opts.api.downloadFile(file.file_path, dest, maxBytes);
       await pruneInbox(root, this.now());
