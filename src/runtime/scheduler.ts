@@ -1565,9 +1565,9 @@ export class Scheduler {
         this.db.transaction(() => { this.db.setPublicationState(taskId, 'awaiting-approval', { error: row.detail ?? null }); evidence(); });
         await this.setStatus(taskId, 'awaiting-human');
         status = 'awaiting-human';
-        message = `the integration of ${pub.branch} waits for human approval (${row.detail ?? 'merge approval needed'}); the user runs \`minions work approve ${taskId} --head ${row.head_sha}\` on the host, then \`minions work publish ${taskId}\``;
+        message = `the integration of ${pub.branch} waits for human approval (${row.detail ?? 'merge approval needed'}); the publisher bot asks the user in Telegram, and the tap also queues the integration again. Without that bot the user runs \`minions work approve ${taskId} --head ${row.head_sha}\` on the host, then \`minions work publish ${taskId}\``;
         this.integrationNotice({ key: `integration-approval:${taskId}:${row.head_sha}`, kind: 'approval', taskId,
-          text: `${taskId} waits for your merge approval before it lands on ${base} (${(row.detail ?? 'merge approval needed').slice(0, 400)}). On the host: \`minions work approve ${taskId} --head ${row.head_sha}\`.` });
+          text: `${taskId} waits for your merge approval before it lands on ${base} (${(row.detail ?? 'merge approval needed').slice(0, 400)}). The publisher bot asks you in Telegram. Without that bot, on the host: \`minions work approve ${taskId} --head ${row.head_sha}\`.` });
         break;
       }
       case 'transient': {
@@ -1612,7 +1612,7 @@ export class Scheduler {
     }
     if (!opts.signature) {
       throw new MinionsError('PRECONDITION', 'Merge approvals must be signed on the host; an unsigned approval is not accepted.',
-        `The user runs \`minions work approve ${taskId} --head ${pub.head_sha}\` on the host, in the repository (not inside the runtime).`);
+        `The user approves in Telegram when the publisher bot asks, or runs \`minions work approve ${taskId} --head ${pub.head_sha}\` on the host, in the repository (not inside the runtime).`);
     }
     let publicKey: string | null = null;
     try { publicKey = readFileSync(this.approvalPublicKeyFile, 'utf8'); } catch { publicKey = null; }
