@@ -1309,7 +1309,7 @@ export function register(program: Command): void {
     .action(action(async () => {
       requireMode('runtime');
       const paths = runtimePaths();
-      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log') });
+      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, state: paths.state, logFile: join(paths.logs, 'telegram-channel.log') });
       await runChannelServer(config, {
         proc: systemProcessControl, input: process.stdin, output: process.stdout,
         eligible: coordinatorEligible({ launchId: process.env[LAUNCH_ENV], readLaunch: () => readLaunchRecord(paths), proc: systemProcessControl }),

@@ -1,6 +1,6 @@
 // The minions-owned channel server (task-67.2, phase 1) with a fake Bot API (an injected fetch behind the real BotApi)
 // and a fake MCP client (paired streams through serveStdio). No network, no real token, no claude session.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -677,6 +677,19 @@ describe('owner photos and documents (task-176)', () => {
     await s.pollOnce();
     return got;
   }
+
+  it('refuses an inbox dir that is a symlink: nothing written, pruned or chmodded there', async () => {
+    ownerAccess();
+    const target = join(dir, 'elsewhere');
+    mkdirSync(target, { mode: 0o755 });
+    writeFileSync(join(target, 'old.txt'), 'keep');
+    utimesSync(join(target, 'old.txt'), 1, 1);
+    symlinkSync(target, join(dir, 'inbox'));
+    const { s } = server(fakeBot([[media(1, { photo: [{ file_id: 'p', file_size: 3 }] })]], { p: { size: 3, path: 'photos/f.jpg', bytes: 'JPG' } }));
+    expect((await poll(s)).map((n) => n.content)).toEqual(['(photo: download failed)']);
+    expect(readdirSync(target)).toEqual(['old.txt']);
+    expect(statSync(target).mode & 0o777).toBe(0o755);
+  });
 
   it('downloads the largest photo and a document into <stateDir>/inbox (0700, files 0600) and names the absolute path', async () => {
     ownerAccess();
