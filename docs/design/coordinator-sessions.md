@@ -8,6 +8,9 @@ to an interactive terminal session (`session:terminal`) that never resets itself
 or wake. The text below is the original design; where it describes the single coordinator, the wake path, the
 `sessions.enabled` rollback or `minWakeGapMinutes`/`maxWakesPerDay`, it is history.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Original status: **agreed direction, build phases proposed** (task-57.4 design check against main @ 18486ec, 2026-10-28).
 Step 1 (token tracking, task-57.1) is built. The owner decided to build the router and per-task sessions (TG 427,
 2026-10-28) after this design check. Phases 3 (spike), 4 (schema and launch builder), 5 (supervisor), 6 (session-scoped

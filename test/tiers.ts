@@ -9,7 +9,6 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/claude-guard.test.ts',
   'test/core.test.ts',
   'test/dev-channel-spike.test.ts',
-  'test/dev-self-update.test.ts',
   'test/env-hermetic.test.ts',
   'test/host/auth.test.ts',
   'test/host/bot-guard.test.ts',

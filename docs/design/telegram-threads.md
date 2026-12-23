@@ -7,6 +7,9 @@ is that post's discussion. Read against `main` at `7765b656`. Bot API facts are 
 this design. Points the reference leaves open are listed under [Unknowns](#unknowns) with the live check that settles
 each one. Only the coordinator runs live checks, never a worker.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Related: [telegram-channel.md](telegram-channel.md) (the channel server, inbound and outbound formats, access and
 pairing), [coordinator-sessions.md](coordinator-sessions.md) (sessions and the routing model),
 [autonomy.md](autonomy.md) Decisions 5 to 7 (reply context, thread sessions, the gateway). It builds on the final shapes

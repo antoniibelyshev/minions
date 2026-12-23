@@ -1,13 +1,12 @@
 // Blocked planning (docs/design/autonomy.md Decision 18.2): a blocked goal is never reported exhausted, the compute
 // poll is asked once with Run now / Schedule overnight / Skip, a skip is remembered, an answer creates the job task
-// once, the block lapse rules, the plan reason, the digest lines and the gateway applying a vote. Fake clock, temp
+// once, the block lapse rules, the plan reason and the gateway applying a vote. Fake clock, temp
 // state, an in-memory backlog; no subprocess.
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CreateTaskInput, Task } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { composeDigest, digestGoalBlocks, type DigestInput } from '../../src/runtime/digest.js';
 import { routeInbound, type GatewayDeps } from '../../src/runtime/gateway.js';
 import {
   answerCompute, blockContext, choiceOfVote, computePollText, nextOvernightStart, parseComputeKey, recordBlocked, type BlockDeps,
@@ -121,10 +120,10 @@ describe('block lapses', () => {
 });
 
 describe('the compute poll', () => {
-  it('is enqueued once by the runtime with the three options, held for the digest by default', async () => {
+  it('is enqueued once by the runtime with the three options, due at once', async () => {
     const r = await compute();
     expect(r.poll).toMatchObject({ created: true, key: expect.stringMatching(/^compute:elo-gain:[0-9a-f]{16}\.[0-9a-f]{8}$/) });
-    expect(r.poll!.heldUntil).not.toBeNull();
+    expect(pending(db, {}, () => T0).map((q) => q.key)).toEqual([r.poll!.key]);
     const again = await compute();
     expect(again.poll).toMatchObject({ created: false, key: r.poll!.key });
     expect(questions()).toHaveLength(1);
@@ -228,42 +227,23 @@ describe('answers', () => {
     expect(nextOvernightStart(T0, '01:00-07:00', 'America/New_York').toISOString()).toBe('2026-11-15T06:00:00.000Z');
   });
 
-  it('a vote maps to its choice by option id, label or digest number', () => {
+  it('a vote maps to its choice by option id, label or number', () => {
     expect(choiceOfVote('', '0')).toBe('run-now');
     expect(choiceOfVote('', '2')).toBe('skip');
     expect(choiceOfVote('', '0,1')).toBeNull();
     expect(choiceOfVote('[poll answer] Goal Elo: the next step is X. Run it?: Schedule overnight')).toBe('overnight');
-    expect(choiceOfVote('Q2 3')).toBe('skip');
-    expect(choiceOfVote('Q2 4 do something else')).toBeNull();
+    expect(choiceOfVote('3')).toBe('skip');
+    expect(choiceOfVote('4 do something else')).toBeNull();
     expect(computePollText('g'.repeat(400), 'j'.repeat(400), { wallMinutes: 90, exclusive: false }).length).toBeLessThanOrEqual(300);
   });
 });
 
-describe('digest and gateway', () => {
-  const dInput = (goalBlocks: DigestInput['goalBlocks']): DigestInput => ({
-    now: T0, timezone: 'Europe/Berlin', key: 'digest:x', since: T0.toISOString(), items: [], tasks: [], merged: [], approvals: [], spend: null, runnable: [], goalBlocks,
-  });
-
-  it('the digest lists goals blocked on compute with the poll state, and owner/other blocks under Waiting for you', async () => {
-    await compute();
-    await recordBlocked(deps(), { goalId: 'faster-search', reason: 'owner', detail: 'which hardware?' });
-    const text = composeDigest(dInput(digestGoalBlocks(view()))).text;
-    expect(text).toContain('Waiting for you:\n- goal Faster search: blocked until you decide - which hardware?');
-    expect(text).toContain('Blocked on compute:\n- goal Elo gain: SPRT of the new eval, ~4 h, exclusive - asked: Run now / Schedule overnight / Skip');
-
-    await answerCompute(deps(), 'elo-gain', 'overnight');
-    expect(composeDigest(dInput(digestGoalBlocks(view()))).text).toMatch(/- goal Elo gain: SPRT of the new eval, ~4 h, exclusive - scheduled for Sun 15 Nov 01:00 \(task-1\)/);
-    await answerCompute(deps(), 'elo-gain', 'skip');
-    expect(composeDigest(dInput(digestGoalBlocks(view()))).text).toContain('- goal Elo gain: SPRT of the new eval, ~4 h, exclusive - skipped by you');
-  });
-
-  it('an answer marks the held compute question answered: the digest no longer asks it, and it is never sent', async () => {
+describe('answers and the gateway', () => {
+  it('an answer marks the unsent compute question answered: it is never sent', async () => {
     const r = await compute();
     // An unrelated question and another goal's compute poll stay open.
     db.exec("INSERT INTO outbox (dedup_key, kind, text, created_at, attempts) VALUES ('question:x:1', 'question', 'Pages or Netlify?', ?, 0)", T0.toISOString());
     const other = await compute('faster-search');
-    const asked = () => composeDigest({ ...dInput([]), items: questions() }).text;
-    expect(asked()).toContain('Run it?');
     for (const choice of ['overnight', 'skip'] as const) {
       await compute();
       await answerCompute(deps(), 'elo-gain', choice);
@@ -272,8 +252,6 @@ describe('digest and gateway', () => {
       expect(questions().map((q) => q.key)).toEqual(['question:x:1', other.poll!.key]);
       expect(pending(db, {}, () => later(48)).map((q) => q.key)).not.toContain(r.poll!.key);
     }
-    expect(asked()).toContain('Goal Faster search');
-    expect(asked()).not.toContain('Goal Elo gain');
   });
 
   it('the gateway applies a vote on a compute poll before forwarding it; other polls are untouched', async () => {

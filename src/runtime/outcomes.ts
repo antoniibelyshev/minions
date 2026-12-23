@@ -1,6 +1,6 @@
 // Task outcome records (docs/design/autonomy.md Decision 19): one row per task that reached a terminal backlog status
 // (done/delivered = landed, cancelled, blocked), with what it cost and how often the owner had to step in. The
-// dispatcher pass records new ones; `minions status`, `backlog goals` (the retrospective) and the digest read them.
+// dispatcher pass records new ones; `minions status` and `backlog goals` (the retrospective) read them.
 //
 // Architecture decisions:
 // - The record is pure (`outcomeOf`) over facts gathered from the runtime DB (`outcomeFacts`); the dispatcher passes
@@ -10,7 +10,7 @@
 // - Tokens: the latest figure per lease (as the spend tally counts it), summed over the task's leases.
 // - Wall time: from the first lease start (else the first event) to the last activity on the task (lease end, event,
 //   integration end), at most the time it is recorded.
-// - Aggregates are computed on read over rows recorded since a time (the last retrospective, the previous digest).
+// - Aggregates are computed on read over rows recorded since a time (the last retrospective).
 import type { RuntimeDb } from './db.js';
 import { formatMinutes } from './idle.js';
 

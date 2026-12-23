@@ -84,7 +84,7 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
     const retro = section(orch, '## Retrospective');
     expect(retro).toMatch(/repair cycles.*over the per-task budget.*flaky checks/);
     expect(retro).toMatch(/as `idea` \(provenance `agent-hypothesis`, key `retro:<date>:<n>`\)/);
-    expect(retro).toMatch(/minions itself .* digest for the owner/);
+    expect(retro).toMatch(/minions itself .* write it to the owner/);
     expect(retro).toContain('minions control set verification.periodic');
     expect(retro).toContain('`minions backlog goals record retro');
     expect(retro).toMatch(/`idle` in `minions backlog goals --json` \(minutes per reason since the last retrospective/);

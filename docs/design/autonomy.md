@@ -217,7 +217,7 @@ came with branch or pull-request delivery becomes `disabled`.
 The coordinator talks to the owner through the minions Telegram channel and owns the configuration through the control
 layer, so the host manager bot (with its assistant, service and tokens), config change requests, the config history,
 role proposals (`minions config roles`), the setup assistant (`minions setup assist`) and the interactive settings menu
-are gone. Merge approvals are signed in the host terminal (`minions work approve`). One request kind stays: `upgrade`
+are gone. Merge approvals are signed in the host terminal (`minions work approve`; since Decision 27 also from Telegram). One request kind stays: `upgrade`
 (`minions upgrade --reason` in the runtime, `settings requests` and the hidden `settings requests mark`), which the
 self-update script reads and marks. `settings set` and `settings restart` are host-only; a `coordinator-restart` key
 applies at the coordinator's next context reset. Old databases keep their `change_requests` and `role_proposals`
@@ -973,8 +973,89 @@ submit, at record, in the worker tail and in outbound Telegram text. The measure
 project runs with `coordinator.sandbox false`, so `status` and `doctor` show isolation as off. Three packages of
 at most about 400 lines (a fourth for the broker option, not chosen).
 
+## Decision 24. No owner digest: every notification goes out at once (owner request, 2026-12-23)
+
+Status: **built (task-208).**
+
+- **Reason.** The owner: "the current digests are not useful; if we need some digests in the future, we'll add them".
+  It also serves the goal "A smaller minions". Nothing is kept behind a flag.
+- **Removed:** src/runtime/digest.ts, the outbox kind `digest`, `notify digest`, `notify enqueue --hold` and the
+  per-kind default holds, the routine's hold-back step, the digest block of `minions status`, `routine.digestAt`
+  (dropped when a config loads) and the numbered `Q<n> <answer>` route. Where an earlier decision mentions the digest,
+  that part is history.
+- **Now:** every item is due as soon as it is recorded and the gateway sends it on its next round, oldest first. A
+  question with options is a native poll (src/runtime/polls.ts), the compute poll of Decision 18.2 included; a vote, a
+  reply or a bare number (one open question) answers it.
+- **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
+  version held back is due at once.
+
+## Decision 25. "update" from Telegram: the host service applies upgrade requests (owner request, 2026-12-23)
+
+Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
+  service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
+  `--from-container` requests are expired, because they would build the agents' commits unreviewed.
+- **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
+  the row, and the progress names the tarball a rollback installs.
+- **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
+  (exit 75). A new CLI that cannot start is so still rolled back. A service stopped in the middle continues from the
+  recorded phase; one stopped during the install rolls back.
+- **No test gate before the switch** (the owner wants a quick loop): the build must succeed, and the rollback covers a
+  broken runtime.
+- **Packed installs build from source**, as `install.sh` does: no release tarball is published.
+- **A linked checkout is rolled back in `dist/` only.** Its link and the owner's sources (also `templates/`) stay.
+
+## Decision 26. The minions server (owner, 2026-12-23, design)
+
+Status: **design only (task-209), nothing built.** The owner settled seven points in polls;
+[minions-server.md](minions-server.md) records them verbatim and designs within them. Goal: "One minions server for all
+my projects".
+
+- **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
+  projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
+- **One bot, one forum group.** General takes the fleet commands and publish taps, and each project has a topic. Only
+  the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
+  token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
+  [telegram-threads.md](telegram-threads.md).
+- **Agents work from the owner's repository.** Their worktrees live under the minions home. Work lands on the local ref
+  `minions/main` first; the owner's `main` follows by strict fast-forward when that is safe. A hand-made commit on `main`
+  is the next task's base. If the owner rewrites `main` below work it already had, landings halt; `--adopt-base` moves
+  `minions/main` to the accepted `main`, so the removed commits do not return. `minions pull` and
+  `upgrade --from-container` go.
+- **The only write to an owner checkout** is that fast-forward of a clean, checked-out `main`. Owner hooks never run for
+  agents, the working tree is denied to them, and verification commands get the Seatbelt profile that host-runtime.md
+  D11 designed but nobody built. Agents can read all committed history, which the owner confirms at migration.
+- **`sleep` and `wake`** park and resume a team, with no locking. The fleet forms of `status`, `doctor`, `upgrade`, `start`
+  and `down` are the same commands outside a repo; there is no new top-level command.
+- **`update` in General** records the same `upgrade` request that task-210's update pass applies (refresh the CLI from its
+  install source, upgrade every awake project, roll back if unhealthy). There is no second mechanism. Sleeping projects
+  do not block it and move to the new CLI on wake.
+- **Order.** 34 tasks of at most about 400 changed lines: mailmind and chess-bot migrate first, minions last, and the old
+  path works until then. About +1,615 and -1,485 non-test lines under `src/`, net about +130.
+- **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
+  replaced by the topics.
+
+## Decision 27. Merge approvals from Telegram (owner request, 2026-12-23)
+
+Status: **built (task-212).** Code: src/host/approval-pass.ts and `PublisherCore` in src/host/publisher.ts.
+
+- **What.** The host service asks in the publisher bot about each integration that waits for a merge approval, once per
+  (task, head): [Approve merge] [Not now]. The tap signs the approval on the host, records it with `work approve
+  --signature` and runs `work publish`. A question whose head no longer waits loses its buttons. If the same head waits
+  again without an answer, it is asked again.
+- **Why.** The owner does not want to open a terminal for each sensitive-path change. The publisher bot already gives an
+  approval that agents cannot forge (Decision 17): same token, owner check, nonce and state file.
+- **What stays host-only.** The signing key and the signing; the token format, its lifetime and the runtime's
+  verification are unchanged. The runtime's report is a claim: the token covers the task and full head in the host's own
+  record, and the title and reason are only shown.
+- **A crash during a press** is never retried: the next pass tells the owner that the approval may not be recorded.
+- **`minions work approve` on the host stays** as the fallback: no publisher bot, or a declined, expired or failed
+  question.
+
 ## Reversed decisions
 
+- Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
 - roles-and-workflows.md D2 (roles only via owner-applied proposals) and host-manager.md Decision 4 (container
   requests need owner confirmation): the control layer applies coordinator changes directly.
@@ -1004,7 +1085,7 @@ what replaced them:
 - `bootstrap.md`: GitHub delivery, CI gates and the original bootstrap plan, removed by Decision 8 (its init profiles
   were replaced by Decision 11).
 - `unattended-delivery.md`: PR and CI sync, GitHub intake and `work advance`, removed by Decisions 8 and 10 (the
-  routine pass and the digest it designed are still built; see src/runtime/routine.ts and digest.ts).
+  routine pass it designed is still built, see src/runtime/routine.ts; its digest was removed by Decision 24).
 - `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
   (its D2 "buttons over polls" was reversed by Decision 5).
 

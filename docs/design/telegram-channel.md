@@ -8,6 +8,9 @@ that design's UX choice (tap buttons, numbered text as fallback). Facts about th
 Facts marked **unknown** are listed in [Unknowns](#unknowns). For this design only `claude --version` and
 `claude --help` were run (2.1.292). No Claude session was started and no Bot API call was made.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 **Where the code lives now:** the channel is the package [`packages/telegram-channel`](../../packages/telegram-channel/README.md)
 (task-181, see [Package layout](#package-layout-task-181)); its README holds the option table, pairing, threading and
 limits, and [telegram-plugin.md](telegram-plugin.md) the plugin design. `src/telegram` keeps only the minions glue

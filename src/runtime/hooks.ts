@@ -10,7 +10,6 @@ import type { BuiltinLeaseRole, DrainNoticeVia, LeaseRole, RuntimeDb } from './d
 import { TELEGRAM_TOOL_PREFIXES } from './coordinator.js';
 import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
-import { reholdExpired } from './digest.js';
 import { ack, pending } from './outbox.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
 import type { DispatchHold } from './dispatch-state.js';
@@ -91,12 +90,11 @@ export const PROMPT_NOTICES_MAX = 20;
 
 /**
  * UserPromptSubmit hook of the terminal session without Telegram (`minions hook prompt`): shows the due outbox items
- * (the `notify pending` list, after the digest hold-back) to the owner and to claude, then acks them as delivered
+ * (the `notify pending` list) to the owner and to claude, then acks them as delivered
  * via `terminal`. Nothing due: no output.
  */
 export async function promptNoticesHook(load: NoticesLoader, now: () => Date = () => new Date()): Promise<HookOutput> {
-  const { db, config } = await load();
-  try { reholdExpired(db, config, now()); } catch { /* listing never fails on the hold-back */ }
+  const { db } = await load();
   const items = pending(db, { limit: PROMPT_NOTICES_MAX }, now);
   if (!items.length) return { reason: 'allow: no due notifications' };
   const text = `minions notifications (${items.length}):\n${items.map((i) => `- [${i.kind}${i.taskId ? ` ${i.taskId}` : ''}] ${i.text}`).join('\n')}`;

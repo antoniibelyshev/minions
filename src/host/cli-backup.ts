@@ -7,8 +7,9 @@
 //   --ignore-scripts (npm 10.9: pacote's directory fetcher always prepares), and scripts/prepare.mjs is not shipped,
 //   so that always failed. The archive keeps every file byte for byte (also the build fingerprint inputs); only
 //   regular files and directories go in (symlinks and a top-level node_modules are left out, as npm pack does).
+//   For a linked install (a checkout) the update pass keeps only what the package ships (`only`).
 //   A backup that cannot be made stops the reinstall: nothing is installed then.
-// - Rolling back is `npm install -g <backup>` (scripts/dev/self-update.mjs does it after a failed health check).
+// - Rolling back is `npm install -g <backup>` (src/host/update-pass.ts does it after a failed health check).
 import { createWriteStream } from 'node:fs';
 import { lstat, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -87,10 +88,11 @@ function tarEntry(name: string, o: { size: number; mode: number; mtimeMs: number
 }
 
 /** The tar stream of `root` under `package/`: directories and regular files in sorted order, then the end blocks. */
-async function* tarOf(root: string, skipped: string[]): AsyncGenerator<Buffer> {
+async function* tarOf(root: string, skipped: string[], only?: string[]): AsyncGenerator<Buffer> {
   async function* walk(dir: string, rel: string): AsyncGenerator<Buffer> {
     for (const n of (await readdir(dir)).sort()) {
       const relName = rel ? `${rel}/${n}` : n;
+      if (!rel && only && !only.includes(n)) continue;
       if (!rel && n === 'node_modules') { skipped.push(relName); continue; }
       const abs = join(dir, n);
       const st = await lstat(abs);
@@ -116,7 +118,7 @@ async function* tarOf(root: string, skipped: string[]): AsyncGenerator<Buffer> {
  * and none of the package's scripts run) and keeps it in the backup directory (last 2). Throws when the directory is
  * not a package or the archive cannot be written: the caller must not install then.
  */
-export async function backupInstalledCli(installDir: string, version: string | null, o: { now?: Date; log?: (m: string) => void } = {}): Promise<CliBackup> {
+export async function backupInstalledCli(installDir: string, version: string | null, o: { now?: Date; log?: (m: string) => void; only?: string[] } = {}): Promise<CliBackup> {
   const tmp = await mkdtemp(join(tmpdir(), 'minions-cli-backup-'));
   try {
     o.log?.(`cli: backing up the current CLI (archiving ${installDir})`);
@@ -127,7 +129,7 @@ export async function backupInstalledCli(installDir: string, version: string | n
     const tgz = join(tmp, 'backup.tgz');
     const skipped: string[] = [];
     try {
-      await pipeline(Readable.from(tarOf(installDir, skipped)), createGzip(), createWriteStream(tgz, { mode: 0o600 }));
+      await pipeline(Readable.from(tarOf(installDir, skipped, o.only)), createGzip(), createWriteStream(tgz, { mode: 0o600 }));
     } catch (e) { throw new MinionsError('INTERNAL', `archiving the current CLI failed: ${displayText((e as Error).message).slice(0, 300)}`); }
     if (skipped.length) o.log?.(`cli: left out of the backup (node_modules, or not a regular file or directory): ${skipped.slice(0, 5).map((n) => displayText(n)).join(', ')}${skipped.length > 5 ? ', ...' : ''}`);
     const dir = cliBackupDir();

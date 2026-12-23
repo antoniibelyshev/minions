@@ -55,6 +55,8 @@ worked only through the removed Docker runtime, as a preview with no live run re
   `coordinator`, task-36) and may require keys removed since (docs/design/smaller-minions.md, "Removals
   (package 2)"). Before reinstalling an older build, make the project config match its schema, otherwise
   config validation fails. A newer build drops the removed keys when it loads a config.
+- **`routine.digestAt` is ignored**: the owner digest was removed in 2026-12. A config that still sets the key loads
+  unchanged otherwise; every notification goes out at once.
 - **Deferred features** (reported as unavailable by `minions doctor`): the notification outbox, config plan/apply
   transactions, backlog migration, upgrade plan and schema migration (drift checks, journal), budgets,
   shared backlog versioned in Git.

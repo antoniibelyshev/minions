@@ -26,7 +26,7 @@ describe('modes', () => {
       budgets: { dailyUsd: 20, taskUsd: 5 },
       execution: { maxActiveTasks: 3, maxEngineers: 2 },
       coordinator: { sessions: { threads: true } },
-      routine: { enabled: true, digestAt: ['09:00'] },
+      routine: { enabled: true },
       git: { baseBranch: 'main', identity: ctx.identity },
     });
     // The coordinator permission mode is left unset: auto by default (opt-out: coordinator.permissionMode).
@@ -113,6 +113,15 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
     const { config } = resolve({ defaults: defaults(), local });
     expect(config).toEqual(resolve({ defaults: defaults(), local: { capabilities: { 'base.merge': 'deny' } } }).config);
     expect(config.capabilities['base.merge']).toBe('deny');
+  });
+
+  it('a config that still sets routine.digestAt loads, the key dropped and the rest of the routine kept (task-208)', () => {
+    const routine = { enabled: true, digestAt: ['09:00'], tickMinutes: 5, timezone: 'America/New_York', overnight: '22:00-06:00' };
+    const { digestAt: _d, ...kept } = routine;
+    expect(validateConfig({ ...defaults(), routine }).routine).toEqual(kept);
+    const { config } = resolve({ defaults: defaults(), project: { routine }, local: { routine: { digestAt: 'whatever' } } });
+    expect(config.routine).toEqual({ ...defaults().routine, ...kept });
+    expect(modeDefaults('independent', ctx).routine).toEqual({ enabled: true });
   });
 
   // Every key path the schema has ever held (test/fixtures/config-key-history.json, the leaves of schemaKeyPaths;
