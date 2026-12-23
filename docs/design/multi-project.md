@@ -247,8 +247,8 @@ the other projects' numbers and files experiment tasks into their backlogs; the 
 Code: src/host/fleet-pass.ts (both passes), src/runtime/fleet.ts, src/runtime/file-task.ts.
 
 **Fleet snapshot (in).** Each runtime reports its own facts in `minions status --json` (`fleet`): landed, median tokens,
-median wall time, repair rate, holds, integration retries (and regressions once the outcome records count them) since
-its last review mark and over 30 days, and its running experiments, at most 10 in all: `controlExperiments` (unfinished
+median wall time, repair rate, holds, integration retries and regressions (absent when the backlog could not be
+read) since its last review mark and over 30 days, and its running experiments, at most 10 in all: `controlExperiments` (unfinished
 `control set --experiment` records: id, task, metric, threshold, tasks landed of n) and `experiments` (tasks labelled
 `experiment`, claimed and not finished). The host service's `fleet-outcomes` pass collects them as `status --all` does
 (15 s per runtime, a stopped one is not started) and writes `fleet-outcomes.json` for every registered project into each

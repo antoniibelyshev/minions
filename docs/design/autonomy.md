@@ -1081,9 +1081,9 @@ Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the 
 
 ## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
 
-Status: **point 1 and the finding procedure of point 2 (task-252), the experiment framework of point 6
-(task-253, src/runtime/experiments.ts) and point 7 (task-254, [multi-project.md](multi-project.md) part 6) are built,
-the rest is design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+Status: **point 1 and the finding procedure of point 2 (task-252), the reliability guard of point 4 (task-255), the
+experiment framework of point 6 (task-253, src/runtime/experiments.ts) and point 7 (task-254,
+[multi-project.md](multi-project.md) part 6) are built, the rest is design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
 records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
 
 1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.
@@ -1111,10 +1111,14 @@ records of Decision 19: measure how the team works, change one thing at a time, 
    - the share of landed tasks without a repair cycle (from the outcome records);
    - failures of the periodic tier (`verify:periodic` tasks);
    - bugs found after landing: the fix task carries `regression-of: <taskId>`, and the regression is counted on the
-     outcome record of the task that caused it. Those rows are written once today (Decision 19), so the regression link
-     task adds the one count that may change later.
+     outcome record of the task that caused it.
+   - Built (task-255): `backlog create|update --regression-of <taskId>` writes `regressionOf` in the task's meta block.
+     `regressions` and `regressionRate` are counted from the backlog on each read and not stored, because the outcome
+     rows are written once (Decision 19) and a fix can be filed weeks later. `periodicFailures` counts the
+     `verify:periodic` tasks created in the window.
 
-   The owner wants to revisit the regression link after four reviews.
+   PROVISIONAL: the owner wants to revisit the regression link after four reviews. It is one meta field and one derived
+   count, with no table, so it is easy to remove.
 5. **Test-maturity rule.** How much testing a component needs follows its churn: the landed tasks that touched it in the
    last 30 days. A component is a top-level `src/<dir>` or a `packages/<name>`.
    - **Active** (3 or more tasks): tests for user-visible or risky behaviour only, and the reviewer asks for no more.

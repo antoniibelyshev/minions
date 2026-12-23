@@ -106,11 +106,15 @@ describe('fleet facts', () => {
     experiment('h1', 'running', null);
     experiment('h0', 'kept', '2026-12-22T00:00:00.000Z');
     const task = (id: string, status: string, labels: string[]) => ({ id, status, labels, title: `T ${TOKEN}` }) as unknown as Task;
-    const f = fleetFacts(db, state, [task('task-4', 'implementing', ['experiment']), task('task-5', 'ready', ['experiment']), task('task-6', 'done', ['experiment']), task('task-7', 'reviewing', [])], now);
-    expect(f.sinceReview).toEqual({ since: '2026-12-20T00:00:00.000Z', landed: 1, medianTokens: 300, medianWallMs: 60_000, repairRate: 0, holds: 1, integrationRetries: 2 });
-    expect(f.last30Days).toMatchObject({ landed: 2, medianTokens: 200, repairRate: 0.5, holds: 2, integrationRetries: 4 });
+    const fix = { ...task('task-8', 'ready', ['regression']), regressionOf: 'task-2' }; // task-2 landed before the review mark
+    const f = fleetFacts(db, state, [task('task-4', 'implementing', ['experiment']), task('task-5', 'ready', ['experiment']), task('task-6', 'done', ['experiment']), task('task-7', 'reviewing', []), fix], now);
+    expect(f.sinceReview).toEqual({ since: '2026-12-20T00:00:00.000Z', landed: 1, medianTokens: 300, medianWallMs: 60_000, repairRate: 0, holds: 1, integrationRetries: 2, regressions: 0 });
+    expect(f.last30Days).toMatchObject({ landed: 2, medianTokens: 200, repairRate: 0.5, holds: 2, integrationRetries: 4, regressions: 1 });
     expect(f.experiments.map((e) => e.id)).toEqual(['task-4']);
     expect(f.controlExperiments).toEqual([{ id: 'h1', taskId: 'task-9', metric: 'median_tokens', threshold: expect.stringContaining('REDACTED'), landed: 1, n: 5 }]);
     expect(JSON.stringify(f)).not.toContain(TOKEN);
+    const unread = fleetFacts(db, state, null, now); // no backlog: unknown, not 0
+    expect(unread.sinceReview).not.toHaveProperty('regressions');
+    expect(unread.last30Days).not.toHaveProperty('regressions');
   });
 });

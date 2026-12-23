@@ -10,7 +10,7 @@ import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
 import { scrubCredentials } from '../core/redact.js';
 import { containerPaths } from '../core/paths.js';
-import { TASK_STATUSES } from './backlogmd.js';
+import { normalizeId, TASK_STATUSES } from './backlogmd.js';
 import { JOB_LABEL, parseJobSpec } from './job-spec.js';
 import { MemoryIdempotencyStore, openBacklog } from './factory.js';
 import { assertIntakeOpen } from './intake.js';
@@ -89,6 +89,7 @@ function oneOf<T extends string>(name: string, v: string | undefined, allowed: r
 }
 
 const collect = (v: string, prev: string[] = []) => [...prev, v];
+const REGRESSION_HELP = 'the landed task (done or merging) that caused the bug this task fixes; adds label regression';
 const OWNER_APPROVED_HELP = 'no-op, accepted for compatibility (there are no auto-promotion caps any more)';
 
 /**
@@ -102,6 +103,19 @@ export function checkWorkflowName(cfg: MinionsConfig, name: string): string {
       'Use a workflow configured under "workflows" in the project config; the owner adds new ones on the host.');
   }
   return name;
+}
+
+/** Label added with --regression-of, for listings. */
+export const REGRESSION_LABEL = 'regression';
+
+/** --regression-of: the cause's normalized id. It must exist, have landed (or be landing) and not be the task itself. */
+async function checkRegressionOf(backlog: BacklogAdapter, cause: string, self?: string): Promise<string> {
+  if (self !== undefined && normalizeId(cause) === normalizeId(self)) throw new MinionsError('PRECONDITION', `Task ${normalizeId(self)} cannot be a regression of itself.`);
+  const t = await backlog.getTask(cause);
+  if (t.status !== 'done' && t.status !== 'merging') {
+    throw new MinionsError('PRECONDITION', `Task ${t.id} is ${t.status}: --regression-of names a task that is done or merging.`);
+  }
+  return t.id;
 }
 
 async function readStdin(): Promise<string> {
@@ -145,6 +159,7 @@ function detail(t: Task): string {
     `labels: ${t.labels.join(', ') || '-'}  deps: ${t.dependencies.join(', ') || '-'}  parent: ${t.parent ?? '-'}`,
     `branch: ${t.branch ?? '-'}  provenance: ${t.provenance}  workflow: ${t.workflow ?? 'default'}`, `version: ${t.version}`];
   if (t.job !== undefined) out.push(t.job ? `job: ${t.job.command} (ref ${t.job.ref}, ${t.job.wallMinutes} min${t.job.exclusive ? ', exclusive' : ''})` : 'job: (invalid spec in the meta block)');
+  if (t.regressionOf) out.push(`regression of: ${t.regressionOf}`);
   if (t.description) out.push('', t.description);
   if (t.acceptanceCriteria.length) out.push('', ...t.acceptanceCriteria.map((a, i) => `[${a.done ? 'x' : ' '}] #${i + 1} ${a.text}`));
   if (t.notes) out.push('', 'notes:', t.notes);
@@ -178,18 +193,18 @@ function retroIdle(v: GoalsView): Omit<IdleSummary, 'current'> | null {
 }
 
 /** Task outcome aggregates since the last retrospective (Decision 19); null without the runtime DB. */
-function retroOutcomes(v: GoalsView): OutcomeAggregate | null {
+function retroOutcomes(v: GoalsView, tasks: Task[] | null): OutcomeAggregate | null {
   let db: ReturnType<typeof openDb> | null = null;
   try {
     db = openDb(runtimePaths().db);
-    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString());
+    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString(), tasks);
   } catch { return null; } finally { db?.close(); }
 }
 
 /** The weekly review (Decision 29) with the outcomes since the last one; null without the runtime DB. */
-async function reviewView(): Promise<ReviewStatus | null> {
+async function reviewView(tasks: Task[] | null): Promise<ReviewStatus | null> {
   const s = routineSettings(await loadRuntimeConfig());
-  try { return reviewStatus(requireGoalsDb(), s, readGoalsState(runtimePaths().state).review, new Date()); } catch { return null; }
+  try { return reviewStatus(requireGoalsDb(), s, readGoalsState(runtimePaths().state).review, new Date(), tasks); } catch { return null; }
 }
 
 type GoalsListView = Omit<GoalsView, 'retro'> & { fleet?: FleetSnapshot | null; review?: ReviewStatus | null; retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
@@ -216,7 +231,7 @@ export function humanGoalsList(v: GoalsListView): string {
 /** Fields `--compact` keeps for `backlog list|ready` (coordinator reads without full descriptions). */
 export const COMPACT_FIELDS = ['id', 'title', 'status', 'priority', 'dependencies'] as const;
 export const TASK_FIELDS: readonly (keyof Task)[] = ['id', 'locator', 'title', 'description', 'acceptanceCriteria', 'status', 'priority',
-  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow', 'job'];
+  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow', 'job', 'regressionOf'];
 
 /** Resolves `--fields a,b` / `--compact` into a field list (undefined = full tasks). Unknown fields are an error. */
 export function selectFields(o: { fields?: string; compact?: boolean }): (keyof Task)[] | undefined {
@@ -291,10 +306,11 @@ export function register(program: Command): void {
     .option('--provenance <p>', PROVENANCES.join(' | '))
     .option('--workflow <name>', 'named workflow from config (default: the default workflow)')
     .option('--job <json>', 'make it a job task: a command the runtime runs detached (no worker), e.g. \'{"command":"npm run bench","ref":"base","wallMinutes":120,"exclusive":true}\'; adds label job; queue it with `minions work job start <id>`')
+    .option('--regression-of <taskId>', REGRESSION_HELP)
     .option('--owner-approved', OWNER_APPROVED_HELP)
     .requiredOption('--key <idempotencyKey>', 'idempotency key; repeating it returns the existing task')
     .action(action(async (o: { title: string; description?: string; descriptionFile?: string; ac?: string[]; priority?: string;
-      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; job?: string; key: string }, cmd: Command) => {
+      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; job?: string; regressionOf?: string; key: string }, cmd: Command) => {
       requireMode('runtime');
       const job = o.job !== undefined ? parseJobSpec(o.job) : undefined;
       if (job && o.workflow !== undefined) throw new MinionsError('PRECONDITION', 'A job task has no workflow: use --job or --workflow, not both.');
@@ -304,14 +320,16 @@ export function register(program: Command): void {
       const input = {
         title: scrub.text(o.title), description: description === undefined ? undefined : scrub.text(description),
         acceptanceCriteria: o.ac?.map(scrub.text), dependencies: o.dep, parent: o.parent,
-        labels: job ? [...new Set([...(o.label ?? []), JOB_LABEL])] : o.label,
+        labels: job || o.regressionOf !== undefined
+          ? [...new Set([...(o.label ?? []), ...(job ? [JOB_LABEL] : []), ...(o.regressionOf !== undefined ? [REGRESSION_LABEL] : [])])] : o.label,
         priority: oneOf('priority', o.priority, PRIORITIES), status: oneOf<TaskStatus>('status', o.status, TASK_STATUSES),
         provenance: oneOf('provenance', o.provenance, PROVENANCES), idempotencyKey: o.key,
       };
       assertIntakeOpen(input, await intakePaused());
       const { cfg, backlog } = await open();
       const workflow = o.workflow !== undefined ? { workflow: checkWorkflowName(cfg, o.workflow) } : {};
-      const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}) });
+      const regression = o.regressionOf !== undefined ? { regressionOf: await checkRegressionOf(backlog, o.regressionOf) } : {};
+      const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}), ...regression });
       emit({ ...r, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `${d.created ? 'Created' : 'Exists'} ${d.task.id}: ${d.task.title}` });
     }));
 
@@ -324,9 +342,10 @@ export function register(program: Command): void {
     .option('--description-file <file>', 'replace the description from a file ("-" = stdin)')
     .option('--branch <branch>', 'record the task branch')
     .option('--workflow <name>', 'assign a named workflow from config (only between stages)')
+    .option('--regression-of <taskId>', REGRESSION_HELP)
     .option('--owner-approved', OWNER_APPROVED_HELP)
     .action(action(async (id: string, o: { expectedVersion: string; status?: string; title?: string; priority?: string;
-      label?: string[]; descriptionFile?: string; branch?: string; workflow?: string }, cmd: Command) => {
+      label?: string[]; descriptionFile?: string; branch?: string; workflow?: string; regressionOf?: string }, cmd: Command) => {
       requireMode('runtime');
       const patch: Parameters<BacklogAdapter['updateTask']>[2] = {};
       const scrub = secretScrub();
@@ -347,6 +366,10 @@ export function register(program: Command): void {
           throw new MinionsError('CONFLICT', `Task ${task.id} has an active stage; change its workflow between stages.`, 'Wait for the running stage to be recorded or released.');
         }
       }
+      if (o.regressionOf !== undefined) {
+        patch.regressionOf = await checkRegressionOf(backlog, o.regressionOf, id);
+        patch.labels = [...new Set([...(patch.labels ?? (await backlog.getTask(id)).labels), REGRESSION_LABEL])];
+      }
       const t = await backlog.updateTask(id, o.expectedVersion, patch);
       emit({ ...t, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `Updated ${d.id} (version ${d.version.slice(0, 12)})` });
     }));
@@ -366,8 +389,9 @@ export function register(program: Command): void {
   const goals = bl.command('goals').description('The owner\'s standing goals (goals.md next to the project config, copied in by the host) with your marks, and whether a retrospective is due')
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
-      const g = await loadGoals();
-      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView(), fleet: readFleet(runtimePaths().configJson) };
+      const tasks = await (await open()).backlog.listTasks().catch(() => null); // unreadable: loadGoals reports it when it needs the backlog
+      const g = await loadGoals(tasks);
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g, tasks) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView(tasks), fleet: readFleet(runtimePaths().configJson) };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)

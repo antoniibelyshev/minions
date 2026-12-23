@@ -18,7 +18,7 @@ import { lastOwnerMessageAt } from './coordinator-usage.js';
 import { TRANSCRIPT_META } from './context-reset.js';
 import { localDate, localDayStart, zonedTimeToUtc } from './zoned-time.js';
 import { blockedSummary, type GoalsState, type GoalsView } from './goals.js';
-import { outcomeAggregate, type OutcomeAggregate } from './outcomes.js';
+import { outcomeAggregate, type OutcomeAggregate, type RegressionLinks } from './outcomes.js';
 
 export const ROUTINE_DEFAULTS = {
   tickMinutes: 15, timezone: 'Europe/Berlin',
@@ -211,13 +211,13 @@ export interface ReviewStatus {
  * The next review: reviewHour on the day `reviewEveryDays` calendar days after the last one (days in the routine's
  * timezone, so the time a review takes never moves the next one later); without a last review, reviewHour today.
  */
-export function reviewStatus(db: RuntimeDb, s: RoutineSettings, last: GoalsState['review'], now: Date): ReviewStatus {
+export function reviewStatus(db: RuntimeDb, s: RoutineSettings, last: GoalsState['review'], now: Date, tasks: RegressionLinks = null): ReviewStatus {
   let dueAt: string | null = null;
   if (s.enabled && s.reviewEveryDays) {
     const d = last ? localDate(new Date(last.at), s.timezone, s.reviewEveryDays) : localDate(now, s.timezone);
     dueAt = zonedTimeToUtc(d.year, d.month, d.day, s.reviewHour, 0, s.timezone).toISOString();
   }
-  const outcomes = outcomeAggregate(db, last?.at ?? new Date(0).toISOString());
+  const outcomes = outcomeAggregate(db, last?.at ?? new Date(0).toISOString(), tasks);
   return { last: last ?? null, dueAt, landedSince: outcomes.byOutcome.landed, outcomes };
 }
 

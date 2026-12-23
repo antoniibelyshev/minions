@@ -22,7 +22,7 @@ const EXPERIMENT_TEXT_MAX = 120;
 const count = z.number().finite().nonnegative();
 const FiguresSchema = z.object({
   since: z.string().datetime(), landed: count, medianTokens: count, medianWallMs: count, repairRate: count, holds: count, integrationRetries: count,
-  /** Only when the outcome records count them. */
+  /** Absent when the backlog was not read. */
   regressions: count.optional(),
 });
 export type FleetFigures = z.infer<typeof FiguresSchema>;
@@ -49,10 +49,10 @@ export type FleetProject = z.infer<typeof FleetProjectSchema>;
 const FleetSnapshotSchema = z.object({ version: z.literal(1), writtenAt: z.string().datetime(), projects: z.array(FleetProjectSchema) });
 export type FleetSnapshot = z.infer<typeof FleetSnapshotSchema>;
 
-function figures(a: OutcomeAggregate & { regressions?: unknown }): FleetFigures {
+function figures(a: OutcomeAggregate): FleetFigures {
   return {
     since: a.since, landed: a.byOutcome.landed, medianTokens: a.tokens.median, medianWallMs: a.wallMs.median, repairRate: a.repairRate,
-    holds: a.holds, integrationRetries: a.integrationRetries, ...(typeof a.regressions === 'number' ? { regressions: a.regressions } : {}),
+    holds: a.holds, integrationRetries: a.integrationRetries, ...(a.regressions !== undefined ? { regressions: a.regressions } : {}),
   };
 }
 
@@ -64,8 +64,8 @@ export const fleetText = (text: string): string => scrub(text).replace(/\s+/g, '
 export function fleetFacts(db: RuntimeDb, state: string, tasks: readonly Task[] | null, now: Date): FleetFacts {
   const control = listExperiments(db).filter((e) => !e.finishedAt).slice(0, EXPERIMENTS_MAX);
   return {
-    sinceReview: figures(outcomeAggregate(db, readGoalsState(state).review?.at ?? new Date(0).toISOString())),
-    last30Days: figures(outcomeAggregate(db, new Date(now.getTime() - RECENT_DAYS * 24 * 3600_000).toISOString())),
+    sinceReview: figures(outcomeAggregate(db, readGoalsState(state).review?.at ?? new Date(0).toISOString(), tasks)),
+    last30Days: figures(outcomeAggregate(db, new Date(now.getTime() - RECENT_DAYS * 24 * 3600_000).toISOString(), tasks)),
     experiments: (tasks ?? []).filter((t) => t.labels.includes('experiment') && isRunning(t.status)).slice(0, EXPERIMENTS_MAX - control.length)
       .map((t) => ({ id: t.id, title: fleetText(t.title), status: t.status })),
     controlExperiments: control.map((e) => ({
