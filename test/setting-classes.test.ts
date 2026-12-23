@@ -70,6 +70,7 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
     for (const k of ['execution.maxActiveTasks', 'execution.maxEngineers', 'execution.maxByRole', 'execution.maxRepairCyclesBeforeReplan',
       'coordinator.contextReset.enabled', 'verification.commands', 'verification.periodic',
       'verification.setupCommands', 'delivery.integrationTimeoutMinutes', 'intake.scope.milestone']) expect(cls(k), k).toBe('live');
+    expect([cls('testing.maturity.active'), owned('testing.maturity.active')]).toEqual(['live', false]);
     expect([cls('verification.preReview'), owned('verification.preReview')]).toEqual(['live', false]);
     for (const k of ['budgets.taskUsd', 'budgets.dailyUsd', 'budgets.taskTokens', 'budgets.dailyTokens']) expect([cls(k), owned(k)], k).toEqual(['live', true]);
     for (const k of ['execution.attemptMaxTurns', 'communication.progress', 'models.default', 'models.allowed',
