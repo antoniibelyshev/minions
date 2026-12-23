@@ -11,6 +11,7 @@
 //   into the host-only config.local.json, never into shared repo files. The mode decides local integration.
 // - Secrets are read only through the non-echoing terminal prompt or from stdin (never argv), and never
 //   appear in the result, the notes, or any prompt text.
+import { botLabel } from '../telegram/hub-client.js';
 import { rm } from 'node:fs/promises';
 import type { MinionsConfig, Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
@@ -257,7 +258,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       action = await yesNo(io!, 'Telegram is selected but no bot token is stored. Set up Telegram now?', false) ? 'setup' : 'skip';
     } else if (opts.configFile) action = 'skip'; // the config file selects the channel (terminal)
     else if (await yesNo(io!, 'Set up Telegram (talk to the coordinator through your own bot)?', false)) {
-      action = tg && await yesNo(io!, `A bot token is already stored (bot ${tg.botId}). Use it?`, true) ? 'reuse' : 'setup';
+      action = tg && await yesNo(io!, `A bot token is already stored (${botLabel(tg.botId)}). Use it?`, true) ? 'reuse' : 'setup';
     } else action = 'skip';
 
     if (action === 'setup' || action === 'change') {
@@ -282,19 +283,19 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
         const r = await provision();
         channel = telegramChannel;
         step({ id: 'telegram', status: action === 'change' ? 'changed' : 'done',
-          detail: `bot ${r.botId} stored in ${backendLabel(r.backend)}; communication.channel ${channel}`,
+          detail: `${botLabel(r.botId)} stored in ${backendLabel(r.backend)}; communication.channel ${channel}`,
           ...(r.warnings.length ? { lines: r.warnings.map((w) => `warning: ${w}`) } : {}) });
       } catch (e) {
         step({ id: 'telegram', status: 'failed', detail: `${errFix(e, 'could not store the token')}; nothing was stored, the coordinator stays terminal-only`, later: LATER.telegram });
       }
     } else if (action === 'reuse') {
       channel = telegramChannel;
-      step({ id: 'telegram', status: 'changed', detail: `using the stored bot ${tg!.botId}; communication.channel ${channel}` });
+      step({ id: 'telegram', status: 'changed', detail: `using the stored ${botLabel(tg!.botId)}; communication.channel ${channel}` });
     } else if (action === 'disable') {
       channel = 'terminal';
       step({ id: 'telegram', status: 'changed', detail: `communication.channel terminal; the bot token is kept (remove it with ${cmds.inRepo('minions auth telegram --remove')})`, later: LATER.telegram });
     } else if (action === 'keep') {
-      step({ id: 'telegram', status: 'kept', detail: `bot ${tg!.botId}; communication.channel ${channel}` });
+      step({ id: 'telegram', status: 'kept', detail: `${botLabel(tg!.botId)}; communication.channel ${channel}` });
     } else {
       step({ id: 'telegram', status: 'skipped', detail: channel === 'telegram' ? 'no bot token stored; the coordinator runs terminal-only' : 'terminal only', later: LATER.telegram });
     }
@@ -445,7 +446,7 @@ function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJso
     would('import', 'would clone committed history of the base branch into the host runtime workspace unless already there');
     would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   } else {
-    would('telegram', refs.telegram ? `bot ${refs.telegram.botId} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
+    would('telegram', refs.telegram ? `${botLabel(refs.telegram.botId)} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
     would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
     would('harness', 'would ask "Which agent should do the work?" (default Claude Code; OpenAI Codex: OpenAI API key without echo, model, and in this version the read-only codex-reviewer stage after the Claude reviewer)');
     would('container', 'would build the image if needed and start the container (idempotent)');

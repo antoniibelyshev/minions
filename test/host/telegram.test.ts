@@ -160,6 +160,20 @@ describe('provisioning through the shared credential mechanism', () => {
     expect(v.detail).not.toContain(TOKEN.split(':')[1]);
   });
 
+  it('stores a telegram-hub key in place of a bot token, without asking Telegram; a bot token replaces it', async () => {
+    const hubKey = 'thub_AbCdEfGhIjKlMnOpQrStUvWxYz012345:5000';
+    const repo = makeRepo(env.root);
+    const tg = tgFetch(200);
+    const r = await C.provisionTelegramToken({ projectId: ID, token: hubKey, repoPath: repo, verify: true, fetch: tg.f });
+    expect(tg.urls).toEqual([]);
+    expect(r.botId).toMatch(/^hub:[0-9a-f]{8}$/);
+    expect(await C.readTelegramToken(ID)).toBe(hubKey);
+    expect(await C.telegramCredentialStatus(ID)).toMatchObject({ state: 'ok', detail: expect.stringContaining(`telegram-hub (${r.botId})`) });
+    expect(JSON.stringify(r) + readFileSync(projectPaths(ID).credentialsJson, 'utf8')).not.toContain('thub_');
+    await C.provisionTelegramToken({ projectId: ID, token: TOKEN, repoPath: repo });
+    expect(await C.telegramCredentialStatus(ID)).toMatchObject({ state: 'ok', botId: '123456789' });
+  });
+
   it('warns when another registered project already uses the same bot (one coordinator per bot)', async () => {
     const repo = makeRepo(env.root);
     await saveRegistry({ version: 1, projects: {
