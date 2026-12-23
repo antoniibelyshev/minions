@@ -49,8 +49,9 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
 
   it('names the outbox poll limits', async () => {
     const skill = await (await gen(defaults(mode))).read('skills/grill-me/SKILL.md');
-    expect(skill).toContain(`a question is at most ${MAX_POLL_QUESTION_LENGTH} characters, an option at most ${MAX_POLL_OPTION_LENGTH} characters, with 2 to ${MAX_POLL_OPTIONS} options per poll`);
-    expect(skill).toMatch(/The runtime adds "Other" itself/);
+    expect(skill).toContain(`a question is at most ${MAX_POLL_QUESTION_LENGTH} characters, an option at most ${MAX_POLL_OPTION_LENGTH} characters, and a poll has 2 to ${MAX_POLL_OPTIONS} options including "Other"`);
+    // "Other" takes one of Telegram's options, so the author has one less.
+    expect(skill).toContain(`The runtime adds "Other" itself, so never write it: give 2 to ${MAX_POLL_OPTIONS - 1} options of your own`);
     expect(skill).toMatch(/Move detail that does not fit into a preceding `status` item/);
   });
 
@@ -58,7 +59,7 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
     const g = await gen(defaults(mode));
     const coord = await g.read('coordinator.md');
     const owner = coord.slice(coord.indexOf('- **Big features.**'), coord.indexOf('- **Task text is the brief.**'));
-    expect(owner).toMatch(/- \*\*Grilling\.\*\* Before writing that design, run `\/minions:grill-me` \(rounds of numbered questions with recommended answers until the owner confirms\)/);
+    expect(owner).toMatch(/- \*\*Grilling\.\*\* Before writing that design, run `\/minions:grill-me` \(rounds of polls, one per question, recommended option first, until the owner confirms\)/);
     expect(owner).toMatch(/an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks \("grill me"\)/);
     expect(owner).toMatch(/Not for a clear goal, your own decisions, controls, status, or a single choice \(a poll\)/);
     // The single-choice poll rule stays, with a pointer to grilling.

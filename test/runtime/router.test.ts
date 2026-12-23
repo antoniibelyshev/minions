@@ -92,7 +92,7 @@ describe('resolveRoute: the routing rules', () => {
     expect(r.candidates.map((c) => [c.key, c.question])).toEqual([['task:task-57', 'question:task-57:1'], ['general', 'question:general:1']]);
   });
 
-  it('`Q<n> <answer>` is no answer to an open question (a grilling round is answered that way): a new topic', () => {
+  it('`Q<n> <answer>` is no answer to an open question: a new topic', () => {
     askedQuestion('question:task-57:1', 'task:task-57', 'task-57');
     expect(route('Q1 2')).toMatchObject({ target: 'general', rule: 'general', question: null });
   });

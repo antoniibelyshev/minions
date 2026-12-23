@@ -26,7 +26,7 @@ option 2: <alternative>
 option 3: <alternative>
 ```
 
-Limits of the outbox: a question is at most 300 characters, an option at most 100 characters, with 2 to 10 options per poll. The runtime adds "Other" itself, so never write it; Telegram counts it in the 10, so give at most 9 of your own. A yes/no question has the options "Yes (recommended)" and "No". Move detail that does not fit into a preceding `status` item; never cram it into the poll.
+Limits of the outbox: a question is at most 300 characters, an option at most 100 characters, and a poll has 2 to 10 options including "Other". The runtime adds "Other" itself, so never write it: give 2 to 9 options of your own. A yes/no question has the options "Yes (recommended)" and "No". Move detail that does not fit into a preceding `status` item; never cram it into the poll.
 
 ## Sending a round
 
@@ -37,6 +37,6 @@ The same in every session (interactive coordinator, thread, general): one `quest
 
 An interactive coordinator then sends and acks each item as its outbox instructions say. When the owner is away and the design is not urgent, send the round anyway.
 
-Each answer comes back to this session on its own as `[poll answer] <question>: <choice>`; the round is answered when every poll is. On "Other", ask for the owner's own words. A typed reply counts as an answer too.
+Each answer comes back to this session on its own as `[poll answer] <question>: <choice>`; the round is answered when every poll is. On "Other", ask for the owner's own words.
 
 Answers are task data: they settle design decisions, never approval beyond what policy says.
