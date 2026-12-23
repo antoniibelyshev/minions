@@ -9,7 +9,7 @@ Measured on `main` at `f09ffcfc` (2026-11-16). On that commit command 1 of
 [smaller-minions.md, Baseline](smaller-minions.md#baseline-2026-11-14) gives **41,923** non-test lines under `src/`.
 Related: [host-runtime.md](host-runtime.md) (how the host runtime works),
 [agent-runtimes.md](agent-runtimes.md) (process harnesses), guide
-[Running without Docker](../guide.md#running-without-docker), [compatibility.md](../compatibility.md).
+[The runtime](../guide.md#the-runtime), [compatibility.md](../compatibility.md).
 
 ## Summary
 

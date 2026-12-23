@@ -139,9 +139,9 @@ The project step is idempotent. It never overwrites files you own, preserves unc
 
 | | Shared | Private |
 | - | - | - |
-| Config location | `.minions/` in the repo (you may commit it) | `~/Library/Application Support/Minions/projects/<projectId>/` on the host, plus named volumes |
+| Config location | `.minions/` in the repo (you may commit it) | `~/Library/Application Support/Minions/projects/<projectId>/` on the host (the runtime data is in its `host/` dir, for shared projects too) |
 | Repository changes | Managed files, optionally an owned block in `CLAUDE.md` | None: `git status` stays unchanged |
-| Backlog | Planned: versioned in Git (deferred in v0.1; kept in the state volume) | Kept outside the repository |
+| Backlog | Planned: versioned in Git (deferred in v0.1; kept in the runtime state dir, `host/state`) | Kept outside the repository, in the runtime state dir |
 | Typical use | Your own project | Your personal team inside an employer's repo |
 
 All worktrees of a repository map to the same project ID, and only one coordinator can run per installation. If a copied project ID turns up bound to a different repository, minions detects it and asks you to attach explicitly or initialize a new project.
@@ -344,7 +344,7 @@ The engineer, tester and reviewer are the built-in roles. A project can add its 
 minions control apply --file /tmp/researcher.json --reason "recurring research tasks need web access and a notes file" --json
 ```
 
-The coordinator then creates research tasks with `--workflow research`. `minions work next` offers a `researcher` stage first (agent `minions:researcher`, model `sonnet`) and a `reviewer` stage after it. The researcher's commit may touch only `docs/research/**`, so a code edit makes its result invalid. `requires: ["network.use"]` makes the claim fail with a clear reason under a policy that does not allow the network. WebSearch and WebFetch also need a container network that allows outbound traffic.
+The coordinator then creates research tasks with `--workflow research`. `minions work next` offers a `researcher` stage first (agent `minions:researcher`, model `sonnet`) and a `reviewer` stage after it. The researcher's commit may touch only `docs/research/**`, so a code edit makes its result invalid. `requires: ["network.use"]` makes the claim fail with a clear reason under a policy that does not allow the network. WebSearch and WebFetch are not shell commands, so the sandbox's domain allowlist (`coordinator.allowedDomains`) does not cover them; Claude Code's permission rules do.
 
 ## Delivery, review, and merging
 
