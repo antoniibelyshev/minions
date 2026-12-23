@@ -278,6 +278,10 @@ them.
   failing command and output tail as the engineer's finding. Timeout, exit 127 or a setup failure: blocked with a setup
   hint, as in the integrator. Green: `verify` evidence with the head's tree. Checked at the gate rather than at the
   producer's record, so a restart, a legacy task or a re-review can never skip it.
+- **`verification.preReview`** (`always` by default; `trust-engineer` for experiment H2, Decision 29). `trust-engineer`
+  skips the step when the engineer's latest result is for that head and reports every command passed. The skip is a
+  `verify-skipped` event (reason `trusted-engineer`) and `skipped` evidence, never `pass`, so the integrator still
+  verifies the merged tree.
 - **The integrator does not repeat it** when the merged tree is the verified tree (the base did not move); otherwise it
   verifies the merged tree as before.
 - **Slow tier: `verification.periodic`** (`commands`, `everyHours`, default 24), run by the dispatcher (it has the

@@ -171,6 +171,7 @@
   "verification.commands",
   "verification.periodic.commands",
   "verification.periodic.everyHours",
+  "verification.preReview",
   "verification.qaLabels",
   "verification.reviewerRequired",
   "verification.setupCommands",

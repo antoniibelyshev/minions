@@ -306,6 +306,11 @@ export const MinionsConfigSchema = z.object({
       commands: z.array(nonEmpty).min(1),
       everyHours: z.number().positive().optional(),
     }).strict().optional(),
+    /**
+     * The verify step before a gate stage: `always` (default) runs it on every head; `trust-engineer` skips it when the
+     * engineer's result reports every command passed on that head. The integrator's merged-tree run is not affected.
+     */
+    preReview: z.enum(['always', 'trust-engineer']).optional(),
   }).strict(),
   communication: z.object({
     /** "auto": Telegram when a bot token is stored and the runtime supports it, else terminal (src/telegram/channel.ts). */
