@@ -989,6 +989,23 @@ Status: **built (task-208).**
 - **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
   version held back is due at once.
 
+## Decision 25. "update" from Telegram: the host service applies upgrade requests (owner request, 2026-12-23)
+
+Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
+  service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
+  `--from-container` requests are expired, because they would build the agents' commits unreviewed.
+- **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
+  the row, and the progress names the tarball a rollback installs.
+- **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
+  (exit 75). A new CLI that cannot start is so still rolled back. A service stopped in the middle continues from the
+  recorded phase; one stopped during the install rolls back.
+- **No test gate before the switch** (the owner wants a quick loop): the build must succeed, and the rollback covers a
+  broken runtime.
+- **Packed installs build from source**, as `install.sh` does: no release tarball is published.
+- **A linked checkout is rolled back in `dist/` only.** Its link and the owner's sources (also `templates/`) stay.
+
 ## Decision 26. The minions server (owner, 2026-12-23, design)
 
 Status: **design only (task-209), nothing built.** The owner settled seven points in polls;
@@ -1003,7 +1020,9 @@ my projects".
   [telegram-threads.md](telegram-threads.md).
 - **Agents work from the owner's repository.** Their worktrees live under the minions home. Work lands on the local ref
   `minions/main` first; the owner's `main` follows by strict fast-forward when that is safe. A hand-made commit on `main`
-  is the next task's base. `minions pull` and `upgrade --from-container` go.
+  is the next task's base. If the owner rewrites `main` below work it already had, landings halt; `--adopt-base` moves
+  `minions/main` to the accepted `main`, so the removed commits do not return. `minions pull` and
+  `upgrade --from-container` go.
 - **The only write to an owner checkout** is that fast-forward of a clean, checked-out `main`. Owner hooks never run for
   agents, the working tree is denied to them, and verification commands get the Seatbelt profile that host-runtime.md
   D11 designed but nobody built. Agents can read all committed history, which the owner confirms at migration.
@@ -1012,8 +1031,8 @@ my projects".
 - **`update` in General** records the same `upgrade` request that task-210's update pass applies (refresh the CLI from its
   install source, upgrade every awake project, roll back if unhealthy). There is no second mechanism. Sleeping projects
   do not block it and move to the new CLI on wake.
-- **Order.** 33 tasks of at most about 400 changed lines: mailmind and chess-bot migrate first, minions last, and the old
-  path works until then. About +1,535 and -1,485 non-test lines under `src/`, net about +50.
+- **Order.** 34 tasks of at most about 400 changed lines: mailmind and chess-bot migrate first, minions last, and the old
+  path works until then. About +1,615 and -1,485 non-test lines under `src/`, net about +130.
 - **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
   replaced by the topics.
 

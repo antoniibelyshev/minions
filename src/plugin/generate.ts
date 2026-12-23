@@ -388,7 +388,7 @@ function telegramGuidance(cfg: MinionsConfig): string {
     `- ${threadingGuidance()}`,
     `- ${outboxGuidance()}`,
     '',
-    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime):',
+    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime; for "update" it is `minions upgrade`):',
     '',
     controlsTable(),
   ].join('\n');

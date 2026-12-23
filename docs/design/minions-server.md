@@ -11,10 +11,10 @@ Goal (owner, 2026-12-23): "One minions server for all my projects". Measures:
 - a hand-made commit on main is the next task's base without a manual pull;
 - the owner's checkout sees minions' commits with at most one command.
 
-Read against `main` at `7f98431b`. Statements marked **(probe)** were not checked against a live Claude Code or Bot
-API; task 1 checks them before anything depends on them. Two backlog tasks in flight are taken as landed: **task-210**
-(the host service applies "update" requests, `src/host/update-pass.ts`; read on its branch at `9ba9f9dc`) and
-**task-211** (retires `scripts/dev/self-update.mjs` and its `CLAUDE.md` instruction).
+Read against `main` at `b38e4f11`. Statements marked **(probe)** were not checked against a live Claude Code or Bot
+API; task 1 checks them before anything depends on them. **task-210** (the host service applies "update" requests,
+`src/host/update-pass.ts`) has landed. **task-211** (retires `scripts/dev/self-update.mjs` and its `CLAUDE.md`
+instruction) is still open and taken as landed.
 
 Contents: [Settled decisions](#settled-decisions-the-owners-words) · [Overview](#overview) ·
 [S1](#s1-the-server) · [S2](#s2-one-bot-a-topic-per-project) · [S3](#s3-agents-work-from-the-owners-checkout) ·
@@ -39,7 +39,7 @@ working tree and checked-out branch are never touched. When `main` is checked ou
 update files in that tree. This design follows the more specific S3 and reads S5 as "never touches the owner's
 *work*": the clean, strict fast-forward of `main` is the only write minions ever makes to an owner checkout. It never
 switches branches, stashes, resets, merges with a commit, or overwrites a changed or untracked file. The strict
-reading (never move a checked-out `main`, always use `minions/main`) is one condition in `land()`; see
+reading (never move a checked-out `main`, always use `minions/main`) is one condition in `moveMain()`; see
 [point 1](#points-for-the-coordinator).
 
 ## Overview
@@ -253,20 +253,84 @@ The second always points at the last commit the integrator landed. It is a local
 and the publisher already use; it does not clutter `git branch`, and nobody can check it out and commit on it by
 accident.
 
-One function, `teamBase()`, compares them, and every claim, verification and integration uses its answer:
+The runtime DB also keeps the **shared point**: the newest commit known to be in both refs. It tells a commit that
+`main` has not received yet from one that the owner removed. Without it, a reset `main` looks the same as a `main` that is
+merely behind. The integrator advances it whenever a check finds a newer common commit (`minions/main` in row 3, `main` in
+row 4) and after the merge of row 5 (the `main` that was merged). Only an adoption moves it to unrelated history.
 
-| Relation | Team base | Action |
-| - | - | - |
-| `main` contains `minions/main` (hand-made commits, or equal) | `main` | none; the owner's commits are the next base |
-| `minions/main` is ahead of `main` (`main` could not be moved) | `minions/main` | fast-forward `main` as soon as it is safe |
-| both have commits the other lacks (the owner committed while landings waited) | a verified merge of the two | the integrator builds that merge with `integrationCandidate`, runs the verification commands, moves `minions/main` to it; then the row above applies |
-| that merge conflicts or fails verification | none | hold new claims and landings, and ask the owner to run `git merge minions/main` |
-| `main` was rewritten (the last `main` seen is no longer its ancestor) | none | the existing halt; `minions work integrate --adopt-base` accepts the new `main` |
+One function, `teamBase()`, reads both refs, and every claim, verification and integration uses its answer. It only
+reads. The rows are checked **in this order**, and the first match wins:
 
-**Landing order.** (1) Compare-and-swap `minions/main` from the base to the candidate. The work is now landed and
-safe. (2) Try to fast-forward `main`. Step 2 can fail or wait without affecting the task, which is `done` after step 1.
-The integrator watch retries step 2 every minute, so `main` usually catches up by itself after the owner commits or
-stashes.
+| # | Relation | Team base | Action |
+| - | - | - | - |
+| 1 | `minions/main` does not exist | `main` | the integrator creates it, see below |
+| 2 | `main` was rewritten: it no longer contains the shared point | none | halt claims and landings; see [adoption](#when-main-was-rewritten) |
+| 3 | `main` contains `minions/main` (hand-made commits, or equal) | `main` | none; the owner's commits are the next base |
+| 4 | `minions/main` is ahead of `main` (`main` could not be moved) | `minions/main` | fast-forward `main` as soon as it is safe |
+| 5 | both have commits the other lacks (the owner committed while landings waited) | a verified merge of the two | the integrator builds that merge with `integrationCandidate`, runs the verification commands and moves `minions/main` to it; then row 4 applies |
+| 6 | the merge of row 5 conflicts or fails verification | none | hold new claims and landings, and ask the owner to run `git merge minions/main` |
+
+Row 2 must come before rows 4 and 5. A `main` that was reset below a landing also matches row 4, which would
+fast-forward it straight back; an amended or rebased `main` also matches row 5, which would merge the old commits back in.
+
+**A missing `minions/main`** is the normal state of a new project (S4) and of a repository that never ran `minions pull`.
+The integrator is the only writer of the ref. On its first check after `start` it creates the ref at `main`, with an
+`update-ref` that succeeds only if the ref is still absent, and sets the shared point to the same commit. Until then
+claims simply start from `main`. Two variants:
+
+- the DB records a last landed commit, so somebody deleted the ref: it is recreated at that commit, and the rows apply;
+- the ref exists but the DB has no shared point, a leftover of an earlier installation: it is not trusted. The integrator
+  sets it to `main` and records the old SHA. (The migration writes the shared point itself.)
+
+**Landing order.** `B` is the team base the candidate `C` was built on, and `L` is the value of `minions/main` that the
+same `teamBase()` call read. `L` is not always `B`: after a hand-made commit `B` is `main`, and `minions/main` is still
+behind it.
+
+1. Check that `C` contains both `B` and `L`. By rows 3 and 4 it always should; otherwise nothing lands.
+2. Read `main` again. If it moved since `teamBase()`, the task goes back to the queue, as `base-moved` does today, and is
+   merged and verified on the new base.
+3. Compare-and-swap `minions/main` from **`L`** to `C`. The work is now landed and safe, and the task is `done`. If `B` was
+   `main`, the shared point becomes `B`: the value read in `teamBase()`, never a later one.
+4. Try to fast-forward `main` with `moveMain()`. On success the shared point becomes `C`.
+
+The swap guards `minions/main` only; it cannot see a commit on `main`. An owner commit made during verification is caught
+by step 2. One made between steps 2 and 3 stays on `main`, untouched, and the next check finds row 5, or row 2 if it was
+an amend. Step 4 can fail or wait without affecting the task; the integrator watch retries it every minute, so
+`main` usually catches up by itself after the owner commits or stashes. After a crash, recovery looks for `C` in
+`minions/main`, not in `main`, and finishes step 3's records from the integration row before anything calls `teamBase()`.
+
+#### When main was rewritten
+
+Rewriting commits that never reached `minions/main` (amending a fresh hand-made commit, say) is not a halt: the shared
+point is still in `main`. If the shared point is gone, the notice names the removed commits and
+`minions work integrate --adopt-base`. Today that command updates only a DB record, which would leave the removed commits in
+`minions/main`. For a checkout project it stores the exact `main` SHA it accepts, and the integrator, which runs outside
+the sandbox, does the rest:
+
+1. record the old `minions/main`, the old shared point and the accepted `main` in one event. A repeat after a crash
+   continues from that record;
+2. compare-and-swap `minions/main` from its old value to the accepted `main`, and set the shared point to it. If `main` no
+   longer contains the accepted SHA, nothing moves and the halt stays;
+3. **replay landed work that was still waiting**, that is, whatever the old `minions/main` had beyond the old shared point.
+   The owner never had it in `main`, so they did not remove it. Only that difference is applied to the new `main`, as one
+   commit naming its tasks, which is verified and landed like any candidate. If it conflicts or fails, `minions/main`
+   stays at the accepted `main`, and one notice lists the tasks and the old SHA so that the coordinator files them again;
+4. clear the halt. The old commits stay reachable through the ref's reflog and the recorded SHA until the owner's git
+   expires them (30 days by default).
+
+**Open branches.** A task branch that started from a removed commit would also bring it back when merged. So before
+merging, the integrator checks that the base the branch last took in (`base_sha`) is still in the team base. If not, it
+replays the difference between that base and the branch head onto the team base in the same way. The result is a new head,
+which goes through verification and review again; a conflict goes to the repair cycle. This also covers an
+amended hand-made commit that caused no halt.
+
+**The replay** is `merge-tree` with the old base as the merge base. The `--merge-base` option needs git 2.40, and Apple's git
+is 2.39, so both sides are first written as throwaway commits whose only parent is the old base.
+
+**Limit.** The integrator looks once a minute. If the owner fast-forwards `main` by hand and resets it again between two
+looks, it sees a `main` that is merely behind and fast-forwards it again.
+
+#### When main moves
 
 `main` is moved only when all of these hold; otherwise it waits:
 
@@ -288,7 +352,7 @@ minions/main. Your main has uncommitted changes, so I left it alone. When ready:
 
 **Publishing** plans from `minions/main` in the owner's repository; the bundle export before it goes. After a direct
 push, `publishCommit` (`src/host/publish.ts`) calls `fastForwardBase` from `pull.ts` to move the owner's checkout. For a
-checkout project it calls the integrator's step 2, `moveMain()`, instead: the same six conditions, one implementation. The
+checkout project it calls the landing's step 4, `moveMain()`, instead: the same six conditions, one implementation. The
 old call goes with `minions pull`.
 
 ### Sandbox
@@ -337,9 +401,9 @@ directory. The new rules, with `G` the owner's git common directory:
   `agent/*` refs in the owner's repository would name objects it lacks, which breaks `git log --all` and `git gc`
   there. Kept as the fallback if task 1 shows that the `pack` deny does not hold.
 
-**Files and size.** Additions: `src/runtime/integration.ts` and a new `src/runtime/team-base.ts` (+150),
-`integrator.ts` (+70), `worktree.ts` and `dispatcher.ts` (+55), `coordinator.ts` (+45), `host/runtime.ts` (+30), the gate
-profile (+90): **+440**. `src/host/publish.ts` and `publisher.ts` change by a few lines, counted with `integrator.ts`.
+**Files and size.** Additions: `src/runtime/integration.ts` and a new `src/runtime/team-base.ts` (+200),
+`integrator.ts` (+100), `worktree.ts` and `dispatcher.ts` (+55), `coordinator.ts` (+45), `host/runtime.ts` (+30), the gate
+profile (+90): **+520**. `src/host/publish.ts` and `publisher.ts` change by a few lines, counted with `integrator.ts`.
 Removals in [tasks 21 to 23, 26 and 27](#implementation-tasks), after the last migration: **about -570**.
 
 **Open points.**
@@ -405,8 +469,9 @@ terminal.
 
 **No locking.** The owner and the team never wait for each other. A claim reads `teamBase()` and branches from it; the
 owner commits whenever they like. When the base moved before integration, the merge of the base and the branch is
-verified as a new tree, as today, and a conflict goes to the existing repair cycle. A commit made during a landing is
-caught by the compare-and-swap and the landing is retried.
+verified as a new tree, as today, and a conflict goes to the existing repair cycle. `main` is read again just before a
+landing, so an owner commit made during verification sends the task back to the queue. A commit in the last instant is
+handled as a diverged `main` ([landing order](#team-base-and-landing)).
 
 **Sleep** (`sleep <project>` in General, `minions down` in the repo):
 
@@ -523,7 +588,7 @@ minions last.
    private clone and one of the owner's repository.
 4. **Bring the commits over** with the existing bundle export, one last time: the clone's `main` to `minions/main`,
    and `agent/<slug>` for tasks that have not landed. An existing branch with the same name and another commit
-   stops the migration. The relation between `main` and `minions/main` is then handled by `teamBase()`, including the
+   stops the migration. The shared point is set to the merge base of `main` and `minions/main`. The relation between `main` and `minions/main` is then handled by `teamBase()`, including the
    case where the owner never pulled.
 5. **Move the old workspace** to `<project>/host/retired-workspace`, with any uncommitted worktree files in it (they are
    listed), and create the new `repo` worktree. The runtime DB, backlog, notes and spend are in `<project>/host/state` and
@@ -618,8 +683,11 @@ Checked by one function, `repoState()`, used at start, before each claim batch, 
 | another branch checked out | moves `main` with compare-and-swap; the checkout is untouched | nothing |
 | rebase, merge, cherry-pick, revert or bisect in progress | as for tracked changes | the same notice |
 | untracked or ignored file in the way, LFS paths, submodules, repo-local hooks changed | lands on `minions/main` | the notice names the paths |
+| the owner committed during a landing | reads `main` again before the swap and rebuilds on the new base; a later commit is the next row | nothing |
 | the owner committed while landings waited (diverged) | builds and verifies one merge on `minions/main` | nothing, or one conflict notice; claims are held meanwhile |
-| `main` rewritten below the last landing | halts landings and claims | the halt notice and `--adopt-base` |
+| `main` rewritten: a commit shared with `minions/main` is gone | halts landings and claims; `--adopt-base` moves `minions/main` to the accepted `main` and replays only landed work `main` never had | the halt notice names the removed commits; they do not come back |
+| a hand-made commit amended before it reached `minions/main` | no halt; branches that started from it are replayed | nothing |
+| `minions/main` missing | starts from `main`; the integrator creates the ref, or restores it from the last landed commit | nothing |
 | `main` missing or renamed | halts; never creates it | how to restore it or change `git.baseBranch` |
 | repository missing, moved, or its volume not mounted | does not start the team, or parks it; changes no registry entry and never recreates the path | "repo not found at ..."; after a move, `minions init --attach` in the new place, which also runs `git worktree repair` |
 | the path now holds another repository (`gitCommonDir` differs) | the same as missing | the same |
@@ -629,20 +697,21 @@ Checked by one function, `repoState()`, used at start, before each claim batch, 
 ## Size
 
 Non-test lines under `src/`, estimated from the files as they are. Current size by command 1 of
-[smaller-minions.md](smaller-minions.md#baseline-2026-11-14): **39,166**, against the baseline of 40,848 (-1,682, 4.1%).
+[smaller-minions.md](smaller-minions.md#baseline-2026-11-14): **39,589** (task-210 included),
+against the baseline of 40,848 (-1,259, 3.1%).
 
 | Part | Added | Removed | Net |
 | - | -: | -: | -: |
 | S1 server, watch | 125 | 30 | +95 |
 | S2 hub, General, gateway | 490 | 0 | +490 |
-| S3 checkout layout, landing, sandbox, gate | 440 | 0 | +440 |
+| S3 checkout layout, landing, sandbox, gate | 520 | 0 | +520 |
 | S4 new project | 125 | 0 | +125 |
 | S5 sleep and wake | 95 | 10 | +85 |
 | S6 commands, `update` trigger | 70 | 45 | +25 |
 | S7 migration command (temporary) | 190 | 190 | 0 |
 | Clean-up of the private clone (tasks 21 to 23, 26, 27) | 0 | 570 | -570 |
 | Clean-up of the per-project bots (tasks 28 to 32) | 0 | 640 | -640 |
-| **Total** | **1,535** | **1,485** | **+50** |
+| **Total** | **1,615** | **1,485** | **+130** |
 
 What the removals are:
 
@@ -658,12 +727,11 @@ Per-project bots, 640 lines: `bot-guard.ts` 95 of 122, `channel-cli.ts` 150 of 1
 90 of 120, token storage in `credentials.ts` 90, `auth telegram` and its texts 60, doctor checks 85, the setup step 60, and
 `telegram access` and poller status 10.
 
-**Verdict.** The removals pay for about 97% of the additions; the goal ends about **+50 lines (0.1%)**, at roughly 39,220,
-still 4.0% below the baseline. It does not advance "A smaller minions" in lines. It does remove two top-level commands
-(`pull`, `channel`) and several options, one clone and one bot per project. During the build the size peaks near +1,450,
+**Verdict.** The removals pay for about 92% of the additions; the goal ends about **+130 lines (0.3%)**, at roughly 39,720,
+still 2.8% below the baseline. It does not advance "A smaller minions" in lines. It does remove two top-level commands
+(`pull`, `channel`) and several options, one clone and one bot per project. During the build the size peaks near +1,530,
 because the old path must keep working; tasks 21 to 33 are therefore part of this goal, not a follow-up. The package outside
-`src/` grows by about 60 lines. Not counted: task-210, a separate task, adds about 430 lines under `src/`, and the script
-task-211 removes is outside `src/`. These are estimates: each task records its measured numbers.
+`src/` grows by about 60 lines. The script task-211 removes is outside `src/` and not counted. These are estimates: each task records its measured numbers.
 
 ## Implementation tasks
 
@@ -671,7 +739,7 @@ Each task is at most about 400 changed lines, added plus removed, tests included
 on top. A task that turns out larger is split before review, not stretched. "Old path unchanged" means: a project without
 `layout` and `topicId` behaves as before, shown by its existing tests. Every task keeps `npm run typecheck` and
 `npm run test:unit` green and updates the docs of the commands it changes. task-210 and task-211 are existing backlog
-tasks; plain numbers are the tasks below.
+tasks; plain numbers are the 34 tasks below (3 is split into 3a and 3b).
 
 **1. Probes: sandbox and Telegram facts.** Depends: none. Size: no code, about 60 lines of record in this document.
 The coordinator runs the live parts.
@@ -684,22 +752,35 @@ The coordinator runs the live parts.
 - A detached first start in a new folder answers a Telegram message without a terminal.
 - A failed probe names the fallback and the tasks it changes.
 
-**2. Team base.** Depends: 1. Size: src 120, tests 240.
-- `teamBase()` returns each row of its table; tests use real temporary repositories.
-- `moveMain()` moves `main` only under the six conditions, one test each. Nothing calls either function yet.
+**2. Team base.** Depends: 1. Size: src 130, tests 250.
+- `teamBase()` returns each row of its table, in its order; tests use real temporary repositories.
+- With no `minions/main` the base is `main` and the integrator's create step makes the ref once; a deleted ref comes back
+  at the last landed commit; a leftover ref without a shared point is not trusted.
+- `main` reset below the shared point, and `main` amended at it, both give the rewritten row, never "ahead" or a merge.
+- `moveMain()` moves `main` only under the six conditions, one test each. Nothing calls these functions yet.
 
-**3. Landing.** Depends: 2. Size: src 100, tests 220.
-- A landing moves `minions/main` first and is `done` even when `main` waits; the watch retries `moveMain()` and queues
-  one notice per waiting period.
+**3a. Landing.** Depends: 2. Size: src 105, tests 270.
+- A landing swaps `minions/main` from the value read, and is `done` even when `main` waits; the watch retries `moveMain()`
+  and queues one notice per waiting period.
+- A landing after a hand-made commit, with `minions/main` still behind `main`, succeeds and contains that commit.
+- An owner commit during verification requeues the task; one made just before the swap survives and gives the diverged row.
 - A diverged base gives one verified merge; a conflict holds claims and landings and queues one notice.
-- Active only with `layout: "checkout"`; old path unchanged.
+- A crash after the swap is recovered as landed. Active only with `layout: "checkout"`; old path unchanged.
 
-**4. Checkout layout.** Depends: 3. Size: src 85, tests 220.
+**3b. Rewritten main.** Depends: 3a. Size: src 65, tests 220.
+- After a reset of `main`, and after an amend, followed by `--adopt-base` and one more landing, the removed commits are in
+  neither `main` nor `minions/main`; the old SHA is recorded.
+- Landed work that was still waiting is replayed onto the accepted `main` and verified; on a conflict one notice names its
+  tasks and the old SHA.
+- An open branch that started from a removed commit is replayed, reviewed again, and does not bring the commit back.
+- A crash between any two steps of the adoption is continued by a repeat. Works with git 2.39.
+
+**4. Checkout layout.** Depends: 3a, 3b. Size: src 85, tests 220.
 - With the layout set, `start` creates `workspace/repo` as a detached worktree, and claims create worktrees of the
   owner's repository under the minions home.
 - The owner's `.git/config` is byte-identical after start, claim, commit and landing; an owner `pre-commit` hook never
   runs.
-- `repoState()` covers the unsafe states not covered by tasks 2 and 3; a missing repository changes no registry entry.
+- `repoState()` covers the unsafe states not covered by tasks 2, 3a and 3b; a missing repository changes no registry entry.
 - Landed branches and their worktrees are removed. Publishing works from `minions/main` and calls `moveMain()`.
 
 **5. Sandbox rules.** Depends: 1, 4. Size: src 45, tests 130.
@@ -851,7 +932,7 @@ task 33's 30 lines are edits and the end of `upgrade --all`, already counted und
 None of these blocks filing the tasks; each has a default.
 
 1. **S3 against S5** (a clean checked-out `main` is fast-forwarded). Default: S3. Worth one confirmation from the owner
-   before task 3 lands, because it writes files in their checkout.
+   before task 3a lands, because it writes files in their checkout.
 2. **The owner's projects directory** is pending. Default: `~/projects`.
 3. **The sandbox for the minions project** must be on before it migrates. If task 18 finds that impossible, the owner
    has to choose between keeping minions on the old path, which also keeps tasks 21 to 33 from landing, and accepting
