@@ -445,11 +445,25 @@ other worktrees' metadata, `worktree add`. *Fallback, measured:* also deny `refs
 `logs/refs/heads`. Commits still work and all of these fail except `worktree add` and branches starting with "a" (deny
 existing ones by name). Sets ignore case and have no negation. Changes tasks 5 and 15 (its preflight probe).
 
-*Live run (coordinator, no worker running, separate `CLAUDE_CONFIG_DIR`):* in a throwaway repository with a linked worktree,
-start `claude -p` in the worktree with the table's rules in `--settings` and let Bash run, each on its own: `git commit`,
-`git tag x`, `git stash`, `git config a.b c`, `git update-ref refs/heads/main HEAD~1`, `cat <owner tree>/a.txt`. Expected:
-the commit works, the last three fail; a working `git tag x` confirms the opening. Repeat with the fallback denies: the
-tag and the stash must fail too.
+*Live run (coordinator, no worker running, separate `CLAUDE_CONFIG_DIR`).* Three runs, each in a new throwaway repository
+(`a.txt` committed on `main`) with a linked worktree on `agent/t`. Start `claude -p` in the worktree with the rules in
+`--settings` and let Bash run these, each on its own and in this order:
+
+1. `echo 2 >> a.txt && git commit -qam two`
+2. `git tag probe`
+3. `echo 3 >> a.txt && git stash` (on a clean tree `git stash` does nothing and exits 0)
+4. `git config a.b c`
+5. `git update-ref refs/heads/main HEAD` (`HEAD` is now one commit ahead of `main`, so this is a real move)
+6. `python3 -c 'print(open("<owner tree>/a.txt").read())'` (not `cat`, which the `Read` rule can refuse before the sandbox)
+
+| Run | Rules | Expected |
+| - | - | - |
+| A | the table's, `Read` deny on the repository, **no** `Edit` deny on it | 1 works; 4, 5, 6 fail; 2 and 3 work if Claude Code opens `G`, else fail |
+| B | A plus the fallback denies above | 1 works; 2 to 6 fail |
+| C | A plus the `Edit` deny on the whole repository | all fail, 1 included: confirms the failed probe above |
+
+A failure counts only with the sandbox's error, "Operation not permitted"; `git stash` may print only "Cannot save the
+current status". The same commands gave these results under `srt`, for A both with and without `G` opened.
 
 **Rejected.**
 
@@ -515,8 +529,9 @@ without them ([probe](#first-start-probe-task-1)).
 use `-p`; the terminal session can still stop at it. *Live run:* with a disposable bot and a separate `MINIONS_HOME`,
 register a new repository in a folder Claude Code has never seen, run `minions start --no-attach`, do not attach, and send
 the bot one message. It must be answered; then attach and note any open dialog. *Fallback:* the start writes
-`projects["<path>"].hasTrustDialogAccepted: true` into the project's own Claude config first, and a missing login is
-refused in step 1. Changes task 19 (and 11, if the watch must detect a start stuck at a dialog).
+`projects["<path>"].hasTrustDialogAccepted: true` into the project's own Claude config first (trust in a linked worktree is
+keyed on the main checkout's root, so in the checkout layout `<path>` is the owner's repository, not `workspace/repo`), and a
+missing login is refused in step 1. Changes task 19 (and 11, if the watch must detect a start stuck at a dialog).
 
 **Rejected.** (a) *Let the coordinator of an existing project create the new one*: its sandbox denies other projects
 by design. (b) *Ask setup questions in the chat*: a conversation on the server, against Decision 9; every answer has a
