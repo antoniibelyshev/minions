@@ -29,8 +29,8 @@ describe('worker launch: per-lease sandbox fences', () => {
     // The base lists are kept whole: the secrets dir and the three token files stay denied.
     expect(fs.denyRead.slice(0, base.denyRead.length)).toEqual(base.denyRead);
     expect(fs.denyRead).toEqual(expect.arrayContaining([join(l.secretsDir, 'env'), join(l.secretsDir, 'anthropic-api-key'), join(l.secretsDir, 'telegram-bot-token'), join(l.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE)]));
-    // Nothing of another lease is re-opened (the temp root itself may be a lease's scratch dir named lease-b...).
-    expect([...fs.allowRead, ...fs.allowWrite].some((p) => p.replace(dir, '').includes('lease-b'))).toBe(false);
+    // Nothing of another lease is re-opened.
+    expect([...fs.allowRead, ...fs.allowWrite].some((p) => p.includes('lease-b'))).toBe(false);
     // The lease's results subdir exists before the worker starts (private).
     expect(statSync(join(l.state, 'results', 'lease-a')).mode & 0o777).toBe(0o700);
   });
