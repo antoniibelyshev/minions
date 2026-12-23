@@ -255,13 +255,13 @@ describe('observation: a bare /observe files the whole project', () => {
   it('has every section, and no planted secret in a note or a log line', async () => {
     seed();
     const { request: r, project } = await recordObservation({ db, state, config: defaults(), now: NOW, text: '', task: null, replied: null,
-      reply: { text: 'digest of the day', kind: 'digest' }, tasks: async () => backlog(), getTask, home: HOME, projectName: 'demo' });
+      reply: { text: 'state of the day', kind: 'status' }, tasks: async () => backlog(), getTask, home: HOME, projectName: 'demo' });
     expect(project).toBe(true);
     expect(r).toMatchObject({ kind: 'observation', payload: { taskId: null }, reason: PROJECT_OBSERVATION_TEXT });
     const out = r.payload.bundle as string;
     // Header
     expect(out).toContain(`Observation: ${PROJECT_OBSERVATION_TEXT}`);
-    expect(out).toContain("In reply to the bot's digest: digest of the day");
+    expect(out).toContain("In reply to the bot's status: state of the day");
     expect(out).toMatch(/Project: demo \([0-9a-f-]{36}\), minions \S+, runtime \S+, mode \S+/);
     // Outcomes since the retro (task-9 is older) and the last records
     expect(out).toMatch(/## Outcomes since the last retrospective\nsince 2026-11-18T00:00:00.000Z: 1 landed, median 45k tokens, median 0h30m/);

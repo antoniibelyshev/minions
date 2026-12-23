@@ -62,7 +62,6 @@ import { deliveredTaskBranches, exportWorkspace, importWorkspace, setupState, ty
 import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './state-backup.js';
 import { cancelWork, formatCancel } from './controls.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
-import { digestStatus, holdFor, humanDigest, humanDigestStatus, prepareDigest, reholdExpired, type DigestStatus } from './digest.js';
 import { workspaceLayout } from './worktree.js';
 import { containerPaths } from '../core/paths.js';
 import { formatWorkProbe, workProbe } from './sandbox/probe.js';
@@ -175,7 +174,7 @@ function notifySession(explicit: string | undefined): string | null {
 
 /**
  * With coordinator sessions on (task-57 phase 8) the coordinator is the router: leases held by a headless session run
- * under the supervisor, so they never block a router restart, reset or digest wake. Live runs still count every lease.
+ * under the supervisor, so they never block a router restart or reset. Live runs still count every lease.
  */
 export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'lease'>, leases: () => T[], o: { exceptSessions?: boolean } = {}): () => T[] {
   // The dispatcher's workers (docs/design/autonomy.md Decision 1) are never the coordinator's: they run on without it.
@@ -212,7 +211,6 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     activeLeases: async () => leases(),
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
-    holdBack: (now) => reholdExpired(d, cfg, now),
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
     planSession: async () => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
@@ -231,11 +229,6 @@ const PLAN_INBOX_SOURCE = 'routine';
  */
 export function runtimeGoals(paths = runtimePaths(), tasks?: Task[] | null, db?: RuntimeDb | null, cfg?: MinionsConfig | null): GoalsView {
   return goalsView(readGoalsText(runtimeGoalsPath(paths.configJson)), readGoalsState(paths.state), tasks, blockContext(db ?? null, cfg ?? null), readAdoptedGoals(paths.state));
-}
-
-/** The goals view for the digest's blocked-goal lines; null when it cannot be read. */
-function digestGoals(tasks: Task[] | null, d: RuntimeDb, cfg: MinionsConfig): GoalsView | null {
-  try { return runtimeGoals(runtimePaths(), tasks, d, cfg); } catch { return null; }
 }
 
 /** What the routine pass needs to decide on planning (Decision 16; blocked goals, Decision 18.2). */
@@ -406,8 +399,6 @@ export interface StatusReport {
   };
   /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
   outcomes?: OutcomesStatus;
-  /** The owner digest (task-68.5): its times, the last one and whether it was sent, held items. */
-  digest?: DigestStatus;
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
@@ -471,7 +462,6 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { if (!retroAt && deps.state !== undefined) retroAt = readGoalsState(deps.state).retro?.at ?? null; } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
-  try { if (cfg.routine?.enabled) report.digest = digestStatus(d, cfg); } catch { /* status never fails on the digest */ }
   try {
     const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
@@ -517,7 +507,6 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),
-    ...(s.digest ? [humanDigestStatus(s.digest)] : []),
     ...(s.integration ? humanIntegration(s.integration) : []),
   ];
   if (s.backlogError) out.push(`backlog error: ${s.backlogError}`);
@@ -1008,24 +997,22 @@ export function register(program: Command): void {
   const notify = program.command('notify').description('Notification outbox: record owner notifications before sending, list pending ones, acknowledge or fail them (no LLM is woken to resend)');
   notify.command('enqueue').description('Record a notification (text on stdin) under a dedup key; an existing key is a no-op')
     .requiredOption('--key <key>', 'dedup key, e.g. delivered:<taskId>:<headSha>, goal-ack:<messageId>, blocker:<taskId>:<attempt>')
-    .requiredOption('--kind <kind>', 'goal-ack | delivered | feature | blocker | approval | question | status | digest | other')
+    .requiredOption('--kind <kind>', 'goal-ack | delivered | feature | blocker | approval | question | status | other')
     .option('--task <taskId>', 'related task')
     .option('--text-file <path>', 'read the text from a file ("-" = stdin, the default)')
-    .addOption(new Option('--hold <hold>', 'digest: hold it for the next owner digest; none: send now; default: per kind (delivered, feature and question are held while routine.enabled and the owner is not in the chat)'))
     .option('--session <key>', 'the coordinator session it comes from (general | task:<id> | thread:<id>; default: MINIONS_SESSION): an answer to a question routes back to it')
     .option('--option <text>', 'a question\'s choice (repeat: 2 to 10, recommended first): sent as a Telegram poll', (v: string, acc: string[] = []) => [...acc, v])
     .option('--multiple', 'the poll allows several answers (only with --kind question and --option)')
     .option('--file <path>', 'a file sent after the text, as a reply to it (repeat: at most 5; absolute, at most 50 MB, under the workspace, the state dir or the temp dir; images up to 10 MB as photos). Not with --option', (v: string, acc: string[] = []) => [...acc, v])
-    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; hold?: string; session?: string; option?: string[]; multiple?: boolean; file?: string[] }, cmd: Command) => {
+    .action(action(async (o: { key: string; kind: string; task?: string; textFile?: string; session?: string; option?: string[]; multiple?: boolean; file?: string[] }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const session = notifySession(o.session);
       const text = await readInput(o.textFile, 'the notification text', 'Pipe the text in (never pass it as an argument) or use --text-file <path>.');
       if (o.file?.length && o.option?.length) throw new MinionsError('PRECONDITION', 'A question with options (a poll) cannot carry files.', 'Send the files with a separate status notification first, then the question.');
       const files = o.file?.length ? await checkOutboxFiles(o.file, fileRoots(runtimePaths())) : null;
       const d = getDb();
-      const holdUntil = holdFor(d, await getConfig(), o.kind, o.hold);
-      const r = { ...enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, holdUntil, session, options: o.option ?? null, multiple: o.multiple === true, files }), heldUntil: holdUntil };
-      emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => (x.created ? `queued ${x.item.key}${x.item.nextAttemptAt && x.item.attempts === 0 ? ` (held for the digest at ${x.item.nextAttemptAt})` : ''}` : `${x.item.key} already ${x.item.deliveredAt ? 'delivered' : 'queued'} (no-op)`) });
+      const r = enqueue(d, { key: o.key, kind: o.kind, taskId: o.task ?? null, text, session, options: o.option ?? null, multiple: o.multiple === true, files });
+      emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => (x.created ? `queued ${x.item.key}` : `${x.item.key} already ${x.item.deliveredAt ? 'delivered' : 'queued'} (no-op)`) });
     }));
   notify.command('pending').description('List undelivered notifications due now, oldest first (send each, then ack it)')
     .option('--all', 'include those waiting for a retry backoff')
@@ -1033,8 +1020,6 @@ export function register(program: Command): void {
     .action(action(async (o: { all?: boolean; limit?: number }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const d = getDb();
-      // The hold-back first: while the routine is on, a held item whose time came waits for the digest.
-      try { reholdExpired(d, await getConfig()); } catch { /* listing never fails on the hold-back */ }
       // A session's item replies into its thread (docs/design/autonomy.md Decision 6): `replyTo` is the thread's newest message.
       const items = pending(d, { includeWaiting: !!o.all, limit: o.limit }).map((i) => {
         const replyTo = threadReplyTarget(d, i.session);
@@ -1042,26 +1027,6 @@ export function register(program: Command): void {
       });
       const r = { items, counts: outboxCounts(d) };
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `${formatItems(x.items)}\n${formatCounts(x.counts)}` });
-    }));
-  notify.command('digest').description('Compose the owner digest (held updates, waiting approvals, blockers, spend, next up, questions as numbered polls) and store it under its key; send the text with one reply, then ack the returned keys')
-    .option('--status', 'only show whether a digest is due (times, the last one, held items)')
-    .action(action(async (o: { status?: boolean }, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd);
-      const d = getDb();
-      const cfg = await getConfig();
-      if (o.status) {
-        const st = digestStatus(d, cfg);
-        emit(st, { json: globalOpts(cmd).json, human: humanDigestStatus });
-        return;
-      }
-      let tasks: Awaited<ReturnType<BacklogAdapter['listTasks']>> | null = null;
-      try { tasks = await (await getBacklog()).listTasks(); } catch { tasks = null; }
-      let runnable: { taskId: string; role: string }[] = [];
-      try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
-      let spend: SpendReport | null = null;
-      try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-      const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg) });
-      emit(r, { json: globalOpts(cmd).json, human: humanDigest });
     }));
   notify.command('ack <keys...>').description('Mark notifications delivered (after the send succeeded); repeating it is a no-op')
     .option('--via <transport>', 'the transport that delivered it', 'telegram')
@@ -1366,18 +1331,6 @@ export function register(program: Command): void {
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
         task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
         tasks: async () => { try { return await (await getBacklog()).listTasks(); } catch { return null; } },
-        digest: async () => {
-          const d = getDb();
-          const cfg = await getConfig();
-          let tasks: Awaited<ReturnType<BacklogAdapter['listTasks']>> | null = null;
-          try { tasks = await (await getBacklog()).listTasks(); } catch { tasks = null; }
-          let runnable: { taskId: string; role: string }[] = [];
-          try { runnable = (await (await scheduler()).next()).runnable.map((r) => ({ taskId: r.taskId, role: r.role })); } catch { runnable = []; }
-          let spend: SpendReport | null = null;
-          try { spend = spendReport({ db: d, config: cfg }); } catch { spend = null; }
-          const r = prepareDigest(d, cfg, { tasks, runnable, spend, goals: digestGoals(tasks, d, cfg), polls: true });
-          return { text: r.text, keys: r.keys, questions: r.questions.map((q) => ({ key: q.key, question: q.question, options: q.options, ...(q.multiple ? { multiple: true } : {}) })) };
-        },
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {
           const k = parseComputeKey(key);

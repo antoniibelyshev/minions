@@ -64,6 +64,8 @@ export const REMOVED_KEYS: readonly string[] = [
   'coordinator.sessions.enabled',
   'routine.minWakeGapMinutes',
   'routine.maxWakesPerDay',
+  // Every notification goes out at once (docs/design/autonomy.md, Decision 24).
+  'routine.digestAt',
   // The old-config shims (LEGACY_KEYS, before smaller-minions B7) dropped these silently; they still do (task-190).
   // GitHub delivery and issue capabilities (docs/design/autonomy.md Decision 8): capability names hold a dot.
   'intake.github',

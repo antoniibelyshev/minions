@@ -4,6 +4,9 @@ Status: **proposed** (task-82 design against main @ 35dd23b, 2026-10-29). Nothin
 before the build starts. The build phases are in [Phases](#phases), and the open points are
 [Decisions for the owner](#decisions-for-the-owner).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Build: phases 1-4 are implemented (task-82.1 to 82.4); the surface decisions are recorded in
 [bootstrap.md](autonomy.md#removed-designs).
 
@@ -27,7 +30,7 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   green moves `main` with a **compare-and-swap**, then fast-forwards the coordinator's checkout. Task → `done`.
 - On conflict or red: `main` is unchanged, the task goes to **`changes-requested`** with the failure as a repair
   finding, and the normal repair flow runs. Sensitive paths still need the owner's **signed approval** (task →
-  `awaiting-human`, approve with `--merge` on the host or in the manager bot).
+  `awaiting-human`, approve in the publisher bot, or with `work approve` on the host).
 - No new top-level command. Status shows in `minions status`, the digest and outbox notices. In local mode,
   `minions work publish <task>` becomes "retry the integration".
 
@@ -50,8 +53,8 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   an isolated git dir (`withIsolatedRepo`, `MERGE_TREE_CONFIG`, `allowlistedGit`), and it refuses custom merge
   drivers and `merge=union`. None of it reads the checkout's config, index or attributes.
 - **Approvals exist.** `signApproval`/`verifyAnyApproval` (src/core/approval.ts) bind (scope, task, exact head).
-  Scopes: `publish`, `merge`. `minions work approve <task> --head <sha> --merge` is host-signed, and the manager bot
-  offers the same (src/host/approvals.ts, change-requests.ts ~364). `PUBLICATION_CAPABILITIES`
+  Scopes: `publish`, `merge`. `minions work approve <task> --head <sha> --merge` is host-signed, and the publisher bot
+  offers the same (src/host/approvals.ts, approval-pass.ts; [autonomy.md](autonomy.md) Decision 27). `PUBLICATION_CAPABILITIES`
   (src/config/capabilities.ts) are upgraded allow→ask on a sensitive path. There is no capability for a local merge.
 - **Patterns for lock, records and reaping exist.** The supervisor lock is the meta row `supervisor_lock` {pid,
   start, bootId, at} (src/runtime/supervisor.ts). Process runs keep an O_EXCL record and are reaped by recorded
@@ -132,7 +135,7 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
 3. **Sensitive gate:** `git diff --name-only B C` (isolated) against `sensitivePaths`. A match, or `base.merge: ask`,
    needs a valid signed `merge` approval for (task, H). Without one, the phase is `awaiting-approval`, the task goes
    to `awaiting-human`, and the owner gets a notice with the full head SHA. Approval as in PR mode (host
-   `work approve --merge`, or the manager bot), then `work publish <task>`. The approval binds H, not B, so a moving
+   `work approve`, then `work publish <task>`; or the publisher bot, whose tap does both). The approval binds H, not B, so a moving
    base does not invalidate it.
 4. **Revert-of-revert check:** if `main` contains a revert of an earlier landed integration of this task (`This
    reverts commit <C_prev>`, with C_prev from `integrations`) and H does not contain a revert of that revert, the

@@ -424,7 +424,7 @@ export function currentBudget(ctx: SpendContext): BudgetStatus | null {
 
 /**
  * Spend since an instant (any window, not the UTC day): tokens (and the USD estimate under API-key billing) and
- * attempts started since `since`. The morning digest uses it for the window since the previous digest.
+ * attempts started since `since`.
  */
 export function spendSince(ctx: SpendContext, since: string): SpendFigures {
   return figures(tally(usageRows(ctx.db), since), attemptsSince(ctx.db, since), ctx.billing ?? billingOf(), ctx.config?.models.default ?? null);
@@ -493,7 +493,7 @@ export function describeBudget(s: BudgetStatus): string {
  * The owner's spend caps (`budgets.*`; docs/design/autonomy.md Decisions 13 and 15). USD caps count the estimate and are
  * enforced only with API-key billing (a subscription has no USD figure); token caps count the recorded tokens and are
  * enforced on any billing. The daily caps count everything (coordinator sessions and workers) since local midnight in
- * routine.timezone (the digest's day); the per-task caps count the task's workers over all its attempts.
+ * routine.timezone; the per-task caps count the task's workers over all its attempts.
  */
 export interface SpendCaps {
   /** The USD caps are enforced (API-key billing). Token caps always are. */

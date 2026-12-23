@@ -14,6 +14,8 @@
 //   change what is pushed. A newer request supersedes the prompt (its buttons stop working).
 // - Requests are only proposals: `settings requests publish` in the runtime records one, and anything it says (the
 //   summary, task ids) is shown as the coordinator's words. Commit count, base and SHA come from git.
+// - Merge approvals (approval-pass.ts, Decision 27) use the same bot, owner check and nonce: the tap signs, on this host,
+//   for the task and full head this process stored when it asked.
 //
 // Commands to the bot (owner only): /publish <project> (ask now for the agents' current base), /publish (list the
 // projects), /help. The loop polls the projects' open publish requests every POLL_REQUESTS_MS between long polls.
@@ -38,6 +40,8 @@ import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
+import { updatePass } from './update-pass.js';
+import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
 export const POLL_REQUESTS_MS = 60_000;
@@ -47,11 +51,13 @@ export const LONG_POLL_SECS = 25;
 export const PROMPT_TTL_MS = 7 * 24 * 60 * 60_000;
 
 const NONCE = /^[0-9a-f]{24}$/;
-export const callbackData = (action: 'pub' | 'not', nonce: string) => `${action}:${nonce}`;
-export function parseCallback(data: unknown): { action: 'pub' | 'not'; nonce: string } | null {
+/** pub / not: a publish question; apr / nap: a merge approval question. */
+export type CallbackAction = 'pub' | 'not' | 'apr' | 'nap';
+export const callbackData = (action: CallbackAction, nonce: string) => `${action}:${nonce}`;
+export function parseCallback(data: unknown): { action: CallbackAction; nonce: string } | null {
   if (typeof data !== 'string') return null;
-  const m = /^(pub|not):([0-9a-f]{24})$/.exec(data);
-  return m ? { action: m[1] as 'pub' | 'not', nonce: m[2]! } : null;
+  const m = /^(pub|not|apr|nap):([0-9a-f]{24})$/.exec(data);
+  return m ? { action: m[1] as CallbackAction, nonce: m[2]! } : null;
 }
 
 // ---------------------------------------------------------------- state
@@ -74,10 +80,24 @@ const PromptSchema = z.object({
 }).strict();
 export type Prompt = z.infer<typeof PromptSchema>;
 
+const ApprovalPromptSchema = z.object({
+  nonce: z.string().regex(NONCE),
+  projectId: z.string(),
+  taskId: z.string(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+  messageId: z.number().int().nullable(),
+  askedAt: z.string(),
+  /** asked: buttons live; approving: a press is being handled (a crash leaves it here: never signed twice). */
+  status: z.enum(['asked', 'approving']),
+}).strict();
+export type ApprovalPrompt = z.infer<typeof ApprovalPromptSchema>;
+
 const StateSchema = z.object({
   version: z.literal(1),
   prompts: z.array(PromptSchema),
-  /** Requests already answered or refused here (`<projectId>/<requestId>`), so they are not asked again. */
+  /** Open merge approval questions (absent in files written before Decision 27). */
+  approvals: z.array(ApprovalPromptSchema).optional(),
+  /** Requests and merge approvals already answered or refused here (`<projectId>/<requestId>`, approvalKey), so they are not asked again. */
   handled: z.array(z.string()),
 }).strict();
 export type PublisherState = z.infer<typeof StateSchema>;
@@ -132,19 +152,24 @@ export function promptText(p: { project: string; base: string; sha: string; comm
   ].join('\n');
 }
 
+const approvalKey = (a: { projectId: string; taskId: string; head: string }) => `${a.projectId}/merge:${a.taskId}:${a.head}`;
+const hostApprove = (a: { taskId: string; head: string }) => `On the host: \`minions work approve ${a.taskId} --head ${a.head}\`, then \`minions work publish ${a.taskId}\`.`;
+
 const keyboard = (nonce: string): InlineKeyboard => [[{ text: 'Publish', callback_data: callbackData('pub', nonce) }, { text: 'Not now', callback_data: callbackData('not', nonce) }]];
 
 export const HELP_TEXT = [
   'minions publisher. I ask before anything of yours is pushed, and push only what you approve.',
   '/publish <project> - ask now about the agents\' current base branch of that project',
   '/publish - list the projects',
-  'Publish requests from the coordinators arrive here by themselves.',
+  'Publish requests from the coordinators and merges that need your approval arrive here by themselves.',
 ].join('\n');
 
 export interface PublisherCoreOptions {
   bot: PublisherBot;
   ownerId: number;
   ops: PublisherOps;
+  /** Merge approvals: signing and the runtime (tests fake them). */
+  approvals?: ApprovalDeps;
   state?: StateStore;
   now?: () => Date;
   log?: (line: string) => void;
@@ -157,6 +182,7 @@ export class PublisherCore {
   private readonly now: () => Date;
   private readonly log: (line: string) => void;
   private readonly nonce: () => string;
+  private readonly approvals: ApprovalDeps;
   /** Per-project problems of the last pass (heartbeat). */
   readonly lastErrors = new Map<string, string | null>();
 
@@ -165,9 +191,12 @@ export class PublisherCore {
     this.now = o.now ?? (() => new Date());
     this.log = o.log ?? (() => undefined);
     this.nonce = o.nonce ?? (() => randomBytes(12).toString('hex'));
+    this.approvals = o.approvals ?? realApprovalDeps();
   }
 
   private say(text: string, kb?: InlineKeyboard) { return this.o.bot.sendMessage(this.o.ownerId, text, kb ? { keyboard: kb } : {}); }
+  /** A plain message to the owner (the update pass's report). */
+  async notify(text: string): Promise<void> { await this.say(text); }
   private async edit(messageId: number | null, text: string): Promise<void> {
     if (messageId === null) { await this.say(text); return; }
     await this.o.bot.editMessageText(this.o.ownerId, messageId, text).catch(async () => { await this.say(text); });
@@ -249,7 +278,8 @@ export class PublisherCore {
       if (cb.from?.id !== this.o.ownerId || cb.from.is_bot || cb.message?.chat?.id !== this.o.ownerId || typeof cb.id !== 'string') return;
       const parsed = parseCallback(cb.data);
       if (!parsed) return;
-      await this.press(cb.id, parsed.action, parsed.nonce);
+      if (parsed.action === 'apr' || parsed.action === 'nap') await this.pressApproval(cb.id, parsed.action, parsed.nonce);
+      else await this.press(cb.id, parsed.action, parsed.nonce);
       return;
     }
     const m = u.message;
@@ -317,6 +347,83 @@ export class PublisherCore {
       const msg = redact(e instanceof MinionsError ? `${e.message}${e.hint ? ` (${e.hint})` : ''}` : String((e as Error)?.message ?? e)).slice(0, 600);
       await fail('failed', msg);
     }
+  }
+
+  /** Drops an approval question; `answered` remembers its (task, head), so it is not asked again. */
+  private async closeApproval(a: ApprovalPrompt, text: string, answered: boolean): Promise<void> {
+    const st = await this.state.load();
+    st.approvals = (st.approvals ?? []).filter((x) => x.nonce !== a.nonce);
+    if (answered && !st.handled.includes(approvalKey(a))) st.handled.push(approvalKey(a));
+    await this.state.save(st);
+    await this.edit(a.messageId, text);
+  }
+
+  /** The merge approval pass for one project: asks once per (task, head) that waits, retires questions that no longer apply. */
+  async scanApprovals(project: PublisherProject): Promise<void> {
+    const mine = async () => ((await this.state.load()).approvals ?? []).filter((a) => a.projectId === project.projectId);
+    const cutoff = this.now().getTime() - PROMPT_TTL_MS;
+    for (const a of await mine()) {
+      const what = `${project.name}: ${a.taskId} at ${short(a.head)}`;
+      // Presses and passes run one after the other in this process, so an `approving` seen here was left by a crash.
+      if (a.status === 'approving') await this.closeApproval(a, `${what}: the approval was interrupted; it may not be recorded. If the task still waits, approve it yourself. ${hostApprove(a)}`, true);
+      else if (Date.parse(a.askedAt) < cutoff) await this.closeApproval(a, `${what}: this question expired; nothing was approved. ${hostApprove(a)}`, true);
+    }
+    const waiting = await waitingApprovals(this.approvals, project);
+    if (waiting === null) return; // runtime down: nothing to read, questions stay
+    // Landed, approved on the host, or a new head: the old buttons stop working.
+    for (const a of await mine()) {
+      if (!waiting.some((w) => w.taskId === a.taskId && w.head === a.head)) await this.closeApproval(a, `${project.name}: ${a.taskId} no longer waits for an approval at ${short(a.head)}.`, false);
+    }
+    for (const w of waiting) {
+      const st = await this.state.load();
+      const a: ApprovalPrompt = { nonce: this.nonce(), projectId: project.projectId, taskId: w.taskId, head: w.head, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
+      if (st.handled.includes(approvalKey(a)) || st.approvals?.some((x) => approvalKey(x) === approvalKey(a))) continue;
+      // Saved before sending, as in ask(); a question that could not be sent is asked again on the next pass.
+      const others = st.approvals ?? [];
+      st.approvals = [...others, a];
+      await this.state.save(st);
+      try {
+        a.messageId = await this.say(approvalText(project, w), [[{ text: 'Approve merge', callback_data: callbackData('apr', a.nonce) }, { text: 'Not now', callback_data: callbackData('nap', a.nonce) }]]);
+      } catch (e) { await this.state.save({ ...st, approvals: others }); throw e; }
+      await this.state.save(st);
+      this.log(`publisher: ${project.name}: asked to approve merging ${w.taskId} at ${w.head}`);
+    }
+  }
+
+  private async pressApproval(callbackId: string, action: 'apr' | 'nap', nonce: string): Promise<void> {
+    const st = await this.state.load();
+    const a = st.approvals?.find((x) => x.nonce === nonce);
+    if (!a || (a.status === 'asked' && Date.parse(a.askedAt) < this.now().getTime() - PROMPT_TTL_MS)) {
+      await this.o.bot.answerCallbackQuery(callbackId, 'This question expired or was superseded; nothing was approved.');
+      return;
+    }
+    if (a.status !== 'asked') { await this.o.bot.answerCallbackQuery(callbackId, 'Already being handled.'); return; }
+    const project = (await this.o.ops.projects()).find((p) => p.projectId === a.projectId);
+    const what = `${project?.name ?? a.projectId}: ${a.taskId} at ${short(a.head)}`;
+    if (action === 'nap') {
+      await this.closeApproval(a, `${what}: not approved; the task keeps waiting. To approve it later: ${hostApprove(a)}`, true);
+      await this.o.bot.answerCallbackQuery(callbackId, 'Not approved.');
+      return;
+    }
+    if (!project) {
+      await this.closeApproval(a, `${what}: not approved (the project is no longer registered).`, true);
+      await this.o.bot.answerCallbackQuery(callbackId, 'That project is no longer registered.');
+      return;
+    }
+    a.status = 'approving';
+    await this.state.save(st);
+    let text: string;
+    try {
+      await this.o.bot.answerCallbackQuery(callbackId, `Approving ${a.taskId}…`).catch(() => undefined);
+      await this.edit(a.messageId, `${what}: approving…`);
+      const queueError = await signAndQueue(this.approvals, project, a);
+      text = queueError === null ? `${what}: approved, integration queued.`
+        : `${what}: approved, but the integration was NOT queued: ${queueError}\nOn the host: \`minions work publish ${a.taskId}\`.`;
+    } catch (e) {
+      text = `${what}: NOT approved: ${redact((e as Error)?.message ?? String(e)).slice(0, 600)}\n${hostApprove(a)}`;
+    }
+    this.log(`publisher: ${text.replace(/\n/g, ' ')}`);
+    await this.closeApproval(a, text, true);
   }
 
   private async publishCommand(arg: string): Promise<void> {
@@ -441,7 +548,11 @@ export function realOps(): PublisherOps {
 // ---------------------------------------------------------------- the host service's per-project passes
 
 /** What a pass gets besides the project: the publisher when publishing is on (token and owner id set), else null. */
-export interface PassContext { publisher: PublisherCore | null; log: (line: string) => void }
+export interface PassContext {
+  publisher: PublisherCore | null; log: (line: string) => void;
+  /** Every project of this tick (set by runProjectPasses). */
+  projects?: PublisherProject[];
+}
 
 /** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
 export interface ProjectPass { name: string; run(project: PublisherProject, ctx: PassContext): Promise<void> }
@@ -468,7 +579,7 @@ const inRuntime = async <T>(h: Exec, args: string[], what: string, input?: strin
 export const markIn = (h: Exec, id: string, status: 'applied' | 'rejected', detail: string) =>
   inRuntime(h, ['minions', 'settings', 'requests', 'mark', id, '--status', status, '--detail', detail.slice(0, 900)], `settings requests mark ${id}`);
 /** One message in the source project's chat (dedup key per request: said once). */
-const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status', '--hold', 'none'], 'notify enqueue', text);
+const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status'], 'notify enqueue', text);
 
 /** Open observation requests the service files (proposed, not recorded by the terminal form). */
 export async function openObservations(h: Exec): Promise<ChangeRequestView[]> {
@@ -522,13 +633,13 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
 }
 
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
   for (const project of projects) {
     for (const pass of passes) {
-      try { await pass.run(project, ctx); } catch (e) {
+      try { await pass.run(project, { ...ctx, projects }); } catch (e) {
         ctx.log(`host service: ${project.name}: ${pass.name} pass failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
       }
     }

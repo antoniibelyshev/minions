@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { MinionsError } from '../../src/core/errors.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { DIGEST_QUESTIONS_META } from '../../src/runtime/digest.js';
 import { ack, enqueue, pending } from '../../src/runtime/outbox.js';
 import {
   heldBySession, openQuestions, recordSent, resolveRoute, sendToSession, sessionKeyOf,
@@ -37,14 +36,14 @@ describe('resolveRoute: the routing rules', () => {
   it.each([
     // [text, target, rule]
     ['Can we add a dark mode?', 'general', 'general'],
-    ['/s task-57 please also cover the digest', 'task:task-57', 'session'],
+    ['/s task-57 please also cover the report', 'task:task-57', 'session'],
     ['/s task:task-3 go on', 'task:task-3', 'session'],
     ['/s general what is next?', 'general', 'session'],
     ['How is task-57.12 going?', 'task:task-57.12', 'task'],
     ['Is TASK-3 blocked?', 'task:task-3', 'task'],
     ['Something like task-999 maybe', 'general', 'general'], // not a known task
     ['42', 'general', 'general'], // a bare number with no open question
-    ['Q1 2', 'general', 'general'], // no digest question
+    ['Q1 2', 'general', 'general'], // no numbered questions
   ] as const)('%s -> %s (%s)', (text, target, rule) => {
     const r = route(text);
     expect(r).toMatchObject({ target, rule });
@@ -52,7 +51,7 @@ describe('resolveRoute: the routing rules', () => {
   });
 
   it('strips the /s prefix from the handed-over text, and refuses a key that is no session', () => {
-    expect(route('/s task-57 please also cover the digest').text).toBe('please also cover the digest');
+    expect(route('/s task-57 please also cover the report').text).toBe('please also cover the report');
     const bad = route('/s banana hello');
     expect(bad).toMatchObject({ target: null, rule: 'ambiguous' });
     expect(bad.candidates.map((c) => c.key)).toEqual(['general']);
@@ -75,7 +74,7 @@ describe('resolveRoute: the routing rules', () => {
     expect(route('about #501: ship it')).toMatchObject({ target: 'task:task-3', rule: 'ref' });
     // An unknown reply target falls through to the other rules.
     expect(route('thanks', { replyTo: 999 })).toMatchObject({ target: 'general', rule: 'general' });
-    // A message that carried items of two sessions (a digest) is ambiguous.
+    // A message that carried items of two sessions is ambiguous.
     enqueue(db, { key: 'blocker:task-57:1', kind: 'blocker', taskId: 'task-57', text: 'Blocked', session: 'task:task-57' }, clock);
     recordSent(db, { messageId: 600, keys: ['delivered:task-3:abc', 'blocker:task-57:1'], now: NOW });
     const r = route('ok', { replyTo: 600 });
@@ -93,24 +92,9 @@ describe('resolveRoute: the routing rules', () => {
     expect(r.candidates.map((c) => [c.key, c.question])).toEqual([['task:task-57', 'question:task-57:1'], ['general', 'question:general:1']]);
   });
 
-  it('`Q<n> <answer>` uses the numbers of the latest delivered digest', () => {
+  it('`Q<n> <answer>` is no answer to an open question (a grilling round is answered that way): a new topic', () => {
     askedQuestion('question:task-57:1', 'task:task-57', 'task-57');
-    askedQuestion('question:task-3:1', 'task:task-3', 'task-3');
-    enqueue(db, { key: 'digest:2026-10-29T08:00', kind: 'digest', text: 'digest' }, clock);
-    db.setMeta(`${DIGEST_QUESTIONS_META}digest:2026-10-29T08:00`, JSON.stringify([{ n: 1, key: 'question:task-3:1' }, { n: 2, key: 'question:task-57:1' }]));
-    ack(db, 'digest:2026-10-29T08:00', 'telegram', clock);
-    expect(route('Q1 2')).toMatchObject({ target: 'task:task-3', rule: 'question', question: 'question:task-3:1' });
-    expect(route('q2 1 but faster')).toMatchObject({ target: 'task:task-57', question: 'question:task-57:1' });
-    expect(route('Q3 1')).toMatchObject({ target: 'general', rule: 'general' });
-  });
-
-  it('`Q<n>` falls back to the only open question when no digest numbered it; a numbered one is not guessed', () => {
-    askedQuestion('question:task-57:1', 'task:task-57', 'task-57');
-    expect(route('Q1 2')).toMatchObject({ target: 'task:task-57', rule: 'question', question: 'question:task-57:1' });
-    enqueue(db, { key: 'digest:2026-10-29T08:00', kind: 'digest', text: 'digest' }, clock);
-    db.setMeta(`${DIGEST_QUESTIONS_META}digest:2026-10-29T08:00`, JSON.stringify([{ n: 1, key: 'question:task-57:1' }]));
-    ack(db, 'digest:2026-10-29T08:00', 'telegram', clock);
-    expect(route('Q2 1')).toMatchObject({ target: 'general', rule: 'general' });
+    expect(route('Q1 2')).toMatchObject({ target: 'general', rule: 'general', question: null });
   });
 
   it('answered, undelivered and old questions are not open', () => {

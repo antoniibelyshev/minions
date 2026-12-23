@@ -274,8 +274,7 @@ test time, down from 162 files, 3246 tests and 736 s on 2026-10-30. What stays t
 end to end: the Docker image and container, the built CLI and its git-URL install, the real Backlog.md CLI,
 host setup, upgrade and the host runtime's processes, the coordinator lock and permission mode, the
 worker runner and the local integration gate over real git, the sandbox and harness runners, coordinator
-sessions and the supervisor, the hook shell entry points, the Telegram channel launch, and the dev
-self-update script. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
+sessions and the supervisor, the hook shell entry points, and the Telegram channel launch. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
 the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unless it needs a real process.
 
 ## Still stuck

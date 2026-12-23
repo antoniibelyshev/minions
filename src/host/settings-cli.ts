@@ -268,7 +268,7 @@ export function registerSettings(program: Command, io: SettingsCliIO): Command {
 
 /**
  * `settings requests [--all]` (runtime: its own DB; host: through the runtime) and the hidden runtime-only
- * `settings requests mark <id> --status <s>` the host calls with its outcome (scripts/dev/self-update.mjs).
+ * `settings requests mark <id> --status <s>` the host calls with its outcome.
  */
 function registerRequests(settings: Command, runtime: SettingsRuntime): void {
   const requests = settings.command('requests')

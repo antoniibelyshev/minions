@@ -50,7 +50,7 @@ export interface IntegrationStatus {
   /** Queued integrations, oldest first, with why each waits (null: next in line). */
   queue: { taskId: string; head: string; queuedAt: string; attempt: number; waiting: string | null; lastOutcome: string | null }[];
   /** Integrations waiting for a host-signed merge approval (task awaiting-human). */
-  awaitingApproval: { taskId: string; head: string; detail: string | null }[];
+  awaitingApproval: { taskId: string; head: string; title?: string | null; detail: string | null }[];
   /** The latest terminal integration. */
   last: { taskId: string; phase: string; outcome: string | null; endedAt: string | null; detail: string | null } | null;
   /** The last base SHA the integrator landed or adopted. */
@@ -87,7 +87,7 @@ export interface IntegrationStatusDeps {
   /** The repository the integrator lands on (/workspace/repo). */
   repo: string;
   /** The backlog (dependency waits); null when it could not be read. */
-  tasks?: Pick<Task, 'id' | 'status' | 'dependencies'>[] | null;
+  tasks?: (Pick<Task, 'id' | 'status' | 'dependencies'> & { title?: string })[] | null;
   now?: Date;
   lockView?: LockProcessView;
   /** Default inspectBaseCheckout. */
@@ -122,7 +122,7 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
     return { taskId: q.task_id, head: q.head_sha, queuedAt: q.queued_at, attempt: q.attempt, waiting, lastOutcome: q.outcome };
   });
   const awaitingApproval = d.db.all<{ task_id: string; head_sha: string; error: string | null }>("SELECT task_id, head_sha, error FROM publications WHERE mode = 'local' AND state = 'awaiting-approval' ORDER BY task_id")
-    .map((p) => ({ taskId: p.task_id, head: p.head_sha, detail: firstLine(p.error) }));
+    .map((p) => ({ taskId: p.task_id, head: p.head_sha, title: statusOf.get(p.task_id)?.title ?? null, detail: firstLine(p.error) }));
   const lastRow = d.db.get<IntegrationRow>(`SELECT * FROM integrations WHERE phase NOT IN (${inList(OPEN_PHASES)}) ORDER BY COALESCE(ended_at, queued_at) DESC, id DESC LIMIT 1`) ?? null;
   const checkout = await (d.inspect ?? inspectBaseCheckout)(d.repo, base).catch((): BaseCheckout => ({ path: null, state: 'unknown' }));
   const status: IntegrationStatus = {
@@ -181,7 +181,7 @@ export function humanIntegration(s: IntegrationStatus): string[] {
   const out = [`integration: ${s.enabled ? 'on' : `off (${s.reasons.join('; ') || 'not configured'})`}; ${lock}; base ${s.base ? s.base.slice(0, 12) : '-'}`];
   if (s.current) out.push(`  current: ${s.current.taskId} ${s.current.phase} for ${dur(s.current.elapsedSeconds)} (attempt ${s.current.attempt}, head ${s.current.head.slice(0, 12)})`);
   if (s.queue.length) out.push(`  queue: ${s.queue.map((q) => `${q.taskId}${q.waiting ? ` (${q.waiting})` : ''}`).join(', ')}`);
-  for (const a of s.awaitingApproval) out.push(`  awaiting approval: ${a.taskId} at ${a.head} (on the host: minions work approve ${a.taskId} --head ${a.head})`);
+  for (const a of s.awaitingApproval) out.push(`  awaiting approval: ${a.taskId} at ${a.head} (the publisher bot asks in Telegram; or on the host: minions work approve ${a.taskId} --head ${a.head})`);
   if (s.last) out.push(`  last: ${s.last.taskId} ${s.last.outcome === 'landed-flaky' ? 'landed (flaky)' : s.last.phase}${s.last.endedAt ? ` at ${s.last.endedAt}` : ''}${s.last.detail ? `: ${s.last.detail}` : ''}`);
   if (s.halted) out.push(`  halted: ${s.halted.reason}`);
   for (const p of s.problems) out.push(`  ${p.status === 'fail' ? 'FAIL' : 'warn'} ${p.name}: ${p.detail}`);

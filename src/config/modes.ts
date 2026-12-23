@@ -43,7 +43,7 @@ export function modeDefaults(mode: Mode, ctx: ModeContext): MinionsConfig {
     // coordinator.permissionMode and contextReset stay unset: auto permission mode, routine context resets on.
     ...(independent ? {
       coordinator: { sessions: { threads: true } },
-      routine: { enabled: true, digestAt: ['09:00'] },
+      routine: { enabled: true },
     } : {}),
   };
 }

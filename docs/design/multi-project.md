@@ -4,6 +4,9 @@ Status: **design only (task-149), nothing built.** The owner picks parts in the 
 picked part becomes the tasks listed under [Implementation tasks](#implementation-tasks). Summary in
 [autonomy.md Decision 21](autonomy.md#decision-21-one-owner-many-projects-design).
 
+**Removed 2026-12 (owner request):** the per-project owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 The owner runs several minions projects on one Mac and manages each by hand: a doctor, an upgrade, a `/budget`, a
 bot and a `minions start` per project, and nothing comes back after a reboot. This document also covers the second half
 of the goal "Observations from real use": filing an observation from any project into this team's intake in one action.
