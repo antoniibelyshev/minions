@@ -292,6 +292,13 @@
             "commands"
           ],
           "additionalProperties": false
+        },
+        "preReview": {
+          "type": "string",
+          "enum": [
+            "always",
+            "trust-engineer"
+          ]
         }
       },
       "required": [

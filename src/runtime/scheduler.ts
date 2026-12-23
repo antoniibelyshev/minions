@@ -1422,7 +1422,8 @@ export class Scheduler {
 
   /**
    * What the dispatcher verifies before it starts `role` on the task: a gate stage starts only on a head whose verify
-   * step passed with the current commands. null = nothing to run (not a gate, no commands, or already verified).
+   * step passed with the current commands. null = nothing to run (not a gate, no commands, already verified, or skipped
+   * by verification.preReview `trust-engineer`, which is recorded here once per head).
    */
   async verificationDue(taskId: string, role: string): Promise<{ head: string; commands: string[] } | null> {
     if (workerRole(this.config, role)?.contract !== 'gate') return null;
@@ -1431,7 +1432,31 @@ export class Scheduler {
     if (!commands.length) return null;
     const head = await headOf(this.layout.repo, this.branchForTask(task).branch);
     if (!head || verifiedTree(this.db, taskId, head, commands) !== null) return null;
+    if (this.config.verification.preReview === 'trust-engineer' && this.engineerVerified(taskId, head, commands)) {
+      this.recordTrustedSkip(taskId, head, commands);
+      return null;
+    }
     return { head, commands };
+  }
+
+  /** Whether the engineer's latest result is for exactly `head` and reports every command passed (and no failing check). */
+  private engineerVerified(taskId: string, head: string, commands: string[]): boolean {
+    const last = this.db.leases({ taskId, all: true }).filter((l) => baseRoleName(this.config, l.role) === ENGINEER_ROLE && l.result_json).at(-1);
+    if (last?.result_valid !== 1) return false;
+    const { headSha, checks } = JSON.parse(last.result_json!) as WorkerResult;
+    const passed = new Set(checks.filter((c) => c.outcome === 'pass').map((c) => normalizeCheckCommand(c.command)));
+    return headSha === head && !checks.some((c) => c.outcome === 'fail') && commands.every((c) => passed.has(normalizeCheckCommand(c)));
+  }
+
+  /** Records a skipped verify step once per head. The evidence is `skipped`, never `pass`: the integrator still verifies the merged tree. */
+  private recordTrustedSkip(taskId: string, head: string, commands: string[]): void {
+    if (this.db.evidenceFor(taskId, head, VERIFY_EVIDENCE).at(-1)?.outcome === 'skipped') return;
+    const reason = 'trusted-engineer';
+    this.db.transaction(() => {
+      this.db.addEvidence({ task_id: taskId, head_sha: head, kind: VERIFY_EVIDENCE, config_revision: this.config.configRevision,
+        outcome: 'skipped', details_json: JSON.stringify({ commands, reason }) });
+      this.db.addEvent('verify-skipped', taskId, { head, commands, reason });
+    });
   }
 
   /**

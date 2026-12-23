@@ -29,6 +29,13 @@ describe('control overlay', () => {
     expect(entry).toMatchObject({ revision: 1, op: 'set', keys: ['workflows.default'], reason: 'drop the tester', before: {} });
   });
 
+  it('verification.preReview is settable and not host-owned; an unknown mode is refused', async () => {
+    const c = await controlSet(deps(), 'verification.preReview', 'trust-engineer', 'experiment H2');
+    expect(c.keys).toEqual([{ key: 'verification.preReview', appliesOn: 'next-command', hostOwned: false }]);
+    expect(withControl(defaults(), state).verification.preReview).toBe('trust-engineer');
+    await expect(controlSet(deps(), 'verification.preReview', 'never', 'x')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
+  });
+
   it('defines a role and the workflow that uses it in one apply', async () => {
     await controlApply(deps(), { roles: { researcher }, workflows: { research: ['researcher', 'reviewer'] } }, 'research tasks');
     const cfg = withControl(defaults(), state);
