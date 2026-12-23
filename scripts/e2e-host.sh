@@ -212,7 +212,7 @@ expect_eq "$(cat "$SHIM")" "$shim_now" "refused upgrade left the shim"
 rm -rf "$EVIL" "$WORK/linked-cli"
 # The runtime records an upgrade request; the owner applies it: pull, fast-forward, upgrade, marked applied.
 WH="$(cd "$W" && git -c user.name=a -c user.email=a@b -c commit.gpgsign=false commit -q --allow-empty -m "merged in the runtime" && git rev-parse HEAD)"
-RID="$("$SHIM" upgrade --from-container --reason "self-update" --json | json 'd.data.request.id')"
+RID="$("$SHIM" settings requests add upgrade --sync --reason "self-update" --json | json 'd.data.request.id')"
 "$M" pull --no-ff-main --json >/dev/null
 "$M" upgrade --from-container --json >/dev/null 2>&1
 expect_eq "$(git -C "$A" rev-parse main)" "$WH" "upgrade --from-container fast-forwarded main from the host workspace"

@@ -613,7 +613,7 @@ The owner asked for this command on 2026-12-23. task-210 builds it for a project
 source, upgrades all projects, checks their health for 5 minutes, rolls back if one is unhealthy, and reports once.
 **General adds a trigger, not a second mechanism.**
 
-- **Trigger.** `update` runs the existing `minions upgrade --reason "owner: update from General"` through the runtime
+- **Trigger.** `update` runs the existing `minions settings requests add upgrade --reason "owner: update from General"` through the runtime
   handle of the minions project, else of the first registered project with a prepared runtime. That records the same
   `upgrade` request, also when the project sleeps. The pass takes it like any other.
 - **One at a time.** If an upgrade request is open or an update is running, General answers with its state and records

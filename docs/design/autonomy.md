@@ -218,7 +218,7 @@ The coordinator talks to the owner through the minions Telegram channel and owns
 layer, so the host manager bot (with its assistant, service and tokens), config change requests, the config history,
 role proposals (`minions config roles`), the setup assistant (`minions setup assist`) and the interactive settings menu
 are gone. Merge approvals are signed in the host terminal (`minions work approve`; since Decision 27 also from Telegram). One request kind stays: `upgrade`
-(`minions upgrade --reason` in the runtime, `settings requests` and the hidden `settings requests mark`), which the
+(`settings requests add upgrade` in the runtime since task-144.6, `settings requests` and the hidden `settings requests mark`), which the
 self-update script reads and marks. `settings set` and `settings restart` are host-only; a `coordinator-restart` key
 applies at the coordinator's next context reset. Old databases keep their `change_requests` and `role_proposals`
 tables; rows of the removed kinds are never listed. A manager service installed earlier (launchd agent or systemd
@@ -431,7 +431,7 @@ Decision 8 made minions local only: approved work lands on the local base and th
 the owner approves it with one tap in Telegram. The agents still never push and never hold a push credential: a
 trusted host process does the push, out of every agent's reach.
 
-- **The coordinator proposes, never pushes.** `minions settings requests publish --summary <text> [--task <id>]...
+- **The coordinator proposes, never pushes.** `minions settings requests add publish --summary <text> [--task <id>]...
   [--sha <sha>]` in the runtime records a `publish` change request, a second kind next to `upgrade` (Decision 9): the
   base branch, one exact full SHA (default: the base head; a given SHA must be on the base), the summary (stored as
   the request's reason) and the task ids. A newer request expires the open one, as for upgrades. It is refused without
@@ -484,8 +484,9 @@ trusted host process does the push, out of every agent's reach.
 - **Setup and surface.** `minions setup` gains a `publish` step (with a remote: keep an installed publisher's service
   current, or offer it: the owner's Telegram id when defaults lack it, the token, the service; without a remote:
   skipped as unavailable). No new top-level command: requests already live under `settings requests` (the same
-  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests publish` records one in
-  the runtime and, on the host, publishes `<id>` after a terminal confirmation (the same checks; no flag skips the
+  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests add publish` records one in
+  the runtime and, on the host, `settings requests apply <id>` publishes it after a terminal confirmation (task-144.6
+  merged both kinds into these two verbs and the publisher's one poll) (the same checks; no flag skips the
   question); the token is `auth publisher`, next to the other host-held tokens; the service process is the hidden
   `settings requests serve`. Doctor adds `publish`, `publish.service`, `publish.auth` and `publish.last`, never a
   failure.
@@ -995,7 +996,13 @@ Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [gui
 
 - **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
-  `--from-container` requests are expired, because they would build the agents' commits unreviewed.
+  the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
+  agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either.
+- **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
+  the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
+  the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it
+  `confirmed`, and the pass takes owner-approved requests too.
 - **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
   the row, and the progress names the tarball a rollback installs.
 - **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards

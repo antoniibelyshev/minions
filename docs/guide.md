@@ -399,7 +399,7 @@ Set it with `minions settings set publish.mode pull-request`. Both publish setti
 
 **Without a git remote** publishing is unavailable: the coordinator's request is refused with "Publishing is unavailable: this project has no git remote", setup skips the step, and work stays local (`minions pull`). Add a remote and rerun `minions setup` to enable it.
 
-**From the terminal.** `minions settings requests` lists open publish requests next to upgrade requests; `minions settings requests publish <id>` runs the same checks and publishes after you confirm in the terminal (no flag skips the question). `minions auth publisher --remove` removes the token and the service.
+**From the terminal.** `minions settings requests` lists open publish requests next to upgrade requests; `minions settings requests apply <id>` runs the same checks and publishes after you confirm in the terminal (no flag skips the question). The bot asks about upgrade requests the same way: Approve (or `settings requests apply <id>`) marks it confirmed. The host service applies upgrade requests by itself, also before you answer (see [Update from Telegram](#update-from-telegram)), except a `--sync` one, which waits for your `minions upgrade --from-container`; Not now cancels one that still waits. `minions auth publisher --remove` removes the token and the service.
 
 **Why the agents cannot approve their own publish.** The publisher's bot token lives only on the host, outside every container, project secrets directory and the host runtime's sandbox; only the publisher process polls the bot, so only it sees presses. Telegram itself stamps each press with the sender's account, and the publisher acts only on presses from your id in your private chat. The buttons carry nothing but a random nonce that maps to the publisher's own record of what it showed you (project, base, exact SHA, mode); a request changed after the question cannot change what is pushed. A coordinator can only ask. See [docs/design/autonomy.md](design/autonomy.md), Decision 17.
 
@@ -502,7 +502,7 @@ Each change is classified by when it takes effect (`minions settings --list --js
 | upgrade (`recreate`) | Container resources, network, published ports and mounts, the git identity: `minions upgrade` recreates the container (volumes kept) |
 | migration (`fixed`) | Switching backlog backend, switching private and shared visibility |
 
-Tightening permissions suspends the affected external actions immediately. A worker still running on an older config revision is blocked from sensitive external operations. The coordinator changes configuration itself with `minions control set <key> <json> --reason <text>` (validated, journaled, undoable with `minions control undo`; a change to a host-owned key also notifies you), and adds worker roles the same way (see [Custom roles](#custom-roles)). For a newer minions or a container setting it records an upgrade request (`minions upgrade --reason <text>` in the runtime) that you apply with `minions upgrade` on the host. Only tokens and other secrets stay with you (`minions auth ...`).
+Tightening permissions suspends the affected external actions immediately. A worker still running on an older config revision is blocked from sensitive external operations. The coordinator changes configuration itself with `minions control set <key> <json> --reason <text>` (validated, journaled, undoable with `minions control undo`; a change to a host-owned key also notifies you), and adds worker roles the same way (see [Custom roles](#custom-roles)). For a newer minions or a container setting it records an upgrade request (`minions settings requests add upgrade --reason <text>` in the runtime) that the host service applies (see [Update from Telegram](#update-from-telegram)), or you with `minions upgrade` on the host. Only tokens and other secrets stay with you (`minions auth ...`).
 
 ### Example (abridged)
 
@@ -801,7 +801,7 @@ The full command reference is in [docs/cli.md](cli.md). `minions help --all` pri
 
 Write "update" (or "update minions", "upgrade") to a project's coordinator. It records an upgrade request and answers in one line. The host service (the publisher service, see [Publishing](#publishing)) does the rest with fixed commands; no model runs on the host:
 
-1. **Wait.** It starts once no project has an active worker or a running integration, and looks again every minute.
+1. **Wait.** It starts once no project has an active worker or a running integration, and looks again every minute. The publisher bot also asks about the request; you need not answer, and Not now cancels it while it waits.
 2. **Refresh the CLI** from the source it was installed from:
 
 | Installed with | What the update does |

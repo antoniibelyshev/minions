@@ -48,7 +48,7 @@ describe('control mapping', () => {
     process.chdir(repo);
     try {
       // `update` records a request from the runtime only; the terminal form is plain `minions upgrade`.
-      const commands = [...CONTROLS.map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))).map((a) => (a[0] === 'upgrade' ? ['upgrade'] : a)), ['notify', 'pending'], ['notify', 'ack', 'k']];
+      const commands = [...CONTROLS.map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))).map((a) => (a.includes('upgrade') ? ['upgrade'] : a)), ['notify', 'pending'], ['notify', 'ack', 'k']];
       for (const argv of commands) {
         const { out } = await runInProcess([...argv, '--json']);
         const parsed = JSON.parse(out.trim().split('\n').pop()!) as { ok: boolean; error?: { code: string } };

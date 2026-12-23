@@ -339,8 +339,8 @@ Nothing else restarts. The tmux server, the workspace and the state stay. `resta
 the installed CLI fingerprint differs from the snapshot the shim runs (`upgrade` required), or the launch fingerprint
 differs (`coordinatorLaunch`, exists). `--sync-only` already works.
 
-**Self-update (dev project).** The same script and trigger (`minions upgrade --from-container --reason …` in the
-runtime; the root `CLAUDE.md` section needs no change). In host mode:
+**Self-update (dev project).** The same script and trigger (`minions settings requests add upgrade --sync --reason …`
+in the runtime, since task-144.6). In host mode:
 
 - **Refusals:** it also accepts runtime `host`. It still requires a packed install, `local` delivery, a minions
   checkout and a clean base branch.

@@ -9,7 +9,6 @@ import { emit } from '../core/output.js';
 import { CONTAINER, projectPaths } from '../core/paths.js';
 import { DB_NAME, PRE_RESTORE_KEEP, STATE_BACKUP_DIRS, STATE_BACKUP_FILES } from '../runtime/state-backup.js';
 import { orphanStopLines, stopStateDirOrphans } from './helper-orphans.js';
-import { formatRecord, recordUpgradeRequest, withRequestDb } from '../runtime/change-requests.js';
 import { registerAuth } from './auth-cli.js';
 import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
@@ -359,27 +358,18 @@ export function register(program: Command): void {
     }));
 
   program.command('upgrade')
-    .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace); in the runtime: record an upgrade request for the owner')
+    .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace)')
     .option('--timeout <seconds>', `wait this long for active workers (default ${DEFAULT_UPGRADE_TIMEOUT_SEC}; 0 with --now)`)
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
     .option('--from-container [branch]', 'first export the agents\' branches from the runtime workspace and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
-    .option('--reason <text>', 'runtime: why the upgrade is needed (shown to the owner)')
     .option('--all', 'upgrade every project registered on this machine, one after another (stopped ones are skipped)')
-    .action(action(async (o: UpgradeFlags & { reason?: string; all?: boolean }, cmd: Command) => {
+    .action(action(async (o: UpgradeFlags & { all?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
-        // The runtime can only propose: record a request; the owner applies it on the host.
-        const hostOnly = [o.all ? '--all' : null, o.timeout !== undefined ? '--timeout' : null, o.now ? '--now' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
-        if (hostOnly.length) {
-          throw new MinionsError('PRECONDITION', `${hostOnly.join(', ')}: not available in an upgrade request (the owner picks how to drain, and a CLI rebuild is never requested from the runtime).`, 'Request `minions upgrade [--from-container [branch]] --reason <text>`.');
-        }
-        const r = await withRequestDb((db) => recordUpgradeRequest(db, { fromContainer: o.fromContainer, reason: o.reason, dryRun }));
-        emit(r, { json, human: formatRecord });
-        return;
+        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text> [--sync [branch]]`.');
       }
-      if (o.reason !== undefined) throw new MinionsError('PRECONDITION', '--reason is for upgrade requests recorded in the runtime; on the host the upgrade runs directly.');
       if (o.all) refuseFleetFlags(o);
       const timeoutSec = upgradeTimeout(o.timeout, !!o.now);
       if (o.all) { await upgradeAll(o, { json, dryRun, timeoutSec }); return; }
@@ -424,7 +414,7 @@ export function register(program: Command): void {
         continueArgs: ['--json', 'upgrade', ...flags],
         rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
-      projectId: project.projectId, timeoutSec, now: o.now, dryRun,
+      projectId: project.projectId, timeoutSec, now: o.now, dryRun, keepSyncRequests: !g.source,
       host: hostTarget,
       refresh: () => refreshForUpgrade(project),
       checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),

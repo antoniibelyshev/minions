@@ -1,5 +1,7 @@
 // The host publisher (docs/design/autonomy.md Decision 17): one trusted process per machine that asks the owner, through
-// a Telegram bot of its own, whether to publish what a coordinator proposed, and then pushes it (src/host/publish.ts).
+// a Telegram bot of its own, whether to apply what a coordinator requested, and then runs the request kind's action:
+// a publish request is pushed (src/host/publish.ts); an upgrade request is marked `confirmed` (owner-approved) for the
+// host's executors: the service's update pass (update-pass.ts, which also takes unanswered ones) and `minions upgrade`.
 //
 // Why an agent cannot forge an approval:
 // - The bot token is host-only (PUBLISHER_CREDENTIAL in credentials.ts: Keychain / Secret Service / a 0600 file under
@@ -12,13 +14,13 @@
 //   data root): project, base, the exact SHA, the mode and the commit count, all computed here from git when the prompt
 //   was sent. The push uses that record, never the request row again, so a request edited after the prompt cannot
 //   change what is pushed. A newer request supersedes the prompt (its buttons stop working).
-// - Requests are only proposals: `settings requests publish` in the runtime records one, and anything it says (the
-//   summary, task ids) is shown as the coordinator's words. Commit count, base and SHA come from git.
+// - Requests are only proposals: `settings requests add upgrade|publish` in the runtime records one, and anything it
+//   says (the summary or reason, task ids) is shown as the coordinator's words. Commit count, base and SHA come from git.
 // - Merge approvals (approval-pass.ts, Decision 27) use the same bot, owner check and nonce: the tap signs, on this host,
 //   for the task and full head this process stored when it asked.
 //
 // Commands to the bot (owner only): /publish <project> (ask now for the agents' current base), /publish (list the
-// projects), /help. The loop polls the projects' open publish requests every POLL_REQUESTS_MS between long polls.
+// projects), /help. The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
@@ -28,7 +30,7 @@ import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { publisherPaths } from '../core/paths.js';
-import { publishPayloadOf, quotedReason, type ChangeRequestView } from '../runtime/change-requests.js';
+import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { readPublisherToken } from './credentials.js';
@@ -62,7 +64,9 @@ export function parseCallback(data: unknown): { action: CallbackAction; nonce: s
 
 // ---------------------------------------------------------------- state
 
-const PromptSchema = z.object({
+const PublishPromptSchema = z.object({
+  /** Absent in prompts saved before upgrade requests were asked here (task-144.6). */
+  kind: z.literal('publish').optional(),
   nonce: z.string().regex(NONCE),
   projectId: z.string(),
   /** The runtime request it answers (null: asked by /publish, no request). */
@@ -78,7 +82,24 @@ const PromptSchema = z.object({
   /** asked: buttons live; publishing: a press is being handled (a crash leaves it here: never pushed twice). */
   status: z.enum(['asked', 'publishing']),
 }).strict();
-export type Prompt = z.infer<typeof PromptSchema>;
+/** An upgrade request asked about: approving marks it `confirmed` for the host's executors. */
+const UpgradePromptSchema = z.object({
+  kind: z.literal('upgrade'),
+  nonce: z.string().regex(NONCE),
+  projectId: z.string(),
+  requestId: z.string(),
+  /** The request's one-line summary (`upgrade --sync …`), from the payload when it was asked. */
+  what: z.string(),
+  summary: z.string().nullable(),
+  messageId: z.number().int().nullable(),
+  askedAt: z.string(),
+  status: z.enum(['asked', 'publishing']),
+}).strict();
+const PromptSchema = z.union([UpgradePromptSchema, PublishPromptSchema]);
+export type PublishPrompt = z.infer<typeof PublishPromptSchema>;
+export type UpgradePrompt = z.infer<typeof UpgradePromptSchema>;
+export type Prompt = PublishPrompt | UpgradePrompt;
+const kindOf = (p: Prompt) => p.kind ?? 'publish';
 
 const ApprovalPromptSchema = z.object({
   nonce: z.string().regex(NONCE),
@@ -118,7 +139,7 @@ export interface PublisherProject { projectId: string; name: string; repoPath: s
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
   projects(): Promise<PublisherProject[]>;
-  /** Open publish requests (proposed, confirmed, failed), or null when the runtime cannot be reached. */
+  /** Open upgrade and publish requests (proposed, confirmed, failed), or null when the runtime cannot be reached. */
   requests(p: PublisherProject): Promise<ChangeRequestView[] | null>;
   mark(p: PublisherProject, id: string, status: 'confirmed' | 'applied' | 'failed' | 'rejected', detail: string): Promise<void>;
   /** Exports the agents' refs and plans publishing `sha` (default: the agents' current base head). */
@@ -155,13 +176,26 @@ export function promptText(p: { project: string; base: string; sha: string; comm
 const approvalKey = (a: { projectId: string; taskId: string; head: string }) => `${a.projectId}/merge:${a.taskId}:${a.head}`;
 const hostApprove = (a: { taskId: string; head: string }) => `On the host: \`minions work approve ${a.taskId} --head ${a.head}\`, then \`minions work publish ${a.taskId}\`.`;
 
-const keyboard = (nonce: string): InlineKeyboard => [[{ text: 'Publish', callback_data: callbackData('pub', nonce) }, { text: 'Not now', callback_data: callbackData('not', nonce) }]];
+const keyboard = (nonce: string, approve = 'Publish'): InlineKeyboard => [[{ text: approve, callback_data: callbackData('pub', nonce) }, { text: 'Not now', callback_data: callbackData('not', nonce) }]];
+
+/** The question for an upgrade request: approving it lets the host apply it; the coordinator's reason is quoted. */
+export function upgradePromptText(p: { project: string; requestId: string; what: string; next: string; reason: string | null }): string {
+  return [
+    `Upgrade ${displayText(p.project)}? (${displayText(p.what)})`,
+    '',
+    `Request: ${displayText(p.requestId)}`,
+    `Approve: the request is marked confirmed. ${p.next}`,
+    'Not now: cancels it, if it has not started yet.',
+    '',
+    `Coordinator's reason: ${quotedReason(p.reason)}`,
+  ].join('\n');
+}
 
 export const HELP_TEXT = [
   'minions publisher. I ask before anything of yours is pushed, and push only what you approve.',
   '/publish <project> - ask now about the agents\' current base branch of that project',
   '/publish - list the projects',
-  'Publish requests from the coordinators and merges that need your approval arrive here by themselves.',
+  'Publish and upgrade requests from the coordinators and merges that need your approval arrive here by themselves.',
 ].join('\n');
 
 export interface PublisherCoreOptions {
@@ -202,7 +236,7 @@ export class PublisherCore {
     await this.o.bot.editMessageText(this.o.ownerId, messageId, text).catch(async () => { await this.say(text); });
   }
 
-  /** One pass over the projects: ask about new publish requests, retire prompts whose request closed. */
+  /** One pass over the projects: ask about new requests, retire prompts whose request closed. */
   async scan(): Promise<void> {
     for (const project of await this.o.ops.projects()) await this.scanOne(project);
   }
@@ -226,11 +260,17 @@ export class PublisherCore {
   private async scanProject(st: PublisherState, project: PublisherProject): Promise<void> {
     const open = await this.o.ops.requests(project);
     if (open === null) return; // runtime down: nothing to read, prompts stay
-    const openIds = new Set(open.filter((r) => r.status === 'proposed' || r.status === 'confirmed').map((r) => r.id));
-    // A prompt whose request is no longer open (superseded, rejected elsewhere) loses its buttons.
+    const openIds = new Set(open.filter((r) => r.status === 'proposed' || (r.kind === 'publish' && r.status === 'confirmed')).map((r) => r.id));
+    // A prompt whose request is no longer open (superseded, rejected elsewhere; an upgrade taken or applied on the host) loses its buttons.
     for (const p of st.prompts.filter((x) => x.projectId === project.projectId && x.requestId && x.status === 'asked' && !openIds.has(x.requestId))) {
       st.prompts = st.prompts.filter((x) => x !== p);
-      await this.edit(p.messageId, `${project.name}: publish request ${p.requestId} was superseded or closed; nothing was pushed for ${short(p.sha)}.`);
+      await this.edit(p.messageId, p.kind === 'upgrade'
+        ? `${project.name}: upgrade request ${p.requestId} was superseded, taken or closed on the host.`
+        : `${project.name}: publish request ${p.requestId} was superseded or closed; nothing was pushed for ${short(p.sha)}.`);
+    }
+    for (const r of open.filter((x) => x.kind === 'upgrade' && x.status === 'proposed')) {
+      if (st.handled.includes(`${project.projectId}/${r.id}`) || st.prompts.some((p) => p.projectId === project.projectId && p.requestId === r.id)) continue;
+      await this.askUpgrade(st, project, r);
     }
     for (const r of open.filter((x) => x.kind === 'publish' && x.status === 'proposed')) {
       const key = `${project.projectId}/${r.id}`;
@@ -261,14 +301,24 @@ export class PublisherCore {
     const mode = await this.o.ops.mode(project);
     const nonce = this.nonce();
     const text = promptText({ project: project.name, base: plan.base, sha: plan.sha, commits: plan.commits, tasks: o.tasks, mode, summary: o.summary, subjects: plan.subjects, remoteUrl: plan.remoteUrl });
-    const prompt: Prompt = { nonce, projectId: project.projectId, requestId: o.requestId, base: plan.base, sha: plan.sha, mode, commits: plan.commits, tasks: o.tasks,
+    const prompt: PublishPrompt = { kind: 'publish', nonce, projectId: project.projectId, requestId: o.requestId, base: plan.base, sha: plan.sha, mode, commits: plan.commits, tasks: o.tasks,
       summary: o.summary, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
-    // Saved before sending: a press can never arrive for a prompt this process does not know.
-    st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked'));
+    // Saved before sending: a press can never arrive for a prompt this process does not know. A newer prompt replaces the asked one of its kind.
+    st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && kindOf(p) === 'publish'));
     st.prompts.push(prompt);
     await this.state.save(st);
     prompt.messageId = await this.say(text, keyboard(nonce));
     this.log(`publisher: ${project.name}: asked about ${plan.sha} (${o.requestId ?? '/publish'})`);
+  }
+
+  private async askUpgrade(st: PublisherState, project: PublisherProject, r: ChangeRequestView): Promise<void> {
+    const what = requestSummary({ ...upgradePayloadOf(r.payload) }, 'upgrade');
+    const prompt: UpgradePrompt = { kind: 'upgrade', nonce: this.nonce(), projectId: project.projectId, requestId: r.id, what, summary: r.reason, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
+    st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && p.kind === 'upgrade'));
+    st.prompts.push(prompt);
+    await this.state.save(st);
+    prompt.messageId = await this.say(upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
+    this.log(`publisher: ${project.name}: asked about upgrade request ${r.id}`);
   }
 
   /** One update from the bot: an owner press or an owner command; everything else is dropped silently. */
@@ -305,6 +355,7 @@ export class PublisherCore {
       await this.state.save(s);
       await this.edit(prompt.messageId, text);
     };
+    if (prompt.kind === 'upgrade') { await this.pressUpgrade(callbackId, action, prompt, project, name, done); return; }
     if (action === 'not') {
       await this.o.bot.answerCallbackQuery(callbackId, 'Not published.');
       if (project && prompt.requestId) await this.o.ops.mark(project, prompt.requestId, 'rejected', 'the owner chose "Not now" in Telegram').catch(() => undefined);
@@ -346,6 +397,27 @@ export class PublisherCore {
     } catch (e) {
       const msg = redact(e instanceof MinionsError ? `${e.message}${e.hint ? ` (${e.hint})` : ''}` : String((e as Error)?.message ?? e)).slice(0, 600);
       await fail('failed', msg);
+    }
+  }
+
+  /** An upgrade prompt's press: approve marks the request `confirmed` for the host; "Not now" rejects it. Nothing runs here. */
+  private async pressUpgrade(callbackId: string, action: 'pub' | 'not', prompt: UpgradePrompt, project: PublisherProject | undefined, name: string, done: (text: string) => Promise<void>): Promise<void> {
+    if (!project) { await this.o.bot.answerCallbackQuery(callbackId, 'That project is no longer registered.'); await done(`${name}: upgrade not approved (the project is no longer registered).`); return; }
+    await this.o.bot.answerCallbackQuery(callbackId, action === 'not' ? 'Cancelling…' : 'Approving…');
+    try {
+      const r = (await this.o.ops.requests(project))?.find((x) => x.id === prompt.requestId);
+      if (!r || r.status !== 'proposed') { await done(`${name}: upgrade request ${prompt.requestId} was superseded, taken or closed before the press; nothing changed.`); return; }
+      if (action === 'not') {
+        await this.o.ops.mark(project, prompt.requestId, 'rejected', 'the owner chose "Not now" in Telegram');
+        await done(`${name}: upgrade request ${prompt.requestId} not approved. The coordinator can ask again later.`);
+        return;
+      }
+      await this.o.ops.mark(project, prompt.requestId, 'confirmed', `${OWNER_APPROVED} in Telegram; the host applies it`);
+      await done(`${name}: upgrade request ${prompt.requestId} approved. ${upgradeNext(r.payload)}`);
+      this.log(`publisher: ${name}: upgrade request ${prompt.requestId} approved`);
+    } catch (e) {
+      const msg = redact(e instanceof MinionsError ? e.message : String((e as Error)?.message ?? e)).slice(0, 600);
+      await done(`${name}: upgrade request ${prompt.requestId} NOT ${action === 'not' ? 'cancelled' : 'approved'}: ${msg}`);
     }
   }
 
@@ -437,7 +509,7 @@ export class PublisherCore {
     if (matches.length !== 1) { await this.say(matches.length ? `"${oneLine(arg, 60)}" matches more than one project; use the project id.` : `No project named "${oneLine(arg, 60)}". Send /publish for the list.`); return; }
     const project = matches[0]!;
     const st = await this.state.load();
-    const open = st.prompts.find((p) => p.projectId === project.projectId && p.status === 'asked');
+    const open = st.prompts.find((p): p is PublishPrompt => p.projectId === project.projectId && p.status === 'asked' && p.kind !== 'upgrade');
     if (open) {
       // Ask again in a new message (the old one may be far up); the old buttons stop working.
       const nonce = this.nonce();
@@ -527,7 +599,7 @@ export function realOps(): PublisherOps {
       if (!h) return null;
       const d = lastJson<{ requests?: ChangeRequestView[] }>(await h.exec(['minions', 'settings', 'requests', '--json']));
       if (!d) throw new MinionsError('INTERNAL', 'settings requests: unexpected output from the runtime');
-      return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r && r.kind === 'publish' && typeof r.id === 'string');
+      return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r && (r.kind === 'publish' || r.kind === 'upgrade') && typeof r.id === 'string');
     },
     async mark(p, id, status, detail) {
       const h = await runtimeHandle(await load(p));
@@ -557,7 +629,7 @@ export interface PassContext {
 /** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
 export interface ProjectPass { name: string; run(project: PublisherProject, ctx: PassContext): Promise<void> }
 
-/** Publishing: asks about new publish requests. Off (nothing to do) until `minions auth publisher` is done. */
+/** Requests: asks about new publish and upgrade requests. Off (nothing to do) until `minions auth publisher` is done. */
 export const publishPass: ProjectPass = {
   name: 'publish',
   run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project); },
@@ -765,19 +837,30 @@ async function authFacts(core: PublisherCore, ops: PublisherOps): Promise<Heartb
 
 // ---------------------------------------------------------------- the owner's terminal
 
-export interface TerminalPublish { request: ChangeRequestView; plan: PublishPlan; mode: PublishMode; result: PublishResult | null; checkout: string | null }
+export interface TerminalPublish { kind: 'publish'; request: ChangeRequestView; plan: PublishPlan; mode: PublishMode; result: PublishResult | null; checkout: string | null }
+/** An upgrade request approved in the terminal (marked confirmed; null on a dry run). */
+export interface TerminalUpgrade { kind: 'upgrade'; request: ChangeRequestView; approved: boolean }
+export type TerminalApply = TerminalPublish | TerminalUpgrade;
 
 /**
- * `minions settings requests publish <id>` on the host: the same checks as the bot, confirmed in the owner's terminal
- * (no flag skips the question). `confirm` returns null without a terminal.
+ * `minions settings requests apply <id>` on the host, the terminal twin of the publisher's poll: the kind's action
+ * after the same checks. Publish: confirmed in the owner's terminal (no flag skips the question; `confirm` returns
+ * null without a terminal), then pushed. Upgrade: marked confirmed (owner-approved) for the service's update pass or
+ * `minions upgrade` on the host.
  */
-export async function publishFromTerminal(project: ProjectJson, requestId: string, o: { confirm: (q: string) => Promise<boolean | null>; dryRun?: boolean; ops?: PublisherOps }): Promise<TerminalPublish> {
+export async function applyFromTerminal(project: ProjectJson, requestId: string, o: { confirm: (q: string) => Promise<boolean | null>; dryRun?: boolean; ops?: PublisherOps }): Promise<TerminalApply> {
   const ops = o.ops ?? realOps();
   const p: PublisherProject = { projectId: project.projectId, name: basename(project.repoPath), repoPath: project.repoPath, baseBranch: project.baseBranch, project };
   const open = await ops.requests(p);
-  if (open === null) throw new MinionsError('PRECONDITION', 'The runtime is not reachable, so its publish requests cannot be read.', 'Run `minions start --no-attach` first.');
+  if (open === null) throw new MinionsError('PRECONDITION', 'The runtime is not reachable, so its requests cannot be read.', 'Run `minions start --no-attach` first.');
   const request = open.find((r) => r.id === requestId);
-  if (!request) throw new MinionsError('NOT_FOUND', `No open publish request ${displayText(requestId)}.`, 'List them with `minions settings requests`.');
+  if (!request) throw new MinionsError('NOT_FOUND', `No open request ${displayText(requestId)}.`, 'List them with `minions settings requests`.');
+  if (request.kind === 'upgrade') {
+    if (request.status !== 'proposed') throw new MinionsError('PRECONDITION', `Upgrade request ${requestId} is ${request.status}, not waiting for an approval.`, 'Run `minions upgrade` to apply it.');
+    if (o.dryRun) return { kind: 'upgrade', request, approved: false };
+    await ops.mark(p, requestId, 'confirmed', `${OWNER_APPROVED} in the host terminal; the host applies it`);
+    return { kind: 'upgrade', request, approved: true };
+  }
   const payload = publishPayloadOf(request.payload);
   if (!payload || payload.base !== project.baseBranch) throw new MinionsError('PRECONDITION', `Publish request ${requestId} is malformed or names another base branch.`);
   const prepared = await ops.prepare(p, payload.sha);
@@ -785,7 +868,7 @@ export async function publishFromTerminal(project: ProjectJson, requestId: strin
   const plan = prepared.plan;
   const mode = await ops.mode(p);
   if (plan.refusal) throw new MinionsError('PRECONDITION', `not published: ${plan.refusal.message}`, plan.refusal.code === 'fetch-failed' ? authHint(plan.remoteUrl) : undefined, { hits: plan.hits });
-  if (o.dryRun) return { request, plan, mode, result: null, checkout: null };
+  if (o.dryRun) return { kind: 'publish', request, plan, mode, result: null, checkout: null };
   const q = `${promptText({ project: p.name, base: plan.base, sha: plan.sha, commits: plan.commits, tasks: payload.tasks, mode, summary: request.reason, subjects: plan.subjects, remoteUrl: plan.remoteUrl })}\n(y/N)`;
   const ok = await o.confirm(q);
   if (ok === null) throw new MinionsError('PRECONDITION', 'Publishing needs a confirmation in a terminal.', 'Run it in a terminal, or approve it in Telegram (the publisher bot).');
@@ -795,7 +878,7 @@ export async function publishFromTerminal(project: ProjectJson, requestId: strin
     const result = await ops.publish(p, plan, mode, { title: request.reason ? oneLine(request.reason, 100) : `Publish ${plural(plan.commits, 'commit')} to ${plan.base}`, body: request.reason ?? '' });
     const detail = result.mode === 'direct' ? `pushed ${plan.sha} to origin/${plan.base}` : `pushed ${result.ref.replace(/^refs\/heads\//, '')}; pull request ${result.prUrl ?? '(no URL reported)'}`;
     await ops.mark(p, requestId, 'applied', detail).catch(() => undefined);
-    return { request, plan, mode, result, checkout: result.checkout ? (result.checkout.applied ? 'fast-forwarded' : result.checkout.reason) : null };
+    return { kind: 'publish', request, plan, mode, result, checkout: result.checkout ? (result.checkout.applied ? 'fast-forwarded' : result.checkout.reason) : null };
   } catch (e) {
     await ops.mark(p, requestId, 'failed', redact((e as Error).message).slice(0, 600)).catch(() => undefined);
     throw e;
