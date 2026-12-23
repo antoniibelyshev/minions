@@ -37,6 +37,7 @@ export const KEY_CLASSES: readonly KeyClass[] = [
   ...entries(['coordinator.contextReset'], 'live', false, 'read by context-reset.ts on each check'),
   ...entries(['verification.commands', 'verification.setupCommands', 'verification.periodic', 'verification.preReview', 'delivery.integrationTimeoutMinutes'], 'live', false,
     'the dispatcher and the local integrator read them per verification'),
+  ...entries(['testing.maturity'], 'live', false, 'read per claim (the brief) and by `minions backlog maturity`'),
   ...entries(['intake.scope'], 'live', false, 'backlog readiness filter per call'),
   ...entries(['routine'], 'live', false, 'read by each routine pass (`minions sync --routine`) and the wrapper clock'),
   ...entries(['routine.enabled'], 'live', true, 'lets the runtime start coordinator sessions on its own (planning: model spend)'),

@@ -57,6 +57,17 @@ describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)'
     expect(rev).toMatch(/do not request changes only for missing tests of trivial or low-importance code/);
   });
 
+  it('engineer, engineer-deep and reviewer follow the test maturity of the brief; the review files tests for a newly stable component', async () => {
+    const read = await gen();
+    for (const f of ['agents/engineer.md', 'agents/engineer-deep.md']) {
+      expect(await read(f), f).toMatch(/`testMaturity` block\): in an `active` component test only user-visible or risky behaviour, in a `stable` one cover the changed code fully/);
+    }
+    expect(await read('agents/reviewer.md')).toMatch(/`testMaturity` block\): in an `active` component ask for no tests beyond user-visible or risky behaviour, in a `stable` one missing coverage of the changed code is a requested change/);
+    const orch = await read('skills/orchestrate/SKILL.md');
+    const review = orch.slice(orch.indexOf('## 5. Review'), orch.indexOf('## Experiments'));
+    expect(review).toMatch(/minions backlog maturity --json.*turned stable since the last review.*file one `tests for <component>` task \(label `small`, key `maturity:<component>:<month>`/);
+  });
+
   it('tester runs system-level QA sweeps against the base branch and a workflow tester stage', async () => {
     const base = defaults();
     const t = await (await gen({ ...base, git: { ...base.git, baseBranch: 'trunk' } }))('agents/tester.md');
