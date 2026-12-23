@@ -82,11 +82,12 @@ describe('recordOutcomes: one row per terminal task', () => {
     expect(row(d, 'task-4')).toMatchObject({ outcome: 'blocked', started_at: iso(5), ended_at: iso(5), wall_ms: 0 });
   });
 
-  it('job-finished holds (a finished job handed to the coordinator) are not counted as holds or interventions', () => {
+  it('job-finished and experiment-finished holds (a result handed to the coordinator) are not counted as holds or interventions', () => {
     const d = db();
     for (const id of ['task-6', 'task-7']) {
       lease(d, id, 'engineer', 1, 0, 5);
       d.addEvent('dispatch-decision', id, { kind: 'job-finished', message: 'job done' }, iso(6));
+      d.addEvent('dispatch-decision', id, { kind: 'experiment-finished', message: 'kept' }, iso(6));
     }
     d.addEvent('dispatch-decision', 'task-7', { kind: 'no-result', message: 'x' }, iso(7));
     recordOutcomes(d, [{ id: 'task-6', status: 'done' }, { id: 'task-7', status: 'done' }], at(10));

@@ -165,7 +165,7 @@ export function observationSections(i: ObservationInput): ObservationSections {
       try { r = JSON.parse(l.result_json ?? '{}') as typeof r; } catch { /* a torn result */ }
       return `${l.id} ${l.role} #${l.attempt} ${l.status} ${l.started_at}..${l.ended_at ?? 'running'}${typeof r.status === 'string' ? ` ${r.status}` : ''}${typeof r.summary === 'string' ? `: ${clean(r.summary).replace(/\s+/g, ' ').slice(0, 300)}` : ''}`;
     });
-    s.holds = db.all<{ at: string; data_json: string | null }>("SELECT at, data_json FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished' ORDER BY id DESC LIMIT 5", taskId)
+    s.holds = db.all<{ at: string; data_json: string | null }>("SELECT at, data_json FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished') ORDER BY id DESC LIMIT 5", taskId)
       .reverse().map((e) => `${e.at} ${clean(e.data_json ?? '').slice(0, 400)}`);
     s.log = clean(dispatcherLogTail(join(i.state, 'logs', 'dispatcher.log'), taskId).join('\n')).split('\n').filter(Boolean);
   }

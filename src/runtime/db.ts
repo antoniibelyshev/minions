@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -254,6 +254,15 @@ const MIGRATIONS: Record<number, Migration> = {
   18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
   // Files sent after a notification's text (task-177, `notify enqueue --file`): a JSON array of checked absolute paths.
   19: (sql) => { addColumn(sql, 'outbox', 'files_json', 'TEXT'); },
+  // Process experiments (docs/design/autonomy.md Decision 29, src/runtime/experiments.ts): one row per time-boxed control
+  // change, with the baseline computed at its start. reported_at NULL: running, or its result not handed over yet.
+  20: `
+    CREATE TABLE IF NOT EXISTS experiments (
+      id TEXT PRIMARY KEY, task_id TEXT, changes_json TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL, note TEXT,
+      metric TEXT NOT NULL, threshold TEXT NOT NULL, landed INTEGER NOT NULL, baseline_landed INTEGER NOT NULL,
+      baseline_json TEXT NOT NULL, started_at TEXT NOT NULL, state TEXT NOT NULL, numbers_json TEXT, detail TEXT,
+      finished_at TEXT, reported_at TEXT);
+  `,
 };
 
 let warningFilterInstalled = false;

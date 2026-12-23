@@ -36,6 +36,9 @@
 // - Worktrees (Decision 28): after each pass one background step of ./worktree-cleanup.ts checks at most one worktree and
 //   removes it when its work landed. None starts while the previous one runs, during a drain, or while an exclusive job
 //   waits for or uses the machine.
+// - Process experiments (Decision 29, ./experiments.ts): after the outcomes are recorded, each pass (also a paused one)
+//   evaluates the experiments whose tasks landed, rolls a missed one back and hands the result over once, as a hold on
+//   the experiment's task or, without a task, through deps.experiments.wake.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -61,6 +64,7 @@ import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
 import { recordOutcomes } from './outcomes.js';
+import { evaluateExperiments, experimentNote, type ExperimentRecord } from './experiments.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -147,6 +151,8 @@ export interface DispatcherDeps {
   idleFacts?(tasks: readonly Task[]): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
   /** The terminal tasks with their status from the pass's task list, for the outcome records (Decision 19). Omitted: no records. */
   terminalTasks?(tasks: readonly Task[]): Promise<{ id: string; status: string }[]>;
+  /** Process experiments: the config below the control overlay, and a message to the general session. Omitted: never evaluated. */
+  experiments?: { base(): Promise<MinionsConfig>; wake(message: string): void };
   now?(): Date;
   log?(line: string): void;
 }
@@ -297,6 +303,7 @@ export class Dispatcher {
     const { report, tasks, cfg, sched } = await this.runPass();
     await this.observeIdle(report, tasks);
     await this.observeOutcomes(tasks);
+    await this.observeExperiments(cfg, sched);
     this.cleanWorktrees(cfg, sched, tasks);
     return report;
   }
@@ -319,6 +326,24 @@ export class Dispatcher {
       const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(tasks), this.now());
       if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
     } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
+  }
+
+  /** Evaluates the process experiments that are due (./experiments.ts). Never fails the pass. */
+  private async observeExperiments(cfg: MinionsConfig, sched: Scheduler): Promise<void> {
+    const x = this.d.experiments;
+    if (!x) return;
+    const report = async (e: ExperimentRecord, message: string) => {
+      if (!e.taskId) { x.wake(message); return; }
+      try {
+        // A pass repeated after a crash does not note the result twice.
+        const note = experimentNote(message);
+        if (!(await sched.backlog.getTask(e.taskId)).notes?.includes(note)) await sched.backlog.addNote(e.taskId, note);
+      } catch (err) { this.log(`dispatch: experiment ${e.id}: no note on ${e.taskId}: ${(err as Error).message}`); }
+      await this.hold(cfg, sched, { taskId: e.taskId, kind: 'experiment-finished', message: `${message} Then \`minions work autopilot resume ${e.taskId}\`.`, leaseId: null });
+    };
+    try {
+      await evaluateExperiments({ db: this.d.db, state: this.d.paths.state, base: () => x.base(), now: () => this.now(), log: this.log, report });
+    } catch (e) { this.log(`dispatch: experiments failed: ${(e as Error).message}`); }
   }
 
   /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
