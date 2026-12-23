@@ -1,8 +1,8 @@
 /**
  * Upgrade and publish requests, recorded in the runtime DB (change_requests). In the agent runtime `minions upgrade
  * [--from-container] --reason <text>` records an upgrade request instead of failing with "host only"; it changes
- * nothing. The host reads open requests with `settings requests --json` (scripts/dev/self-update.mjs, or the owner),
- * applies one with `minions upgrade` on the host and reports the outcome with the hidden
+ * nothing. The host service reads open requests with `settings requests --json` and applies one
+ * (src/host/update-pass.ts); the owner can run `minions upgrade` instead. The outcome is reported with the hidden
  * `settings requests mark <id> --status <s>`.
  *
  * Publish requests (docs/design/autonomy.md Decision 17): `settings requests publish --summary <text>` in the runtime
@@ -122,7 +122,7 @@ function cleanReason(reason: string | undefined): string | null {
   return r.length > REASON_MAX ? r.slice(0, REASON_MAX) : r;
 }
 
-const RECORDED_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The owner (or the host self-update script) applies it on the host.';
+const RECORDED_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The host service applies it once no worker runs (a --from-container request only the owner, with `minions upgrade --from-container` on the host).';
 
 /** `upgrade [--from-container [branch]]` in the runtime: records an upgrade request. */
 export function recordUpgradeRequest(db: RuntimeDb, o: { fromContainer?: string | boolean; reason?: string; dryRun?: boolean }): RecordResult {
@@ -230,6 +230,6 @@ export function formatRecord(r: RecordResult): string {
   return [
     r.message,
     ...(r.expired.length ? [`replaces earlier request(s), now expired: ${r.expired.join(', ')}`] : []),
-    ...(r.request ? [publish ? 'owner: approve it in Telegram (the publisher bot), or on the host: `minions settings requests publish <id>`' : 'owner, on the host: `minions upgrade`'] : []),
+    ...(r.request ? [publish ? 'owner: approve it in Telegram (the publisher bot), or on the host: `minions settings requests publish <id>`' : 'the host service applies it when no worker runs; or the owner, on the host: `minions upgrade`'] : []),
   ].join('\n');
 }

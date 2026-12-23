@@ -38,6 +38,7 @@ import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
+import { updatePass } from './update-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
 export const POLL_REQUESTS_MS = 60_000;
@@ -168,6 +169,8 @@ export class PublisherCore {
   }
 
   private say(text: string, kb?: InlineKeyboard) { return this.o.bot.sendMessage(this.o.ownerId, text, kb ? { keyboard: kb } : {}); }
+  /** A plain message to the owner (the update pass's report). */
+  async notify(text: string): Promise<void> { await this.say(text); }
   private async edit(messageId: number | null, text: string): Promise<void> {
     if (messageId === null) { await this.say(text); return; }
     await this.o.bot.editMessageText(this.o.ownerId, messageId, text).catch(async () => { await this.say(text); });
@@ -441,7 +444,11 @@ export function realOps(): PublisherOps {
 // ---------------------------------------------------------------- the host service's per-project passes
 
 /** What a pass gets besides the project: the publisher when publishing is on (token and owner id set), else null. */
-export interface PassContext { publisher: PublisherCore | null; log: (line: string) => void }
+export interface PassContext {
+  publisher: PublisherCore | null; log: (line: string) => void;
+  /** Every project of this tick (set by runProjectPasses). */
+  projects?: PublisherProject[];
+}
 
 /** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
 export interface ProjectPass { name: string; run(project: PublisherProject, ctx: PassContext): Promise<void> }
@@ -522,13 +529,13 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
 }
 
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
   for (const project of projects) {
     for (const pass of passes) {
-      try { await pass.run(project, ctx); } catch (e) {
+      try { await pass.run(project, { ...ctx, projects }); } catch (e) {
         ctx.log(`host service: ${project.name}: ${pass.name} pass failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
       }
     }
