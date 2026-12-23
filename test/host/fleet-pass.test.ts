@@ -35,7 +35,8 @@ describe('fleet outcomes snapshot', () => {
   it('writes every registered project into each running one, at most hourly, from one collection', async () => {
     let now = Date.parse('2026-12-23T10:00:00.000Z');
     let collected = 0;
-    const rows = [row(LAB, status({ sinceReview: { ...figures, regressions: 1 }, last30Days: figures, experiments: [{ id: 'task-9', title: `Sonnet reviewer ${TOKEN}`, status: 'implementing' }] })),
+    const rows = [row(LAB, status({ sinceReview: { ...figures, regressions: 1 }, last30Days: figures, experiments: [{ id: 'task-9', title: `Sonnet reviewer ${TOKEN}`, status: 'implementing' }],
+        controlExperiments: [{ id: 'h1', taskId: null, metric: 'median_tokens', threshold: `median_tokens <= 1 ${TOKEN}`, landed: 1, n: 5 }] })),
       row(SHOP, status({ sinceReview: 'broken' })), row(BLOG, null)];
     const deps = { collect: async () => { collected++; return { projects: rows } as StatusAllReport; }, running: async (p: PublisherProject) => p !== BLOG, now: () => new Date(now) };
     const pass = fleetPass(deps);
@@ -46,9 +47,10 @@ describe('fleet outcomes snapshot', () => {
     expect(read(SHOP)).toEqual(read(LAB));
     expect(read(LAB)).toEqual({
       version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [
-        { projectId: LAB.projectId, name: 'lab', reachable: true, sinceReview: { ...figures, regressions: 1 }, last30Days: figures, experiments: [{ id: 'task-9', title: expect.stringMatching(/^Sonnet reviewer .*REDACTED/), status: 'implementing' }] },
-        { projectId: SHOP.projectId, name: 'shop', reachable: true, sinceReview: null, last30Days: null, experiments: [] },
-        { projectId: BLOG.projectId, name: 'blog', reachable: false, sinceReview: null, last30Days: null, experiments: [], error: expect.stringContaining('not running') },
+        { projectId: LAB.projectId, name: 'lab', reachable: true, sinceReview: { ...figures, regressions: 1 }, last30Days: figures, experiments: [{ id: 'task-9', title: expect.stringMatching(/^Sonnet reviewer .*REDACTED/), status: 'implementing' }],
+          controlExperiments: [{ id: 'h1', taskId: null, metric: 'median_tokens', threshold: expect.stringMatching(/^median_tokens <= 1 .*REDACTED/), landed: 1, n: 5 }] },
+        { projectId: SHOP.projectId, name: 'shop', reachable: true, sinceReview: null, last30Days: null, experiments: [], controlExperiments: [] },
+        { projectId: BLOG.projectId, name: 'blog', reachable: false, sinceReview: null, last30Days: null, experiments: [], controlExperiments: [], error: expect.stringContaining('not running') },
       ],
     });
     expect(readFileSync(file(LAB), 'utf8')).not.toContain(TOKEN);
@@ -66,7 +68,7 @@ describe('fleet outcomes snapshot', () => {
 
   it('keeps a project within 8 KB by dropping experiments', () => {
     const experiments = Array.from({ length: 10 }, (_, i) => ({ id: `task-${i + 1}`, title: '界'.repeat(500), status: 'x'.repeat(40) }));
-    const wide = fleetProject({ ...row(LAB, status(null)), fleet: { sinceReview: figures, last30Days: figures, experiments: [...experiments, ...experiments, ...experiments] } });
+    const wide = fleetProject({ ...row(LAB, status(null)), fleet: { sinceReview: figures, last30Days: figures, experiments: [...experiments, ...experiments, ...experiments], controlExperiments: [] } });
     expect(Buffer.byteLength(JSON.stringify(wide, null, 2))).toBeLessThanOrEqual(8 * 1024);
     expect(wide.experiments.length).toBeGreaterThan(5);
     expect(wide.experiments.length).toBeLessThan(30);
@@ -136,6 +138,7 @@ describe('file-task requests', () => {
     ['the source itself', { project: 'lab' }, {}, /the target is this project/],
     ['a stopped runtime', {}, { stopped: [SHOP] }, /runtime of shop is not running/],
     ['an invalid task', { title: 'x'.repeat(121) }, {}, /invalid task: title/],
+    ['the target owner\'s authorization label', { labels: ['experiment', 'Minions:authorized'] }, {}, /invalid task: labels\.1/],
     ['a paused intake', {}, { create: () => err('Intake is paused: not creating "h1".') }, /Intake is paused/],
     ['no answer in time', {}, { create: (): RunResult => ({ code: 124, stdout: '', stderr: 'timed out' }) }, /unexpected output/],
   ])('rejects %s with the reason instead of leaving it queued', async (_n, over, o, reason) => {

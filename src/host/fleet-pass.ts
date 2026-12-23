@@ -17,7 +17,7 @@ import { projectPaths } from '../core/paths.js';
 import { INTAKE_KEY_PREFIX } from '../backlog/intake.js';
 import { isChangeRequestId, type ChangeRequestView } from '../runtime/change-requests.js';
 import { filedDescription, parseFileTask, SAME_PROJECT, scrubFileTask } from '../runtime/file-task.js';
-import { FLEET_FILE, FLEET_PROJECT_MAX_BYTES, fleetTitle, readFleet, type FleetProject, type FleetSnapshot } from '../runtime/fleet.js';
+import { FLEET_FILE, FLEET_PROJECT_MAX_BYTES, fleetText, readFleet, type FleetProject, type FleetSnapshot } from '../runtime/fleet.js';
 import { scrub } from '../runtime/observation.js';
 import { loadProjectJson } from './project.js';
 import { markIn, realOps, runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
@@ -45,10 +45,12 @@ export function fleetProject(row: StatusAllRow): FleetProject {
   const p: FleetProject = {
     projectId: row.projectId, name: scrub(displayText(row.name)).slice(0, 200), reachable: row.reachable,
     sinceReview: f?.sinceReview ?? null, last30Days: f?.last30Days ?? null,
-    experiments: (f?.experiments ?? []).map((e) => ({ ...e, title: fleetTitle(displayText(e.title)) })),
+    experiments: (f?.experiments ?? []).map((e) => ({ ...e, title: fleetText(displayText(e.title)) })),
+    controlExperiments: (f?.controlExperiments ?? []).map((e) => ({ ...e, id: fleetText(displayText(e.id)), threshold: fleetText(displayText(e.threshold)) })),
     ...(row.error ? { error: scrub(row.error).slice(0, 200) } : {}),
   };
-  while (Buffer.byteLength(JSON.stringify(p, null, 2)) > FLEET_PROJECT_MAX_BYTES && p.experiments.length) p.experiments.pop();
+  const over = () => Buffer.byteLength(JSON.stringify(p, null, 2)) > FLEET_PROJECT_MAX_BYTES;
+  for (const list of [p.experiments, p.controlExperiments]) while (over() && list.length) list.pop();
   return p;
 }
 

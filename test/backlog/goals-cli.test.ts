@@ -87,7 +87,7 @@ describe('backlog goals', () => {
     const fleet = async () => ((await cli(['backlog', 'goals'])).body.data as { fleet: unknown }).fleet;
     const file = join(state, 'fleet-outcomes.json');
     expect(await fleet()).toBeNull();
-    const snapshot = { version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [{ projectId: 'p', name: 'shop', reachable: false, sinceReview: null, last30Days: null, experiments: [], error: 'not running' }] };
+    const snapshot = { version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [{ projectId: 'p', name: 'shop', reachable: false, sinceReview: null, last30Days: null, experiments: [], controlExperiments: [], error: 'not running' }] };
     writeFileSync(file, JSON.stringify(snapshot));
     expect(await fleet()).toEqual(snapshot);
     for (const bad of ['{"version":1', '{"version":1,"writtenAt":"x","projects":{}}']) { writeFileSync(file, bad); expect(await fleet()).toBeNull(); }

@@ -8,6 +8,7 @@ import { z } from 'zod';
 import type { Task, TaskStatus } from '../backlog/types.js';
 import { TASK_ID_PATTERN } from './change-requests.js';
 import type { RuntimeDb } from './db.js';
+import { listExperiments } from './experiments.js';
 import { QUEUED_STATUSES, readGoalsState } from './goals.js';
 import { scrub } from './observation.js';
 import { outcomeAggregate, type OutcomeAggregate } from './outcomes.js';
@@ -16,7 +17,7 @@ export const FLEET_FILE = 'fleet-outcomes.json';
 export const FLEET_PROJECT_MAX_BYTES = 8 * 1024;
 const RECENT_DAYS = 30;
 const EXPERIMENTS_MAX = 10;
-const EXPERIMENT_TITLE_MAX = 120;
+const EXPERIMENT_TEXT_MAX = 120;
 
 const count = z.number().finite().nonnegative();
 const FiguresSchema = z.object({
@@ -29,13 +30,19 @@ export type FleetFigures = z.infer<typeof FiguresSchema>;
 /** One project's own facts, as its runtime reports them. */
 export const FleetFactsSchema = z.object({
   sinceReview: FiguresSchema, last30Days: FiguresSchema,
+  /** `experiment` tasks in flight. */
   experiments: z.array(z.object({ id: z.string().regex(TASK_ID_PATTERN), title: z.string(), status: z.string().max(40) })).max(EXPERIMENTS_MAX),
+  /** Unfinished control experiments (experiments.ts): `landed` of the `n` tasks it is measured over. */
+  controlExperiments: z.array(z.object({
+    id: z.string(), taskId: z.string().regex(TASK_ID_PATTERN).nullable(), metric: z.string().max(40), threshold: z.string(), landed: count, n: count,
+  })).max(EXPERIMENTS_MAX),
 });
 export type FleetFacts = z.infer<typeof FleetFactsSchema>;
 
 const FleetProjectSchema = z.object({
   projectId: z.string(), name: z.string(), reachable: z.boolean(),
   sinceReview: FiguresSchema.nullable(), last30Days: FiguresSchema.nullable(), experiments: FleetFactsSchema.shape.experiments,
+  controlExperiments: FleetFactsSchema.shape.controlExperiments,
   error: z.string().optional(),
 });
 export type FleetProject = z.infer<typeof FleetProjectSchema>;
@@ -51,15 +58,19 @@ function figures(a: OutcomeAggregate & { regressions?: unknown }): FleetFigures 
 
 const isRunning = (s: TaskStatus) => s !== 'ready' && QUEUED_STATUSES.has(s);
 /** Masked whole, then cut: a cut must not split a token from the prefix its pattern needs. */
-export const fleetTitle = (title: string): string => scrub(title).replace(/\s+/g, ' ').trim().slice(0, EXPERIMENT_TITLE_MAX);
+export const fleetText = (text: string): string => scrub(text).replace(/\s+/g, ' ').trim().slice(0, EXPERIMENT_TEXT_MAX);
 
-/** This project's facts: outcomes since the last review and over 30 days, and the `experiment` tasks past `ready`. */
+/** This project's facts: outcomes since the last review and over 30 days, the unfinished control experiments and the `experiment` tasks past `ready` (at most 10 in all). */
 export function fleetFacts(db: RuntimeDb, state: string, tasks: readonly Task[] | null, now: Date): FleetFacts {
+  const control = listExperiments(db).filter((e) => !e.finishedAt).slice(0, EXPERIMENTS_MAX);
   return {
     sinceReview: figures(outcomeAggregate(db, readGoalsState(state).review?.at ?? new Date(0).toISOString())),
     last30Days: figures(outcomeAggregate(db, new Date(now.getTime() - RECENT_DAYS * 24 * 3600_000).toISOString())),
-    experiments: (tasks ?? []).filter((t) => t.labels.includes('experiment') && isRunning(t.status)).slice(0, EXPERIMENTS_MAX)
-      .map((t) => ({ id: t.id, title: fleetTitle(t.title), status: t.status })),
+    experiments: (tasks ?? []).filter((t) => t.labels.includes('experiment') && isRunning(t.status)).slice(0, EXPERIMENTS_MAX - control.length)
+      .map((t) => ({ id: t.id, title: fleetText(t.title), status: t.status })),
+    controlExperiments: control.map((e) => ({
+      id: fleetText(e.id), taskId: e.taskId && TASK_ID_PATTERN.test(e.taskId) ? e.taskId : null, metric: e.metric, threshold: fleetText(e.threshold), landed: e.landed, n: e.n,
+    })),
   };
 }
 

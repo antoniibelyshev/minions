@@ -39,7 +39,8 @@ describe('file-task request', () => {
 
   it.each([
     ['title', { title: 'x'.repeat(121) }], ['title', { title: 'two\nlines' }], ['description', { description: 'é'.repeat(8193) }], ['description', { description: ' ' }],
-    ['labels', { labels: Array.from({ length: 11 }, (_, i) => `l${i}`) }], ['key', { key: undefined }], ['provenance', { provenance: 'guess' }],
+    ['labels', { labels: Array.from({ length: 11 }, (_, i) => `l${i}`) }], ['labels', { labels: ['minions:authorized'] }], ['labels', { labels: [' MINIONS:authorized'] }],
+    ['title', { title: `${'x'.repeat(108)} token: a` }], ['key', { key: undefined }], ['provenance', { provenance: 'guess' }],
   ])('refuses a bad %s and records nothing', (field, over) => {
     expect(() => recordFileTask(db, LAB, input(over))).toThrow(new RegExp(`invalid task: ${field}`));
     expect(listChangeRequests(db)).toEqual([]);
@@ -80,6 +81,9 @@ describe('the CLI in the runtime', () => {
     const own = await make('own', 'An own task.');
     expect((await withStdin('met: -20% tokens', ['settings', 'requests', 'observe', '--task', filed])).code).toBe(0);
     expect((await withStdin('x', ['settings', 'requests', 'observe', '--task', own])).code).toBe(0);
+    vi.stubEnv('MINIONS_ROLE', 'engineer');
+    expect((await withStdin('x', ['settings', 'requests', 'observe', '--task', filed])).out).toMatch(/Workers cannot report results/);
+    expect(listChangeRequests(db)).toHaveLength(2);
     const payloads = listChangeRequests(db).map((r) => r.payload);
     expect(payloads.find((p) => p.taskId === filed)).toMatchObject({ reportTo: LAB, bundle: expect.stringContaining('met: -20% tokens') });
     expect(payloads.find((p) => p.taskId === filed)).not.toHaveProperty('via');
@@ -97,11 +101,16 @@ describe('fleet facts', () => {
     land('task-2', '2026-12-01T00:00:00.000Z', 100, 1);
     land('task-3', '2026-12-22T00:00:00.000Z', 300, 0);
     writeFileSync(goalsStatePath(state), JSON.stringify({ review: { at: '2026-12-20T00:00:00.000Z', landed: 2, finding: null } }));
+    const experiment = (id: string, state: string, finishedAt: string | null) => db.exec(`INSERT INTO experiments (id, task_id, changes_json, revision, reason, metric, threshold, landed, baseline_landed, baseline_json, started_at, state, finished_at)
+      VALUES (?, 'task-9', '[]', 1, 'r', 'median_tokens', ?, 5, 5, '{}', '2026-12-21T00:00:00.000Z', ?, ?)`, id, `median_tokens <= 1 ${TOKEN}`, state, finishedAt);
+    experiment('h1', 'running', null);
+    experiment('h0', 'kept', '2026-12-22T00:00:00.000Z');
     const task = (id: string, status: string, labels: string[]) => ({ id, status, labels, title: `T ${TOKEN}` }) as unknown as Task;
     const f = fleetFacts(db, state, [task('task-4', 'implementing', ['experiment']), task('task-5', 'ready', ['experiment']), task('task-6', 'done', ['experiment']), task('task-7', 'reviewing', [])], now);
     expect(f.sinceReview).toEqual({ since: '2026-12-20T00:00:00.000Z', landed: 1, medianTokens: 300, medianWallMs: 60_000, repairRate: 0, holds: 1, integrationRetries: 2 });
     expect(f.last30Days).toMatchObject({ landed: 2, medianTokens: 200, repairRate: 0.5, holds: 2, integrationRetries: 4 });
     expect(f.experiments.map((e) => e.id)).toEqual(['task-4']);
+    expect(f.controlExperiments).toEqual([{ id: 'h1', taskId: 'task-9', metric: 'median_tokens', threshold: expect.stringContaining('REDACTED'), landed: 1, n: 5 }]);
     expect(JSON.stringify(f)).not.toContain(TOKEN);
   });
 });

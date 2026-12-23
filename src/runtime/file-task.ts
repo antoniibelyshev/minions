@@ -20,7 +20,8 @@ export const FileTaskSchema = z.object({
   project: line(200),
   title: line(120),
   description: z.string().trim().min(1, 'is required (on stdin)').refine((s) => Buffer.byteLength(s, 'utf8') <= FILE_TASK_DESCRIPTION_MAX_BYTES, 'must be at most 16 KB'),
-  labels: z.array(line(60).regex(/^[^,]*$/, 'must not contain a comma')).max(10),
+  /** `minions:` labels carry the target owner's decisions (`minions:authorized` starts a held task): never from outside. */
+  labels: z.array(line(60).regex(/^[^,]*$/, 'must not contain a comma').regex(/^(?!minions:)/i, 'must not start with "minions:"')).max(10),
   acceptanceCriteria: z.array(line(1000)).max(20),
   /** One task per key and source project in the target's backlog. */
   key: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9:._-]{0,99}$/, 'must be 1-100 letters, digits or : . _ -'),
@@ -42,9 +43,12 @@ export const scrubFileTask = (t: FileTask): FileTask => ({
   ...t, title: scrub(t.title), description: scrub(t.description), labels: t.labels.map((l) => scrub(l)), acceptanceCriteria: t.acceptanceCriteria.map((a) => scrub(a)),
 });
 
-/** Validates, masks and records the request. File-task requests are independent: a newer one never replaces another. */
+/**
+ * Validates, masks and records the request; validated again once masked, since a mask can lengthen a text.
+ * File-task requests are independent: a newer one never replaces another.
+ */
 export function recordFileTask(db: RuntimeDb, ownProjectId: string, input: unknown): ChangeRequestView {
-  const t = scrubFileTask(parseFileTask(input));
+  const t = parseFileTask(scrubFileTask(parseFileTask(input)));
   if (t.project === ownProjectId) throw new MinionsError('PRECONDITION', `Refused: ${SAME_PROJECT}.`);
   return requestView(db.addChangeRequest({ id: newChangeRequestId(), kind: 'file-task', payload: { ...t }, reason: t.title }).row);
 }

@@ -426,6 +426,7 @@ async function recordTerminalObservation(text: string, task: string | undefined)
   return withRequestDb(async (db) => {
     const backlog = openBacklog(config, { idempotency: { get: (k) => db.idempotency.get(k), put: (k, t) => db.idempotency.put(k, t) }, root: paths.backlog });
     const reportTo = task ? reportToOf((await backlog.getTask(task).catch(() => null))?.description) : null;
+    if (reportTo && isWorkerCaller()) throw new MinionsError('POLICY_DENIED', 'Workers cannot report results to other projects.', 'Put the result in your findings; the coordinator reports it.');
     const r = await recordObservation({
       db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, ...(reportTo ? { reportTo } : { via: 'terminal' as const }),
       tasks: () => backlog.listTasks(), getTask: (id) => backlog.getTask(id),
