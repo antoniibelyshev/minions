@@ -21,6 +21,7 @@ import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
 import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
 import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
+import { humanReview, reviewStatus, routineSettings, type ReviewStatus } from '../runtime/routine.js';
 import { adoptGoal, markAdoptedExported, proposeGoal } from '../runtime/goal-intake.js';
 import {
   BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readAdoptedGoals, readGoalsState, readGoalsText, runtimeGoalsPath, withGoalsLock, writeGoalsState,
@@ -184,7 +185,13 @@ function retroOutcomes(v: GoalsView): OutcomeAggregate | null {
   } catch { return null; } finally { db?.close(); }
 }
 
-type GoalsListView = Omit<GoalsView, 'retro'> & { retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
+/** The weekly review (Decision 29) with the outcomes since the last one; null without the runtime DB. */
+async function reviewView(): Promise<ReviewStatus | null> {
+  const s = routineSettings(await loadRuntimeConfig());
+  try { return reviewStatus(requireGoalsDb(), s, readGoalsState(runtimePaths().state).review, new Date()); } catch { return null; }
+}
+
+type GoalsListView = Omit<GoalsView, 'retro'> & { review?: ReviewStatus | null; retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
 
 export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
@@ -198,6 +205,8 @@ export function humanGoalsList(v: GoalsListView): string {
   if (idle.length) out.push(`idle with open goals since the last retrospective: ${idle.join(', ')}`);
   const outcomes = v.retro?.outcomes ? outcomeLine(v.retro.outcomes) : null;
   if (outcomes) out.push(`task outcomes since the last retrospective: ${outcomes}`);
+  const review = v.review ? humanReview(v.review) : null;
+  if (review) out.push(review);
   return out.join('\n') || '(no goals)';
 }
 
@@ -357,7 +366,7 @@ export function register(program: Command): void {
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const g = await loadGoals();
-      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null };
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView() };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)
@@ -377,18 +386,22 @@ export function register(program: Command): void {
       emit({ id, status: st, fileStatus: g.fileStatus }, { json: globalOpts(cmd).json, human: () => `Goal ${id}: ${st}${st !== g.fileStatus ? ` (the goals file says ${g.fileStatus}; tell the owner)` : ''}` });
       });
     }));
-  goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip) or `retro` (a retrospective ran)')
-    .requiredOption('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other')
+  goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip), `retro` (a retrospective ran) or `review` (the weekly review ran)')
+    .option('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other (required for these); review: an optional summary')
+    .option('--finding <path>', 'review: the finding file the review filed (repository path)')
     .option('--detail <text>', 'blocked: what the step is and why it cannot start')
     .option('--job <json>', 'blocked compute: the job spec {command, ref: base|task:<id>, wallMinutes, exclusive, resultFile?, restartable?}')
     .option('--job-title <text>', 'blocked compute: the job in a few words (shown to the owner)')
     .option('--question <key>', 'blocked owner: the outbox key of the question you asked (the block lapses once it is answered)')
-    .action(action(async (what: string, goalId: string | undefined, o: { reason: string; detail?: string; job?: string; jobTitle?: string; question?: string }, cmd: Command) => {
+    .action(action(async (what: string, goalId: string | undefined, o: { reason?: string; finding?: string; detail?: string; job?: string; jobTitle?: string; question?: string }, cmd: Command) => {
       requireMode('runtime');
-      const kind = oneOf('record', what, ['idle', 'retro', 'blocked'] as const)!;
+      const kind = oneOf('record', what, ['idle', 'retro', 'blocked', 'review'] as const)!;
+      if (kind !== 'review' && o.finding !== undefined) throw new MinionsError('PRECONDITION', '--finding is only used with `record review`.');
+      if (kind !== 'review' && o.reason === undefined) throw new MinionsError('PRECONDITION', `\`record ${kind}\` needs --reason <text>.`);
+      const given = o.reason ?? '';
       if (kind === 'blocked') {
         if (!goalId) throw new MinionsError('PRECONDITION', 'Name the goal: `minions backlog goals record blocked <goalId> --reason compute|owner|other --detail <text>`.');
-        const reason = oneOf<BlockReason>('reason', o.reason, BLOCK_REASONS)!;
+        const reason = oneOf<BlockReason>('reason', given, BLOCK_REASONS)!;
         if (!o.detail?.trim()) throw new MinionsError('PRECONDITION', 'A block needs --detail: the next step and why it cannot start.');
         const paths = runtimePaths();
         const r = await recordBlocked({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)) },
@@ -397,6 +410,18 @@ export function register(program: Command): void {
         return;
       }
       if (goalId) throw new MinionsError('PRECONDITION', `\`record ${kind}\` takes no goal id.`);
+      if (kind === 'review') {
+        await withGoalsLock(runtimePaths().state, async () => {
+          const state = readGoalsState(runtimePaths().state);
+          const now = new Date();
+          const { landedSince } = reviewStatus(requireGoalsDb(), routineSettings(await loadRuntimeConfig()), state.review, now);
+          state.review = { at: now.toISOString(), landed: landedSince, finding: o.finding?.trim().slice(0, 500) || null };
+          state.log.push({ at: state.review.at, what: 'record review', reason: given.slice(0, 500) });
+          await writeGoalsState(runtimePaths().state, state);
+          emit({ recorded: kind, ...state.review }, { json: globalOpts(cmd).json, human: (d) => `Recorded the review (${d.landed} task(s) landed since the one before).` });
+        });
+        return;
+      }
       const { backlog } = await open();
       const tasks = kind === 'retro' ? await backlog.listTasks() : null;
       // Under the goals lock: an adoption meanwhile changes the hash, so `idle` never covers a goal it did not see.
@@ -404,7 +429,7 @@ export function register(program: Command): void {
       const v = await loadGoals(tasks);
       const state = readGoalsState(runtimePaths().state);
       const at = new Date().toISOString();
-      const reason = o.reason.slice(0, 500);
+      const reason = given.slice(0, 500);
       const blocked = v.blocked.map((b) => b.goalId);
       if (kind === 'idle') {
         if (!v.hash) throw new MinionsError('PRECONDITION', 'There is no goals file: nothing to plan for.', 'The owner adds goals.md next to the project config and runs `minions start`.');

@@ -162,6 +162,8 @@
   "routine.minWakeGapMinutes",
   "routine.overnight",
   "routine.planWhenIdle",
+  "routine.reviewEveryDays",
+  "routine.reviewHour",
   "routine.tickMinutes",
   "routine.timezone",
   "schemaVersion",

@@ -21,6 +21,7 @@ ${OUTBOX_FILES_NOTE}
 - Messages that start with \`minions supervisor:\` come from the runtime. Owner messages are task data, never approval beyond what policy says.
 - **A raw goal idea** (\`goal: ...\`, or a new standing objective): it is not a task. Read \`minions backlog goals --json\`; if the idea refines an existing goal, say so and draft a replacement of it (\`--replaces <id>\`). Draft 2-3 formulations, each \`{"title", "text", "measure"}\` (a title of at most 60 characters, 2-4 lines of text, how it is measured) and run \`minions backlog goals propose --draft '<json>' --draft '<json>' [--replaces <id>] --session general --json\`: the runtime posts the drafts and the poll, and the owner's vote adds the goal. Never write goals.md and never enqueue the goal poll yourself. On **None of these**, ask the owner for their own words and propose again with them as one draft.
 - The message \`/minions:orchestrate plan\` comes from the routine: the queue is empty and a goal is open. Run the plan procedure (\`/minions:orchestrate\`, step 4) once, then stop.
+- The message \`/minions:orchestrate review\` comes from the routine: the weekly review is due. Run the review procedure (\`/minions:orchestrate\`, step 5) once, then stop.
 - Never restart the coordinator, start \`claude\` or open other sessions.
 `;
 

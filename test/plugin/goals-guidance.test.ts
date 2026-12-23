@@ -90,7 +90,22 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
     expect(retro).toMatch(/`idle` in `minions backlog goals --json` \(minutes per reason since the last retrospective/);
   });
 
-  it('the general session (sessions on) knows the routine\'s plan message', () => {
+  it('the review reads small, compares, files one docs task and 1-3 experiments, marks, and never messages the owner', async () => {
+    const orch = await (await gen(defaults('independent')))('skills/orchestrate/SKILL.md');
+    expect(orch).toContain('As `/minions:orchestrate review`: go straight to step 5.');
+    const review = section(orch, '## 5. Review', '## Experiments');
+    expect(review).toContain('**Never message the owner for a finding**');
+    expect(review).toMatch(/`fleet`: .*when present, else review this project only/);
+    expect(review).toContain('Never read worker results');
+    expect(review).toMatch(/\*\*Compare\*\* with the previous finding/);
+    expect(review).toMatch(/\*\*Write the finding\*\* to a temporary file/);
+    expect(review).toMatch(/File one docs task\*\*.*`docs\/process\/findings\/NNNN-YYYY-MM-DD\.md`.*--label small.*--key finding:<date>/);
+    expect(review).toMatch(/File 1-3 experiment tasks\*\*.*`experiment`.*file none and say why/);
+    expect(review).toContain('`minions backlog goals record review --finding <the path>');
+  });
+
+  it('the general session (sessions on) knows the routine\'s plan and review messages', () => {
+    expect(GENERAL_SESSION_NOTE).toContain('The message `/minions:orchestrate review` comes from the routine');
     expect(GENERAL_SESSION_NOTE).toContain('The message `/minions:orchestrate plan` comes from the routine');
   });
 
@@ -139,6 +154,12 @@ describe('config: the planning keys', () => {
     const ctx = (mode: 'independent' | 'supervised') => ({ config: defaults(mode) }) as unknown as SettingsContext;
     expect(currentValue(def, ctx('independent'))).toBe(true);
     expect(currentValue(def, ctx('supervised'))).toBe(false);
+    expect(() => validateConfig({ ...c, routine: { reviewEveryDays: 0, reviewHour: 23 } }, 'test')).not.toThrow();
+    expect(() => validateConfig({ ...c, routine: { reviewHour: 24 } }, 'test')).toThrow(/reviewHour/);
+    for (const k of ['routine.reviewEveryDays', 'routine.reviewHour']) {
+      expect(settingDef(k)).toBeDefined();
+      expect(classifyKey(k)).toMatchObject({ class: 'live', hostOwned: false });
+    }
     expect(settingDef('routine.maxPlanWakesPerDay')!.loosens!(4, 6)).toMatch(/more planning wakes per day \(4 -> 6/);
   });
 });
