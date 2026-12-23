@@ -28,6 +28,22 @@ function files(dir: string): Map<string, { data: string; exec: boolean }> {
 }
 
 describe('backupInstalledCli and its restore (real npm)', () => {
+  it('a linked checkout: only the shipped files are kept, and the previous dist/ goes back over a new build', async () => {
+    const checkout = join(tempDir('minions-link-'), 'minions');
+    for (const d of ['dist', '.git', 'src']) mkdirSync(join(checkout, d), { recursive: true });
+    writeFileSync(join(checkout, 'package.json'), '{"name":"minions","version":"0.1.0"}');
+    writeFileSync(join(checkout, 'dist', 'cli.js'), 'old');
+    writeFileSync(join(checkout, 'src', 'cli.ts'), 'old source');
+    const b = await backupInstalledCli(checkout, '0.1.0', { only: ['package.json', 'dist'] });
+    expect((await run('tar', ['-tzf', b.file])).stdout).not.toMatch(/\.git|src/);
+    writeFileSync(join(checkout, 'dist', 'cli.js'), 'new');
+    writeFileSync(join(checkout, 'src', 'cli.ts'), 'new source');
+    // The restore of src/host/update-pass.ts.
+    await run('tar', ['-xzf', b.file, '-C', checkout, '--strip-components', '1', 'package/dist']);
+    expect(readFileSync(join(checkout, 'dist', 'cli.js'), 'utf8')).toBe('old');
+    expect(readFileSync(join(checkout, 'src', 'cli.ts'), 'utf8')).toBe('new source');
+  });
+
   it('backs up an install whose prepare script fails and reinstalls it byte for byte', async () => {
     const install = join(tempDir('minions-install-'), 'minions');
     mkdirSync(join(install, 'dist'), { recursive: true });

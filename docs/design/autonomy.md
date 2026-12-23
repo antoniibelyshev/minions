@@ -989,6 +989,23 @@ Status: **built (task-208).**
 - **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
   version held back is due at once.
 
+## Decision 25. "update" from Telegram: the host service applies upgrade requests (owner request, 2026-12-23)
+
+Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
+  service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
+  `--from-container` requests are expired, because they would build the agents' commits unreviewed.
+- **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
+  the row, and the progress names the tarball a rollback installs.
+- **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
+  (exit 75). A new CLI that cannot start is so still rolled back. A service stopped in the middle continues from the
+  recorded phase; one stopped during the install rolls back.
+- **No test gate before the switch** (the owner wants a quick loop): the build must succeed, and the rollback covers a
+  broken runtime.
+- **Packed installs build from source**, as `install.sh` does: no release tarball is published.
+- **A linked checkout is rolled back in `dist/` only.** Its link and the owner's sources (also `templates/`) stay.
+
 ## Reversed decisions
 
 - Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.

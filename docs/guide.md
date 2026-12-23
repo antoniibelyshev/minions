@@ -31,6 +31,7 @@ Everything the model controls runs inside one Docker container per project. Your
 - [Security model](#security-model)
 - [Running without Docker](#running-without-docker)
 - [CLI reference](#cli-reference)
+- [Update from Telegram](#update-from-telegram)
 - [Recovery, upgrades, and uninstall](#recovery-upgrades-and-uninstall) (and the [troubleshooting guide](troubleshooting.md))
 - [Out of scope for version 1](#out-of-scope-for-version-1)
 
@@ -779,6 +780,26 @@ Switching needs the old runtime stopped (`minions down`). Agent branches, backlo
 ## CLI reference
 
 The full command reference is in [docs/cli.md](cli.md). `minions help --all` prints the same grouping: the primary commands from [Everyday use](#everyday-use), advanced commands for single steps and fine-grained control, and internal commands used by the coordinator, workers, hooks and the container. Every command supports `--json`, and mutating commands support `--dry-run`.
+
+## Update from Telegram
+
+Write "update" (or "update minions", "upgrade") to a project's coordinator. It records an upgrade request and answers in one line. The host service (the publisher service, see [Publishing](#publishing)) does the rest with fixed commands; no model runs on the host:
+
+1. **Wait.** It starts once no project has an active worker or a running integration, and looks again every minute.
+2. **Refresh the CLI** from the source it was installed from:
+
+| Installed with | What the update does |
+| - | - |
+| `npm install -g <checkout>` or `npm link` (a link) | Builds that checkout in place, as it is. It fetches nothing: land or pull your fixes there first. Uncommitted changes or a diverged branch do not stop it; the report names them |
+| `./install.sh` (packed) | Builds, packs and installs again as `install.sh` does: from the registered minions checkout, else from a fresh clone of the GitHub repository's default branch |
+| A git URL | `npm uninstall -g minions`, then `npm install -g <the same URL>` without the old commit. npm does not record a branch name, so this takes the default branch |
+| Anything else | Nothing: the report has the command to run by hand |
+
+3. **Upgrade every project** with `minions upgrade --all`. Stopped projects are skipped.
+4. **Check** that every coordinator that ran before is healthy again within 5 minutes. If the build or install fails after the old CLI was backed up, or a coordinator stays unhealthy, the previous CLI is restored and the projects are upgraded back onto it. For a linked checkout only `dist/` is restored; your sources are not touched.
+5. **Report** in one message through the publisher bot: old and new version, projects, duration, or why it failed or was rolled back. Without a publisher bot the message comes through the project you asked in.
+
+**No tests run before the switch.** This keeps the loop fast: the build must succeed, and the rollback covers a CLI that breaks the runtime. Run your tests before you land the fix. The service must run a version that has this feature, so the first upgrade to it is by hand.
 
 ## Recovery, upgrades, and uninstall
 

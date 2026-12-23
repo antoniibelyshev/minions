@@ -587,8 +587,8 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
 
 /**
  * After a successful upgrade: the runtime's open upgrade requests (proposed or failed; recorded by the coordinator
- * with `minions upgrade --from-container`) are covered by it, so they are marked `applied`. A `confirmed` request is
- * being applied by the host self-update script, which reports its own outcome: left alone. Best effort.
+ * with `minions upgrade`) are covered by it, so they are marked `applied`. A `confirmed` request is
+ * being applied by the host service (or the self-update script), which reports its own outcome: left alone. Best effort.
  */
 export async function closeOpenRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, at: string): Promise<string[]> {
   const ids = await openUpgradeRequests(exec);

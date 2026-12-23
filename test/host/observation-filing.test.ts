@@ -95,7 +95,7 @@ describe('intake mark (registry)', () => {
 
 describe('host service: observation pass', () => {
   it('is one of the per-project passes, after publishing', () => {
-    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations']);
+    expect(PROJECT_PASSES.map((p) => p.name)).toEqual(['publish', 'autostart', 'observations', 'update']);
   });
 
   it('files one task per request into the intake runtime (bundle on stdin), marks it applied and acks in the source thread', async () => {
