@@ -63,6 +63,7 @@ import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './
 import { cancelWork, formatCancel } from './controls.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
 import { workspaceLayout } from './worktree.js';
+import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
 import { containerPaths } from '../core/paths.js';
 import { formatWorkProbe, workProbe } from './sandbox/probe.js';
 import { containerProtectedPaths } from './sandbox/rules.js';
@@ -403,6 +404,8 @@ export interface StatusReport {
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
   integration?: IntegrationStatus;
+  /** Worktrees the cleanup left in place at its last checks, each with its size and the reason (Decision 28). */
+  worktrees?: KeptWorktree[];
   /** Sandbox-backed isolation (docs/design/security-gaps.md): off when the sandbox is off or an owner setting runs commands outside it. */
   isolation?: IsolationStatus;
   backlogError?: string;
@@ -466,6 +469,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
+  try { report.worktrees = keptWorktrees(d); } catch { /* status never fails on the worktrees */ }
   let tasks: Task[] | null = null;
   try {
     tasks = await (await deps.backlog()).listTasks();
@@ -508,6 +512,7 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),
     ...(s.integration ? humanIntegration(s.integration) : []),
+    ...humanKeptWorktrees(s.worktrees ?? []),
   ];
   if (s.backlogError) out.push(`backlog error: ${s.backlogError}`);
   out.push(s.activeLeases.length ? 'active leases:' : 'active leases: none', ...s.activeLeases.map((l) => `  ${l.id} ${l.task_id} ${l.role} #${l.attempt} ${l.branch ?? ''}`));
