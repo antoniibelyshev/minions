@@ -1077,15 +1077,15 @@ Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the 
 
 ## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
 
-Status: **point 1 and the finding procedure of point 2 are built (task-252), the rest is design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces
-"Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+Status: **point 1 and the finding procedure of point 2 are built (task-252), the rest is design
+(task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
 records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
 
 1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.
-   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason that
-     many calendar days after the last review, from `routine.reviewHour` (default 8) in `routine.timezone` (the first
-     review: from that hour on any day), only when 3 or more tasks landed since. The count is this project's until the fleet snapshot (point 7)
-     adds the device's.
+   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason that many calendar
+     days after the last review, from `routine.reviewHour` (default 8) in `routine.timezone` (the first review: from
+     that hour on any day), only when 3 or more tasks landed since. The count is this project's until the fleet
+     snapshot (point 7) adds the device's.
    - Built without a fixed weekday (the design said Monday 08:00): the cadence counts from the last review, so a review
      that a busy team delays moves the following ones with it.
    - The gates are those of a plan wake, and the review ends with the plan step: it replaces a plan message in the same
