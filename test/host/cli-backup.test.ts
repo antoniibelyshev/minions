@@ -82,7 +82,7 @@ describe('backupInstalledCli and its restore (real npm)', () => {
     // Restore into a scratch global prefix with the real npm (offline: the package has no dependencies).
     const prefix = tempDir('minions-prefix-');
     const npmEnv = { npm_config_prefix: prefix, npm_config_cache: join(prefix, '.cache'), npm_config_offline: 'true', npm_config_update_notifier: 'false' };
-    // The rollback of scripts/dev/self-update.mjs: `npm install -g --no-audit --no-fund <backup>` from the backup directory.
+    // The rollback of the host service update pass (src/host/update-pass.ts): `npm install -g --no-audit --no-fund <backup>` from the backup directory.
     const done = await run('npm', ['install', '-g', '--no-audit', '--no-fund', b.file], { cwd: join(b.file, '..'), env: { ...process.env, ...npmEnv }, allowFailure: true, timeoutMs: 120_000 });
     expect(done.code, done.stderr).toBe(0);
 
