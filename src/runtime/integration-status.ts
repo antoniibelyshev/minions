@@ -17,6 +17,7 @@
 import type { Task } from '../backlog/types.js';
 import { autoMergeConfigReasons, localIntegrationEnabled } from '../config/delivery.js';
 import type { MinionsConfig } from '../config/schema.js';
+import { truncateCodePoints } from '../core/control-chars.js';
 import { gateGit } from './git-hardening.js';
 import { withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb } from './db.js';
@@ -62,6 +63,24 @@ export interface IntegrationStatus {
 
 const inList = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(', ');
 const firstLine = (s: string | null) => (s ? s.split('\n')[0]!.slice(0, 300) : null);
+
+const APPROVAL_DETAIL_MAX = 300;
+/**
+ * The reason of a waiting merge approval (`<phrase with the full SHA>: <path>, <path>, ...`) in at most
+ * APPROVAL_DETAIL_MAX characters. The owner approves on this text, so a cut is always marked: whole paths and
+ * "... and N more", or an ellipsis when not even the first path fits. Newlines (a path may have one) become spaces.
+ */
+function approvalDetail(error: string | null): string | null {
+  if (!error) return null;
+  const text = error.replace(/\s*\n\s*/g, ' ');
+  if (text.length <= APPROVAL_DETAIL_MAX) return text;
+  const parts = text.split(', ');
+  for (let shown = parts.length - 1; shown > 0; shown--) {
+    const cut = `${parts.slice(0, shown).join(', ')}, ... and ${parts.length - shown} more`;
+    if (cut.length <= APPROVAL_DETAIL_MAX) return cut;
+  }
+  return `${truncateCodePoints(text, APPROVAL_DETAIL_MAX - 3)}...`;
+}
 
 /** Where the base branch is checked out in `repo`'s worktrees, and whether that checkout has tracked changes. Never throws. */
 export async function inspectBaseCheckout(repo: string, baseBranch: string): Promise<BaseCheckout> {
@@ -122,7 +141,7 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
     return { taskId: q.task_id, head: q.head_sha, queuedAt: q.queued_at, attempt: q.attempt, waiting, lastOutcome: q.outcome };
   });
   const awaitingApproval = d.db.all<{ task_id: string; head_sha: string; error: string | null }>("SELECT task_id, head_sha, error FROM publications WHERE mode = 'local' AND state = 'awaiting-approval' ORDER BY task_id")
-    .map((p) => ({ taskId: p.task_id, head: p.head_sha, title: statusOf.get(p.task_id)?.title ?? null, detail: firstLine(p.error) }));
+    .map((p) => ({ taskId: p.task_id, head: p.head_sha, title: statusOf.get(p.task_id)?.title ?? null, detail: approvalDetail(p.error) }));
   const lastRow = d.db.get<IntegrationRow>(`SELECT * FROM integrations WHERE phase NOT IN (${inList(OPEN_PHASES)}) ORDER BY COALESCE(ended_at, queued_at) DESC, id DESC LIMIT 1`) ?? null;
   const checkout = await (d.inspect ?? inspectBaseCheckout)(d.repo, base).catch((): BaseCheckout => ({ path: null, state: 'unknown' }));
   const status: IntegrationStatus = {

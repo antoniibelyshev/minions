@@ -561,16 +561,18 @@ Everything goes to the host-only `config.local.json` and is validated before it 
 
 **Terminal** is the baseline for setup and recovery, and it always works.
 
-**Telegram** uses the official Claude Code channel plugin (a research preview) with your own bot. Only paired senders can control the coordinator; unpaired senders are dropped. Pair only yourself, because allowlisted senders can also approve tool-permission prompts. If Telegram is unavailable, the coordinator starts in terminal mode and says why. Each bot can be polled by only one coordinator at a time, so use a separate bot for each project you run at the same time. Managing several projects together (check and upgrade all, a shared budget, one view, restart after a reboot) is designed in [docs/design/multi-project.md](design/multi-project.md), not built yet.
+**Telegram** uses the official Claude Code channel plugin (a research preview) with your own bot. Only paired senders can control the coordinator; unpaired senders are dropped. Pair only yourself, because allowlisted senders can also approve tool-permission prompts. If Telegram is unavailable, the coordinator starts in terminal mode and says why. Each bot can be polled by only one coordinator at a time, so use a separate bot for each project you run at the same time, or one bot for all of them through [telegram-hub](#one-bot-for-every-project-telegram-hub). Managing several projects together (check and upgrade all, a shared budget, one view, restart after a reboot) is designed in [docs/design/multi-project.md](design/multi-project.md), not built yet.
 
 The Telegram channel code (the Bot API client, the access policy and the MCP channel server) lives in its own package, [packages/telegram-channel](../packages/telegram-channel/README.md), which minions bundles into its CLI; `src/telegram` keeps only the minions glue (channel selection, the config mapping and the probe). The package's README has the full option table, pairing, threading rules and limits, and shows how to use the same channel as a Claude Code plugin in a plain `claude` session without minions.
+
+Photos and documents you send are saved in `telegram-inbox/` in the runtime state dir (the newest 200 files of the last 7 days), where the sessions can open them and send them back; the rest of the channel's state stays off-limits to them.
 
 `communication.channel` takes three values:
 
 | Value | Effective channel |
 | - | - |
 | `auto` (default for new installs) | Telegram (through the minions channel server) when a bot token is stored for the project (`minions auth telegram`); otherwise terminal. Like `telegram`, it falls back to terminal with a reason when the channel server probe fails. |
-| `telegram` | Telegram; when it can't start (no token, channel server unavailable) the coordinator warns and runs terminal-only |
+| `telegram` | Telegram; when it can't start (no token, Claude Code missing or too old, channel server unavailable) the coordinator warns and runs terminal-only |
 | `terminal` | Terminal only; a stored token is ignored |
 
 ```sh
@@ -578,7 +580,7 @@ minions status                            # configured vs effective channel, and
 minions channel set auto|terminal|telegram [--dry-run] [--yes]
 ```
 
-`channel set` edits the project configuration the install uses (shared `.minions/config.json` or the private config), bumps `configRevision`, validates the result, and never overwrites a file that fails to parse. It doesn't commit: for a shared install, commit `.minions/config.json` yourself. The change is restart-required (`minions down && minions start`). `minions status` also shows the configured and the effective channel. The host runtime has no Telegram, so `auto` means terminal there.
+`channel set` edits the project configuration the install uses (shared `.minions/config.json` or the private config), bumps `configRevision`, validates the result, and never overwrites a file that fails to parse. It doesn't commit: for a shared install, commit `.minions/config.json` yourself. The change is restart-required (`minions down && minions start`). `minions status` also shows the configured and the effective channel.
 
 Turning Telegram on:
 
@@ -586,6 +588,20 @@ Turning Telegram on:
 2. Store the token: `minions auth telegram` (prompted without echo, or `--stdin`). If the channel is `terminal`, it offers to switch to `auto`.
 3. Restart: `minions down && minions start` (installs the plugin and starts the coordinator with Telegram).
 4. Pair in the coordinator terminal: DM your bot, then type `/telegram:access pair <code>`, then `/telegram:access policy allowlist`.
+
+#### One bot for every project (telegram-hub)
+
+telegram-hub is a separate local service that owns one bot and gives each project its own topic in your chat with it. Set it up once (`telegram-hub setup`, then `telegram-hub service install`). Then, in each project:
+
+```sh
+minions auth telegram --hub        # registers this repository with the hub and stores its key
+minions channel set auto           # only if the command says the channel is "terminal"
+minions down && minions start
+```
+
+There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget` and `/observe` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
+
+The publisher's bot stays separate, because the hub's bot is reachable from every project.
 
 What you receive (the same on every channel). By default the coordinator reports at the feature level:
 

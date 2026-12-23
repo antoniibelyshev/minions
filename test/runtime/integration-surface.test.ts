@@ -3,9 +3,46 @@
 // integrator runs live in integrator.test.ts and local-integration.test.ts.
 import { describe, expect, it } from 'vitest';
 import { integrationDoctorChecks } from '../../src/host/doctor.js';
-import { integratorKickDecision, startIntegrationWatch, type KickInputs } from '../../src/runtime/integration-status.js';
+import { collectIntegrationStatus, integratorKickDecision, startIntegrationWatch, type KickInputs } from '../../src/runtime/integration-status.js';
+import { makeUnitEnv } from './fixtures.js';
 
 describe('status integration block', () => {
+  describe('awaitingApproval detail (the owner approves on it)', () => {
+    const head = 'a'.repeat(40);
+    const reason = (paths: string[]) => `sensitive paths need a signed merge approval of ${head}: ${paths.join(', ')}`;
+    const detailOf = async (error: string) => {
+      const { db, config } = makeUnitEnv((c) => { c.delivery = { merge: 'auto-when-eligible' }; });
+      db.upsertPublication({ task_id: 'task-1', branch: 'agent/task-1', head_sha: head, mode: 'local', config_revision: 1 });
+      db.setPublicationState('task-1', 'awaiting-approval', { error });
+      const s = await collectIntegrationStatus({ db, config, repo: '/repo', inspect: async () => ({ path: null, state: 'not-checked-out' }) });
+      expect(s!.awaitingApproval).toMatchObject([{ taskId: 'task-1', head }]);
+      return s!.awaitingApproval[0]!.detail!;
+    };
+
+    it('is unchanged when the list fits, up to exactly 300 characters', async () => {
+      expect(await detailOf(reason(['CLAUDE.md', 'infra/a.tf']))).toBe(reason(['CLAUDE.md', 'infra/a.tf']));
+      const full = reason(['CLAUDE.md', 'x'.repeat(300 - reason(['CLAUDE.md', '']).length)]);
+      expect(full).toHaveLength(300);
+      expect(await detailOf(full)).toBe(full);
+    });
+
+    it('a list that does not fit keeps the full SHA and whole paths, and counts every path left out', async () => {
+      const paths = Array.from({ length: 30 }, (_, i) => `.github/workflows/job-${i}.yml`);
+      const detail = await detailOf(reason(paths));
+      expect(detail.length).toBeLessThanOrEqual(300);
+      const [, list, more] = /^(.*), \.\.\. and (\d+) more$/.exec(detail)!;
+      const shown = paths.length - Number(more);
+      expect(shown).toBeGreaterThan(1);
+      expect(list).toBe(reason(paths.slice(0, shown)));
+    });
+
+    it('marks a cut inside a single long path, and never drops what follows a newline in a path', async () => {
+      const detail = await detailOf(reason([`infra/${'x'.repeat(400)}`]));
+      expect(detail).toHaveLength(300);
+      expect(detail).toMatch(new RegExp(`${head}: infra/x+\\.\\.\\.$`));
+      expect(await detailOf(reason(['infra/a\nb', 'CLAUDE.md']))).toBe(reason(['infra/a b', 'CLAUDE.md']));
+    });
+  });
 
   it('doctor: a halted queue warns with --adopt-base; a healthy block is one ok line; no block, no checks', () => {
     const halted = { enabled: true, lock: { state: 'none' }, queue: [{}], problems: [{ name: 'integration.queue', status: 'warn', detail: 'the integration queue is halted since x: main was reset', hint: 'run `minions work integrate --adopt-base`' }] };

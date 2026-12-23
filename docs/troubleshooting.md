@@ -174,8 +174,11 @@ minions doctor                # telegram, telegram.credential, telegram.bot, tel
   `/telegram:access pair <code>`, then `/telegram:access policy allowlist`. Pair only yourself.
 - **Telegram is off ("terminal only").** Store the bot token with `minions auth telegram` and make sure
   the channel is `auto` or `telegram` (`minions channel set auto`), then `minions down && minions start`.
+- **With telegram-hub** (`minions auth telegram --hub`). Pairing and polling are the hub's: check it with
+  `telegram-hub status`. "The telegram-hub service cannot be reached": start it (`telegram-hub service install`).
+  "Connect the project again": its key is no longer valid, run `minions auth telegram --hub` and restart.
 - **"another process is polling this bot" (409 Conflict) or the poller check fails.** Each bot can be
-  polled by one coordinator only. Use one bot per project, stop the other project's coordinator, or run
+  polled by one coordinator only. Use one bot per project (or telegram-hub for all of them), stop the other project's coordinator, or run
   this project in terminal mode (`minions channel set terminal`). If the poller is not the coordinator's
   own (for example after someone started an extra `claude` with the coordinator's config dir), restart it:
   `minions settings restart` (or `minions down && minions start`). Never start an interactive `claude`

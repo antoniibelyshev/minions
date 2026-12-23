@@ -31,6 +31,8 @@ import { BotApi, oneLine, type BotMenuCommand } from '../../packages/telegram-ch
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
 import { minionsChannelConfig } from '../telegram/channel-config.js';
+import { HubClient, parseHubCredential, type HubCredential } from '../telegram/hub-client.js';
+import { HUB_CONSUMER, HUB_OWNER, HubTransport } from '../telegram/hub-gateway.js';
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb, SessionRow } from './db.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
@@ -50,11 +52,14 @@ import { parseSessionKey, sessionConfigDir, threadSettings } from './sessions.js
 import { closeSession } from './task-sessions.js';
 
 export interface GatewaySender {
-  /** Sends a text (split into several threaded messages when long); the last message id. */
-  send(o: { text: string; replyTo?: number | null }): Promise<number>;
+  /**
+   * Sends a text (split into several threaded messages when long); the last message id. `key` names one attempt of one
+   * item: a sender that recognises a repeat (telegram-hub, after a crash) sends it once.
+   */
+  send(o: { text: string; replyTo?: number | null; key?: string }): Promise<number>;
   /** Like send, but every message id of the text in order (a long text is several messages); without it only the last is recorded. */
-  sendChunks?(o: { text: string; replyTo?: number | null }): Promise<number[]>;
-  sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null }): Promise<{ messageId: number; pollId: string }>;
+  sendChunks?(o: { text: string; replyTo?: number | null; key?: string }): Promise<number[]>;
+  sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null; key?: string }): Promise<{ messageId: number; pollId: string }>;
   /** Stops a poll the bot sent (no more votes); without it closed goal polls stay open in the chat. */
   stopPoll?(messageId: number): Promise<void>;
   /** Uploads a checked local file as a photo or a document; its message id. Without it an item's files are reported as not sent. */
@@ -186,7 +191,7 @@ function questionOf(db: RuntimeDb, messageId: number): string | null {
 }
 
 /** The message ids of one sent text, in order (several when the sender split it). */
-async function sendText(sender: GatewaySender, o: { text: string; replyTo: number | null }): Promise<number[]> {
+async function sendText(sender: GatewaySender, o: { text: string; replyTo: number | null; key?: string }): Promise<number[]> {
   return sender.sendChunks ? sender.sendChunks(o) : [await sender.send(o)];
 }
 
@@ -228,7 +233,7 @@ function maskingSender(s: GatewaySender, values: readonly string[]): GatewaySend
   const m = (t: string) => maskValues(t, values).text;
   return {
     send: (o) => s.send({ ...o, text: m(o.text) }),
-    ...(s.sendChunks ? { sendChunks: (o: { text: string; replyTo?: number | null }) => s.sendChunks!({ ...o, text: m(o.text) }) } : {}),
+    ...(s.sendChunks ? { sendChunks: (o: { text: string; replyTo?: number | null; key?: string }) => s.sendChunks!({ ...o, text: m(o.text) }) } : {}),
     sendPoll: (o) => s.sendPoll({ ...o, question: m(o.question), options: o.options.map(m) }),
     ...(s.stopPoll ? { stopPoll: (id: number) => s.stopPoll!(id) } : {}),
     ...(s.sendFile ? { sendFile: (o: { path: string; photo: boolean; replyTo?: number | null }) => s.sendFile!(o) } : {}),
@@ -250,11 +255,12 @@ export async function deliverDue(deps: GatewayDeps): Promise<{ sent: string[]; f
   const sent: string[] = [];
   for (const item of pending(d.db, {}, clock)) {
     const replyTo = threadReplyTarget(d.db, item.session);
+    const key = `${item.key}#${item.attempts}`;
     try {
       const poll = item.kind === 'question' || item.options?.length ? questionPoll(item) : null;
       const ids = poll
-        ? [(await d.sender.sendPoll({ ...poll, replyTo })).messageId]
-        : await sendText(d.sender, { text: item.text, replyTo });
+        ? [(await d.sender.sendPoll({ ...poll, replyTo, key })).messageId]
+        : await sendText(d.sender, { text: item.text, replyTo, key });
       ack(d.db, item.key, 'telegram', clock);
       for (const id of ids) recordSent(d.db, { messageId: id, keys: [item.key], now });
       sent.push(item.key);
@@ -466,13 +472,16 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
 
 /**
  * `minions telegram gateway`: the wrapper's child in place of the router claude. Token from the file, the launch checks
- * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts.
+ * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts. With a
+ * telegram-hub key in the token's place the hub is read instead of a bot (src/telegram/hub-gateway.ts).
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
-  const { token, botId } = await readChannelToken(config.token, o.env, config.hints);
+  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, state: o.state, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
   const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
+  const hub = 'file' in config.token ? parseHubCredential(await readFile(config.token.file, 'utf8').catch(() => '')) : null;
+  // With the hub, the channel server only checks the launch and holds the lock: it never polls, and there is no token.
+  const { token, botId } = hub ? { token: '', botId: 'hub' } : await readChannelToken(config.token, o.env, config.hints);
   const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
   const server = new ChannelServer({
     config, api, botId, proc: o.proc, log,
@@ -483,6 +492,7 @@ export async function runGateway(o: RunGatewayOptions): Promise<void> {
   });
   const st = await server.activate();
   if (!st.active) throw new MinionsError('PRECONDITION', `The Telegram gateway is not active: ${st.reason}.`);
+  if (hub) return runHubGateway(o, server, hub, config.inbox.dir, log);
   await api.setMyCommands([...config.extraCommands, ...config.botCommands]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
   const accessFile = join(o.telegramStateDir, 'access.json');
   const isOwner = o.isOwner ?? (async (userId: string | undefined) => {
@@ -500,17 +510,45 @@ export async function runGateway(o: RunGatewayOptions): Promise<void> {
   log('minions gateway: polling Telegram; owner messages go to coordinator sessions');
   const polling = server.run(o.signal).catch((e: unknown) => log(`minions gateway: poll loop ended: ${(e as Error).message}`));
   try {
-    while (!o.signal.aborted && server.status.active) {
-      await inbound;
-      const r = await deliverDue(deps).catch((e: unknown) => { log(`minions gateway: outbound round failed: ${(e as Error).message}`); return null; });
-      if (r?.sent.length) log(`minions gateway: sent ${r.sent.join(', ')}`);
-      await writeSessionsIndex(o.db, o.state).catch(() => undefined);
-      await new Promise<void>((res) => { const t = setTimeout(res, (o.tickSeconds ?? 3) * 1000); o.signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
-    }
-    if (!server.status.active) log(`minions gateway: stopped: ${server.status.reason}`);
+    await outboundRounds(o, deps, server, () => inbound, log);
   } finally {
     await polling;
     await inbound;
+    await server.close();
+  }
+}
+
+/** Sends what is due and keeps the sessions index, every tick, until the signal aborts or the channel stops. */
+async function outboundRounds(o: RunGatewayOptions, deps: GatewayDeps, server: ChannelServer, inbound: () => Promise<void>, log: (l: string) => void): Promise<void> {
+  while (!o.signal.aborted && server.status.active) {
+    await inbound();
+    const r = await deliverDue(deps).catch((e: unknown) => { log(`minions gateway: outbound round failed: ${(e as Error).message}`); return null; });
+    if (r?.sent.length) log(`minions gateway: sent ${r.sent.join(', ')}`);
+    await writeSessionsIndex(o.db, o.state).catch(() => undefined);
+    await new Promise<void>((res) => { const t = setTimeout(res, (o.tickSeconds ?? 3) * 1000); o.signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true }); });
+  }
+  if (!server.status.active) log(`minions gateway: stopped: ${server.status.reason}`);
+}
+
+/** The gateway on telegram-hub: `server` holds the launch's lock (`minions status` reads it) and does nothing else. */
+async function runHubGateway(o: RunGatewayOptions, server: ChannelServer, hub: HubCredential, inboxDir: string, log: (l: string) => void): Promise<void> {
+  const client = new HubClient({ ...hub, consumer: HUB_CONSUMER });
+  const transport = new HubTransport({ hub: client, db: o.db, inboxDir, signal: o.signal, log });
+  // The hub passes on only what its paired owner wrote.
+  const deps: GatewayDeps = { ...o, sender: transport, log, isOwner: async (id) => id === HUB_OWNER, secretValues: () => knownSecretValues(runtimePaths()) };
+  let commandsSet = false;
+  const setCommands = () => client.setCommands(GATEWAY_COMMANDS).then(() => { commandsSet = true; }, (e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
+  await setCommands();
+  log('minions gateway: reading telegram-hub; owner messages go to coordinator sessions');
+  const reading = transport.run(async (n) => {
+    if (!commandsSet) await setCommands(); // the hub was down at the start
+    const r = await routeInbound(deps, n);
+    log('command' in r ? `minions gateway: /${r.command}` : `minions gateway: message ${n.meta.message_id ?? '?'} -> ${r.key} (${r.rule})`);
+  }).catch((e: unknown) => log(`minions gateway: reading telegram-hub ended: ${(e as Error).message}`));
+  try {
+    await outboundRounds(o, deps, server, async () => undefined, log);
+  } finally {
+    await reading;
     await server.close();
   }
 }

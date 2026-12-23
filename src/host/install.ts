@@ -1,4 +1,5 @@
 // init: inspect → propose (plan) → apply (journal, atomic writes, manifest, rollback) → verify.
+import { botLabel } from '../telegram/hub-client.js';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -626,7 +627,7 @@ async function offerTelegramToken(opts: InitOptions, plan: InitResult['plan']): 
   // The host runtime runs the coordinator in the terminal: no bot token to offer.
   if (plan.communication.channel === 'terminal' || plan.runtime === 'host') return undefined;
   const existing = (await loadCredentialRefs(plan.projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
-  if (existing) return { status: 'present', detail: `Telegram bot token already provisioned (bot ${existing.botId}, ${existing.backend}); replace it with \`minions auth telegram\`.` };
+  if (existing) return { status: 'present', detail: `Telegram bot token already provisioned (${botLabel(existing.botId)}, ${existing.backend}); replace it with \`minions auth telegram\`.` };
   const io = opts.io;
   if (!io || opts.yes || opts.configFile) return { status: 'skipped', detail: `non-interactive init; ${TERMINAL_UNTIL_TOKEN}.` };
   if (!io.secret) return { status: 'skipped', detail: `no terminal for a non-echoing prompt; ${TERMINAL_UNTIL_TOKEN}.` };
@@ -638,7 +639,7 @@ async function offerTelegramToken(opts: InitOptions, plan: InitResult['plan']): 
     const { projectId: _id, ...provisioned } = await provisionTelegramToken({
       projectId: plan.projectId, token, repoPath: plan.repoPath, verify, runner: opts.runner, fetch: opts.fetch,
     });
-    return { status: 'stored', detail: `bot ${provisioned.botId} stored in ${backendLabel(provisioned.backend)}`, provisioned };
+    return { status: 'stored', detail: `${botLabel(provisioned.botId)} stored in ${backendLabel(provisioned.backend)}`, provisioned };
   } catch (e) {
     return { status: 'failed', detail: `${e instanceof MinionsError ? e.message : 'could not store the token'}; ${TERMINAL_UNTIL_TOKEN}.` };
   }

@@ -1,3 +1,4 @@
+import { hubAccess } from '../telegram/hub-client.js';
 import { readFile } from 'node:fs/promises';
 import { staleConfigGuard } from './helper-staleness.js';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -1309,7 +1310,7 @@ export function register(program: Command): void {
     .action(action(async () => {
       requireMode('runtime');
       const paths = runtimePaths();
-      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-channel.log') });
+      const config = minionsChannelConfig({ env: process.env, stateDir: paths.telegramStateDir, state: paths.state, logFile: join(paths.logs, 'telegram-channel.log') });
       await runChannelServer(config, {
         proc: systemProcessControl, input: process.stdin, output: process.stdout,
         eligible: coordinatorEligible({ launchId: process.env[LAUNCH_ENV], readLaunch: () => readLaunchRecord(paths), proc: systemProcessControl }),
@@ -1343,7 +1344,8 @@ export function register(program: Command): void {
     .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const paths = runtimePaths();
-      const r = { access: await readTelegramAccess(paths.telegramStateDir, undefined, { host: runtimeMode() === 'host-runtime' }), coordinator: await readLaunchRecord(paths), poller: await telegramPollerStatus({ paths }) };
+      const hub = await hubAccess(paths.telegramTokenFile);
+      const r = { access: hub ?? await readTelegramAccess(paths.telegramStateDir, undefined, { host: runtimeMode() === 'host-runtime' }), coordinator: await readLaunchRecord(paths), poller: await telegramPollerStatus({ paths }) };
       emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [
         `access: ${d.access.state} - ${d.access.detail}${d.access.hint ? `\n  hint: ${d.access.hint}` : ''}`,
         `coordinator: ${d.coordinator ? (d.coordinator.telegram.enabled ? 'Telegram enabled' : `terminal only (${d.coordinator.telegram.reason})`) : 'no launch recorded'}`,
