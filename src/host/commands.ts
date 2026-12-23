@@ -1,4 +1,5 @@
-import { join, resolve as resolvePath } from 'node:path';
+import { botLabel, connectHubProject, hubDir } from '../telegram/hub-client.js';
+import { basename, join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Option, type Command } from 'commander';
 import { MODES, type Mode } from '../config/schema.js';
@@ -542,9 +543,10 @@ export function register(program: Command): void {
     .description('Store the Telegram bot token (prompted without echo; Keychain or a 0600 host file)')
     .option('--stdin', 'read the token from piped stdin instead of the terminal prompt')
     .option('--verify', 'check the token with the Telegram Bot API (getMe) before storing it')
+    .option('--hub', 'use the telegram-hub service of this machine (one bot for every project) instead of a bot of its own')
     .option('--remove', 'delete the stored token and its reference')
     .option('--dry-run', 'show the guidance and storage location without prompting')
-    .action(action(async (o: { stdin?: boolean; verify?: boolean; remove?: boolean }, cmd: Command) => {
+    .action(action(async (o: { stdin?: boolean; verify?: boolean; hub?: boolean; remove?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
@@ -554,6 +556,22 @@ export function register(program: Command): void {
         const r = dryRun ? { removed: false, backend: null } : await removeTelegramToken(project.projectId);
         emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: false }, { json, human: () => dryRun ? 'Would remove the stored Telegram bot token.'
           : r.removed ? `Removed the Telegram bot token (${r.backend}).` : 'No Telegram bot token was stored.' });
+        return;
+      }
+      if (o.hub) {
+        if (o.stdin || o.verify) throw new MinionsError('PRECONDITION', '--hub takes the key from telegram-hub: it does not go with --stdin or --verify.');
+        if (dryRun) { emit({ projectId: project.projectId, dryRun: true, hub: hubDir() }, { json, human: () => `Would register ${ref.repoPath} with telegram-hub (${hubDir()}) and store its key in place of a bot token.` }); return; }
+        const h = await connectHubProject({ name: basename(ref.repoPath), path: ref.repoPath });
+        const r = await provisionTelegramToken({ projectId: project.projectId, token: h.credential, repoPath: ref.repoPath });
+        const channel = await offerAutoChannel(project, { interactive: !json && !!process.stdin.isTTY, confirm: confirmDefaultYes });
+        emit({ ...r, hubProject: h.project, bot: h.bot, paired: h.paired, appliedToRunningContainer: false, channel: { switchedToAuto: channel.switched, hint: channel.hint } }, { json, human: () => [
+          `Connected to telegram-hub as ${h.project}${h.bot ? ` (bot @${h.bot})` : ''}; its key is in ${backendLabel(r.backend)} (${r.ref}).`,
+          ...(h.paired ? [] : ['warning: telegram-hub is not paired with your Telegram account yet: run `telegram-hub setup`.']),
+          ...r.warnings.map((w) => `warning: ${w}`),
+          ...(channel.result ? [formatChannelSet(channel.result)] : []),
+          ...(channel.hint ? [`hint: ${channel.hint}`] : []),
+          'It applies at the next `minions start` (`minions down && minions start` when running). No pairing here: only the owner paired with the hub reaches the coordinator.',
+        ].join('\n') });
         return;
       }
       const guidance = telegramBotGuidance();
@@ -571,7 +589,7 @@ export function register(program: Command): void {
       const resolved = eff ? await hostChannel(project, eff.config) : null;
       emit({ ...r, mountedPath: CONTAINER.telegramTokenFile, appliedToRunningContainer: false,
         channel: { configured: resolved?.configured ?? channel.configured, effective: resolved?.effective ?? 'terminal', reason: resolved?.reason ?? null, switchedToAuto: channel.switched, hint: channel.hint } }, { json, human: () => [
-        `Stored the Telegram bot token for bot ${r.botId} in ${backendLabel(r.backend)} (${r.ref}).`,
+        `Stored the Telegram bot token for ${botLabel(r.botId)} in ${backendLabel(r.backend)} (${r.ref}).`,
         r.verification ? `Verification: ${r.verification.status} — ${r.verification.detail}` : 'Not checked with Telegram (pass --verify to call getMe).',
         ...r.warnings.map((w) => `warning: ${w}`),
         'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',

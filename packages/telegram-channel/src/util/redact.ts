@@ -5,6 +5,7 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, 'gh*_[REDACTED]'],
   [/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 [REDACTED]'],
   [/\b(bot)?\d{6,12}:[A-Za-z0-9_-]{30,}/g, '[REDACTED_BOT_TOKEN]'],
+  [/\bthub_[A-Za-z0-9_-]{20,}/g, 'thub_[REDACTED]'],
   [/\bsk-[A-Za-z0-9_-]{20,}/g, 'sk-[REDACTED]'],
 ];
 

@@ -16,7 +16,7 @@ import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
-import { checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
+import { checkTelegramCredential } from '../telegram/hub-client.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
 import {
   hostChannelServerProbe, MINIONS_CHANNEL_SPEC, MINIONS_TELEGRAM_TOOL_PREFIX, MINIONS_TELEGRAM_TOOLS, minionsChannelArgs,
@@ -119,6 +119,7 @@ export interface HostHardening {
 
 /** Credential locations agents never need (relative to ~): keys, cloud CLIs, logins, browsers, mail, histories. */
 export const HOST_SECRET_DIRS = [
+  '.telegram-hub', // the shared bot's token and the keys of every project
   '.ssh', '.aws', '.gnupg', '.config/gh', '.config/hub', '.docker', '.kube', '.azure', '.oci', '.config/gcloud', 'Library/Keychains',
   '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.config/git/credentials', '.claude.json', '.claude/.credentials.json',
   '.config/op', '.vault-token', '.terraform.d', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials', '.m2', '.gradle',
@@ -625,7 +626,7 @@ export async function readMountedToken(file: string, readText: (p: string) => Pr
     return code === 'ENOENT' ? { state: 'missing' } : { state: 'invalid', detail: `unreadable (${code ?? 'error'})` };
   }
   if (!text.trim()) return { state: 'missing' };
-  try { return { state: 'ok', ...checkTelegramTokenFormat(text) }; } catch { return { state: 'invalid', detail: 'not a Telegram bot token' }; }
+  try { return { state: 'ok', ...checkTelegramCredential(text) }; } catch { return { state: 'invalid', detail: 'not a Telegram bot token' }; }
 }
 
 export interface TelegramDecision {
