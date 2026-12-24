@@ -6,7 +6,7 @@
 import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import {
-  CHANNEL_SERVER_NAME, resolveConfig, TOKEN_FILE_ENV, type BotMenuCommand, type ChannelConfig, type ChannelHints,
+  CHANNEL_SERVER_NAME, resolveConfig, TOKEN_FILE_ENV, type BotMenuCommand, type ChannelConfig, type ChannelGroups, type ChannelHints,
 } from '../../packages/telegram-channel/src/index.js';
 
 /** The minions wording of the channel's error hints. */
@@ -23,12 +23,12 @@ export const MINIONS_CHANNEL_HINTS: ChannelHints = {
  */
 export const telegramInboxDir = (state: string) => join(state, 'telegram-inbox');
 
-/** `stateDir` is the channel's own state dir, `state` the runtime's. */
-export function minionsChannelConfig(o: { env: NodeJS.ProcessEnv; stateDir: string; state: string; logFile: string; extraCommands?: BotMenuCommand[] }): ChannelConfig {
+/** `stateDir` is the channel's own state dir, `state` the runtime's; with `groups` (the project's topic) no token is needed or read. */
+export function minionsChannelConfig(o: { env: NodeJS.ProcessEnv; stateDir: string; state: string; logFile: string; extraCommands?: BotMenuCommand[]; groups?: ChannelGroups }): ChannelConfig {
   const file = o.env[TOKEN_FILE_ENV];
-  if (!file) throw new MinionsError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
+  if (!file && !o.groups) throw new MinionsError('PRECONDITION', `${TOKEN_FILE_ENV} is not set: the channel server reads the bot token only from that file.`, 'The coordinator launch sets it; run `minions auth telegram` on the host to store a token.');
   return resolveConfig({
-    token: { file }, stateDir: o.stateDir, inbox: { dir: telegramInboxDir(o.state) }, logFile: o.logFile, access: { policy: 'pairing' }, serverName: CHANNEL_SERVER_NAME,
+    ...(o.groups ? { groups: o.groups } : { token: { file: file! } }), stateDir: o.stateDir, inbox: { dir: telegramInboxDir(o.state) }, logFile: o.logFile, access: { policy: 'pairing' }, serverName: CHANNEL_SERVER_NAME,
     refFooter: true, messageSplit: true, formatting: 'html', pollerPolicy: 'lock', pollSeconds: 25, hints: MINIONS_CHANNEL_HINTS, ...(o.extraCommands ? { extraCommands: o.extraCommands } : {}),
   }, {});
 }

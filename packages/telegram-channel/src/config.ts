@@ -9,7 +9,7 @@
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { BOT_API_FILE_MAX_BYTES, type BotMenuCommand } from './bot-api.js';
-import { SERVER_COMMANDS, type DmPolicy } from './channel/core.js';
+import { SERVER_COMMANDS, type ChannelGroups, type DmPolicy } from './channel/core.js';
 import { ChannelError } from './util/errors.js';
 
 /** Where the server reads the bot token at start: a file (0600, the default) or an environment variable. */
@@ -54,8 +54,8 @@ export interface ChannelConfig {
   hints: ChannelHints;
   /** Where owner photos and documents are downloaded (dir 0700, files 0600) and the size cap (at most the Bot API's 20 MB). */
   inbox: { dir: string; maxBytes: number };
-  /** Reserved for groups / forum topics (task-179): accepted and ignored. */
-  groups?: unknown;
+  /** Serve one owner in one group chat or forum topic instead of a private chat; access.json and pairing are then not used. */
+  groups?: ChannelGroups;
 }
 
 /** What a caller may pass: every field optional; `access` and `hints` may be partial. */
@@ -129,6 +129,15 @@ function pairHint(v: unknown): string {
   return h;
 }
 
+function groupsOption(v: unknown): ChannelGroups {
+  if (!isObj(v)) throw invalid('groups', 'must be { chatId, threadId, ownerId }');
+  const { chatId, threadId = null, ownerId } = v;
+  if (!Number.isSafeInteger(chatId) || chatId === 0) throw invalid('groups.chatId', 'must be a numeric chat id');
+  if (threadId !== null && !(Number.isSafeInteger(threadId) && (threadId as number) > 1)) throw invalid('groups.threadId', 'must be a topic id, or null for General');
+  if (!(Number.isSafeInteger(ownerId) && (ownerId as number) > 0)) throw invalid('groups.ownerId', 'must be a numeric user id');
+  return { chatId: chatId as number, threadId: threadId as number | null, ownerId: ownerId as number };
+}
+
 /**
  * The full config: explicit fields of `partial` win over the env layer (`TELEGRAM_CHANNEL_STATE_DIR`, `CLAUDE_CONFIG_DIR`,
  * `HOME`), which wins over the built-in defaults. Throws INVALID_CONFIG naming the first bad option.
@@ -168,6 +177,6 @@ export function resolveConfig(partial: ChannelConfigInput = {}, env: Record<stri
     pollSeconds,
     inbox: { dir: absPath('inbox.dir', inbox.dir ?? join(stateDir, 'inbox')), maxBytes },
     hints: { token: hint('hints.token', hints.token, DEFAULT_HINTS.token), auth: hint('hints.auth', hints.auth, DEFAULT_HINTS.auth), conflict: hint('hints.conflict', hints.conflict, DEFAULT_HINTS.conflict), pair: pairHint(hints.pair) },
-    ...(p.groups !== undefined ? { groups: p.groups } : {}),
+    ...(p.groups !== undefined ? { groups: groupsOption(p.groups) } : {}),
   };
 }

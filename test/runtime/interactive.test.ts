@@ -14,6 +14,8 @@ import { openDb, RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { parseScope } from '../../src/runtime/session-scope.js';
 import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
+import { saveRegistry } from '../../src/host/registry.js';
+import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -139,6 +141,21 @@ describe('the terminal session launch', () => {
     // The gateway sends the notifications: only the ready signal.
     expect(settingsOf(claude.args).hooks).toEqual({ SessionStart: [{ hooks: [expect.objectContaining({ command: READY_HOOK_COMMAND })] }] });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
+  });
+
+  it('with a topic: the gateway starts without a token, its file or its variable', async () => {
+    const home = withHome();
+    try {
+      const paths = hostLayout(null);
+      const cfg = cfgFor('auto');
+      await saveRegistry({ version: 1, projects: { [cfg.projectId]: { gitCommonDir: '/r/.git', repoPath: '/r', visibility: 'private', topicId: 11 } } });
+      const { calls, spawn } = fakeSpawn();
+      await runCoordinator(cfg, { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version, runner: tmuxRunner().runner });
+      expect(calls.map((c) => c.args[0] === 'telegram' ? 'gateway' : c.cmd)).toEqual(['gateway', 'claude']);
+      expect(calls[0]!.env[TOKEN_FILE_ENV]).toBeUndefined();
+      // `status` reads the poller state only of a launch with Telegram.
+      expect(JSON.parse(readFileSync(paths.coordinatorLaunch, 'utf8'))).toMatchObject({ telegram: { enabled: true, reason: expect.stringMatching(/the project has a topic/) } });
+    } finally { home.cleanup(); }
   });
 
   it('the gateway window is a new window of the coordinator tmux session that ends with the wrapper', () => {

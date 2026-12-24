@@ -69,6 +69,9 @@ const SENDS = new Map([
 /** The field that holds the uploaded file. */
 const UPLOADS = new Map([['sendPhoto', 'photo'], ['sendDocument', 'document']]);
 
+/** Why a reply to a forgotten message is refused; the project's side then sends without the reply (src/telegram/topic.ts). */
+export const NOT_OWN_REPLY = 'the message to reply to is not one this project received or sent';
+
 /** A request the hub itself refuses, in the Bot API's shape. Never 401, 404 or 409: the client reads those as a rejected token or a second poller. */
 class Refusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -381,7 +384,7 @@ export class TopicHub {
     }
     const reply = (method === 'stopPoll' || method === 'sendChatAction') ? undefined : replyOf(body);
     if (reply) {
-      if (!(await this.owned(projectId)).messages.includes(reply.message_id)) throw new Refusal(403, 'the message to reply to is not one this project received or sent');
+      if (!(await this.owned(projectId)).messages.includes(reply.message_id)) throw new Refusal(403, NOT_OWN_REPLY);
       out.reply_parameters = reply;
     }
     const answer = await this.pacer.enqueue(projectId, async () => {
