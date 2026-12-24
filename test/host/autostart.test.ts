@@ -1,6 +1,6 @@
 // The host service's start pass (docs/design/multi-project.md part 4) with fakes for the boot id, the state file,
 // Docker readiness, the coordinator check, the start runner, the outbox and the clock: nothing real is started.
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { autostartPass, realAutostartDeps, type AutostartDeps, type AutostartState } from '../../src/host/autostart.js';
 import { backgroundQueue, runProjectPasses, type PublisherCore, type PublisherProject } from '../../src/host/publisher.js';
 import { loadRegistry, saveRegistry, setAutostart, setTopic } from '../../src/host/registry.js';
@@ -213,21 +213,17 @@ describe('registry writes', () => {
       expect(Object.values((await loadRegistry()).projects).map((e) => [e.topicId, e.autostart])).toEqual(ids.map((_, i) => [i + 1, true]));
     } finally { h.cleanup(); }
   });
-});
 
-describe('registry autostart mark', () => {
-  let cleanup = () => undefined as void;
-  afterEach(() => cleanup());
-
-  it('start sets it, down clears it', async () => {
+  it('start sets the autostart mark, down clears it', async () => {
     const h = withHome();
-    cleanup = h.cleanup;
-    await saveRegistry({ version: 1, projects: { a: { gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' } } });
-    await setAutostart('a', true);
-    expect((await loadRegistry()).projects.a?.autostart).toBe(true);
-    await setAutostart('a', false);
-    expect((await loadRegistry()).projects.a).toEqual({ gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' });
-    await setAutostart('missing', true); // unregistered: no entry is invented
-    expect(Object.keys((await loadRegistry()).projects)).toEqual(['a']);
+    try {
+      await saveRegistry({ version: 1, projects: { a: { gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' } } });
+      await setAutostart('a', true);
+      expect((await loadRegistry()).projects.a?.autostart).toBe(true);
+      await setAutostart('a', false);
+      expect((await loadRegistry()).projects.a).toEqual({ gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' });
+      await setAutostart('missing', true); // unregistered: no entry is invented
+      expect(Object.keys((await loadRegistry()).projects)).toEqual(['a']);
+    } finally { h.cleanup(); }
   });
 });
