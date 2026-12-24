@@ -19,7 +19,7 @@ import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js'
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
-import { listChangeRequests } from './change-requests.js';
+import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -88,7 +88,8 @@ import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type Inte
 import { worktreeVerifier } from './verify-step.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
-import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
+import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus, type KickInputs } from './integration-status.js';
+import { teamDue, teamRecord } from './team-base.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
 import { clearUsageLimit, usageLimitPause, usageLimitText, type UsageLimitPause } from './usage-limit.js';
@@ -298,13 +299,21 @@ function startIntegrator(): number | null {
   return startIntegratorDetached({ log: join(paths.logs, 'integration', 'integrator.log'), cwd: paths.repo });
 }
 
+/** kickInputs, plus whether a checkout project's team base needs the integrator (docs/design/minions-server.md, S3). */
+async function integratorInputs(db: RuntimeDb): Promise<KickInputs> {
+  const cfg = await loadRuntimeConfig();
+  const i = kickInputs(db, cfg);
+  if (!i.enabled || !runtimeProjectFacts().checkout) return i;
+  return { ...i, teamDue: await teamDue(runtimePaths().repo, { branch: cfg.git.baseBranch, shared: teamRecord(db).shared }) };
+}
+
 /**
  * The wrapper's integration backstop (task-82.4): every minute (and at the start, which covers
  * `coordinator restart --recover`), starts the local integrator when queued integrations have no live holder.
  * The config is re-read each check (delivery.merge and base.merge are live settings).
  */
 export function wrapperIntegrationWatch(_cfg: MinionsConfig, log: (line: string) => void): () => void {
-  return startIntegrationWatch({ decide: async () => kickInputs(getDb(), await loadRuntimeConfig()), start: startIntegrator, say: log });
+  return startIntegrationWatch({ decide: () => integratorInputs(getDb()), start: startIntegrator, say: log });
 }
 
 /**
@@ -922,6 +931,7 @@ export function register(program: Command): void {
         db: d, repo: paths.repo, integrationDir: paths.integration,
         runDir: join(paths.state, 'run', 'integration'), logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
+        ...(runtimeProjectFacts().checkout ? { team: { agentsDir: paths.workspace } } : {}),
         unmetDependencies: async (taskId) => {
           const t = await b.getTask(taskId);
           const out: string[] = [];
@@ -1230,7 +1240,7 @@ export function register(program: Command): void {
         lock: d,
       }, o);
       // --recover backstop (task-82.4): a queued integration whose detached start was lost starts again here.
-      if (o.recover) await kickIntegratorIfNeeded({ decide: async () => kickInputs(d, await getConfig()), start: startIntegrator, say: (l) => process.stderr.write(l + '\n') });
+      if (o.recover) await kickIntegratorIfNeeded({ decide: () => integratorInputs(d), start: startIntegrator, say: (l) => process.stderr.write(l + '\n') });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
 

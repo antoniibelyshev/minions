@@ -75,6 +75,7 @@ describe('backstops: routine-tick watch and --recover', () => {
   it('starts only with a queued entry (or a dead holder to recover) and no live holder, halt, drain or pause', () => {
     expect(integratorKickDecision(base)).toMatchObject({ start: true });
     expect(integratorKickDecision({ ...base, queued: 0 })).toMatchObject({ start: false, why: 'nothing queued' });
+    expect(integratorKickDecision({ ...base, queued: 0, teamDue: true })).toMatchObject({ start: true, why: 'the team base needs a check' });
     expect(integratorKickDecision({ ...base, queued: 0, lock: 'stale', running: 1 })).toMatchObject({ start: true, why: expect.stringMatching(/recover/) });
     for (const over of [{ enabled: false }, { lock: 'live' as const }, { halted: true }, { draining: true }, { startsPaused: true }]) {
       expect(integratorKickDecision({ ...base, ...over }).start, JSON.stringify(over)).toBe(false);

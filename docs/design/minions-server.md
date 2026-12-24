@@ -853,6 +853,9 @@ The coordinator runs the live parts.
 - An owner commit during verification requeues the task; one made just before the swap survives and gives the diverged row.
 - A diverged base gives one verified merge; a conflict holds claims and landings and queues one notice.
 - A crash after the swap is recovered as landed. Active only with `layout: "checkout"`; old path unchanged.
+- Built in `integrator.ts` (`checkTeam()`) and `team-base.ts` (`swapTeamRef()`, `claimBase()`). The runtime DB's
+  `team_base` record holds the shared point, the last landed commit and the swap in progress; it is written before the
+  swap, so a crash cannot lose the shared point. 3b clears `landed` and sets `shared` there.
 
 **3b. Rewritten main.** Depends: 3a. Size: src 65, tests 220.
 - After a reset of `main`, and after an amend, followed by `--adopt-base` and one more landing, the removed commits are in

@@ -221,6 +221,8 @@ export interface KickInputs {
   halted: boolean;
   draining: boolean;
   startsPaused: boolean;
+  /** Checkout project: minions/<base> or the base branch needs a check (team-base.ts teamDue). */
+  teamDue?: boolean;
 }
 
 /** Whether a backstop starts the integrator now (see the header). Pure. */
@@ -230,8 +232,8 @@ export function integratorKickDecision(i: KickInputs): { start: boolean; why: st
   if (i.halted) return { start: false, why: 'the integration queue is halted' };
   if (i.draining) return { start: false, why: 'a drain is active' };
   if (i.startsPaused) return { start: false, why: 'starts are paused' };
-  if (i.queued === 0 && !(i.lock === 'stale' && i.running > 0)) return { start: false, why: 'nothing queued' };
-  return { start: true, why: i.queued ? `${i.queued} queued integration(s) and no integrator running` : 'a stopped integrator left a run to recover' };
+  if (i.queued === 0 && !i.teamDue && !(i.lock === 'stale' && i.running > 0)) return { start: false, why: 'nothing queued' };
+  return { start: true, why: i.queued ? `${i.queued} queued integration(s) and no integrator running` : i.teamDue ? 'the team base needs a check' : 'a stopped integrator left a run to recover' };
 }
 
 /** The decision inputs from the runtime DB and config. */

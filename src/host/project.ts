@@ -38,6 +38,8 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
    * runtime. Absent or "docker" = a project set up for the removed Docker runtime, which requireHostProject refuses.
    */
   runtime: z.enum(['docker', 'host']).optional(),
+  /** "checkout": the agents work from the owner's repository and land on minions/<base> (docs/design/minions-server.md). Absent: the private clone. */
+  layout: z.literal('checkout').optional(),
   /** Telegram user id allowlisted when the project's bot first starts (from `minions defaults set telegram.owner`). */
   telegramOwner: z.string().regex(/^\d{1,20}$/).optional(),
 }).strict());
@@ -82,6 +84,7 @@ export const runtimeProjectInfo = (p: ProjectJson) => ({
   projectId: p.projectId, visibility: p.visibility, mode: p.mode,
   baseBranch: p.baseBranch, remoteUrl: p.remoteUrl, gitIdentity: p.gitIdentity,
   ...(p.telegramOwner ? { telegramOwner: p.telegramOwner } : {}),
+  ...(p.layout ? { layout: p.layout } : {}),
 });
 
 /** Removes fields that are personal and must not be committed to shared configuration. */
