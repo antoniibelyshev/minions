@@ -56,6 +56,7 @@ import { checkoutGit, integrationCandidate, integrationChangedPaths, land, rever
 import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } from './runner/record.js';
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
+import { ensureTeamRef, finishSwap, moveMain, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase } from './team-base.js';
 import { ensureGitWorktreesDir } from './worktree.js';
 
 export const INTEGRATION_LOCK_META = 'integration_lock';
@@ -419,6 +420,10 @@ export function verifiedTree(db: Pick<RuntimeDb, 'evidenceFor'>, taskId: string,
 
 // ---------------------------------------------------------------- recovery
 
+type VerifyGroup = Pick<IntegrationRow, 'verify_pid' | 'verify_start' | 'verify_boot'>;
+/** The running verification of a team base merge, which has no integration row. */
+const TEAM_VERIFY_META = 'team_verify';
+
 export interface ReapVerifyOptions { proc?: ProcSource; kill?: (pid: number, sig: NodeJS.Signals) => void; graceMs?: number; sleep?: (ms: number) => Promise<void> }
 const defaultKill = (pid: number, sig: NodeJS.Signals) => { try { process.kill(pid, sig); } catch { /* gone */ } };
 const sleepMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -458,6 +463,8 @@ export interface IntegratorDeps {
   repo: string;
   /** The persistent integration worktree (/workspace/integration). */
   integrationDir: string;
+  /** Set for `layout: "checkout"`: land on minions/<base>; `agentsDir` holds the agents' worktrees (team-base.ts). */
+  team?: { agentsDir: string };
   /** <state>/run/integration. */
   runDir: string;
   /** <state>/logs/integration. */
@@ -480,7 +487,7 @@ export interface IntegratorDeps {
   log?: (line: string) => void;
 }
 
-export type IntegratorExit = 'empty' | 'waiting' | 'conflict' | 'paused' | 'draining' | 'stopped' | 'halted' | 'checkout-dirty' | 'lock-lost';
+export type IntegratorExit = 'empty' | 'waiting' | 'conflict' | 'paused' | 'draining' | 'stopped' | 'halted' | 'checkout-dirty' | 'held' | 'lock-lost';
 export interface IntegratorReport {
   exit: IntegratorExit;
   holder: IntegrationLock | null;
@@ -490,9 +497,9 @@ export interface IntegratorReport {
   waiting: { taskId: string; on: string[] }[];
 }
 
-/** Reads refs/heads/<branch> as a full SHA (null when missing). */
-async function baseSha(repo: string, branch: string): Promise<string | null> {
-  const r = await gateGit(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], true);
+/** Reads <space>/<branch> as a full SHA (null when missing). */
+async function baseSha(repo: string, branch: string, space = 'refs/heads'): Promise<string | null> {
+  const r = await gateGit(repo, ['rev-parse', '--verify', '--quiet', `${space}/${branch}^{commit}`], true);
   const s = r.stdout.trim();
   return r.code === 0 && FULL_SHA.test(s) ? s : null;
 }
@@ -517,6 +524,9 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   report.holder = lock;
   const holdsLock = () => { const cur = integrationLock(d.db); return !!cur && cur.pid === lock.pid && cur.at === lock.at; };
   const stopRequested = () => !!d.signal?.aborted || !!d.db.drain() || !holdsLock();
+  const stopExit = (): IntegratorExit => d.signal?.aborted ? 'stopped' : d.db.drain() ? 'draining' : 'lock-lost';
+  /** Where work lands, for texts. */
+  const targetOf = (branch: string) => d.team ? `minions/${branch}` : branch;
   const event = (kind: string, row: IntegrationRow, data: Record<string, unknown> = {}) => d.db.addEvent(kind, row.task_id, { id: row.id, head: row.head_sha, ...data });
 
   const settle = async (row: IntegrationRow, phase: (typeof TERMINAL_PHASES)[number], detail: string | null, extra: Partial<IntegrationRow> = {}): Promise<void> => {
@@ -563,17 +573,23 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
 
   try {
     const cfg0 = await d.config();
+    const target0 = targetOf(cfg0.git.baseBranch);
+    if (d.team) {
+      const left = d.db.getMeta(TEAM_VERIFY_META);
+      if (left) await reapVerifyGroup(JSON.parse(left) as VerifyGroup, { proc });
+      await finishSwap(d.repo, d.db, cfg0.git.baseBranch);
+    }
     // ---- recovery: every running row belongs to a dead holder (we hold the lock now)
     for (const row of d.db.all<IntegrationRow>(`SELECT * FROM integrations WHERE phase IN (${inList(RUNNING_PHASES)}) ORDER BY id`)) {
       const killed = await reapVerifyGroup(row, { proc, ...(d.timing?.reapGraceMs !== undefined ? { graceMs: d.timing.reapGraceMs } : {}) });
-      const main = await baseSha(d.repo, cfg0.git.baseBranch);
+      const main = await baseSha(d.repo, cfg0.git.baseBranch, d.team ? 'refs/remotes/minions' : undefined);
       if (row.candidate_sha && main && await isAncestor(d.repo, row.candidate_sha, main)) {
         d.db.setMeta(INTEGRATION_BASE_META, row.candidate_sha);
-        await settle(row, 'landed', `recovered: ${cfg0.git.baseBranch} already contains ${row.candidate_sha}`);
+        await settle(row, 'landed', `recovered: ${target0} already contains ${row.candidate_sha}`);
         // A landing queues its notice right after the fast-forward, before settle(); this covers a crash between the
         // fast-forward and that notice (the dedup key makes it a no-op when the notice was already queued).
         const changed = row.base_sha ? await integrationChangedPaths(d.repo, row.base_sha, row.candidate_sha, [], d.signal ? { signal: d.signal } : {}) : null;
-        integratedNotice(row.task_id, cfg0.git.baseBranch, row.candidate_sha, changed?.ok ? changed.changed : null, false);
+        integratedNotice(row.task_id, target0, row.candidate_sha, changed?.ok ? changed.changed : null, false);
         report.recovered.push({ id: row.id, taskId: row.task_id, outcome: 'landed', killed });
       } else {
         requeue(row, 'recovered', `the integrator holding the lock stopped during ${row.phase}`, true);
@@ -587,6 +603,9 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (integrationHalt(d.db)) { report.exit = 'halted'; break; }
       if (d.db.drain()) { report.exit = 'draining'; break; }
       if (d.db.paused().starts) { report.exit = 'paused'; break; }
+      const team = d.team ? await checkTeam(d.team.agentsDir) : undefined;
+      if (team === null) continue;
+      if (typeof team === 'string') { report.exit = team; break; }
       const queue = integrationQueue(d.db);
       if (!queue.length) { report.exit = 'empty'; break; }
       report.waiting = [];
@@ -601,7 +620,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (!row) { report.exit = 'waiting'; break; }
       report.waiting = [];
       let r: IntegratorExit | null;
-      try { r = await integrateOne(row); } catch (e) {
+      try { r = await integrateOne(row, team); } catch (e) {
         // An unexpected throw must not leave the row running (the next pass would recover and retry it forever):
         // count it as a transient failure, so it is retried once and then ends `transient`.
         const cur = getRow(d.db, row.id);
@@ -620,15 +639,81 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   }
   return report;
 
-  /** One integration of `row`; returns an exit reason when the loop must stop. */
-  async function integrateOne(queued: IntegrationRow): Promise<IntegratorExit | null> {
+  function verify(cfg: MinionsConfig, candidate: string, logPath: string, spawned: (g: VerifyGroup) => void): Promise<VerifyResult> {
+    return runVerification({
+      repo: d.repo, dir: d.integrationDir, runDir: d.runDir, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
+      setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
+      ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
+      shouldStop: stopRequested,
+      onSpawn: async (pid) => spawned({ verify_pid: pid, verify_start: (await procIdentity(pid, proc))?.startTime ?? null, verify_boot: host?.bootId ?? null }),
+    });
+  }
+
+  /**
+   * Checkout project: acts on the row of the team base's table (docs/design/minions-server.md). Returns the base to
+   * land on, null to read again after a ref moved, or the exit reason while landings are held.
+   */
+  async function checkTeam(agentsDir: string): Promise<TeamBase | IntegratorExit | null> {
     const cfg = await d.config();
     const branch = cfg.git.baseBranch;
-    const B = await baseSha(d.repo, branch);
+    await finishSwap(d.repo, d.db, branch);
+    const made = await ensureTeamRef(d.repo, { ...teamRecord(d.db), branch });
+    if (made) { d.db.addEvent('team-ref', null, { ...made }); saveTeam(d.db, { shared: made.shared }); }
+    const rec = teamRecord(d.db);
+    const tb = await teamBase(d.repo, { ...rec, branch });
+    const { main, minions } = tb;
+    if (tb.shared !== rec.shared) saveTeam(d.db, { shared: tb.shared });
+    /** One notice per waiting period or conflict: `notified` is cleared once main has caught up. */
+    const tell = (kind: 'waiting' | 'conflict', text: string) => {
+      if (rec.notified === kind) return;
+      notice({ key: `team-${kind}:${main.slice(0, 12)}:${minions!.slice(0, 12)}`, kind: 'blocker', text });
+      saveTeam(d.db, { notified: kind });
+    };
+    if (tb.relation === 'rewritten') { halt(`${branch} is at ${main} and no longer contains ${rec.shared}, which it shared with minions/${branch} (a reset or rewrite)`, main, rec.shared); return 'halted'; }
+    if (tb.relation === 'missing' || !minions) return 'held';
+    if (tb.relation === 'contained') { if (rec.notified) saveTeam(d.db, { notified: null }); return tb; }
+    if (tb.relation === 'ahead') {
+      const m = await moveMain(d.repo, { branch, to: minions, agentsDir });
+      if (m.state !== 'waiting') { saveTeam(d.db, { shared: m.to, notified: null }); d.db.addEvent('team-main-moved', null, { from: m.from, to: m.to }); return null; }
+      // Condition 1: the owner committed during the check; the next one sees the new relation.
+      if (m.condition === 1) return null;
+      const waiting = new Set((await gateGit(d.repo, ['rev-list', `${main}..${minions}`])).stdout.split('\n'));
+      const n = d.db.all<{ candidate_sha: string | null }>("SELECT candidate_sha FROM integrations WHERE phase = 'landed'").filter((r) => waiting.has(r.candidate_sha ?? '-')).length;
+      tell('waiting', `${n} task${n === 1 ? '' : 's'} landed on minions/${branch}. I left your ${branch} alone: ${m.reason}. When ready: \`git merge --ff-only minions/${branch}\`.`);
+      return tb;
+    }
+    if (tb.relation === 'diverged') {
+      const cand = await integrationCandidate(d.repo, { base: minions, head: main, branch, taskId: 'team-base', identity: cfg.git.identity }, d.signal ? { signal: d.signal } : {});
+      if (stopRequested()) return stopExit();
+      if (cand.state !== 'clean') { log(`minions integrator: ${branch} was not merged into minions/${branch}: ${cand.state}`); return 'held'; }
+      if (!cfg.verification.commands.length) { log(`minions integrator: ${NO_VERIFICATION_COMMANDS}`); return 'held'; }
+      const run = () => verify(cfg, cand.candidate, join(d.logDir, 'team-base.log'), (g) => d.db.setMeta(TEAM_VERIFY_META, JSON.stringify(g)));
+      let v = await run();
+      if (v.state === 'transient' && !stopRequested()) v = await run();
+      d.db.deleteMeta(TEAM_VERIFY_META);
+      if (stopRequested()) return stopExit();
+      d.db.addEvent('team-merge', null, { main, minions, candidate: cand.candidate, state: v.state });
+      if (v.state !== 'passed') { saveTeam(d.db, { failedMerge: { main, minions } }); return null; }
+      const l = await swapTeamRef(d.repo, d.db, { branch, read: tb, to: cand.candidate });
+      if (l.state !== 'error') return null;
+      log(`minions integrator: ${l.message}`);
+      return 'held';
+    }
+    const why = rec.failedMerge?.main === main ? `their merge fails verification (${join(d.logDir, 'team-base.log')})` : 'their merge conflicts';
+    tell('conflict', `Your ${branch} and minions/${branch} both have new commits and ${why}. New tasks and landings wait. In your checkout, on ${branch}, run \`git merge minions/${branch}\` and fix what is left.`);
+    return 'held';
+  }
+
+  /** One integration of `row`; returns an exit reason when the loop must stop. */
+  async function integrateOne(queued: IntegrationRow, team?: TeamBase): Promise<IntegratorExit | null> {
+    const cfg = await d.config();
+    const branch = cfg.git.baseBranch;
+    const target = targetOf(branch);
+    const B = team ? team.base : await baseSha(d.repo, branch);
     if (!B) { halt(`refs/heads/${branch} cannot be read in ${d.repo}`, null, d.db.getMeta(INTEGRATION_BASE_META) ?? null); return 'halted'; }
     // Step 1: the base must be the last integrated or adopted SHA, or a fast-forward of it.
     const known = d.db.getMeta(INTEGRATION_BASE_META) ?? null;
-    if (known !== B) {
+    if (!team && known !== B) {
       if (known && !(await isAncestor(d.repo, known, B))) {
         halt(`${branch} is at ${B}, which does not descend from the last integrated base ${known} (a reset or rewrite)`, B, known);
         return 'halted';
@@ -643,7 +728,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     /** A stop (signal, drain, lost lock) in any phase: back to queued without an attempt; main is untouched. */
     const stopped = (where: string): IntegratorExit => {
       requeue(row, 'stopped', `stopped ${where}`, true);
-      return d.signal?.aborted ? 'stopped' : d.db.drain() ? 'draining' : 'lock-lost';
+      return stopExit();
     };
 
     const cand = await integrationCandidate(d.repo, { base: B, head: row.head_sha, branch: row.branch, taskId: row.task_id, identity: cfg.git.identity }, d.signal ? { signal: d.signal } : {});
@@ -692,8 +777,9 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     // Landing: only a fast-forward of exactly B.
     d.db.exec("UPDATE integrations SET phase = 'landing' WHERE id = ?", row.id);
     row = getRow(d.db, row.id);
-    const l = await land(d.repo, { candidate: C, base: B, baseBranch: branch });
+    const l = team ? await swapTeamRef(d.repo, d.db, { branch, read: team, to: C }) : await land(d.repo, { candidate: C, base: B, baseBranch: branch });
     if (l.state === 'landed') {
+      if (team) await finishSwap(d.repo, d.db, branch);
       d.db.setMeta(INTEGRATION_BASE_META, C);
       // Only a landed candidate is "merged, but flaky": a requeue or transient failure must not report it.
       if (flaky.length) event('integration-flaky', row, { candidate: C, commands: flaky.map((f) => f.command), detail: flaky.map((f) => f.detail.slice(0, 500)) });
@@ -701,11 +787,11 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       // Event and notice before settle(): settle commits the row as `landed` and then runs the onSettled hook, and
       // recovery skips landed rows, so a crash after settle() would lose a notice queued later.
       d.db.addEvent('integrated', row.task_id, { id: row.id, candidate: C, base: B, head: row.head_sha, paths: paths.changed.slice(0, 200), changedCount: paths.changed.length });
-      integratedNotice(row.task_id, branch, C, paths.changed, flaky.length > 0);
-      await settle(row, 'landed', `merged into ${branch} at ${C} (${l.method})${flakyNote}`, flaky.length ? { outcome: FLAKY_OUTCOME } : {});
+      integratedNotice(row.task_id, target, C, paths.changed, flaky.length > 0);
+      await settle(row, 'landed', `merged into ${target} at ${C} (${l.method})${flakyNote}`, flaky.length ? { outcome: FLAKY_OUTCOME } : {});
       return null;
     }
-    if (l.state === 'moved') { requeue(row, 'base-moved', `${branch} moved from ${B} to ${l.current ?? '(none)'} before the landing`, true); return null; }
+    if (l.state === 'moved') { requeue(row, 'base-moved', `${branch} moved from ${l.expected} to ${l.current ?? '(none)'} before the landing`, true); return null; }
     if (l.state === 'dirty' || l.state === 'refused') {
       const why = l.state === 'dirty' ? `checkout not clean: ${l.checkout} has changes to ${l.paths.slice(0, 10).join(', ')}` : l.message;
       requeue(row, 'checkout-dirty', why, true);
@@ -720,17 +806,8 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     async function verifyCandidate(): Promise<VerifyResult> {
       d.db.exec("UPDATE integrations SET phase = 'verifying' WHERE id = ?", row.id);
       row = getRow(d.db, row.id);
-      const timeoutMs = d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg);
-      const out = await runVerification({
-        repo: d.repo, dir: d.integrationDir, runDir: d.runDir, candidate: C, logPath, timeoutMs,
-        setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
-        ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
-        shouldStop: stopRequested,
-        onSpawn: async (pid) => {
-          const id = await procIdentity(pid, proc);
-          d.db.exec('UPDATE integrations SET verify_pid = ?, verify_start = ?, verify_boot = ? WHERE id = ?', pid, id?.startTime ?? null, host?.bootId ?? null, row.id);
-        },
-      });
+      const out = await verify(cfg, C, logPath, (g) =>
+        d.db.exec('UPDATE integrations SET verify_pid = ?, verify_start = ?, verify_boot = ? WHERE id = ?', g.verify_pid, g.verify_start, g.verify_boot, row.id));
       d.db.exec('UPDATE integrations SET verify_pid = NULL, verify_start = NULL, verify_boot = NULL WHERE id = ?', row.id);
       return out;
     }

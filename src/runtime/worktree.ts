@@ -109,12 +109,12 @@ export async function ensureGitWorktreesDir(repo: string): Promise<void> {
   }
 }
 
-/** Creates or reuses branch agent/<slug> (from the base) and its worktree under worktrees/<slug>. */
-export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, baseBranch: string): Promise<BranchWorktree> {
+/** Creates or reuses branch agent/<slug> (from the base; `teamSha`: the team base of a checkout project) and its worktree under worktrees/<slug>. */
+export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, baseBranch: string, teamSha?: string | null): Promise<BranchWorktree> {
   const { repo } = layout;
   const branch = branchFor(slug);
   const worktree = join(layout.worktrees, slug);
-  const base = await resolveBaseBranch(repo, baseBranch);
+  const base = teamSha ? { branch: baseBranch, sha: teamSha } : await resolveBaseBranch(repo, baseBranch);
   let created = false;
   if (!(await headOf(repo, branch))) {
     await git(repo, ['branch', '--no-track', branch, base.sha]);

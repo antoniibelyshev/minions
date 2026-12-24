@@ -295,6 +295,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     baseBranch: config.git.baseBranch, remoteUrl: discovery.git.remoteUrl, gitIdentity: config.git.identity,
     ...(claudeAuth ? { claudeAuth } : {}),
     runtime,
+    ...(prevProject?.layout ? { layout: prevProject.layout } : {}),
     ...(prevProject?.telegramOwner ?? defaults.telegram?.owner ? { telegramOwner: prevProject?.telegramOwner ?? defaults.telegram?.owner } : {}),
   };
 
