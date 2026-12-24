@@ -16,6 +16,7 @@ import { EXIT_CODES, MinionsError, type ErrorCode } from '../core/errors.js';
 import { readJson } from '../core/fsutil.js';
 import { emit, redact, reportError } from '../core/output.js';
 import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js';
+import { launchUpdate } from '../host/update-launch.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
@@ -699,7 +700,7 @@ export function register(program: Command): void {
   const withExperiment = (c: Command) => c
     .option('--experiment <id>', 'make the change a time-boxed process experiment under this id: kept when --threshold is met, rolled back when it is missed (needs --landed, --metric and --threshold)')
     .option('--landed <n>', 'experiment: evaluate once this many tasks landed after the change')
-    .option('--metric <name>', 'experiment: median_tokens | median_wall_ms | repair_rate | approval_rate | landed_count')
+    .option('--metric <name>', 'experiment: median_tokens | median_wall_ms | repair_rate | approval_rate | landed_count | integration_retries | conflicts')
     .option('--threshold <expr>', 'experiment: what keeps the change, e.g. "median_tokens <= 0.8*baseline and repair_rate <= baseline+0.05"')
     .option('--baseline-landed <n>', 'experiment: landed tasks before the change that make the baseline (default: --landed)')
     .option('--project-note <text>', 'experiment: free text kept with the record')
@@ -1415,6 +1416,7 @@ export function register(program: Command): void {
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
         task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
         tasks: async () => { try { return await (await getBacklog()).listTasks(); } catch { return null; } },
+        startUpdate: async () => launchUpdate((await getConfig()).projectId),
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {
           const k = parseComputeKey(key);
@@ -1576,7 +1578,7 @@ export function register(program: Command): void {
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
-        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
+        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, checkoutProject: !!runtimeProjectFacts().checkout, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });
     }));

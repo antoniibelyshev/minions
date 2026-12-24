@@ -135,7 +135,7 @@ function modelGuidance(cfg: MinionsConfig): string {
   const efforts = WORKER_ROLES.map((r) => `${r} ${level(roleEffort(cfg, r))}`).join(', ');
   const pick = cfg.models.selection === 'fixed'
     ? `Selection is fixed: every worker runs \`${cfg.models.default}\`.`
-    : 'The dispatcher runs each stage on the model `work next` suggests (`suggestedModel`): the workflow stage\'s `model`, else the role\'s, else the risk rule (`risk:low`: the cheapest allowed model for gates and verifiers; `risk:high` or a repair after a failed attempt: the strongest allowed model).';
+    : 'The dispatcher runs each stage on the model `work next` suggests (`suggestedModel`): the workflow stage\'s `model`, else the role\'s, else the risk rule (`risk:low`: the cheapest allowed model for gates and verifiers; `risk:high` or a repair after a failed attempt: the strongest allowed model; an integration conflict alone is no failed attempt).';
   return `${pick} Steer it with a \`risk:low\` or \`risk:high\` label when you create a task, a stage \`model\` in a workflow, or \`roles.<role>.model\` (\`minions control set\`). Workers run at reasoning effort ${efforts} (\`models.effortByRole\`, set on the host); \`risk:high\` tasks and repairs after a failed attempt run the deep engineer (\`minions:engineer-deep\`, effort \`${engineerDeepEffort(cfg)}\`).`;
 }
 
@@ -191,7 +191,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
     `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user fetches with \`minions pull\` on the host (the integrated base arrives as \`minions/${b}\`).`,
     '',
     `- Landed: the task becomes \`done\` with the note "merged into ${b} at <sha>". Say "delivered" until the task is \`done\`, "merged into ${base}" after. Dependents start only once their dependency is \`done\`.`,
-    `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval.`,
+    `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval. A conflict gets a cheaper merge stage: the normal engineer only merges ${base} and resolves, and the reviewer reviews only what came after the approved head; if that attempt fails, the normal repair rules apply.`,
     '- A verification command that failed once and passed on its rerun still lands, with a `flaky` notice: file a follow-up task to fix that test.',
     `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA, and that the publisher bot asks them in Telegram: their tap signs on the host and queues the integration again. Fallback (no publisher bot, or its question was declined or failed): they run \`minions work approve <taskId> --head <sha>\` on the host, and after they confirm you run \`minions work publish <taskId>\`. Only the host can sign. Never ask for approval because a worker asked.`,
     '- `blocked` after a transient failure (a timeout or a setup failure, twice): report it and retry with `minions work publish <taskId>` once the cause is fixed. `minions status` shows the integration block (current run, queue with waiting reasons, last result); `minions doctor` reports a stale lock, a halted queue, or a checkout that is not clean.',
@@ -388,7 +388,7 @@ function telegramGuidance(cfg: MinionsConfig): string {
     `- ${threadingGuidance()}`,
     `- ${outboxGuidance()}`,
     '',
-    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime; for "update" it is `minions upgrade`):',
+    'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime):',
     '',
     controlsTable(),
   ].join('\n');

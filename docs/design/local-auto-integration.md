@@ -179,7 +179,32 @@ On `conflict`, `red` or `refused`: `main` is unchanged, the task goes to
 **`changes-requested`**, a repair cycle is counted (`maxRepairCyclesBeforeReplan` applies), and an `integration`
 evidence row is written. The next engineer brief gets a `priorFindings` entry with `role: integrator` (the conflicted
 paths or the failing command with its log tail, B and H) and `nextAction` "merge main into the branch, fix,
-re-test". Re-review then runs as for any new head.
+re-test". Re-review then runs as for any new head, except after a conflict (next section).
+
+### Merge stage
+
+Added 2026-12 (task-192). The retrospective of 2026-11-26 found 37 integration retries and a 39% repair rate over 80
+landed tasks, mostly conflicts, and one 7-file conflict cost 17.1M tokens. From the second repair cycle on, the repair
+rule started the deep engineer on the strongest model, and a full review followed, for work that is mostly "merge main and resolve".
+
+- **When.** The task's latest integration ended in `conflict` and no worker result was recorded since. It is a mode of the
+  producer stage the conflict sends the task back to, not a new role, status or workflow stage. The claim event records
+  `merge: true`.
+- **Model.** A conflict does not count as a failed attempt, so the normal engineer runs at its normal effort and model.
+  An explicit `risk:high` label, a stage hint and a role model still win.
+- **Brief.** A `merge` block (`approvedHead`, `conflict` with the paths, `instruction`) limits the work to merging the
+  base, resolving and running the fast checks.
+- **Review.** The gate's brief gets a `merge` block too: review only the commits after `approvedHead`. This needs an
+  approval of `approvedHead` that is valid at the current config revision, `approvedHead` contained in the new head, a
+  first repair claimed as a merge stage, and only `complete` results since. Otherwise the review is a full one.
+- **Fallback.** A failed merge attempt, a red verification or a reviewer finding after it is a normal repair, with the
+  deep-engineer rule. A drained or released merge attempt stays a merge stage. The conflict still counts as a repair
+  cycle, and at the replan limit the next attempt is a normal one, because the coordinator may have rewritten the task.
+- **Measure.** Outcome aggregates have `conflictRepairs`: the count, and the median and max tokens of the leases between a
+  conflict and the task's next integration (repair and re-review). It is computed on read from leases and usage events, so
+  tasks landed before this change give the "before" figure; compare it with the tasks landed after.
+
+Out of scope: a rebase or merge without a model, and changes to conflict detection.
 
 ### Drain, pause and upgrade
 

@@ -14,6 +14,8 @@
 //   shows it.
 // - `/budget` (Decisions 13 and 15): shows and changes the owner's USD and token caps, handled here and never routed to a coordinator, so a
 //   coordinator cannot raise its own caps. Changes go to the control overlay as the owner's (journaled, live).
+// - `/update` (Decision 31): the paired owner's word starts the detached updater of the host (src/host/update-launch.ts).
+//   Only this path starts it: nothing an agent can write (request, file, outbox item) does.
 // - Goal polls (Decision 20): an owner's vote on a runtime goal poll (`goal:<proposalId>`) is recorded in poll_votes
 //   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
 //   closed goal proposals are stopped.
@@ -84,6 +86,8 @@ export interface GatewayDeps {
   /** Whether a Telegram user id is the paired owner (access.json allowFrom); without it `/budget` changes are refused. */
   isOwner?: (userId: string | undefined) => Promise<boolean>;
   billing?: Billing;
+  /** `/update`: starts the host's updater, or says what a running one does; the one-line reply. Omitted: unavailable. */
+  startUpdate?: () => Promise<string>;
   /** Applies the owner's answer to a compute poll (`compute:<goal>:<fingerprint>`, Decision 18.2) before it is forwarded. */
   computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
   /** One backlog task with its notes (`/observe`'s bundle); null when unknown or unreadable. */
@@ -99,7 +103,7 @@ const num = (v: string | undefined): number | null => {
   return v !== undefined && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' | 'dashboard' };
+export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' | 'dashboard' | 'update' };
 
 /** Routes one owner message (a channel notification) to its session's inbox. */
 export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Promise<InboundResult> {
@@ -124,6 +128,11 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   if (dashboard) {
     await d.sender.send({ text: await dashboardReply(d, dashboard.recent, now), replyTo: num(n.meta.message_id) });
     return { command: 'dashboard' };
+  }
+  const update = n.meta.poll_id ? null : /^\/update(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (update) {
+    await d.sender.send({ text: await updateReply(d, update[1] ?? '', n.meta.user_id), replyTo: num(n.meta.message_id) });
+    return { command: 'update' };
   }
   const cfg = await d.config();
   // A poll vote: its message id is the poll's, which belongs to the asking session; it starts no thread.
@@ -151,6 +160,14 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   const reply = n.meta.reply_to_text ? { text: n.meta.reply_to_text, quote: n.meta.quote === 'partial' ? 'partial' as const : 'full' as const } : null;
   sendToSession(d.db, cfg, { key, text: body, state: d.state, messageId, reply, answers, meta: { via: 'gateway' }, now });
   return { key, rule };
+}
+
+/** `/update`: the paired owner only, no arguments. Never throws: a retried message must not start it again. */
+async function updateReply(d: GatewayDeps, args: string, userId: string | undefined): Promise<string> {
+  if (!d.isOwner || !(await d.isOwner(userId).catch(() => false))) return 'Only the paired owner updates minions.';
+  if (args.trim()) return 'Nothing started. /update takes no arguments: it updates minions and every project on this machine.';
+  if (!d.startUpdate) return 'Updating is unavailable here. Run `minions upgrade --all` on the host.';
+  try { return await d.startUpdate(); } catch (e) { return `The update did not start: ${shortReason(e)}`; }
 }
 
 /**
@@ -297,6 +314,7 @@ export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'budget', description: 'spend vs caps; /budget day|task <amount|off> (on a subscription the amount needs a token unit: k/M/B or "tokens")' },
   { command: 'observe', description: 'file what you saw with the evidence (bare: the whole project) into the intake project' },
   { command: 'dashboard', description: 'tasks in flight and the last finished ones, tokens and time per stage; /dashboard <n> finished tasks' },
+  { command: 'update', description: 'update minions: pull, build and upgrade every project on this machine' },
 ];
 
 export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps). On a subscription the amount needs a token unit (k/M/B or "tokens"); USD caps are enforced with API-key billing only.';

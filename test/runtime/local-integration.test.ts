@@ -10,6 +10,8 @@ import { autoMergeConfigReasons, dependencyDoneStatuses, localIntegrationEnabled
 import { listUnavailable, validateConfig } from '../../src/config/resolve.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { signApproval, verifyAnyApproval } from '../../src/core/approval.js';
+import { clearDrain, requestDrain } from '../../src/runtime/drain.js';
+import { drainHook } from '../../src/runtime/hooks.js';
 import { integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { defaults } from '../helpers.js';
@@ -123,6 +125,133 @@ describe('repair hand-back', () => {
     await integrate(env);
     expect(contains(env, repaired) && contains(env, B)).toBe(true);
     expect((await env.backlog.getTask('task-1')).status).toBe('done');
+  });
+
+  /** An approved task-1 whose integration conflicted, after `cycles` earlier repair cycles. */
+  async function conflicted(cycles: number, mutate?: (c: MinionsConfig) => void) {
+    const env = localEnv(mutate);
+    env.backlog.add({ id: 'task-1', title: 'Conflicting' });
+    const { head } = await approveTask(env, 'task-1', 'shared.txt', 'from the branch\n');
+    for (let i = 0; i < cycles; i++) env.db.incrementRepairs('task-1');
+    commitFile(env.layout.repo, 'shared.txt', 'from main\n');
+    await integrate(env);
+    return { env, head };
+  }
+  const nextStage = async (env: Env) => (await env.sched.next()).runnable[0]!;
+  /** Claims the merge stage, merges main and records the result; then the tester passes the new head. */
+  async function mergeMain(env: Env) {
+    const eng = await env.sched.claim('task-1', 'engineer');
+    gitSync(eng.worktree, 'merge', '-q', '-X', 'ours', '-m', 'merge main', 'main');
+    const head = gitSync(eng.worktree, 'rev-parse', 'HEAD');
+    await env.sched.record(eng.leaseId, result({ branch: eng.branch, headSha: head, modifiedPaths: ['shared.txt'] }));
+    const t = await env.sched.claim('task-1', 'tester');
+    await env.sched.record(t.leaseId, result({ branch: t.branch, headSha: head, modifiedPaths: ['shared.txt'] }));
+    return { eng, head };
+  }
+
+  it('a conflict runs a merge stage: the normal engineer on a later repair cycle, then a review of only the merge', async () => {
+    const { env, head } = await conflicted(1);
+    const n = await nextStage(env);
+    expect(n).toMatchObject({ agentType: 'minions:engineer', modelRule: 'default' });
+    expect(n.reason).toContain('merge stage');
+    const { eng, head: merged } = await mergeMain(env);
+    expect(eng.merge).toMatchObject({ approvedHead: head, conflict: expect.stringContaining('shared.txt') });
+    expect(eng.merge!.instruction).toMatch(/Merge main into the branch/);
+
+    const rev = await env.sched.claim('task-1', 'reviewer');
+    expect(rev.merge?.approvedHead).toBe(head);
+    expect(rev.merge!.instruction).toContain(`${head}..${merged}`);
+
+    // A finding on the merge is a normal repair: the deep engineer without a merge block, then a full review.
+    await env.sched.record(rev.leaseId, result({ status: 'needs_changes', verdict: 'request-changes', branch: rev.branch, headSha: merged, modifiedPaths: [] }));
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'changes-requested' });
+    expect(await nextStage(env)).toMatchObject({ agentType: 'minions:engineer-deep', modelRule: 'repair-after-failure' });
+    expect((await mergeMain(env)).eng.merge).toBeUndefined();
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('a failed merge attempt falls back to the deep engineer; a released one stays a merge stage', async () => {
+    const { env } = await conflicted(0);
+    await env.sched.release((await env.sched.claim('task-1', 'engineer')).leaseId, 'test');
+    expect(await nextStage(env)).toMatchObject({ agentType: 'minions:engineer' });
+    const eng = await env.sched.claim('task-1', 'engineer');
+    expect(eng.merge).toBeDefined();
+    await env.sched.record(eng.leaseId, result({ status: 'partial', branch: eng.branch, headSha: eng.expectedHead, modifiedPaths: [] }));
+    expect(await nextStage(env)).toMatchObject({ agentType: 'minions:engineer-deep', modelRule: 'repair-after-failure' });
+    expect((await env.sched.claim('task-1', 'engineer')).merge).toBeUndefined();
+  });
+
+  it('a drained merge attempt stays a merge stage, and the review after it is still of only the merge', async () => {
+    const { env, head } = await conflicted(1);
+    const flag = { drainFlag: join(env.root, 'state', 'run', 'drain') };
+    const eng = await env.sched.claim('task-1', 'engineer');
+    requestDrain(env.db, flag, 'upgrade');
+    await drainHook({ hook_event_name: 'PreToolUse', agent_id: 'agent-1', agent_type: 'minions:engineer', tool_name: 'Bash', tool_input: {}, cwd: eng.worktree }, () => ({ db: env.db }));
+    const r = await env.sched.record(eng.leaseId, result({ status: 'partial', branch: eng.branch, headSha: eng.expectedHead, modifiedPaths: [] }));
+    expect(r).toMatchObject({ drain: true, to: 'changes-requested' });
+    clearDrain(env.db, flag, 'test');
+    env.db.setPaused({ starts: false });
+
+    const n = await nextStage(env);
+    expect(n).toMatchObject({ agentType: 'minions:engineer', modelRule: 'default' });
+    expect(n.reason).toContain('merge stage');
+    expect((await mergeMain(env)).eng.merge?.approvedHead).toBe(head);
+    expect((await env.sched.claim('task-1', 'reviewer')).merge?.approvedHead).toBe(head);
+  });
+
+  it('an explicit risk:high label still runs the deep engineer in a merge stage', async () => {
+    const { env } = await conflicted(0);
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { labels: ['risk:high'] });
+    const n = await nextStage(env);
+    expect(n).toMatchObject({ agentType: 'minions:engineer-deep' });
+    expect(n.reason).toContain('merge stage');
+  });
+
+  it('the review is a full one when the approval was given under an earlier config revision', async () => {
+    const { env } = await conflicted(0);
+    env.config.configRevision += 1;
+    expect((await mergeMain(env)).eng.merge).toBeDefined();
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('the review is a full one when the merge attempt was partial and a later repair completed', async () => {
+    const { env } = await conflicted(0);
+    const eng = await env.sched.claim('task-1', 'engineer');
+    expect(eng.merge).toBeDefined();
+    await env.sched.record(eng.leaseId, result({ status: 'partial', branch: eng.branch, headSha: eng.expectedHead, modifiedPaths: [] }));
+    await mergeMain(env);
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('the review is a full one when the new head no longer contains the approved one', async () => {
+    const { env } = await conflicted(0);
+    const eng = await env.sched.claim('task-1', 'engineer');
+    expect(eng.merge).toBeDefined();
+    gitSync(eng.worktree, 'reset', '-q', '--hard', 'main');
+    const head = commitFile(eng.worktree, 'shared.txt', 'rewritten\n');
+    await env.sched.record(eng.leaseId, result({ branch: eng.branch, headSha: head, modifiedPaths: ['shared.txt'] }));
+    const t = await env.sched.claim('task-1', 'tester');
+    await env.sched.record(t.leaseId, result({ branch: t.branch, headSha: head, modifiedPaths: ['shared.txt'] }));
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('a normal attempt after a replan at the repair limit gets no merge block, and its review is a full one', async () => {
+    const { env } = await conflicted(0, (c) => { c.execution.maxRepairCyclesBeforeReplan = 1; });
+    const task = await env.backlog.getTask('task-1');
+    expect(task.status).toBe('awaiting-human');
+    await env.backlog.updateTask('task-1', task.version, { status: 'changes-requested' });
+    expect((await mergeMain(env)).eng.merge).toBeUndefined();
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('a red verification is no merge stage: the second cycle runs the deep engineer', async () => {
+    const env = localEnv((c) => { c.verification.commands = ['exit 3']; });
+    env.backlog.add({ id: 'task-1', title: 'Red' });
+    await approveTask(env, 'task-1');
+    env.db.incrementRepairs('task-1');
+    await integrate(env);
+    expect(await nextStage(env)).toMatchObject({ agentType: 'minions:engineer-deep', modelRule: 'repair-after-failure' });
+    expect((await env.sched.claim('task-1', 'engineer')).merge).toBeUndefined();
   });
 
   it('base.merge deny (supervised): approval ends delivered and the integrator never runs', async () => {

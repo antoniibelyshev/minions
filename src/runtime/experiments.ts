@@ -19,12 +19,12 @@ import {
   changeApplied, controlRevert, getPath, parseKey, type ControlChange, type ControlCommit, type ControlDeps, type KeyChange,
 } from './control.js';
 import type { RuntimeDb } from './db.js';
-import { median } from './outcomes.js';
+import { conflictCounts, median } from './outcomes.js';
 
 export const EXPERIMENT_FINISHED = 'experiment-finished';
 export const EXPERIMENT_KEYS: readonly RegExp[] = [/^roles\.[^.]+\.(model|effort)$/, /^(models|workflows|dispatch|execution)\./, /^verification\.commands$/];
 
-export const METRICS = ['median_tokens', 'median_wall_ms', 'repair_rate', 'approval_rate', 'landed_count'] as const;
+export const METRICS = ['median_tokens', 'median_wall_ms', 'repair_rate', 'approval_rate', 'landed_count', 'integration_retries', 'conflicts'] as const;
 export type Metric = (typeof METRICS)[number];
 /** null: no data (approval_rate without a review). */
 export type MetricValues = Record<Metric, number | null>;
@@ -109,7 +109,7 @@ export function parseThreshold(text: string): Threshold {
 
 // ---------------------------------------------------------------- metrics
 
-interface Landed { task_id: string; tokens: number; wall_ms: number; repair_cycles: number }
+interface Landed { task_id: string; tokens: number; wall_ms: number; repair_cycles: number; integration_retries: number }
 /** The last `n` tasks landed up to `at`. */
 const landedBefore = (db: RuntimeDb, at: string, n: number) =>
   db.all<Landed>("SELECT * FROM task_outcomes WHERE outcome = 'landed' AND recorded_at <= ? ORDER BY recorded_at DESC, task_id DESC LIMIT ?", at, n);
@@ -122,12 +122,16 @@ function metricValues(db: RuntimeDb, rows: Landed[]): MetricValues {
   const verdicts = db.all<{ result_json: string }>(`SELECT result_json FROM leases WHERE status = 'completed' AND result_valid = 1
     AND result_json IS NOT NULL AND task_id IN (SELECT value FROM json_each(?))`, JSON.stringify(rows.map((r) => r.task_id)))
     .map((l) => (JSON.parse(l.result_json) as { verdict?: string }).verdict).filter((v) => v !== undefined);
+  const mean = (f: (r: Landed) => number) => (rows.length ? rows.reduce((a, r) => a + f(r), 0) / rows.length : null);
   return {
     median_tokens: rows.length ? median(rows.map((r) => r.tokens)) : null,
     median_wall_ms: rows.length ? median(rows.map((r) => r.wall_ms)) : null,
     repair_rate: rows.length ? rows.filter((r) => r.repair_cycles > 0).length / rows.length : null,
     approval_rate: verdicts.length ? verdicts.filter((v) => v === 'approve').length / verdicts.length : null,
     landed_count: rows.length,
+    integration_retries: mean((r) => r.integration_retries),
+    // Found by the integrator or by a reviewer.
+    conflicts: mean((r) => { const c = conflictCounts(db, r.task_id, r.integration_retries); return c.conflict + c.reviewer; }),
   };
 }
 

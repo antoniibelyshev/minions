@@ -183,7 +183,7 @@ No mode grants repository admin rights or overrides employer policy, organizatio
 
 ## Working with the team
 
-Talk to the coordinator in plain language in the attached terminal, or over Telegram. `minions start` attaches you to the **terminal session**, one interactive Claude Code session in window 0 of the tmux session `coordinator`. It has no Telegram tools and never resets itself: clear it with `/clear` (`minions coordinator handoff` writes a carry-over note first if you want one). The rest of the work runs in headless coordinator sessions under the session supervisor: one per Telegram thread, `general`, and one per task with an open decision. With Telegram, the gateway (`minions telegram gateway`, no model) routes your messages to those sessions and answers `/budget`, `/sessions`, `/observe` and `/dashboard [n]` (the `minions status --dashboard` view in a phone-width block, with the last n finished tasks: default 5, at most 20); its log follows in window 1 (`Ctrl-b n`). Without Telegram there is no gateway: due notices (deliveries, blockers, questions; at most 20 at a time) appear at your next prompt in the terminal session, and `minions status` lists the pending ones.
+Talk to the coordinator in plain language in the attached terminal, or over Telegram. `minions start` attaches you to the **terminal session**, one interactive Claude Code session in window 0 of the tmux session `coordinator`. It has no Telegram tools and never resets itself: clear it with `/clear` (`minions coordinator handoff` writes a carry-over note first if you want one). The rest of the work runs in headless coordinator sessions under the session supervisor: one per Telegram thread, `general`, and one per task with an open decision. With Telegram, the gateway (`minions telegram gateway`, no model) routes your messages to those sessions and answers `/budget`, `/sessions`, `/observe`, `/dashboard [n]` (the `minions status --dashboard` view in a phone-width block, with the last n finished tasks: default 5, at most 20) and `/update`; its log follows in window 1 (`Ctrl-b n`). Without Telegram there is no gateway: due notices (deliveries, blockers, questions; at most 20 at a time) appear at your next prompt in the terminal session, and `minions status` lists the pending ones.
 
 For example:
 
@@ -599,7 +599,7 @@ minions channel set auto           # only if the command says the channel is "te
 minions down && minions start
 ```
 
-There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe` and `/dashboard` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
+There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe`, `/dashboard` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
 
 The publisher's bot stays separate, because the hub's bot is reachable from every project.
 
@@ -769,23 +769,30 @@ The full command reference is in [docs/cli.md](cli.md). `minions help --all` pri
 
 ## Update from Telegram
 
-Write "update" (or "update minions", "upgrade") to a project's coordinator. It records an upgrade request and answers in one line. The host service (the publisher service, see [Publishing](#publishing)) does the rest with fixed commands; no model runs on the host:
+Send `/update` in the Telegram chat of any project. It updates minions and every project on the machine. Only the paired owner can send it. The gateway handles it without a model, and it needs no publisher bot and no host service. You get one line that it started and one report at the end; a second `/update` meanwhile answers what the running one is doing. The steps run in a separate process on the host, so they survive the restart of the gateway:
 
-1. **Wait.** It starts once no project has an active worker or a running integration, and looks again every minute. The publisher bot also asks about the request; you need not answer, and Not now cancels it while it waits.
-2. **Refresh the CLI** from the source it was installed from:
+1. **Pull and build**, by how the CLI was installed:
 
-| Installed with | What the update does |
+| Installed with | What `/update` does |
 | - | - |
-| `npm install -g <checkout>` or `npm link` (a link) | Builds that checkout in place, as it is. It fetches nothing: land or pull your fixes there first. Uncommitted changes or a diverged branch do not stop it; the report names them |
-| `./install.sh` (packed) | Builds, packs and installs again as `install.sh` does: from the registered minions checkout, else from a fresh clone of the GitHub repository's default branch |
+| `npm install -g <checkout>` or `npm link` (a link) | Fetches the checkout's upstream and the agents' landed work (as `minions pull` does), fast-forwards your base branch to the commit that has both, and builds it (`npm ci` first when `package-lock.json` changed) |
+| `./install.sh` (packed) | Builds, packs and installs again as `install.sh` does: from the registered minions checkout as it is, else from a fresh clone of the GitHub repository's default branch |
 | A git URL | `npm uninstall -g minions`, then `npm install -g <the same URL>` without the old commit. npm does not record a branch name, so this takes the default branch |
 | Anything else | Nothing: the report has the command to run by hand |
 
-3. **Upgrade every project** with `minions upgrade --all`. Stopped projects are skipped.
-4. **Check** that every coordinator that ran before is healthy again within 5 minutes. If the build or install fails after the old CLI was backed up, or a coordinator stays unhealthy, the previous CLI is restored and the projects are upgraded back onto it. For a linked checkout only `dist/` is restored; your sources are not touched.
-5. **Report** in one message through the publisher bot: old and new version, projects, duration, or why it failed or was rolled back. Without a publisher bot the message comes through the project you asked in.
+2. **Upgrade every running project** with `minions upgrade --all`. It drains the workers itself, so `/update` does not wait for idle projects. Stopped projects are skipped.
+3. **Check** that every coordinator that ran before is healthy again within 5 minutes. If the build or install fails after the old CLI was backed up, or a coordinator stays unhealthy, the previous CLI is restored and the projects are upgraded back onto it. For a linked checkout only `dist/` is restored; the pulled commits stay.
+4. **Report**: old and new version, the commits brought in (linked checkout; at most 10 are listed), projects, duration, or why it stopped, failed or was rolled back.
 
-**No tests run before the switch.** This keeps the loop fast: the build must succeed, and the rollback covers a CLI that breaks the runtime. Run your tests before you land the fix. The service must run a version that has this feature, so the first upgrade to it is by hand.
+**When the pull is not clean, nothing is built.** `/update` never forces, stashes, merges or rebases. If your branch, its upstream and the agents' work have diverged, an uncommitted change to a tracked file is in the way, or the checkout is on another branch, it leaves the checkout as it was and reports the command to run. An upstream that cannot be reached (for example an SSH remote: the updater has no ssh-agent) is named in the report, and the update goes on with the agents' work.
+
+**Your `/update` approves the agents' commits.** They are built and run on your machine without another review, as if you ran `minions pull` and `npm run build`. No tests run before the switch: the build must succeed, and the rollback covers a CLI that breaks the runtime.
+
+**If an update is interrupted** (a reboot, a crash), send `/update` again: it finishes or rolls back the interrupted one and reports. If no chat answers because the CLI is gone, install the newest backup by hand: `npm install -g <minions home>/manager/cli-backup/<newest>.tgz`. The log is `<minions home>/service/update.log`.
+
+If you write "update" in plain words, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `minions pull`, `npm run build` in the checkout, then `minions upgrade --all`.
+
+**Upgrade requests.** With the [publisher service](#publishing) installed, a request recorded with `minions settings requests add upgrade` still works: the service applies it once no project has an active worker or a running integration, with the same build, check and rollback, and reports through the publisher bot. Agents can write such a request, so it builds a linked checkout as it is and pulls nothing.
 
 ## Recovery, upgrades, and uninstall
 
