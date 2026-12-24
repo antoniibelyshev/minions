@@ -8,7 +8,7 @@ import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { porcelainPaths } from '../../src/runtime/integration.js';
 import {
   adoptIntegrationBase, enqueueIntegration, INTEGRATION_BASE_META, integrationHalt, integrationLock,
-  integrationRows, integratorAlive, runIntegrator, VERIFY_EVIDENCE, type IntegratorDeps,
+  integrationRows, integratorAlive, runIntegrator, runVerification, VERIFY_EVIDENCE, type IntegratorDeps,
 } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { defaults } from '../helpers.js';
@@ -283,6 +283,27 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const r = await runIntegrator(s.deps);
     expect(r.settled.map((x) => x.phase)).toEqual(['red']);
     expect(mainOf(s.repo)).toBe(s.B);
+  });
+
+  it('keeps the reason as the first line of a transient detail when the output tail is long (timeout, setup failure)', async () => {
+    const e = setup();
+    const long = 'i=0; while [ $i -lt 30 ]; do printf "%0300d\\n" $i; i=$((i+1)); done';
+    const verify = (setupCommands: string[], commands: string[]) => runVerification({
+      repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
+      logPath: join(e.root, 'verify.log'), env: e.deps.env, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false,
+    });
+    const hang = `${long}; exec sleep 30`;
+    const t = await verify([], [hang]);
+    if (t.state !== 'transient') throw new Error(t.state);
+    expect(t.timeout).toEqual({ command: hang, after: '0 min' });
+    expect(t.detail.split('\n')[0]).toBe(`\`${hang}\` timed out after 0 min`);
+    expect(t.detail).toMatch(/0029$/);
+    expect(t.detail).toHaveLength(3_000);
+
+    const s = await verify([`${long}; exit 3`], ['true']);
+    if (s.state !== 'transient') throw new Error(s.state);
+    expect(s.timeout).toBeUndefined();
+    expect(s.detail.split('\n')[0]).toBe(`setup command \`${long}; exit 3\` failed (exit 3)`);
   });
 
   it('refuses to land anything without verification commands (transient at once: the task is blocked with the hint)', async () => {

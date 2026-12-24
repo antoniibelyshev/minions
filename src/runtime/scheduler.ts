@@ -1480,8 +1480,8 @@ export class Scheduler {
    * Records the verify step's result for `head`. Green: evidence with the head's tree (the reviewer starts; the
    * integrator skips a candidate with that tree). Red: a repair cycle as after a request-changes (the failing command
    * and its output tail reach the engineer as a `verify` finding); the limit sends the task to awaiting-human. Transient
-   * (timeout, exit 127, setup): blocked with a setup hint, as in the integrator. Ignored when the head moved or a lease
-   * started meanwhile. `hold` = the decision the coordinator must take.
+   * (timeout, exit 127, setup): blocked, with the last output lines for a timeout and a setup hint otherwise. Ignored
+   * when the head moved or a lease started meanwhile. `hold` = the decision the coordinator must take.
    */
   async settleVerification(taskId: string, head: string, commands: string[], v: VerifyResult): Promise<{ status: TaskStatus | null; message: string; hold?: { kind: 'replan' | 'blocked'; message: string } }> {
     const cfg = this.config;
@@ -1519,7 +1519,11 @@ export class Scheduler {
     } else {
       evidence('transient', { detail: v.detail.slice(-3_000) });
       status = 'blocked';
-      message = `the verification of ${short} could not run (a setup problem, not a code failure): ${v.detail.split('\n')[0]!.slice(0, 400)}. Fix the setup (verification.setupCommands, the tools the commands need), then set the task back to ${task.status}`;
+      const [reason, ...output] = v.detail.split('\n');
+      const last = output.filter((l) => l.trim()).slice(-3).map((l) => l.trim().slice(0, 200)).join(' | ');
+      message = v.timeout
+        ? `the verification of ${short} timed out after ${v.timeout.after} on \`${v.timeout.command.slice(0, 400)}\` (${last ? `the last output lines: ${last}` : 'no output'}). Look for a hanging test, or set the task back to ${task.status} to run it again`
+        : `the verification of ${short} could not run (a setup problem, not a code failure): ${reason!.slice(0, 400)}. Fix the setup (verification.setupCommands, the tools the commands need), then set the task back to ${task.status}`;
       hold = { kind: 'blocked', message };
     }
     if (status !== task.status) await this.backlog.updateTask(taskId, task.version, { status });
