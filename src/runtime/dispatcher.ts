@@ -535,12 +535,15 @@ export class Dispatcher {
   private async startPeriodicIfDue(cfg: MinionsConfig, sched: Scheduler): Promise<boolean> {
     const p = cfg.verification.periodic;
     if (!p || this.d.db.drain()) return false;
-    const base = await headOf(sched.layout.repo, cfg.git.baseBranch).catch(() => null);
+    // Null while a checkout project has no team base.
+    const team = await sched.teamHead().catch(() => null);
+    const branch = team?.branch ?? cfg.git.baseBranch;
+    const base = sched.checkout ? team?.sha : await headOf(sched.layout.repo, branch).catch(() => null);
     if (!base || !periodicDue(this.d.db, cfg, base, this.now())) return false;
-    this.log(`dispatch: periodic verification of ${cfg.git.baseBranch} at ${base.slice(0, 12)} (${p.commands.join('; ')})`);
+    this.log(`dispatch: periodic verification of ${branch} at ${base.slice(0, 12)} (${p.commands.join('; ')})`);
     this.occupy('periodic', async () => {
       const v = await this.d.verify!({ key: 'periodic', head: base, commands: p.commands, setupCommands: cfg.verification.setupCommands ?? [], timeoutMs: verifyTimeoutMs(cfg), shouldStop: () => !!this.d.db.drain() });
-      const taskId = await settlePeriodic({ db: this.d.db, backlog: sched.backlog, cfg, now: this.now() }, base, v);
+      const taskId = await settlePeriodic({ db: this.d.db, backlog: sched.backlog, cfg, now: this.now(), branch }, base, v);
       this.log(`dispatch: periodic verification at ${base.slice(0, 12)}: ${v.state}${taskId ? ` (${taskId} created)` : ''}`);
     });
     return true;

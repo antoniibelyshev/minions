@@ -881,7 +881,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     // An abort kills the merge's git children, so a non-clean result then says nothing about the task.
     if (cand.state !== 'clean' && stopRequested()) return stopped('during the merge');
     if (cand.state === 'already-merged') { await settle(row, 'landed', `${row.head_sha} is already contained in ${branch} (${B})`); return null; }
-    if (cand.state === 'conflict') { await settle(row, 'conflict', `merging ${row.head_sha} into ${branch} (${B}) conflicts in: ${cand.files.join(', ')}`); return null; }
+    if (cand.state === 'conflict') { await settle(row, 'conflict', `merging ${row.head_sha} into ${target} (${B}) conflicts in: ${cand.files.join(', ')}`); return null; }
     if (cand.state === 'refused') { await settle(row, 'refused', cand.message); return null; }
     if (cand.state === 'error') { await transient(row, cand.message); return null; }
     const C = cand.candidate;

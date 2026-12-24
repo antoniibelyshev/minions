@@ -135,12 +135,15 @@ export async function ensureTeamRef(repo: string, o: TeamState & { landed: strin
   return { action, at, old: minions, shared: restore?.shared ?? main };
 }
 
-/** The team base a claim starts from. Held (CAPACITY: the dispatcher just tries again) while there is none. */
-export async function claimBase(repo: string, branch: string, rec: TeamRecord): Promise<string> {
+/** What the base of `tb` is called: `minions/<branch>` when it is ahead of the owner's branch. */
+export const teamBaseName = (tb: TeamBase, branch: string): string => tb.relation === 'ahead' ? `minions/${branch}` : branch;
+
+/** The team base a claim starts from, with its name. Held (CAPACITY: the dispatcher just tries again) while there is none. */
+export async function claimBase(repo: string, branch: string, rec: TeamRecord): Promise<{ branch: string; sha: string }> {
   const bad = await repoState(repo, branch);
   if (bad) throw new MinionsError('CAPACITY', `Claims wait: ${bad.message}.`, bad.hint);
   const tb = rec.swap ? null : await teamBase(repo, { ...rec, branch });
-  if (tb?.base) return tb.base;
+  if (tb?.base) return { branch: teamBaseName(tb, branch), sha: tb.base };
   throw new MinionsError('CAPACITY', `Claims wait: ${branch} and minions/${branch} have no common base now (${tb?.relation ?? 'a landing is being recorded'}).`, 'The integrator checks every minute; see `minions status`.');
 }
 

@@ -14,6 +14,8 @@ export const RegistryEntrySchema = z.object({
   autostart: z.boolean().optional(),
   /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
   intake: z.boolean().optional(),
+  /** The project's topic in the owner's Telegram group (absent: the project has a bot of its own). */
+  topicId: z.number().int().positive().optional(),
 }).strict();
 export type RegistryEntry = z.infer<typeof RegistryEntrySchema>;
 

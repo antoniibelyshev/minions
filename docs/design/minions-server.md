@@ -1,7 +1,7 @@
 # The minions server: one host service for all projects
 
-Status: **design only (task-209), nothing built.** The owner settled S1 to S7 on 2026-12-23 (Telegram thread
-1000000000018); this document designs within them. The build tasks are under
+Status: **being built**; an entry under Implementation tasks says "Built in" when it has landed.
+The owner settled S1 to S7 on 2026-12-23 (Telegram thread 1000000000018); this document designs within them. The build tasks are under
 [Implementation tasks](#implementation-tasks). Summary: [autonomy.md Decision 26](autonomy.md#decision-26-the-minions-server-owner-2026-12-23-design).
 
 Goal (owner, 2026-12-23): "One minions server for all my projects". Measures:
@@ -925,6 +925,12 @@ The coordinator runs the live parts.
 - One poller; updates split by topic, votes by poll id; every row of the routing table has a test with a fake Bot API.
 - Other senders, anonymous admins, forwards and other chats are dropped without an answer.
 - An update is queued on disk before Telegram's offset advances, and survives a crash before confirmation.
+- Built in `src/host/topic-hub.ts` (`TopicHub`), called from the publisher's poll loop. It is active only while
+  `telegram.group` is in `defaults.json`; task 10's `/here` writes it, so until then nothing changes. Task 8 uses
+  `pending()` (the project's `getUpdates` and its confirmation) and `recordPoll()` (`service/polls.json`). General
+  messages are only logged until task 10. Presses are still accepted from the owner's private chat, because the prompts
+  stay there until task 10. Presses and General messages are handled after the offset is saved, so a crash can lose one
+  but never runs it twice.
 
 **8. Topic hub: the project socket.** Depends: 7. Size: src 140, tests 230.
 - A project's request cannot reach another chat or topic, another project's poll or file, or an unlisted method.

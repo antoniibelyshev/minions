@@ -9,6 +9,7 @@
 // - The owner's lists win over both; a name in both lists is active.
 import type { MinionsConfig } from '../config/schema.js';
 import { gateGit } from './git-hardening.js';
+import { teamBase, type TeamRecord } from './team-base.js';
 import { resolveBaseBranch } from './worktree.js';
 
 export const SRC_ROOT = 'src root';
@@ -75,12 +76,19 @@ function treeComponents(lsTree: string): string[] {
   return [...new Set(names.filter((n) => n !== null))];
 }
 
-/** Reads the table from the repository (read-only); tasks are branch names without `agent/`. */
-export async function maturityReport(repo: string, cfg: MinionsConfig, now: Date = new Date(), git: typeof gateGit = gateGit): Promise<MaturityReport> {
+/** The commit the table is read at. While a checkout project (`team`) has no base, minions/<branch> still has the landings. */
+async function tableHead(repo: string, branch: string, team: TeamRecord | null): Promise<string> {
+  if (!team) return (await resolveBaseBranch(repo, branch)).sha;
+  const tb = await teamBase(repo, { ...team, branch });
+  return tb.base ?? tb.minions ?? tb.main;
+}
+
+/** Reads the table from the repository (read-only); tasks are branch names without `agent/`. `team`: the record of a checkout project. */
+export async function maturityReport(repo: string, cfg: MinionsConfig, now: Date = new Date(), team: TeamRecord | null = null): Promise<MaturityReport> {
   const s = maturitySettings(cfg);
   const since = new Date(now.getTime() - s.windowDays * 86_400_000).toISOString();
-  const { sha } = await resolveBaseBranch(repo, cfg.git.baseBranch);
-  const out = async (...args: string[]) => (await git(repo, args)).stdout;
+  const sha = await tableHead(repo, cfg.git.baseBranch, team);
+  const out = async (...args: string[]) => (await gateGit(repo, args)).stdout;
   const tree = async (commit: string) => treeComponents(await out('ls-tree', commit, 'src/', 'packages/'));
   const start = (await out('rev-list', '-1', '--first-parent', `--before=${since}`, sha)).trim();
   const log = await out('log', '--first-parent', '-m', '--merges', `--since=${since}`, '--name-only', '--format=%x00%s', sha);

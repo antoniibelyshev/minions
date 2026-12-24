@@ -11,12 +11,13 @@ import { Dispatcher, readHolds, type DispatchHold } from '../../src/runtime/disp
 import { helperKindOf } from '../../src/host/helper-orphans.js';
 import { preBashHook } from '../../src/runtime/hooks.js';
 import {
-  BACKSTOP_MS, cancelJob, findJob, hm, jobPaths, jobRow, queueJob, runJobShim, type JobExit, type JobHost, type ShimInput,
+  BACKSTOP_MS, cancelJob, findJob, hm, jobPaths, jobRow, queueJob, runJobShim, systemJobHost, type JobExit, type JobHost, type ShimInput,
 } from '../../src/runtime/jobs.js';
 import type { SuperviseOutcome } from '../../src/runtime/runner/supervise.js';
 import { capacityOf, Scheduler } from '../../src/runtime/scheduler.js';
+import { saveTeam } from '../../src/runtime/team-base.js';
 import type { Task } from '../../src/backlog/types.js';
-import { makeDefaultEnv } from './fixtures.js';
+import { commitFile, gitSync, makeDefaultEnv } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts); the job shim is never spawned (FakeHost).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -30,7 +31,7 @@ class FakeHost implements JobHost {
   integration = false;
   private next = 1000;
   constructor(private readonly sha: string) {}
-  async resolveRef() { return this.sha; }
+  async resolveRef(..._: Parameters<JobHost['resolveRef']>) { return this.sha; }
   async prepare(_sha: string, tree: string) { mkdirSync(tree, { recursive: true }); return null; }
   async spawn(jobId: string) { const pid = this.next++; this.procs.add(pid); this.spawned.push(jobId); return pid; }
   async identity(pid: number) { return { startTime: `start-${pid}`, bootId: 'boot-1' }; }
@@ -40,7 +41,7 @@ class FakeHost implements JobHost {
   integrationBusy() { return this.integration; }
 }
 
-function setup(mutate?: (c: MinionsConfig) => void) {
+function setup(mutate?: (c: MinionsConfig) => void, checkout = false) {
   const env = makeDefaultEnv((c) => { c.execution.maxActiveTasks = 2; mutate?.(c); });
   const host = new FakeHost(env.baseSha);
   const notified: DispatchHold[] = [];
@@ -49,7 +50,7 @@ function setup(mutate?: (c: MinionsConfig) => void) {
   const paths = { briefs: join(state, 'briefs'), results: join(state, 'results'), state };
   const dispatcher = () => new Dispatcher({
     db: env.db, paths, config: async () => structuredClone(env.config),
-    scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths, now: () => now }),
+    scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths, now: () => now, checkout }),
     launch: async () => ({ done: new Promise(() => undefined), pid: () => 1, sessionId: () => null }),
     taskStatus: async (_s, id) => (await env.backlog.getTask(id)).status, notify: (h) => { notified.push(h); },
     jobs: host, now: () => now,
@@ -205,6 +206,25 @@ describe('jobs: run detached, collect, zero worker tokens', () => {
     await disp.pass();
     expect(jobRow(s.env.db, b.id)).toMatchObject({ state: 'failed', stop_reason: 'lost', attempt: 1 });
   });
+});
+
+it('a checkout project: a job on `base` runs on minions/main while main waits, and stays queued without a common base', async () => {
+  const { env, host, dispatcher, jobTask, now } = setup(undefined, true);
+  const { repo } = env.layout;
+  host.resolveRef = systemJobHost({ repo }).resolveRef;
+  const wt = join(env.root, 'landed');
+  gitSync(repo, 'worktree', 'add', '--detach', wt, 'main');
+  const minions = commitFile(wt, 'landed.txt', 'landed');
+  gitSync(repo, 'update-ref', 'refs/remotes/minions/main', minions);
+  saveTeam(env.db, { shared: env.baseSha, swap: { to: 'x', shared: null } });
+  jobTask('task-1');
+  const { id } = await queueJob(env.db, env.backlog, 'task-1', { now: now() });
+  const disp = dispatcher();
+  await disp.pass();
+  expect(jobRow(env.db, id)).toMatchObject({ state: 'queued', sha: null });
+  saveTeam(env.db, { swap: null });
+  await disp.pass();
+  expect(jobRow(env.db, id)).toMatchObject({ state: 'running', sha: minions });
 });
 
 describe('jobs: restart-safe', () => {

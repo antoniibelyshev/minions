@@ -189,6 +189,7 @@ describe('aggregates since the last retrospective', () => {
     ["The head cannot land: the brief's base 299918b3 (task-256) conflicts with it in two docs files", true],
     ['The branch is based on 47f01b52 and conflicts with main (908e96d7) in src/host/status-all.ts', true],
     ['Merge conflict with `main`.', true],
+    ['The branch conflicts with minions/main in docs/cli.md', true],
     ['Merge main and resolve the conflict in docs/cli.md', true],
     ['The conflicts with main must be resolved first.', true],
     ['docs/cli.md:12 still has <<<<<<< HEAD', true],
