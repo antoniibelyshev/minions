@@ -190,9 +190,9 @@ function conflictRepairTokens(db: RuntimeDb, taskId: string): number[] {
   });
 }
 
-// How a finding names the base: `main`, "main branch", or "base" as a noun of its own (not "the main reason", "main.ts"
+// How a finding names the base: `main`, `minions/main`, "main branch", or "base" as a noun of its own (not "the main reason", "main.ts"
 // or "base class").
-const BASE = String.raw`(?:(?<!\bthe )(?<![\w./-])(?:origin/)?main(?![\w'’/-]|\.\w)|\bmain branch\b|\bbase(?: branch\b| [0-9a-f]{7,40}\b|(?=\W*$|[,:)\x60]| \(| (?:in|at|and|now|moved|conflicts?)\b)))`;
+const BASE = String.raw`(?:(?<!\bthe )(?<![\w./-])(?:origin/|minions/)?main(?![\w'’/-]|\.\w)|\bmain branch\b|\bbase(?: branch\b| [0-9a-f]{7,40}\b|(?=\W*$|[,:)\x60]| \(| (?:in|at|and|now|moved|conflicts?)\b)))`;
 const BASE_CONFLICT = [
   // "conflicts with main", "a merge conflict in two files with the current base"
   String.raw`\bconflict(?:s|ed|ing)?\b(?:(?!\bwith\b).){0,60}\bwith\s+(?:(?:the|its|current|latest|new|moved|brief['’]s|task['’]s)\s+)*\x60?${BASE}`,
