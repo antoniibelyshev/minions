@@ -87,10 +87,14 @@ Measured on `main` at `5c6f7768` (the merge of F-4, task-144.10) with the comman
 | Aliases | 1 | 0 | -1 | 5 |
 | Settings keys | 124 (28 sections) | **110** (26 sections) | -14 | 6 |
 | Test files under `test/` | 201: 138 unit, 63 integration | 218: 156 unit, 62 integration | +17 | 7 |
-| Unit tests (now with 10 unit test files of `packages/`) | 2,303 (2,300 passed, 3 skipped) | 2,495 (2,494 passed, 1 skipped) | +192 | 8 |
+| Unit tests | 2,303 (2,300 passed, 3 skipped) | 2,495 (2,494 passed, 1 skipped) | +192 | 8 |
 
 The line count is not like for like: task-181 moved most of `src/telegram` to `packages/telegram-channel`, which
 command 1 does not count (2,811 lines under its `src/` today).
+
+Command 7 counts `test/` only, command 8 the whole unit tier: 166 files today, the 156 above plus 10 of the 11 test files
+under `packages/` (the 11th, `channel-lock-processes.test.ts`, is in the integration tier). On 2026-11-14 there were none
+under `packages/`.
 
 The host-only packages, from [host-only-runtime.md](host-only-runtime.md#removals), "Removals" (command 1 at the head
 of each branch against its base; other work landed between them, so one row's end is not the next row's start):
