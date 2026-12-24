@@ -22,7 +22,9 @@ import { backgroundQueue, realOps, runProjectPasses, type PublisherCore } from '
 import { loadRegistry, updateRegistry } from '../../src/host/registry.js';
 import { sleepPass } from '../../src/host/sleep.js';
 import { humanStatusAll, collectStatusAll } from '../../src/host/status-all.js';
+import { updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import { buildProgram } from '../../src/program.js';
+import { listChangeRequests, markChangeRequest, recordRequest } from '../../src/runtime/change-requests.js';
 import { pauseControl } from '../../src/runtime/commands.js';
 import { openDb, type RuntimeDb } from '../../src/runtime/db.js';
 import { initFromTemplate, withHome } from './fixtures.js';
@@ -48,6 +50,10 @@ function runtime(t: Team, args: string[]): unknown {
     case 'status': return { paused: t.db.paused(), pauseChanges: t.db.pauseChanges(), draining: null, activeLeases: Array.from({ length: t.workers }, (_, i) => ({ id: `l${i}` })) };
     case 'pause': case 'resume': return pause(args[0]);
     case 'work': return args[1] === 'autopilot' ? { dispatcher: t.dispatcher ? 'live' : 'stale' } : { jobs: t.jobs.map((state) => ({ state })) };
+    case 'settings':
+      if (args[2] === 'add') return recordRequest(t.db, { kind: 'upgrade', reason: args[5] });
+      if (args[2] === 'mark') return markChangeRequest(t.db, args[3]!, args[5]!, args[7]);
+      return { requests: listChangeRequests(t.db) };
     case 'coordinator':
       if (args[1] === 'sync') t.live = t.dispatcher = true;
       if (args[1] === 'stop-helpers') t.dispatcher = false;
@@ -70,16 +76,16 @@ async function cli(t: Team, ...args: string[]): Promise<string> {
 }
 
 /** The host service: one more of these is a restart. `told` is what arrives in General. */
-function server() {
+function server(update: Partial<UpdateDeps> = {}) {
   const told: string[] = [];
   const core = { notify: async (text: string) => { told.push(text); } } as unknown as PublisherCore;
   const queue = backgroundQueue((l) => told.push(l));
-  const pass = sleepPass();
+  const passes = [sleepPass(), updatePass(update)];
   const idle = () => vi.waitFor(() => expect(queue.busy()).toBe(false));
   return {
     told, queue, idle,
     say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue, here: async () => '' }),
-    minute: async () => { await runProjectPasses(await realOps().projects(), [pass], { publisher: core, log: () => undefined, queue }); },
+    minute: async () => { await runProjectPasses(await realOps().projects(), passes, { publisher: core, log: () => undefined, queue }); },
   };
 }
 const entry = async (t: Team) => (await loadRegistry()).projects[t.id]!;
@@ -191,6 +197,58 @@ describe('sleep and wake', () => {
     await updateRegistry((r) => { delete r.projects[shop.id]!.sleeping; r.projects[shop.id]!.autostart = true; return r; });
     await service.minute();
     expect(shop.db.paused().starts).toBe(false);
+  });
+});
+
+describe('update in General', () => {
+  it('waits for the busy project by name, records one request, and applies it in the queue while chat is answered', async () => {
+    const { shop, blog } = teams;
+    let built!: () => void;
+    const root = join(home.root, 'cli');
+    service = server({
+      installed: async () => ({ path: root, realPath: root, kind: 'link', version: '0.1.0', stamp: null, resolved: null, running: true }),
+      check: () => new Promise((r) => { built = () => r({ action: 'none' } as never); }),
+      runner: async (_c, args) => ({ code: 0, stdout: args.includes('--all') ? JSON.stringify({ ok: true, data: { projects: [] } }) : '', stderr: '' }),
+    });
+    mkdirSync(join(blog.repo, 'src'), { recursive: true }); // the minions project
+    writeFileSync(join(blog.repo, 'src', 'cli.ts'), '');
+    writeFileSync(join(blog.repo, 'package.json'), '{"name":"minions"}');
+    const requests = () => [shop, blog].map((t) => listChangeRequests(t.db, { all: true }).map((r) => [r.reason, r.status]));
+    const reason = 'owner: update from General';
+    await cli(blog, 'down');
+    blog.workers = 1; // left behind by a reboot: a team that sleeps is not waited for
+    shop.workers = 2;
+
+    await service.say('update the readme'); // not the command: records nothing
+    await service.say('update');
+    await service.say('/update@minions_bot');
+    await service.say('status');
+    expect(service.told.slice(1)).toEqual([
+      'Recorded. Waiting for shop: 2 active worker lease(s).', 'An update is requested. Waiting for shop: 2 active worker lease(s).',
+      expect.stringMatching(/\nAn update is requested\. Waiting for shop: 2 active worker lease\(s\)\.$/),
+    ]);
+    await service.minute();
+    await service.idle();
+    expect(requests()).toEqual([[], [[reason, 'proposed']]]);
+
+    shop.workers = 0;
+    await cli(shop, 'down'); // every project sleeps
+    service.told.length = 0;
+    let started!: () => void;
+    service.queue.add(() => new Promise((r) => { started = r; })); // a start never meets a half-replaced CLI
+    await service.minute();
+    expect(requests()).toEqual([[], [[reason, 'proposed']]]);
+    started();
+    await vi.waitFor(() => expect(built).toBeTypeOf('function'));
+    await service.say('update');
+    await service.say('wake shop');
+    await service.minute();
+    expect([service.told, shop.live]).toEqual([[expect.stringMatching(/^An update is already running: getting and building/), 'Waking shop.'], false]);
+    built();
+    await service.idle();
+    expect(service.told.slice(2)).toEqual([expect.stringMatching(/^Minions was already at the newest version/), 'shop is awake.']);
+    expect([shop.live, blog.live]).toEqual([true, false]);
+    expect(requests()).toEqual([[], [[reason, 'applied']]]);
   });
 });
 

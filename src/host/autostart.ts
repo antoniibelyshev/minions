@@ -75,7 +75,7 @@ async function runtimeExec(p: PublisherProject, args: string[], input: string): 
   return (await host.prepared()) && (await host.exec(args, opts)).code === 0;
 }
 
-/** Waits until no update replaces the CLI. The lock is not held: the service's own update waits for the queue (update-pass.ts). */
+/** Waits until no update replaces the CLI. The lock is not held: the service's own update runs in the same queue (update-pass.ts). */
 export async function updateEnded(): Promise<void> {
   let release: (() => void) | null;
   while (!(release = takeUpdateLock())) await new Promise((r) => setTimeout(r, 5000));
