@@ -11,7 +11,7 @@ import { atomicWrite } from '../core/fsutil.js';
 import { hangGuarded, HOOK_SETTINGS_TIMEOUT_S } from './hook-guard.js';
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { runtimeMode } from '../core/cli-helpers.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
@@ -24,6 +24,7 @@ import {
 } from '../../packages/telegram-channel/src/index.js';
 import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
+import { runtimeProjectFacts } from './change-requests.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
@@ -118,6 +119,8 @@ export interface HostHardening {
   telegramStateDir?: string;
   /** tmux socket directory of this user (/private/tmp/tmux-<uid>), denied to sandboxed commands. */
   tmuxDir?: string;
+  /** `layout: "checkout"`: the owner's repository, whose git directory the agents' worktrees share. */
+  checkout?: { repoPath: string; gitCommonDir: string; baseBranch: string };
 }
 
 /** Credential locations agents never need (relative to ~): keys, cloud CLIs, logins, browsers, mail, histories. */
@@ -178,13 +181,18 @@ export function hostHardeningFromEnv(env: NodeJS.ProcessEnv = process.env, paths
   const root = env.MINIONS_HOME || (basename(dirname(projectDir)) === 'projects' ? dirname(dirname(projectDir)) : undefined);
   let otherProjects: string[] = [];
   if (root) try { otherProjects = readdirSync(join(root, 'projects')).map((n) => join(root, 'projects', n)).filter((d) => d !== projectDir); } catch { /* none */ }
+  const { checkout, repoPath = '', gitCommonDir = '', baseBranch } = runtimeProjectFacts(paths.configJson);
   return {
+    ...(checkout ? { checkout: { repoPath, gitCommonDir, baseBranch: baseBranch ?? '' } } : {}),
     home, workspace: paths.workspace, state: paths.state, secretsDir: paths.secretsDir,
     credentialsDir: credentialStoreDir(), projectDir, hostRoot: root, pluginDir: paths.pluginDir, otherProjects,
     readable: readableToolDirs(home, env, [process.execPath, ...(process.argv[1] ? [process.argv[1]] : [])]),
     tmuxDir: typeof process.getuid === 'function' ? `/private/tmp/tmux-${process.getuid()}` : undefined,
   };
 }
+
+/** The host runtime's hardening from the environment (null in the container). */
+export const defaultHost = (): HostHardening | null => runtimeMode() === 'host-runtime' ? hostHardeningFromEnv() : null;
 
 /**
  * The minions data root, only when it is a safe deny target: explicit, or <root>/projects/<id>; never
@@ -198,6 +206,35 @@ function dataRootOf(h: HostHardening): string | null {
 
 /** `//abs/path` permission-rule form of an absolute path. */
 const ruleAbs = (p: string) => `/${p.startsWith('/') ? p : `/${p}`}`;
+
+/**
+ * A checkout project's rules (docs/design/minions-server.md, S3 "Sandbox"): the owner's working tree is closed, of the git
+ * directory only new objects and `agent/*` are writable. The write denies name what is closed by default too, because
+ * Claude Code may open the shared git directory itself; a glob has no negation, so branches with "a" are denied by name.
+ * Never an `Edit` deny on the whole repository: it becomes a sandbox write deny that beats the allows, and commits fail.
+ */
+function checkoutRules({ repoPath, gitCommonDir: g, baseBranch }: NonNullable<HostHardening['checkout']>) {
+  if (!baseBranch || [repoPath, g].some((p) => !isAbsolute(p) || /[*?[\]]/.test(p))) {
+    throw new MinionsError('PRECONDITION', `No sandbox rules for the repository "${repoPath}" (git directory "${g}").`, 'Run `minions start` again; the path must not contain *, ?, [ or ].');
+  }
+  const packed = existsSync(join(g, 'packed-refs')) ? readFileSync(join(g, 'packed-refs'), 'utf8') : '';
+  const branches = [...readdirSync(join(g, 'refs', 'heads')), ...[...packed.matchAll(/ refs\/heads\/([^/\n]+)/g)].map((m) => m[1]!)];
+  const heads = new Set([baseBranch, '[0-9_b-z]*', ...branches.filter((b) => b.toLowerCase() !== 'agent')]);
+  const denyWrite = ['config', 'config.worktree', 'hooks', 'info', 'modules', 'HEAD', 'index', 'packed-refs', 'objects/pack', 'objects/info',
+    'refs/remotes', 'refs/stash', 'refs/tags', 'logs/HEAD', 'logs/refs/remotes', 'logs/refs/stash', ...[...heads].flatMap((b) => [`refs/heads/${b}`, `logs/refs/heads/${b}`]),
+    ...['commondir', 'gitdir', 'config.worktree'].map((f) => `worktrees/*/${f}`)].map((p) => join(g, p));
+  const tree = readdirSync(repoPath).map((n) => join(repoPath, n)).filter((p) => !under(g, p));
+  return {
+    deny: [`Read(${ruleAbs(repoPath)})`, `Read(${ruleAbs(repoPath)}/**)`, ...[...tree, ...denyWrite].flatMap((p) => [`Edit(${ruleAbs(p)})`, `Edit(${ruleAbs(p)}/**)`])],
+    denyRead: [repoPath],
+    allowRead: [g],
+    // A readable tool dir in or around the repository (~/go) would open the tree, or make its deny beat the one allow in it.
+    overlaps: (dir: string) => under(dir, repoPath) || under(repoPath, dir),
+    allowWrite: ['objects', 'refs/heads/agent', 'logs/refs/heads/agent'].map((p) => join(g, p)),
+    // All worktrees' git dirs: withLeaseFences opens a lease's own. Not an Edit rule, which it could not take back.
+    denyWrite: [...denyWrite, join(g, 'worktrees')],
+  };
+}
 
 export function hostSettings(h: HostHardening): { sandbox: Record<string, unknown>; deny: string[]; blockReadsOutsideWorkingDirectories: true } {
   const root = dataRootOf(h);
@@ -233,6 +270,8 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   const ws = ruleAbs(h.workspace);
   deny.push(`Edit(${ws}/repo/.git/config)`, `Edit(${ws}/repo/.git/config.worktree)`, `Edit(${ws}/repo/.git/hooks/**)`,
     `Edit(${ws}/repo/.git/worktrees/*/config.worktree)`, `Edit(${ws}/**/.claude/**)`, `Edit(${ws}/**/.mcp.json)`);
+  const co = h.checkout ? checkoutRules(h.checkout) : null;
+  if (co) deny.push(...co.deny);
   // Keychain and credential CLIs (best effort: the sandbox and the file store are the real protection).
   deny.push('Bash(security *)', 'Bash(security)', 'Bash(secret-tool *)', 'Bash(secret-tool)', 'Bash(gh auth *)');
   // Git options that change configuration or programs (the allowlist below has no `git config` either).
@@ -252,13 +291,13 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
       failIfUnavailable: true,
       filesystem: {
         // Tool caches are redirected into the state dir (hostRuntimeVars), so no home paths are writable.
-        allowWrite: [h.workspace, h.state],
-        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs],
+        allowWrite: [h.workspace, h.state, ...(co?.allowWrite ?? [])],
+        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, ...(co?.denyWrite ?? [])],
         // The whole data root is unreadable; the agent's own dirs, the shim and its config/plugin are re-opened.
         denyRead: [...secretHome, ...(root ? [root] : []), h.credentialsDir, join(h.secretsDir, 'anthropic-api-key'), join(h.secretsDir, 'telegram-bot-token'), join(h.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE),
-          join(h.secretsDir, 'env'), ...tmuxDirs],
+          join(h.secretsDir, 'env'), ...tmuxDirs, ...(co?.denyRead ?? [])],
         allowRead: [...new Set([h.workspace, h.state, join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
-          ...(h.readable ?? [])])],
+          ...(h.readable ?? []).filter((d) => !co?.overlaps(d)), ...(co?.allowRead ?? [])])],
       },
       network: {
         allowedDomains: HOST_SANDBOX_DOMAINS,
@@ -302,6 +341,21 @@ export interface LeaseFence {
   readable: string[];
   /** The lease's own: its CLAUDE_CONFIG_DIR, log, scratch dir and results subdir (readable and writable). */
   own: string[];
+  /** Checkout project: `<git common dir>/worktrees`, the lease's own git dir in it (writable) and the others. */
+  git?: { dir: string; own: string; others: string[] };
+}
+
+/**
+ * The lease's own git dir among the repository's worktrees, found by its `gitdir` file: an agent cannot write that one,
+ * but it can write a worktree's `.git` file, or put a symlink in the workspace (so only the workspace path is resolved).
+ */
+export function leaseGitDirs(commonDir: string, workspace: string, worktree: string): NonNullable<LeaseFence['git']> {
+  const dir = join(commonDir, 'worktrees');
+  const dotGit = join(realOr(workspace), relative(workspace, worktree), '.git');
+  const all = readdirSync(dir).map((n) => join(dir, n));
+  const own = all.find((d) => existsSync(join(d, 'gitdir')) && resolve(d, readFileSync(join(d, 'gitdir'), 'utf8').trim()) === dotGit);
+  if (!own) throw new MinionsError('PRECONDITION', `${worktree} is not a worktree of ${commonDir}.`);
+  return { dir, own, others: all.filter((d) => d !== own) };
 }
 
 /**
@@ -315,7 +369,7 @@ export interface LeaseFence {
  * a sandbox (coordinator.sandbox false, container runtime).
  */
 export function withLeaseFences(settings: Record<string, unknown>, f: LeaseFence): Record<string, unknown> {
-  const sandbox = settings.sandbox as { filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[] } } | undefined;
+  const sandbox = settings.sandbox as { filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[]; denyWrite: string[] } } | undefined;
   if (!sandbox) return settings;
   const fs = sandbox.filesystem;
   return {
@@ -326,7 +380,8 @@ export function withLeaseFences(settings: Record<string, unknown>, f: LeaseFence
         ...fs,
         denyRead: [...fs.denyRead, ...f.shared.map((d) => `${d}/**/*`)],
         allowRead: [...new Set([...fs.allowRead, ...f.readable, ...f.own])],
-        allowWrite: [...new Set([...fs.allowWrite, ...f.own])],
+        allowWrite: [...new Set([...fs.allowWrite, ...f.own, ...(f.git ? [f.git.own] : [])])],
+        ...(f.git ? { denyWrite: [...fs.denyWrite.filter((p) => p !== f.git!.dir), ...f.git.others] } : {}),
       },
     },
   };
@@ -389,7 +444,7 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
  */
 export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean } = {}): Record<string, unknown> {
   const auth = opts.auth ?? runtimeAuthMethod();
-  const host = opts.host === undefined ? (runtimeMode() === 'host-runtime' ? hostHardeningFromEnv() : null) : opts.host;
+  const host = opts.host === undefined ? defaultHost() : opts.host;
   const hs = host ? hostSettings(host) : null;
   const sandboxed = !!hs && cfg.coordinator?.sandbox !== false;
   const bypass = configuredPermissionMode(cfg) === 'bypassPermissions';

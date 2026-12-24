@@ -87,7 +87,7 @@ describe('starting an experiment', () => {
     const s = withBaseline();
     const refused: Record<string, unknown>[] = [
       { capabilities: { 'git.commit': 'ask' } }, { delivery: { merge: 'disabled' } }, { sensitivePaths: ['x/**'] }, { architecture: 'ask' },
-      { coordinator: { permissionMode: 'default' } }, { verification: { reviewerRequired: false } }, { roles: { reviewer: { promptText: 'x' } } },
+      { coordinator: { permissionMode: 'default' } }, { verification: { reviewerRequired: false } }, { verification: { periodic: { commands: ['true'] } } }, { roles: { reviewer: { promptText: 'x' } } },
       { routine: { planWhenIdle: false } }, { budgets: { dailyTokens: 5 } }, { publish: { mode: 'direct' } }, { models: { effort: 'low' }, delivery: { integrationTimeoutMinutes: 5 } },
     ];
     for (const partial of refused) {
@@ -180,6 +180,17 @@ describe('evaluation', () => {
     expect(readOverlay(s.state)).toMatchObject({ revision: 4, config: { roles: { reviewer: { model: 'opus' } }, execution: { maxActiveTasks: 5 } } });
     expect(readJournal(s.state).at(-1)).toMatchObject({ op: 'undo', undid: 2, keys: [KEY], actor: 'dispatcher', experiment: 'h1' });
     expect(s.reports).toHaveLength(1);
+  });
+
+  it('verification.preReview (H2): accepted, evaluated and restored to its previous value', async () => {
+    const s = withBaseline();
+    await controlSet(s.control(), 'verification.preReview', 'always', 'before');
+    await s.start({ experiment: 'h2' }, (d) => controlSet(d, 'verification.preReview', 'trust-engineer', 'H2'));
+    expect(withControl(s.base, s.state).verification.preReview).toBe('trust-engineer');
+    landed(s.db, 110); landed(s.db, 120);
+    await s.evaluate();
+    expect(s.one()).toMatchObject({ id: 'h2', result: 'rolled-back', keys: [{ key: 'verification.preReview', old: 'always', new: 'trust-engineer' }] });
+    expect(withControl(s.base, s.state).verification.preReview).toBe('always');
   });
 
   it('rolls back an unset, and removes a key that was not set before', async () => {
