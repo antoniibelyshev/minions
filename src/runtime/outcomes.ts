@@ -21,6 +21,7 @@
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
 import { formatMinutes } from './idle.js';
+import { CONFLICT_CHECK_EVIDENCE } from './integrator.js';
 import type { WorkerResult } from './results.js';
 
 export const OUTCOMES = ['landed', 'cancelled', 'blocked'] as const;
@@ -247,7 +248,7 @@ export interface OutcomeAggregate {
   retryCauses?: { conflict: number; approvalRequeue: number };
   /** Request-changes results that report a merge conflict with the base (never a retry); absent from an older runtime. */
   reviewerConflicts?: number;
-  /** Conflicts found by the check before the review: absent until that check exists (task-264.1 fills it). */
+  /** Conflicts found by the check before the review (never a retry nor a reviewer conflict); absent from an older runtime. */
   preReviewConflicts?: number;
   /** Integration conflicts that got a repair, and the tokens each cost (repair and re-review); absent from an older runtime (status-all). */
   conflictRepairs?: { count: number; medianTokens: number; maxTokens: number };
@@ -282,6 +283,7 @@ export function outcomeAggregate(db: RuntimeDb, since: string, tasks: Regression
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
     retryCauses: { conflict: total('conflict'), approvalRequeue: total('approvalRequeue') }, reviewerConflicts: total('reviewer'),
+    preReviewConflicts: sum((r) => db.evidenceOfKind(r.taskId, CONFLICT_CHECK_EVIDENCE).filter((e) => e.outcome === 'conflict').length),
     conflictRepairs: { count: conflicts.length, medianTokens: median(conflicts), maxTokens: Math.max(0, ...conflicts) },
     interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
     ...(tasks ? { regressions: sum((r) => r.regressions ?? 0), regressionRate: rate(rows.filter((r) => r.outcome === 'landed' && r.regressions).length, byOutcome.landed) } : {}),

@@ -17,7 +17,7 @@
 import type { MinionsConfig } from '../config/schema.js';
 import { matchesAny } from '../config/capabilities.js';
 import type { RunResult } from '../core/exec.js';
-import { cfgArgs, FULL_SHA, isolatedCommitTree, isolatedMergeTree, tail, withEmptyHome, withIsolatedRepo, type IsolatedRepo } from './isolated-git.js';
+import { cfgArgs, FULL_SHA, isolatedCommitTree, isolatedMergeTree, tail, withEmptyHome, withIsolatedRepo, type IsolatedRepo, type MergeTreeResult } from './isolated-git.js';
 import { allowlistedGit, filterOverrides, gateGit, hardenedGitArgs } from './git-hardening.js';
 import { parseWorktreeList } from './worktree.js';
 
@@ -97,6 +97,10 @@ export async function integrationCandidate(repo: string, o: CandidateInput, opts
     return { state: 'error', message: `the integration candidate was not built: ${errText(e)}`, ...ids };
   }
 }
+
+/** Whether merging `head` into `base` conflicts (the check before the review). An isolated merge-tree: no ref, index or work tree changes. */
+export const checkMerge = (repo: string, base: string, head: string): Promise<MergeTreeResult> =>
+  withIsolatedRepo(repo, (iso) => isolatedMergeTree(iso, base, head, 'the conflict check'));
 
 export type ChangedPathsResult = { ok: true; changed: string[]; sensitive: string[] } | { ok: false; message: string };
 

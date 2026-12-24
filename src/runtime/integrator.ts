@@ -408,6 +408,8 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
 
 /** Evidence kind of the dispatcher's verify step: outcome pass | red | transient | skipped, details {tree?, commands, ...}. */
 export const VERIFY_EVIDENCE = 'verify';
+/** Evidence kind of the conflict check before the review: outcome clean | conflict | error, details {base, detail}. */
+export const CONFLICT_CHECK_EVIDENCE = 'conflict-check';
 
 /**
  * The tree the verify step passed for (task, head) running at least `commands`, or null. The integrator lands a

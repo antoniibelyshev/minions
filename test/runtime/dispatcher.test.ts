@@ -11,8 +11,9 @@ import { asWorkerInput, preBashHook, stopHook, WORKER_LEASE_ENV } from '../../sr
 import { parseStreamLine, summarizeWorkerLog, workerEnv } from '../../src/runtime/dispatch-launch.js';
 import { clipDetail, verifiedTree, type VerifyResult } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
+import type { MergeTreeResult } from '../../src/runtime/isolated-git.js';
 import { PERIODIC_META, type VerifyRun } from '../../src/runtime/verify-step.js';
-import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
+import { commitFile, gitSync, makeDefaultEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -509,6 +510,82 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     await drive(disp);
     expect(periodic()).toHaveLength(2);
     expect([...env.backlog.tasks.values()].filter((t) => t.labels.includes('verify:periodic'))).toHaveLength(1);
+  });
+});
+
+describe('dispatcher: the conflict check before the review (docs/design/local-auto-integration.md, Merge stage)', () => {
+  interface Brief { merge?: { source: string; approvedHead?: string; conflict: string; instruction: string }; priorFindings: { role: string }[] }
+  /** Runs task-1 with a merge check that gives `answers` in turn (then clean), and records the order of what ran. */
+  function checked(answers: (() => MergeTreeResult)[], mutate?: (c: MinionsConfig) => void, script: Script = (i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {})) {
+    const order: string[] = [], log: string[] = [], calls: [string, string][] = [];
+    const briefs: Brief[] = [];
+    const s = setup((i) => {
+      order.push(i.stage.agentType);
+      briefs.push(JSON.parse(readFileSync(join(paths(s.env).briefs, `${i.claim.leaseId}.json`), 'utf8')) as Brief);
+      return script(i);
+    }, (c) => { c.verification.commands = ['npm run test:unit']; mutate?.(c); }, undefined, {
+      verify: async () => { order.push('verify'); return { state: 'passed' }; },
+      mergeCheck: async (base, head) => { order.push('check'); calls.push([base, head]); return (answers.shift() ?? (() => ({ state: 'clean' as const, tree: 't' })))(); },
+      log: (l) => { log.push(l); },
+    });
+    s.env.backlog.add({ id: 'task-1' });
+    const outcomes = () => s.env.db.evidenceOfKind('task-1', 'conflict-check').map((e) => e.outcome);
+    return { ...s, order, log, calls, briefs, outcomes };
+  }
+  const conflict = () => ({ state: 'conflict' as const, files: ['src/a.ts', 'docs/b.md'] });
+
+  it('a conflicting head goes to the merge stage before any verification or review, even on a later repair cycle', async () => {
+    const s = checked([conflict]);
+    s.env.db.incrementRepairs('task-1');
+    await drive(s.disp);
+    // The normal engineer: the conflict is no failed attempt.
+    expect(s.order).toEqual(['minions:engineer', 'check', 'minions:engineer', 'check', 'verify', 'minions:reviewer']);
+    const [first] = s.env.db.leases({ taskId: 'task-1', all: true });
+    expect(s.calls[0]).toEqual([gitSync(s.env.layout.repo, 'rev-parse', 'main'), first!.head_sha]);
+    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', conflict: expect.stringMatching(/conflicts in: src\/a\.ts, docs\/b\.md$/), instruction: expect.stringContaining('git merge main') });
+    expect(s.briefs[1]!.merge).not.toHaveProperty('approvedHead');
+    // Nothing was approved before the merge: a full review, without the resolved finding.
+    expect(s.briefs[2]!.merge).toBeUndefined();
+    expect(s.briefs[2]!.priorFindings.map((f) => f.role)).not.toContain('conflict-check');
+    expect(s.outcomes()).toEqual(['conflict', 'clean']);
+    expect(s.log.join('\n')).toMatch(/task-1: conflict found before the review.*src\/a\.ts, docs\/b\.md/);
+    expect(s.env.db.repairCycles('task-1')).toBe(2);
+    expect((await s.env.backlog.getTask('task-1')).status).toBe('delivered');
+  });
+
+  it.each([
+    ['clean', () => ({ state: 'clean' as const, tree: 't' }), /merges cleanly into main/],
+    ['error', () => ({ state: 'error' as const, message: 'git merge-tree failed: boom' }), /conflict check of \w+ failed, the normal path goes on: git merge-tree failed: boom/],
+    ['error', () => { throw new Error('no object store'); }, /the normal path goes on: no object store/],
+  ])('%s: logged and recorded, then verify and review as before', async (outcome, answer, line) => {
+    const s = checked([answer]);
+    await drive(s.disp);
+    expect(s.order).toEqual(['minions:engineer', 'check', 'verify', 'minions:reviewer']);
+    expect(s.outcomes()).toEqual([outcome]);
+    expect(s.log.join('\n')).toMatch(line);
+    expect(s.env.db.repairCycles('task-1')).toBe(0);
+  });
+
+  it('a merge stage whose head conflicts again is sent back once more; the repair limit still ends it with a replan hold', async () => {
+    const s = checked([conflict, conflict, conflict], (c) => { c.execution.maxRepairCyclesBeforeReplan = 3; });
+    await drive(s.disp);
+    expect(s.order).toEqual(['minions:engineer', 'check', 'minions:engineer', 'check', 'minions:engineer', 'check']);
+    expect(s.briefs[2]!.merge?.source).toBe('pre-review');
+    expect((await s.env.backlog.getTask('task-1')).status).toBe('awaiting-human');
+    expect(s.notified.map((h) => h.kind)).toEqual(['replan']);
+  });
+
+  it('a partial result is not checked, and a failed merge attempt is a normal repair that still names the conflict', async () => {
+    let n = 0;
+    const s = checked([conflict], undefined, () => (++n === 2 ? { status: 'partial' } : {}));
+    await s.disp.pass(); await s.disp.settled();
+    await s.disp.pass(); await s.disp.settled();
+    expect(s.order).toEqual(['minions:engineer', 'check', 'minions:engineer']);
+    clearHold(s.env.db, 'task-1', 'test');
+    await s.disp.pass(); await s.disp.settled();
+    expect(s.order[3]).toBe('minions:engineer-deep');
+    expect(s.briefs[2]!.merge).toBeUndefined();
+    expect(s.briefs[2]!.priorFindings.map((f) => f.role)).toContain('conflict-check');
   });
 });
 
