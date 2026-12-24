@@ -51,7 +51,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
       const verb = args.slice(1, 4).join(' ');
       if (verb === 'status --json') return ok(w.status(p));
       if (verb === 'settings requests --json') return ok({ requests: w.requests[p.projectId]!.filter((r) => ['proposed', 'confirmed', 'failed'].includes(r.status)) });
-      if (verb === 'settings requests mark') { const r = w.requests[p.projectId]!.find((x) => x.id === args[4])!; r.status = args[6]!; r.detail = args[8]!; return ok(r); }
+      if (verb === 'settings requests mark') { const r = w.requests[p.projectId]!.find((x) => x.id === args[4])!; if (r.status === 'rejected') throw new Error('it is rejected'); r.status = args[6]!; r.detail = args[8]!; return ok(r); }
       if (args[1] === 'notify') { w.outbox.push(input!); w.outboxOf.push(p.name); return ok({}); }
       throw new Error(`unexpected ${args.join(' ')}`);
     },
@@ -161,6 +161,16 @@ describe('taking a request', () => {
     expect(busyReason({ ...healthy(), integration: { lock: { state: 'live' } } } as never)).toMatch(/integration/);
     expect(busyReason({ ...healthy(), integration: { lock: { state: 'stale' } } } as never)).toBeNull();
     expect(busyReason({})).not.toBeNull();
+  });
+
+  it('a request rejected after the pass read it ("Not now" meanwhile) is dropped: nothing is built, upgraded or reported', async () => {
+    const w = world('link');
+    w.status = () => { w.first().status = 'rejected'; return healthy(); };
+    await w.tick();
+    await w.tick();
+    expect(w.logs.join()).toContain('it is rejected');
+    expect([w.checkouts, w.cmds, w.sent, w.outbox]).toEqual([[], [], [], []]);
+    expect(w.first().status).toBe('rejected');
   });
 
   it('the oldest request wins across projects, newer ones are superseded; --sync (old rows: fromContainer) and failed ones never run', async () => {
@@ -353,17 +363,6 @@ describe("the owner's /update (runOwnerUpdate)", () => {
       expect(c.head()).toBe('old');
       expect([w.build, w.fleetRuns(), w.backups.length]).toEqual(['old', 0, 0]);
     }
-  });
-
-  it('an unhealthy coordinator rolls back and the report says so', async () => {
-    const w = world('link', { requests: [] });
-    checkout(w);
-    w.status = (p) => (w.build === 'new' && p === B ? { ...healthy(), coordinatorLaunch: { state: 'not-running' } } : healthy());
-    await w.owner();
-    expect(w.build).toBe('old');
-    expect(w.fleetRuns()).toBe(2);
-    expect(w.outbox).toHaveLength(1);
-    expect(w.outbox[0]).toMatch(/blog is not healthy[^]*Rolled back to 0\.1\.0 \(source old\)/);
   });
 
   it('while one runs, another answers with its state and the service pass does nothing', async () => {

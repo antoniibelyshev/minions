@@ -190,7 +190,11 @@ export function updatePass(deps: Partial<UpdateDeps> = {}): ProjectPass {
           if (!found) return;
           st.current = found;
           await save(st);
-          await mark(o, projects, found, 'confirmed', 'the host service is applying it');
+          try { await mark(o, projects, found, 'confirmed', 'the host service is applying it'); } catch (e) {
+            st.current = null; // "Not now" was pressed after take() read it, or the runtime is away: an open request is taken again
+            await save(st);
+            throw e;
+          }
         }
         await new Updater(o, projects, ctx, st).run();
       } finally { release(); }

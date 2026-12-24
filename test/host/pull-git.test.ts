@@ -98,7 +98,7 @@ function world() {
     head: () => git(repo, 'rev-parse', 'HEAD'),
     async update(request = false) {
       const deps: Partial<UpdateDeps> = {
-        handle: async () => async (args, input) => { 
+        handle: async () => async (args, input) => {
           if (args[1] === 'notify') w.outbox.push(input!);
           return ok({ activeLeases: [], requests: request ? [{ id: 'cr_0000000a', kind: 'upgrade', status: 'proposed' }] : [] });
         },
