@@ -1140,7 +1140,8 @@ records of Decision 19: measure how the team works, change one thing at a time, 
    - Built (task-256): `minions backlog maturity` reads the merges of `agent/*` branches on the base. Files directly in
      `src/` are the component `src root`. A component that did not exist when the window started is active whatever its
      count. The window and the threshold are `testing.maturity.windowDays` and `testing.maturity.activeTasks`.
-6. **Experiments change config-level knobs only:** role models, effort, verification commands, workflows.
+6. **Experiments change config-level knobs only:** role models, effort, verification commands, workflows,
+   and `verification.preReview` (task-275, for H2).
    - Applied with `minions control` and time-boxed to about 10 landed tasks. A missed threshold is rolled back
      automatically with `control undo`, and the result is kept as an experiment record (Decision 16) either way.
    - `control undo` restores the whole overlay from before a revision (see Known limits), so the framework must not
