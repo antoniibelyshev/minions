@@ -1,5 +1,5 @@
-// Guard against silent rot of the opt-in end-to-end scripts (task-193): they run only by hand (`npm run e2e`,
-// `npm run e2e:host`), so a removed subcommand or option used to surface only when someone ran them. This reads every
+// Guard against silent rot of the opt-in end-to-end script (task-193): it runs only by hand
+// (`npm run e2e:host`), so a removed subcommand or option used to surface only when someone ran them. This reads every
 // `minions` invocation in the scripts and resolves it against the real command tree, without running anything.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,11 +8,11 @@ import type { Command, Option } from 'commander';
 import { buildProgram } from '../src/program.js';
 
 const root = join(import.meta.dirname, '..');
-const SCRIPTS = ['scripts/e2e.sh', 'scripts/e2e-host.sh'];
+const SCRIPTS = ['scripts/e2e-host.sh'];
 
 /**
  * How the scripts call the CLI, in command position (line start, `$(`, after `;`, `|`, `&`): the installed bin, the
- * host shim, a copied cli.js, or `minions` inside the container.
+ * host shim, or a copied cli.js (`cx minions`: the old container form, kept so a stray one is still checked).
  */
 const INVOCATION = /(?<=(?:^|\$\(|[;|&])[ \t]*)(?:"\$M2?"|"\$SHIM"|\bcx minions|\bnode "[^"]*\/cli\.js")[ \t]+/g;
 
@@ -78,7 +78,7 @@ describe('e2e scripts use only existing minions commands (task-193)', () => {
   const program = buildProgram();
   const all = SCRIPTS.flatMap((f) => invocations(f, readFileSync(join(root, f), 'utf8')));
 
-  it('finds the invocations of both scripts', () => {
+  it('finds the invocations of the script', () => {
     for (const f of SCRIPTS) expect(all.filter((v) => v.file === f).length).toBeGreaterThan(20);
   });
 

@@ -31,17 +31,16 @@ describe('idle restart is portable (no setsid)', () => {
     expect([calls[0]!.cmd, ...calls[0]!.args].join(' ')).not.toMatch(/\b(setsid|nohup)\b/);
   });
 
-  it('no template, script or docker file invokes setsid (missing on macOS)', () => {
+  it('no template or script invokes setsid (missing on macOS)', () => {
     const hits: string[] = [];
     const scan = (d: string) => {
       for (const e of readdirSync(d, { withFileTypes: true })) {
         const p = join(d, e.name);
         if (e.isDirectory()) scan(p);
-        // C sources (docker/minions-sandbox) call the setsid(2) syscall inside the Linux container; not the command.
-        else if (e.isFile() && !p.endsWith('.c') && /\bsetsid\b/.test(readFileSync(p, 'utf8'))) hits.push(p);
+        else if (e.isFile() && /\bsetsid\b/.test(readFileSync(p, 'utf8'))) hits.push(p);
       }
     };
-    for (const d of ['templates', 'scripts', 'docker']) scan(join(ROOT, d));
+    for (const d of ['templates', 'scripts']) scan(join(ROOT, d));
     expect(hits).toEqual([]);
   });
 });
@@ -119,7 +118,7 @@ describe('source fingerprint and symlinks', () => {
   const checkout = () => {
     const c = tmp('minions-fp-');
     writeFileSync(join(c, 'package.json'), '{"name":"minions","version":"0.2.0"}');
-    for (const d of ['src', 'templates', 'docker', 'scripts']) mkdirSync(join(c, d));
+    for (const d of ['src', 'templates', 'scripts']) mkdirSync(join(c, d));
     writeFileSync(join(c, 'src', 'a.ts'), 'a');
     return c;
   };

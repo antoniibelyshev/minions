@@ -1,5 +1,7 @@
 # Agent runtime adapters (Codex CLI, JetBrains Junie)
 
+> **Docker removed (2026-11-29):** the container parts of this design are gone; see [autonomy.md, Removed designs](autonomy.md#removed-designs).
+
 Status: design (task-14.1). No harness integration code exists yet; implementation is split into the child tasks at
 the end. Parent: task-14 (non-Claude harnesses). Builds on task-9 (`minions work brief|submit`) and task-33 (role
 registry, contract variants, workflows; [roles-and-workflows.md](roles-and-workflows.md)).

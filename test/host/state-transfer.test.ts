@@ -172,7 +172,7 @@ describe('docs/troubleshooting.md', () => {
   });
 
   it('covers each listed failure with commands', () => {
-    for (const heading of [/^## Docker is not running/m, /^## Claude authorization expired/m, /^## The coordinator died/m, /^## A lease is stuck/m,
+    for (const heading of [/^## The runtime does not start/m, /^## Claude authorization expired/m, /^## The coordinator died/m, /^## A lease is stuck/m,
       /^## Telegram: pairing/m, /^## Token problems/m, /^## A failed or interrupted upgrade/m]) {
       expect(doc).toMatch(heading);
     }
