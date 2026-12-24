@@ -29,6 +29,9 @@ export async function loadRegistry(): Promise<Registry> {
   return (await readJsonIfExists(registryPath(), RegistrySchema)) ?? { version: 1, projects: {} };
 }
 
+/** The project's topic id; undefined: it has a bot of its own. */
+export const topicIdOf = async (projectId: string): Promise<number | undefined> => (await loadRegistry()).projects[projectId]?.topicId;
+
 export async function saveRegistry(reg: Registry): Promise<void> {
   await writeJson(registryPath(), reg, { mode: 0o600 });
 }

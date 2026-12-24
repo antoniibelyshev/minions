@@ -21,6 +21,7 @@ import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
 import { loadCredentialRefs } from './credentials.js';
+import { topicIdOf } from './registry.js';
 import { loadProjectJson } from './project.js';
 import type { ProjectPass, PublisherProject } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
@@ -78,7 +79,7 @@ export function realAutostartDeps(): AutostartDeps {
       return { ok: false, detail: err?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) || `exit ${r.code}`) };
     },
     upgradePending: async () => false, // no restart check: the host runtime is always upgraded (host-only-runtime.md H5)
-    telegramToken: async (p) => !!(await loadCredentialRefs(p.projectId)).telegram,
+    telegramToken: async (p) => await topicIdOf(p.projectId) !== undefined || !!(await loadCredentialRefs(p.projectId)).telegram,
     notify: (p, key, text) => runtimeExec(p, ['minions', 'notify', 'enqueue', '--key', key, '--kind', 'status'], text).catch(() => false),
     now: () => Date.now(),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

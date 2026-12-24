@@ -30,12 +30,13 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { maskValues } from '../core/redact.js';
-import { BotApi, MESSAGE_MAX_CHARS, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
+import { BotApi, MESSAGE_MAX_CHARS, UPLOAD_TIMEOUT_MS, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
 import { minionsChannelConfig } from '../telegram/channel-config.js';
 import { HubClient, parseHubCredential, type HubCredential } from '../telegram/hub-client.js';
 import { HUB_CONSUMER, HUB_OWNER, HubTransport } from '../telegram/hub-gateway.js';
+import { socketFetch, topicSender, type ProjectTopic } from '../telegram/topic.js';
 import type { Task } from '../backlog/types.js';
 import { collectDashboard, DASHBOARD_RECENT, renderDashboard } from './dashboard.js';
 import type { RuntimeDb, SessionRow } from './db.js';
@@ -50,7 +51,7 @@ import { checkOutboxFile, fileRoots, type FileRoots } from './outbox-files.js';
 import { runtimePaths } from './paths.js';
 import { questionPoll } from './polls.js';
 import { knownSecretValues } from './secrets.js';
-import { recordSent, resolveRoute, sendToSession, threadReplyTarget, type RouteRule } from './router.js';
+import { recordSent, resolveRoute, sendToSession, threadKeyOf, threadReplyTarget, type RouteRule } from './router.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
 import { parseSessionKey, sessionConfigDir, threadSettings } from './sessions.js';
 import { closeSession } from './task-sessions.js';
@@ -144,7 +145,7 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   let body = route.text;
   let rule: RouteRule | 'ambiguous-thread' = route.rule;
   if (!key) {
-    key = messageId ? `thread:${messageId}` : 'general';
+    key = messageId ? threadKeyOf(d.db, messageId) : 'general';
     rule = 'ambiguous-thread';
     const list = route.candidates.filter((c) => c.key !== 'general').map((c) => `${c.key} (${c.why})`).join('; ');
     body = `(minions: ${route.why}.${list ? ` It may continue: ${list}. If so, hand it over: \`minions coordinator handover <key> --json\`.` : ''})\n${body}`;
@@ -211,7 +212,7 @@ async function observeReply(d: GatewayDeps, c: { text: string; task: string | nu
 
 /** The open question a sent message (a poll) carried, if any. */
 function questionOf(db: RuntimeDb, messageId: number): string | null {
-  return db.get<{ outbox_key: string }>("SELECT t.outbox_key FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND o.kind = 'question' AND o.answered_at IS NULL", messageId)?.outbox_key ?? null;
+  return db.get<{ outbox_key: string }>("SELECT t.outbox_key FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND t.chat_id IS ? AND o.kind = 'question' AND o.answered_at IS NULL", messageId, db.telegramChat())?.outbox_key ?? null;
 }
 
 /** The message ids of one sent text, in order (several when the sender split it). */
@@ -535,6 +536,8 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
   proc: ChannelProc;
   readLaunch: ReadLaunch;
   signal: AbortSignal;
+  /** The project's topic (src/telegram/topic.ts): the server's socket in place of a bot token. */
+  topic?: ProjectTopic | null;
   /** Seconds between outbound rounds (default 3). */
   tickSeconds?: number;
   /** Also printed to the wrapper's pane (the tmux window shows the gateway). */
@@ -544,16 +547,20 @@ export interface RunGatewayOptions extends Omit<GatewayDeps, 'sender' | 'log'> {
 /**
  * `minions telegram gateway`: the wrapper's child in place of the router claude. Token from the file, the launch checks
  * (it must be the wrapper's direct child), then the poll loop and the outbound rounds until the signal aborts. With a
- * telegram-hub key in the token's place the hub is read instead of a bot (src/telegram/hub-gateway.ts).
+ * telegram-hub key in the token's place the hub is read instead of a bot (src/telegram/hub-gateway.ts); with a topic the
+ * minions server's socket answers as the bot, and no token is read.
  */
 export async function runGateway(o: RunGatewayOptions): Promise<void> {
-  const config = minionsChannelConfig({ env: o.env, stateDir: o.telegramStateDir, state: o.state, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
+  const { topic } = o;
+  const groups = topic ? { chatId: topic.chatId, threadId: topic.threadId, ownerId: topic.ownerId } : undefined;
+  const config = minionsChannelConfig({ groups, env: o.env, stateDir: o.telegramStateDir, state: o.state, logFile: o.logFile, extraCommands: GATEWAY_COMMANDS });
   const file = fileLog(config.logFile);
   const log = (l: string) => { file(l); o.echo?.(redact(l)); };
-  const hub = 'file' in config.token ? parseHubCredential(await readFile(config.token.file, 'utf8').catch(() => '')) : null;
+  const hub = !topic && 'file' in config.token ? parseHubCredential(await readFile(config.token.file, 'utf8').catch(() => '')) : null;
   // With the hub, the channel server only checks the launch and holds the lock: it never polls, and there is no token.
-  const { token, botId } = hub ? { token: '', botId: 'hub' } : await readChannelToken(config.token, o.env, config.hints);
-  const api = new BotApi({ token, errors: channelBotErrors(config.hints) });
+  const { token, botId } = topic ? { token: '', botId: 'topic' } : hub ? { token: '', botId: 'hub' } : await readChannelToken(config.token, o.env, config.hints);
+  // The server sends for every project in turn, at most 20 messages a minute: a send may wait.
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints), ...(topic ? { fetch: socketFetch(topic.socket), threadId: topic.threadId ?? undefined, timeoutMs: UPLOAD_TIMEOUT_MS } : {}) });
   const server = new ChannelServer({
     config, api, botId, proc: o.proc, log,
     eligible: coordinatorEligible({
@@ -563,15 +570,17 @@ export async function runGateway(o: RunGatewayOptions): Promise<void> {
   });
   const st = await server.activate();
   if (!st.active) throw new MinionsError('PRECONDITION', `The Telegram gateway is not active: ${st.reason}.`);
+  o.db.setTelegramChat(topic?.chatId ?? null);
   if (hub) return runHubGateway(o, server, hub, config.inbox.dir, log);
-  await api.setMyCommands([...config.extraCommands, ...config.botCommands]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
+  if (!topic) await api.setMyCommands([...config.extraCommands, ...config.botCommands]).catch((e: unknown) => log(`minions gateway: setting the command menu failed: ${(e as Error).message}`));
   const accessFile = join(o.telegramStateDir, 'access.json');
   const isOwner = o.isOwner ?? (async (userId: string | undefined) => {
     if (!userId) return false;
+    if (topic) return userId === String(topic.ownerId);
     const raw = await readFile(accessFile, 'utf8').then((t) => JSON.parse(t) as unknown, () => null);
     return parseAccess(raw).allowFrom.includes(userId);
   });
-  const deps: GatewayDeps = { ...o, sender: server, log, isOwner, secretValues: () => knownSecretValues(runtimePaths()) };
+  const deps: GatewayDeps = { ...o, sender: topic ? topicSender(server) : server, log, isOwner, secretValues: () => knownSecretValues(runtimePaths()) };
   let inbound = Promise.resolve();
   server.onNotification((n) => {
     inbound = inbound.then(() => routeInbound(deps, n)).then(

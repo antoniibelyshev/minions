@@ -34,8 +34,10 @@ describe('resolveConfig', () => {
     expect(resolveConfig({ stateDir: '/s', toolPrefix: 'mcp__plugin_tg_telegram__' }).toolPrefix).toBe('mcp__plugin_tg_telegram__');
   });
 
-  it('turns off the ref footer and the lock, and keeps a reserved groups value', () => {
-    expect(resolveConfig({ stateDir: '/s', refFooter: false, pollerPolicy: 'none', groups: { forum: 1 } })).toMatchObject({ refFooter: false, pollerPolicy: 'none', groups: { forum: 1 } });
+  it('turns off the ref footer and the lock, and takes a group with or without a topic', () => {
+    const groups = { chatId: -100, threadId: 7, ownerId: 42 };
+    expect(resolveConfig({ stateDir: '/s', refFooter: false, pollerPolicy: 'none', groups })).toMatchObject({ refFooter: false, pollerPolicy: 'none', groups });
+    expect(resolveConfig({ stateDir: '/s', groups: { ...groups, threadId: null } }).groups?.threadId).toBeNull();
   });
 
   it('rejects a bad value with INVALID_CONFIG naming the option', () => {
@@ -55,6 +57,10 @@ describe('resolveConfig', () => {
       [{ botCommands: [{ command: 'Help!', description: 'x' }] }, /botCommands\[0\]\.command/],
       [{ hints: { token: '' } }, /hints\.token/],
       [{ inbox: { maxBytes: 21 * 1024 * 1024 } }, /inbox\.maxBytes/],
+      [{ groups: true }, /groups: must be/],
+      [{ groups: { chatId: '-100', threadId: 7, ownerId: 42 } }, /groups\.chatId/],
+      [{ groups: { chatId: -100, threadId: 1, ownerId: 42 } }, /groups\.threadId/],
+      [{ groups: { chatId: -100, threadId: 7 } }, /groups\.ownerId/],
       [{ inbox: { dir: 'inbox' } }, /inbox\.dir: must be an absolute path/],
     ] as const) {
       let err: unknown;

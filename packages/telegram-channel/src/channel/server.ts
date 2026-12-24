@@ -403,7 +403,6 @@ export class ChannelServer {
     this.offsetFile = new OffsetFile(this.paths.offset, opts.botId);
     const log = opts.log ?? (() => undefined);
     this.log = (line) => log(opts.api.redact(line));
-    if (opts.config.groups !== undefined) this.log('telegram channel: the groups option is reserved and ignored for now');
   }
 
   get status(): ChannelState { return this.state; }
@@ -453,7 +452,9 @@ export class ChannelServer {
 
   // ------------------------------------------------------------ files
 
+  /** With `groups` the configured owner stands in for access.json. */
   private async access(): Promise<ChannelAccess> {
+    if (this.config.groups) return { dmPolicy: 'allowlist', allowFrom: [String(this.config.groups.ownerId)], groups: {}, pending: {}, rest: {} };
     let text: string;
     try { text = await readFile(this.paths.access, 'utf8'); } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return parseAccess(null, this.config.access.policy);
@@ -464,6 +465,13 @@ export class ChannelServer {
       this.log('telegram channel: access.json is not valid JSON; dropping everything');
       return LOCKED_ACCESS;
     }
+  }
+
+  /** The chat a send goes to: the configured group, else the allowlisted DM. */
+  private async chat(chatId?: string): Promise<string> {
+    if (!this.config.groups) return assertAllowedChat(await this.access(), chatId);
+    const group = String(this.config.groups.chatId);
+    return assertAllowedChat({ ...LOCKED_ACCESS, dmPolicy: 'allowlist', allowFrom: [group] }, chatId);
   }
 
   private async saveAccess(a: ChannelAccess): Promise<void> {
@@ -570,13 +578,15 @@ export class ChannelServer {
     if (!got) return;
     const { m, edited } = got;
     const access = await this.access();
+    const { groups } = this.config;
+    const g = gate(access, m, this.now(), this.opts.newCode ?? (() => randomBytes(3).toString('hex')), groups);
+    if (groups && g.action === 'drop') return; // before the commands: a DM answers strangers, a group never does
     const cmd = edited ? null : botCommand(m.text);
     if (cmd) {
-      const text = commandReply(cmd, access, m, this.now(), this.config.extraCommands, this.config.botCommands);
+      const text = commandReply(cmd, access, m, this.now(), this.config.extraCommands, this.config.botCommands, groups && true);
       if (text && m.chat) await this.opts.api.sendMessage(m.chat.id, text);
       return;
     }
-    const g = gate(access, m, this.now(), this.opts.newCode ?? (() => randomBytes(3).toString('hex')));
     if (g.action === 'drop') return;
     if (g.action === 'pair') {
       if (edited) return;
@@ -665,7 +675,7 @@ export class ChannelServer {
   async sendChunks(o: { text: string; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number[]> {
     if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
     if (!o.text.trim()) throw new ChannelError('PRECONDITION', 'text is required');
-    const chatId = assertAllowedChat(await this.access(), o.chatId);
+    const chatId = await this.chat(o.chatId);
     const ref = this.ref(o.ref);
     const map = await this.messageMap();
     const replyTo = o.replyTo === undefined ? map.lastInbound(chatId) : o.replyTo ?? undefined;
@@ -691,7 +701,7 @@ export class ChannelServer {
    */
   async sendFile(o: { path: string; photo?: boolean; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<number> {
     if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
-    const chatId = assertAllowedChat(await this.access(), o.chatId);
+    const chatId = await this.chat(o.chatId);
     const ref = this.ref(o.ref);
     const replyTo = o.replyTo ?? undefined;
     const id = o.photo ? await this.opts.api.sendPhoto(chatId, o.path, { replyTo }) : await this.opts.api.sendDocument(chatId, o.path, { replyTo });
@@ -718,7 +728,7 @@ export class ChannelServer {
   async sendPoll(o: { question: string; options: string[]; multiple?: boolean; replyTo?: number | null; ref?: string | null; chatId?: string }): Promise<{ messageId: number; pollId: string }> {
     if (!this.state.active) throw new ChannelError('PRECONDITION', `${NOT_ACTIVE}: ${this.state.reason}`);
     const { question, options, multiple } = pollArgs({ question: o.question, options: o.options, multiple: o.multiple });
-    const chatId = assertAllowedChat(await this.access(), o.chatId);
+    const chatId = await this.chat(o.chatId);
     const ref = this.ref(o.ref);
     const sent = await this.opts.api.sendPoll(chatId, question, options, { multiple, replyTo: o.replyTo ?? undefined });
     if (!sent) throw new ChannelError('INTERNAL', 'Telegram did not return a poll');
@@ -747,7 +757,7 @@ export class ChannelServer {
 
   /** Stops a poll this bot sent to the owner's chat, by its message id (the gateway's closed goal polls). */
   async stopPoll(messageId: number, chatId?: string): Promise<void> {
-    const chat = assertAllowedChat(await this.access(), chatId);
+    const chat = await this.chat(chatId);
     await this.opts.api.stopPoll(chat, messageId);
   }
 
@@ -756,7 +766,7 @@ export class ChannelServer {
     if (!pollId) return { error: 'poll_id is required' };
     const sent = (await this.messageMap()).findPoll(pollId);
     if (!sent) return { error: 'unknown poll_id (not sent by this bot, or too old)' };
-    assertAllowedChat(await this.access(), sent.chatId);
+    await this.chat(sent.chatId);
     await this.opts.api.stopPoll(sent.chatId, sent.messageId);
     return { text: `closed (poll ${pollId})` };
   }
@@ -850,7 +860,7 @@ export interface ChannelServerDeps {
 export async function runChannelServer(config: ChannelConfig, deps: ChannelServerDeps): Promise<void> {
   const { token, botId } = await readChannelToken(config.token, deps.env, config.hints);
   const log = fileLog(config.logFile);
-  const api = new BotApi({ token, errors: channelBotErrors(config.hints), ...(deps.fetch ? { fetch: deps.fetch } : {}) });
+  const api = new BotApi({ token, errors: channelBotErrors(config.hints), threadId: config.groups?.threadId ?? undefined, ...(deps.fetch ? { fetch: deps.fetch } : {}) });
   const server = new ChannelServer({ config, api, botId, proc: deps.proc, ...(deps.eligible ? { eligible: deps.eligible } : {}), log });
   await server.activate();
   const stop = new AbortController();

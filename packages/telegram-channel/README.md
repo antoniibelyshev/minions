@@ -47,7 +47,7 @@ Minions builds its own object from its settings and paths (`src/telegram/channel
 | `pollSeconds` | `25` | Long-poll seconds per `getUpdates` (0-50). |
 | `inbox` | `{ dir: "<stateDir>/inbox", maxBytes: 20 MB }` | Where owner photos (largest size) and documents are downloaded (dir 0700, not a symlink; files 0600 named `<message_id>-<sanitised name>`; the newest 200 files of the last 7 days are kept) and the size cap (at most 20 MB, the Bot API getFile limit). The notification says `(photo saved: <absolute path>)`. |
 | `hints` | `telegram-channel token set` / `access pair` wording | `{ token, auth, conflict, pair }`: what the error messages tell the owner to run; `pair` is sent with a pairing code (`{code}` stands for it). |
-| `groups` | absent | Reserved for groups and forum topics (task-179): accepted and ignored with a log line. |
+| `groups` | absent | `{ chatId, threadId, ownerId }`: serve one owner in one group instead of a private chat. `threadId` is the forum topic, or `null` for General (sends then name no topic). Only that user's own, unforwarded messages in that chat and topic are read, everything else is dropped without an answer, and `access.json` and pairing are not used. |
 
 Design: `docs/design/telegram-channel.md`, "Package layout"; `docs/design/telegram-plugin.md`, "Configuration surface".
 
@@ -153,7 +153,7 @@ back with the same `reply_to_ref` (option `refFooter`). Long texts are split int
   `print-launch --mcp-config` fallback).
 - **One poller per bot.** Telegram allows one `getUpdates` consumer; a second session (or another tool polling the same
   bot) does not receive messages. Use one bot per session you run at the same time.
-- Direct messages only: groups and forum topics are not supported yet (`groups` is reserved).
+- One chat: a private chat, or with `groups` one owner in one group or forum topic.
 - Bot API limits apply: 4,096 characters per message (longer texts are split), files up to 20 MB, polls of 2-10
   options. Messages sent while no session is running are fetched at the next start only if Telegram still holds them
   (about 24 hours).
