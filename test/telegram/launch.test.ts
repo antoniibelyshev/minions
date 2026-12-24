@@ -10,6 +10,7 @@ import {
   coordinatorSettings, coordinatorWrapper, exitCodeOf, readExitRecord, TELEGRAM_HOOK_COMMAND,
   TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, type SignalTarget, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
+import { START_ID_ENV } from '../../src/runtime/coordinator-ready.js';
 import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
@@ -206,7 +207,7 @@ describe('controlled coordinator restart', () => {
 
     await launchWith(paths, telegramCfg());
     const t2 = tmux(true);
-    const r2 = await syncCoordinator(terminalCfg(), { paths, runner: t2.runner, activeLeases: () => [] });
+    const r2 = await syncCoordinator(terminalCfg(), { paths, env: {}, runner: t2.runner, activeLeases: () => [] });
     expect(r2).toMatchObject({ action: 'restarted', running: false, reason: 'communication.channel changed (telegram -> terminal)' });
   });
 
@@ -249,7 +250,7 @@ describe('tester edge cases: terminal mode through the wrapper', () => {
     expect(calls[0]!.args).toEqual(expected.args);
     expect(calls[0]!.args).not.toContain('--channels');
     expect(calls[0]!.args.join('\n')).not.toContain('mcp__plugin_telegram');
-    expect(calls[0]!.env).toEqual({ PATH: '/usr/bin', HOME: '/home/node', CLAUDE_CONFIG_DIR: '/home/node/.claude', MINIONS_SESSION: TERMINAL_SESSION });
+    expect(calls[0]!.env).toEqual({ PATH: '/usr/bin', HOME: '/home/node', CLAUDE_CONFIG_DIR: '/home/node/.claude', MINIONS_SESSION: TERMINAL_SESSION, [START_ID_ENV]: expect.any(String) });
     expect(parentEnv.TELEGRAM_BOT_TOKEN).toBe(TOKEN); // caller's object is not mutated
   });
 

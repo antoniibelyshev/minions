@@ -60,7 +60,7 @@ const sharedTest = {
   testTimeout: 20_000,
   hookTimeout: 30_000,
   // Claude Code never runs against the user's real ~/.claude (its plugins, e.g. the Telegram channel).
-  globalSetup: ['test/setup/global.ts'],
+  globalSetup: ['test/setup/global.ts', 'test/setup/keep-awake.ts'],
   setupFiles: ['test/setup/claude-guard.ts', 'test/setup/tmpdir.ts'],
 };
 

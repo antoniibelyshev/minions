@@ -64,7 +64,7 @@ function hostTarget(w: HostWorld): HostUpgradeTarget {
       const line = args.slice(1).filter((a) => a !== '--json').join(' ');
       if (line === 'status') {
         if (polls++ > 0 && w.timeline.length) w.leases = w.timeline.length > 1 ? w.timeline.shift()! : w.timeline[0]!;
-        w.events.push(`status:${w.leases.length}`);
+        if (!w.events.includes('coordinator')) w.events.push(`status:${w.leases.length}`); // not the readiness reads after the restart
         return ok({ paused: { intake: false, starts: w.starts }, activeLeases: w.leases, draining: null });
       }
       if (line === 'pause --starts --drain --reason upgrade') { w.events.push('pause'); w.starts = true; return ok({ paused: { starts: true } }); }

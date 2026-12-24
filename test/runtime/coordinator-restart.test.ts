@@ -236,7 +236,7 @@ describe('coordinator restart edge cases', () => {
     const { spawn } = fakeSpawn();
     await runCoordinator(telegramCfg(), { paths, spawn, permissionModes: autoModes, env: {}, claudeVersion: async () => '2.1.308 (Claude Code)', log: () => {} });
     const t = tmux(true);
-    const r = await restartCoordinator(defaults(), { paths, runner: t.runner, activeLeases: () => [], sleep: noSleep });
+    const r = await restartCoordinator(defaults(), { paths, env: {}, runner: t.runner, activeLeases: () => [], sleep: noSleep });
     expect(r).toMatchObject({ action: 'restarted', reason: 'communication.channel changed (telegram -> auto); coordinator relaunched detached' });
   });
 });

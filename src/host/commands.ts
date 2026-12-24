@@ -154,6 +154,8 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const sync = await host.exec(['minions', 'coordinator', 'sync', '--json', ...(!attach && channel.wantsTelegram ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
   let coordinator: unknown = null;
   try { coordinator = (JSON.parse(sync.stdout) as { data?: unknown }).data ?? null; } catch { say(json, `warning: coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`); }
+  const dirWarning = (coordinator as { warning?: string } | null)?.warning;
+  if (dirWarning) say(json, `warning: ${dirWarning}`);
   if (!attach) {
     emit({ projectId: project.projectId, runtime: 'host', running: await host.isRunning(), imported, coordinator, workspace: host.paths.workspace, attach: host.attachCommand },
       { json, human: () => `Host runtime prepared (workspace ${host.paths.repo}). Run \`minions start\` in a terminal to attach the coordinator.` });
@@ -163,8 +165,10 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   say(json, auth.method === 'login'
     ? `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude Code uses your existing host login.`
     : `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude uses the host-provisioned key.`);
-  const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => process.stderr.write(`\r\n${line}\r\n`) });
-  try { process.exitCode = await host.execInherit(['minions', 'coordinator']); } finally { stopRefresh(); }
+  // Shown after the detach: a line written now would cover the coordinator's screen.
+  let refreshWarning = '';
+  const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => { refreshWarning = line; } });
+  try { process.exitCode = await host.execInherit(['minions', 'coordinator']); } finally { stopRefresh(); if (refreshWarning) say(json, refreshWarning); }
 }
 
 const hostRepoPresent = async (host: HostRuntime) =>

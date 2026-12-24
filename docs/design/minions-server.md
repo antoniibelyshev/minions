@@ -340,7 +340,13 @@ the sandbox, does the rest:
 merging, the integrator checks that the base the branch last took in (`base_sha`) is still in the team base. If not, it
 replays the difference between that base and the branch head onto the team base in the same way. The result is a new head,
 which goes through verification and review again; a conflict goes to the repair cycle. This also covers an
-amended hand-made commit that caused no halt.
+amended hand-made commit that caused no halt. If the branch has merged a newer `main` since (a repair), the replay starts
+from the merge of that `main` and the removed commits, so that only the task's own changes are applied.
+
+**Limit for open branches.** If that merge conflicts, an engineer resolved it by hand in the branch, and the replay starts
+from the newer `main` alone. Whatever the branch still has from the removed commit then counts as the task's change; the
+repair finding asks to drop it, and the review of the new head is what catches a leftover. A removed hand-made commit that
+was never recorded as a base, but was merged into the branch by hand, is not detected.
 
 **The replay** is `merge-tree` with the old base as the merge base. The `--merge-base` option needs git 2.40, and Apple's git
 is 2.39, so both sides are first written as throwaway commits whose only parent is the old base.
@@ -871,6 +877,11 @@ The coordinator runs the live parts.
   tasks and the old SHA.
 - An open branch that started from a removed commit is replayed, reviewed again, and does not bring the commit back.
 - A crash between any two steps of the adoption is continued by a repeat. Works with git 2.39.
+- Built in `integrator.ts` (`adopt()`, `removedBase()`), `integration.ts` (`replayOnto()`) and `team-base.ts`
+  (`moveBranch()`). The adoption in progress is `team_base.adopt`; its old SHAs stay in the `team-adopt` event. The
+  integrator is started for it by the minute check. `removedBase()` looks for every base and landing the runtime DB
+  recorded, not only the branch's last `base_sha`: a repaired branch can contain both a removed and a current base.
+  A replayed branch ends its integration as `replayed` and starts again at the stage after the producer.
 
 **4. Checkout layout.** Depends: 3a, 3b. Size: src 85, tests 220.
 - With the layout set, `start` creates `workspace/repo` as a detached worktree, and claims create worktrees of the

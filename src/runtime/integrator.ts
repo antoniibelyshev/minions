@@ -11,7 +11,8 @@
 //   Whoever holds the lock is the only integrator, so at start every row in a running phase (merging, verifying,
 //   landing) belongs to a dead holder and is recovered.
 // - Record: one `integrations` row per queued (task, head). `phase` is its state: queued -> merging -> verifying ->
-//   landing -> landed, or a terminal conflict | red | refused | awaiting-approval | transient. A stop (drain,
+//   landing -> landed, or a terminal conflict | red | refused | awaiting-approval | transient | replayed (the branch
+//   started from a commit the owner removed and has a new head to review). A stop (drain,
 //   signal), a moved base, a dirty checkout and recovery put the row back to `queued` without counting an attempt;
 //   `outcome` and `detail` keep why. `attempt` counts runs; a transient failure (timeout, setup failure, git error)
 //   is retried once (MAX_INTEGRATION_ATTEMPTS), then the row ends `transient`.
@@ -52,11 +53,11 @@ import { FULL_SHA, withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb, SupervisorLock } from './db.js';
 import { allowlistedGit, gateGit } from './git-hardening.js';
 import { enqueue } from './outbox.js';
-import { checkoutGit, integrationCandidate, integrationChangedPaths, land, revertOfRevertCheck } from './integration.js';
+import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION_TRAILER_TASK, land, replayOnto, revertOfRevertCheck } from './integration.js';
 import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } from './runner/record.js';
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
-import { ensureTeamRef, finishSwap, moveMain, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase } from './team-base.js';
+import { ensureTeamRef, finishSwap, moveBranch, moveMain, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase, type TeamRecord } from './team-base.js';
 import { ensureGitWorktreesDir } from './worktree.js';
 
 export const INTEGRATION_LOCK_META = 'integration_lock';
@@ -76,7 +77,7 @@ export const LOCKFILES = ['package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock
 
 export const OPEN_PHASES = ['queued', 'merging', 'verifying', 'landing'] as const;
 export const RUNNING_PHASES = ['merging', 'verifying', 'landing'] as const;
-export const TERMINAL_PHASES = ['landed', 'conflict', 'red', 'refused', 'awaiting-approval', 'transient'] as const;
+export const TERMINAL_PHASES = ['landed', 'conflict', 'red', 'refused', 'awaiting-approval', 'transient', 'replayed'] as const;
 export type IntegrationPhase = (typeof OPEN_PHASES)[number] | (typeof TERMINAL_PHASES)[number];
 
 export interface IntegrationRow {
@@ -608,7 +609,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     for (;;) {
       if (!holdsLock()) { report.exit = 'lock-lost'; break; }
       if (d.signal?.aborted) { report.exit = 'stopped'; break; }
-      if (integrationHalt(d.db)) { report.exit = 'halted'; break; }
+      if (integrationHalt(d.db) && !(d.team && teamRecord(d.db).adopt?.to)) { report.exit = 'halted'; break; }
       if (d.db.drain()) { report.exit = 'draining'; break; }
       if (d.db.paused().starts) { report.exit = 'paused'; break; }
       const team = d.team ? await checkTeam(d.team.agentsDir) : undefined;
@@ -668,6 +669,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     const made = await ensureTeamRef(d.repo, { ...teamRecord(d.db), branch });
     if (made) { d.db.addEvent('team-ref', null, { ...made }); saveTeam(d.db, { shared: made.shared }); }
     const rec = teamRecord(d.db);
+    if (rec.adopt?.to) return adopt(cfg, rec, { ...rec.adopt, to: rec.adopt.to });
     const tb = await teamBase(d.repo, { ...rec, branch });
     const { main, minions } = tb;
     if (tb.shared !== rec.shared) saveTeam(d.db, { shared: tb.shared });
@@ -677,7 +679,11 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       notice({ key: `team-${kind}:${main.slice(0, 12)}:${minions!.slice(0, 12)}`, kind: 'blocker', text });
       saveTeam(d.db, { notified: kind });
     };
-    if (tb.relation === 'rewritten') { halt(`${branch} is at ${main} and no longer contains ${rec.shared}, which it shared with minions/${branch} (a reset or rewrite)`, main, rec.shared); return 'halted'; }
+    if (tb.relation === 'rewritten') {
+      const removed = (await gateGit(d.repo, ['log', '-n', '10', '--format=%h %s', `${main}..${rec.shared}`], true)).stdout.trim().split('\n').join('; ');
+      halt(`${branch} is at ${main} and no longer contains ${rec.shared}, which it shared with minions/${branch} (a reset or rewrite); removed: ${removed || 'unknown'}`, main, rec.shared);
+      return 'halted';
+    }
     if (tb.relation === 'missing' || !minions) return 'held';
     if (tb.relation === 'contained') { if (rec.notified) saveTeam(d.db, { notified: null }); return tb; }
     if (tb.relation === 'ahead') {
@@ -685,8 +691,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (m.state !== 'waiting') { saveTeam(d.db, { shared: m.to, notified: null }); d.db.addEvent('team-main-moved', null, { from: m.from, to: m.to }); return null; }
       // Condition 1: the owner committed during the check; the next one sees the new relation.
       if (m.condition === 1) return null;
-      const waiting = new Set((await gateGit(d.repo, ['rev-list', `${main}..${minions}`])).stdout.split('\n'));
-      const n = d.db.all<{ candidate_sha: string | null }>("SELECT candidate_sha FROM integrations WHERE phase = 'landed'").filter((r) => waiting.has(r.candidate_sha ?? '-')).length;
+      const n = (await landedIn(main, minions)).length;
       tell('waiting', `${n} task${n === 1 ? '' : 's'} landed on minions/${branch}. I left your ${branch} alone: ${m.reason}. When ready: \`git merge --ff-only minions/${branch}\`.`);
       return tb;
     }
@@ -695,10 +700,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (stopRequested()) return stopExit();
       if (cand.state !== 'clean') { log(`minions integrator: ${branch} was not merged into minions/${branch}: ${cand.state}`); return 'held'; }
       if (!cfg.verification.commands.length) { log(`minions integrator: ${NO_VERIFICATION_COMMANDS}`); return 'held'; }
-      const run = () => verify(cfg, cand.candidate, join(d.logDir, 'team-base.log'), (g) => d.db.setMeta(TEAM_VERIFY_META, JSON.stringify(g)));
-      let v = await run();
-      if (v.state === 'transient' && !stopRequested()) v = await run();
-      d.db.deleteMeta(TEAM_VERIFY_META);
+      const v = await verifyTeam(cfg, cand.candidate);
       if (stopRequested()) return stopExit();
       d.db.addEvent('team-merge', null, { main, minions, candidate: cand.candidate, state: v.state });
       if (v.state !== 'passed') {
@@ -720,6 +722,88 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       : `their merge fails verification (${logFile})`;
     tell('conflict', `Your ${branch} and minions/${branch} both have new commits and ${why}. New tasks and landings wait. In your checkout, on ${branch}, run \`git merge minions/${branch}\` and fix what is left.`);
     return 'held';
+  }
+
+  /** Verifies a commit that has no integration row; a transient failure is retried once. */
+  async function verifyTeam(cfg: MinionsConfig, candidate: string): Promise<VerifyResult> {
+    const run = () => verify(cfg, candidate, join(d.logDir, 'team-base.log'), (g) => d.db.setMeta(TEAM_VERIFY_META, JSON.stringify(g)));
+    let v = await run();
+    if (v.state === 'transient' && !stopRequested()) v = await run();
+    d.db.deleteMeta(TEAM_VERIFY_META);
+    return v;
+  }
+
+  /** The tasks whose landing is in `to` but not in `from`. */
+  async function landedIn(from: string, to: string): Promise<string[]> {
+    const range = new Set((await gateGit(d.repo, ['rev-list', `${from}..${to}`], true)).stdout.split('\n'));
+    return d.db.all<IntegrationRow>("SELECT * FROM integrations WHERE phase = 'landed' ORDER BY id").filter((r) => range.has(r.candidate_sha ?? '-')).map((r) => r.task_id);
+  }
+
+  /**
+   * The next step of an accepted rewrite (docs/design/minions-server.md, "When main was rewritten"). Every step is
+   * recorded in the team record before the next one, so a repeat continues where a crash stopped it.
+   */
+  async function adopt(cfg: MinionsConfig, rec: TeamRecord, a: NonNullable<TeamRecord['adopt']> & { to: string }): Promise<IntegratorExit | null> {
+    const branch = cfg.git.baseBranch;
+    const done = () => d.db.transaction(() => { d.db.deleteMeta(INTEGRATION_HALT_META); saveTeam(d.db, { adopt: null }); d.db.addEvent('team-adopted', null, { ...a }); return null; });
+    // The move cleared `landed`: only the replay can have set it again.
+    if (a.moved && rec.landed) return done();
+    const main = await baseSha(d.repo, branch);
+    if (!main || !(await isAncestor(d.repo, a.to, main))) {
+      saveTeam(d.db, { adopt: { ...a, to: null } });
+      halt(`${branch} is at ${main} and no longer contains the accepted ${a.to}`, main, a.to);
+      return 'halted';
+    }
+    const cur = await baseSha(d.repo, branch, 'refs/remotes/minions');
+    if (a.minions === undefined) {
+      if (rec.shared && await isAncestor(d.repo, rec.shared, main)) return done(); // not rewritten (any more)
+      const old = { ...a, minions: cur, shared: rec.shared };
+      return d.db.transaction(() => { saveTeam(d.db, { adopt: old }); d.db.addEvent('team-adopt', null, old); return null; });
+    }
+    if (!a.moved) {
+      const r = cur === a.to ? null : await gateGit(d.repo, ['update-ref', '--no-deref', '--create-reflog', '-m', 'minions: adopt', `refs/remotes/minions/${branch}`, a.to, cur ?? ''], true);
+      if (r && r.code !== 0) { log(`minions integrator: minions/${branch} was not moved to ${a.to}: ${r.stderr.trim()}`); return 'held'; }
+      d.db.setMeta(INTEGRATION_BASE_META, a.to);
+      saveTeam(d.db, { shared: a.to, landed: null, failedMerge: null, notified: null, adopt: { ...a, moved: true } });
+      return null;
+    }
+    // Landed work that main never had: the owner did not remove it.
+    if (!a.minions || !a.shared || await isAncestor(d.repo, a.minions, a.shared) || await isAncestor(d.repo, a.minions, main)) return done();
+    const read = await teamBase(d.repo, { ...rec, branch });
+    if (!read.base) return 'held';
+    const tasks = await landedIn(a.shared, a.minions);
+    const r = await replayOnto(d.repo, { from: [a.shared], head: a.minions, onto: read.base, identity: cfg.git.identity,
+      message: `Replay landed work onto the rewritten ${branch}\n\n${tasks.map((t) => `${INTEGRATION_TRAILER_TASK}: ${t}\n`).join('')}` }, d.signal ? { signal: d.signal } : {});
+    if (stopRequested()) return stopExit();
+    let why = r.state === 'conflict' ? `it conflicts in ${r.files.join(', ')}` : r.state === 'clean' ? NO_VERIFICATION_COMMANDS : r.message;
+    if (r.state === 'clean' && cfg.verification.commands.length) {
+      const v = await verifyTeam(cfg, r.candidate);
+      if (v.state === 'stopped' || stopRequested()) return stopExit();
+      if (v.state === 'passed') {
+        const l = await swapTeamRef(d.repo, d.db, { branch, read, to: r.candidate });
+        if (l.state !== 'error') return null;
+        log(`minions integrator: ${l.message}`);
+        return 'held';
+      }
+      why = `its verification failed: ${v.detail.split('\n')[0]}`;
+    }
+    notice({ key: `team-adopt:${a.minions}:${a.to}`, kind: 'blocker', text: `I accepted the rewritten ${branch}, but landed work that was still waiting could not be replayed onto it (${why}). File these tasks again: ${tasks.join(', ') || '(none recorded)'}. The old minions/${branch} is ${a.minions}.` });
+    return done();
+  }
+
+  /**
+   * The commits whose content is not the task's own when `head` contains a recorded base or landing that is not in the
+   * team base `B` (the owner removed it), else null: the removed ones and a base the branch has merged since, without
+   * those contained in another. That base comes first, then the newest removed one.
+   */
+  async function removedBase(head: string, B: string): Promise<string[] | null> {
+    const known = new Set(d.db.all<{ sha: string | null }>('SELECT base_sha AS sha FROM leases UNION SELECT base_sha FROM integrations UNION SELECT candidate_sha FROM integrations').map((r) => r.sha));
+    const gone = (await gateGit(d.repo, ['rev-list', '--topo-order', head, `^${B}`])).stdout.split('\n').filter((sha) => known.has(sha));
+    if (!gone.length) return null;
+    const taken = (await gateGit(d.repo, ['merge-base', B, head], true)).stdout.trim();
+    const all = taken ? [taken, ...gone] : gone;
+    const tips = new Set((await gateGit(d.repo, ['merge-base', '--independent', ...all])).stdout.split('\n'));
+    return all.filter((sha) => tips.has(sha));
   }
 
   /** One integration of `row`; returns an exit reason when the loop must stop. */
@@ -748,6 +832,24 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       requeue(row, 'stopped', `stopped ${where}`, true);
       return stopExit();
     };
+
+    const from = d.team ? await removedBase(row.head_sha, B) : null;
+    if (d.team && from) {
+      // A crash after the move left the branch at its replay: that head is the one to review.
+      let to = await baseSha(d.repo, row.branch);
+      if (!to || to === row.head_sha) {
+        const r = await replayOnto(d.repo, { from, head: row.head_sha, onto: B, identity: cfg.git.identity, message: `Replay ${row.branch} onto ${target}\n\n${INTEGRATION_TRAILER_TASK}: ${row.task_id}\n` }, d.signal ? { signal: d.signal } : {});
+        if (stopRequested()) return stopped('during the replay');
+        if (r.state === 'conflict') { await settle(row, 'conflict', `${row.branch} contains commits that were removed from ${branch}; replaying its changes since ${from.join(' and ')} onto ${target} (${B}) conflicts in: ${r.files.join(', ')}. Merge ${B} into the branch and drop the removed changes`); return null; }
+        if (r.state === 'refused') { await settle(row, 'refused', r.message); return null; }
+        if (r.state !== 'clean') { await transient(row, r.message); return null; }
+        const problem = await moveBranch(d.repo, { branch: row.branch, from: row.head_sha, to: r.candidate, agentsDir: d.team.agentsDir });
+        if (problem) { await transient(row, problem); return null; }
+        to = r.candidate;
+      }
+      await settle(row, 'replayed', `${row.branch} contained commits that were removed from ${branch}; its changes are replayed onto ${target}: ${row.head_sha} -> ${to}`);
+      return null;
+    }
 
     const cand = await integrationCandidate(d.repo, { base: B, head: row.head_sha, branch: row.branch, taskId: row.task_id, identity: cfg.git.identity }, d.signal ? { signal: d.signal } : {});
     // An abort kills the merge's git children, so a non-clean result then says nothing about the task.
@@ -834,14 +936,20 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
 
 /**
  * `work integrate --adopt-base`: clears a halt and takes the current base as the integration base (the owner
- * checked that the reset or rewrite is intended).
+ * checked that the reset or rewrite is intended). `team` (a checkout project): only records the accepted commit;
+ * the integrator does the rest and clears the halt (adopt() above).
  */
-export async function adoptIntegrationBase(db: RuntimeDb, repo: string, baseBranch: string, pc: LockProcessView = systemLockView): Promise<{ base: string; clearedHalt: IntegrationHalt | null }> {
+export async function adoptIntegrationBase(db: RuntimeDb, repo: string, baseBranch: string, pc: LockProcessView = systemLockView, team = false): Promise<{ base: string; clearedHalt: IntegrationHalt | null; pending?: boolean }> {
   // A running integrator owns the base record: never move it under a live holder.
   const held = integrationLockState(db, pc);
   if (held.state === 'live') throw new MinionsError('CONFLICT', `the integrator is running (pid ${held.lock.pid}); adopt the base after it exits`);
   const base = await baseSha(repo, baseBranch);
   if (!base) throw new MinionsError('PRECONDITION', `refs/heads/${baseBranch} cannot be read in ${repo}`);
+  if (team) {
+    const { adopt } = teamRecord(db);
+    if (adopt?.to !== base) saveTeam(db, { adopt: { ...adopt, to: base, moved: false } });
+    return { base, clearedHalt: null, pending: true };
+  }
   return db.transaction(() => {
     const clearedHalt = integrationHalt(db);
     db.deleteMeta(INTEGRATION_HALT_META);
