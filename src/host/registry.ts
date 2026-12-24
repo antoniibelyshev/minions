@@ -173,13 +173,30 @@ export function resolveIdentity(reg: Registry, input: IdentityInput): Identity {
   return { projectId: randomUUID(), source: 'new' };
 }
 
+/** The fields init owns; the others (autostart, intake, topicId) belong to other writers and survive a rerun. */
+export type RegistryBinding = Pick<RegistryEntry, 'gitCommonDir' | 'repoPath' | 'visibility'>;
+
 /** Returns a registry with `projectId` bound to the repo (removing other bindings of the same common dir). */
-export function bindProject(reg: Registry, projectId: string, entry: RegistryEntry): Registry {
+export function bindProject(reg: Registry, projectId: string, entry: RegistryBinding): Registry {
   const projects: Registry['projects'] = {};
   for (const [id, e] of Object.entries(reg.projects)) if (id !== projectId && e.gitCommonDir !== entry.gitCommonDir) projects[id] = e;
-  projects[projectId] = entry;
+  projects[projectId] = { ...reg.projects[projectId], ...entry };
   return { version: 1, projects };
 }
+
+/**
+ * Undoes bindProject under the lock, given the registry from before it. Only the binding goes back: what other
+ * commands changed since then stays (an interrupted install may be rolled back much later).
+ */
+export const unbindProject = (projectId: string, before: Registry): Promise<void> => updateRegistry((reg) => {
+  const cur = reg.projects[projectId];
+  if (!cur) return undefined; // never written, or uninstalled since
+  const prev = before.projects[projectId];
+  if (prev) reg.projects[projectId] = { ...cur, gitCommonDir: prev.gitCommonDir, repoPath: prev.repoPath, visibility: prev.visibility };
+  else delete reg.projects[projectId];
+  for (const [id, e] of Object.entries(before.projects)) if (e.gitCommonDir === cur.gitCommonDir) reg.projects[id] ??= e;
+  return reg;
+});
 
 export interface ProjectRef { projectId: string; entry: RegistryEntry; repoPath: string }
 

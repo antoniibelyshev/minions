@@ -19,10 +19,11 @@ vi.mock('../../src/plugin/generate.js', async () => {
   };
 });
 
-const { runInit } = await import('../../src/host/install.js');
+const { recoverJournal, runInit } = await import('../../src/host/install.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
-const { loadRegistry } = await import('../../src/host/registry.js');
+const { loadRegistry, saveRegistry } = await import('../../src/host/registry.js');
+const { takeFileLock } = await import('../../src/runtime/db.js');
 const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
 const { git, makeRepo, withHome } = await import('./fixtures.js');
 
@@ -59,6 +60,47 @@ describe('init', () => {
     expect(readFileSync(paths.manifestJson, 'utf8')).toBe(manifest);
     expect(statSync(paths.manifestJson).mtimeMs).toBe(mtime);
     expect(existsSync(paths.journalJson)).toBe(false);
+  });
+
+  it('a rerun keeps autostart, topicId, intake and layout, also when it rebinds the project', async () => {
+    const a = makeRepo(env.root, 'a');
+    const id = (await init(a, { visibility: 'shared' })).plan.projectId;
+    const marks = { autostart: true, topicId: 11, intake: true };
+    const reg = await loadRegistry();
+    Object.assign(reg.projects[id]!, marks);
+    await saveRegistry(reg);
+    const b = join(env.root, 'moved');
+    cpSync(a, b, { recursive: true });
+    await init(b, { attach: true });
+    const rebound = (await loadRegistry()).projects[id];
+    expect(rebound).toMatchObject({ ...marks, repoPath: b });
+    const { projectJson } = projectPaths(id);
+    const project = () => JSON.parse(readFileSync(projectJson, 'utf8'));
+    writeFileSync(projectJson, JSON.stringify({ ...project(), layout: 'checkout' }, null, 2) + '\n');
+    await init(b);
+    expect((await loadRegistry()).projects[id]).toEqual(rebound);
+    expect(project().layout).toBe('checkout');
+  });
+
+  it('the rollback of the registry waits for its lock and keeps what others wrote', async () => {
+    const entry = (name: string) => ({ gitCommonDir: `/r/${name}/.git`, repoPath: `/r/${name}`, visibility: 'private' as const });
+    const before = { version: 1 as const, projects: { shop: entry('old'), replaced: entry('new'), blog: entry('blog') } };
+    const { journalJson } = projectPaths('shop');
+    const registryJson = join(env.home, 'registry.json');
+    mkdirSync(projectPaths('shop').dir, { recursive: true });
+    writeFileSync(journalJson, JSON.stringify({ version: 1, projectId: 'shop', startedAt: '', steps: [
+      { kind: 'registry', path: registryJson, backup: Buffer.from(JSON.stringify(before)).toString('base64') },
+    ] }));
+    await saveRegistry({ version: 1, projects: { shop: entry('new'), blog: entry('blog') } });
+    const release = takeFileLock(`${registryJson}.lock`)!;
+    const done = recoverJournal('shop');
+    try {
+      expect(await Promise.race([done, new Promise((r) => setTimeout(r, 60, 'waiting'))])).toBe('waiting');
+      // The lock holder's change lands before the rollback, which must not undo it.
+      await saveRegistry({ version: 1, projects: { shop: { ...entry('new'), topicId: 11 }, blog: { ...entry('blog'), autostart: true } } });
+    } finally { release(); }
+    expect(await done).toEqual([registryJson]);
+    expect((await loadRegistry()).projects).toEqual({ shop: { ...entry('old'), topicId: 11 }, replaced: entry('new'), blog: { ...entry('blog'), autostart: true } });
   });
 
   it('detects user-edited generated files (drift) and leaves them alone', async () => {

@@ -982,6 +982,11 @@ The coordinator runs the live parts.
   once per boot until they migrate. The first start comes 1 minute after the coordinator was found gone, so the watch does
   not race a restart by `upgrade`. A coordinator that stops within 15 minutes of a start counts as a failure. The counters
   are in memory: any restart of the service tries again.
+- Decision (task-277): the watch skips a project without Telegram (no topic and no bot of its own, or `communication.channel:
+  terminal`) with one log line. `start --no-attach` launches a coordinator only for Telegram, and nobody could talk to a
+  detached one without it. The check runs every pass, so a project that gets its topic later is started.
+- `start --no-attach` of a project with a `topicId` or `layout` exits non-zero when the coordinator sync fails, so the notice
+  carries the cause. Other projects keep the warning and exit 0.
 - The queue is `backgroundQueue()` in `src/host/publisher.ts`. Until task 13 moves the update pass into it, that pass waits
   while the queue is busy, and a start waits while an update holds its lock. The service restarts for a new CLI only when
   the queue is empty. `updateRegistry()` holds a SQLite lock (`registry.json.lock`), which ends with its process.
