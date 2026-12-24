@@ -166,6 +166,40 @@ describe('held, halted and recovered', () => {
     expect(s.notices('conflict')).toEqual([expect.stringMatching(/fails verification/)]);
   });
 
+  it.each([
+    ['a setup command that fails', 'false', 60_000, /setup command `.*` failed/],
+    ['a setup command that times out', 'sleep 30', 300, /setup command `.*` timed out/],
+  ])('%s twice is recorded and announced as a setup failure', async (_name, end, commandTimeoutMs, reason) => {
+    const s = await diverged('');
+    const count = join(s.root, 'runs');
+    (await s.deps.config()).verification.setupCommands = [`echo run >> '${count}'; ${end}`];
+    s.deps.timing = { ...s.deps.timing, commandTimeoutMs };
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect(readFileSync(count, 'utf8')).toBe('run\nrun\n'); // one retry, then held
+    expect(teamRecord(s.db).failedMerge).toMatchObject({ main: s.main(), minions: s.minions(), setup: expect.stringMatching(reason) });
+    const notices = s.notices('conflict');
+    expect(notices).toEqual([expect.stringMatching(/a setup failure, not a code failure/)]);
+    expect(notices[0]).toMatch(reason);
+    expect(notices[0]).not.toMatch(/fails verification/);
+  });
+
+  it('a verification command that times out twice is announced with the timeout, not as a setup failure', async () => {
+    const s = await diverged('');
+    const count = join(s.root, 'runs');
+    (await s.deps.config()).verification.commands = [`echo run >> '${count}'; sleep 30`];
+    s.deps.timing = { ...s.deps.timing, commandTimeoutMs: 300 };
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect(readFileSync(count, 'utf8')).toBe('run\nrun\n'); // one retry, then held
+    const failed = teamRecord(s.db).failedMerge;
+    expect(failed).toMatchObject({ main: s.main(), minions: s.minions(), unverified: expect.stringMatching(/sleep 30` timed out after/) });
+    expect(failed).not.toHaveProperty('setup');
+    const notices = s.notices('conflict');
+    expect(notices).toEqual([expect.stringMatching(/could not be verified: `.*sleep 30` timed out after/)]);
+    expect(notices[0]).not.toMatch(/setup failure|fails verification/);
+  });
+
   it('a main reset below a landing halts instead of moving forward again', async () => {
     const s = setup();
     s.queue('task-1');

@@ -105,6 +105,8 @@ export interface IntegrationStatusDeps {
   config: MinionsConfig;
   /** The repository the integrator lands on (/workspace/repo). */
   repo: string;
+  /** `layout: "checkout"`: landings swap minions/<base> and never touch the owner's checkout. */
+  checkoutProject?: boolean;
   /** The backlog (dependency waits, tasks awaiting a merge approval); null when it could not be read. */
   tasks?: (Pick<Task, 'id' | 'status' | 'dependencies'> & { title?: string })[] | null;
   now?: Date;
@@ -163,15 +165,16 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
     checkout,
     problems: [],
   };
-  status.problems = integrationProblems(status, base, running);
+  status.problems = integrationProblems(status, base, running, d.checkoutProject);
   return status;
 }
 
 /** What `minions doctor` reports from the block (see the header). */
-export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase' | 'base_sha' | 'candidate_sha'>[] = []): IntegrationProblem[] {
+export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase' | 'base_sha' | 'candidate_sha'>[] = [], checkoutProject = false): IntegrationProblem[] {
   const out: IntegrationProblem[] = [];
   const holderDead = s.lock.state !== 'live';
-  const landing = holderDead ? running.find((r) => r.phase === 'landing') : undefined;
+  // In a checkout project a landing never writes to the checkout: its changes are the owner's own edits.
+  const landing = holderDead && !checkoutProject ? running.find((r) => r.phase === 'landing') : undefined;
   const repo = s.checkout?.path ?? 'the base checkout';
   if (landing && s.checkout?.state === 'dirty') {
     out.push({ name: 'integration.checkout', status: 'fail',
