@@ -29,6 +29,7 @@ import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
+import { USAGE_LIMIT_EVENT, usageLimitPause, usageLimitText } from './usage-limit.js';
 
 /** Backlog statuses a role may be claimed from. */
 export const ROLE_STATUSES: Record<BuiltinLeaseRole, TaskStatus[]> = {
@@ -752,6 +753,8 @@ export class Scheduler {
       }
       throw new MinionsError('POLICY_DENIED', 'Starts are paused (paused_starts).', 'Run `minions resume` to allow new work.');
     }
+    const limit = usageLimitPause(this.db, this.now());
+    if (limit) throw new MinionsError('POLICY_DENIED', `Starts wait: ${usageLimitText(limit, this.now())}.`, 'New stages start by themselves then.');
     // Owner budget used up: refuse new claims (running leases continue and are recorded as usual).
     assertBudgetAllowsStart(this.spendContext(), taskId);
   }
@@ -851,7 +854,10 @@ export class Scheduler {
         throw new MinionsError('CAPACITY', `${label} limit reached (${slots.active}/${slots.max}).`, `Wait for a${role === ENGINEER_ROLE ? 'n' : ''} ${role} to finish.`, cap);
       }
       this.assertHarnessAllowed(def, active);
-      const n = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ?', task.id, role)!.n + 1;
+      // A lease the usage limit ended is no attempt: the retry keeps its number.
+      const n = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ? AND NOT (status = 'released' AND id IN (
+        SELECT json_extract(data_json, '$.leaseId') FROM events WHERE kind = ? AND task_id = ? AND json_extract(data_json, '$.source') = 'worker'))`,
+      task.id, role, USAGE_LIMIT_EVENT, task.id)!.n + 1;
       this.db.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, branch, config_revision, started_at, status, harness)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`, leaseId, task.id, role, n, holder, branch, cfg.configRevision, nowIso(), def.harness);
       this.db.addEvent('claim', task.id, { leaseId, role, attempt: n, fromStatus: task.status, holder, ...(sweep ? { kind: 'qa-sweep' } : {}) });

@@ -163,6 +163,28 @@ task is marked `blocked` ("owner cancelled" note) so the coordinator does not re
 back to `ready` (`minions backlog update` or Backlog.md) to have it picked up again. If an upgrade drain is waiting on the lease,
 `minions upgrade --now` releases the remaining workers instead (reported as interrupted).
 
+## Nothing starts: usage limit
+
+Symptoms: `minions status` shows `usage limit, resumes at HH:MM (<time zone>)`, and you got one message about it.
+
+The Claude plan's limit stopped a worker or a coordinator session. You don't need to do anything: the stopped stages and
+decisions run again at that time, also after a restart. If you raised the limit in the meantime (more usage, another
+plan), continue at once:
+
+```sh
+minions resume --starts
+```
+
+To see the whole sequence without a real limit, run this in a checkout of the minions repository (after `npm ci`):
+
+```sh
+npm run demo:usage-limit
+```
+
+It runs the dispatcher and the session supervisor against a fake `claude` in a temp dir with a simulated clock, and prints
+each step: a worker and a decision session hit the limit, both helpers restart, the clock passes the reset, and both tasks
+finish. It never reads or starts live sessions.
+
 ## Telegram: pairing, no replies, or "another process is polling this bot"
 
 ```sh

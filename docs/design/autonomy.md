@@ -1170,6 +1170,29 @@ records of Decision 19: measure how the team works, change one thing at a time, 
 6. H1: reviewer on `sonnet` for small, low-risk tasks (point 8)
 7. H2: skip the pre-review verify run on a green engineer report (point 8)
 
+## Decision 30. A usage limit pauses work and resumes by itself (owner request, 2026-12-24)
+
+Status: **built (task-260, src/runtime/usage-limit.ts).** On 2026-12-23 the Claude plan's limit ended two workers and the
+two sessions that were to decide about them. The limit reset 6 minutes later, but nothing tried again overnight.
+
+- **Recognised by the whole final message.** The CLI ends a limited turn with one line, "You've hit your 5-hour limit ·
+  resets 6pm (Europe/Oslo)", as an error result or a normal message. Only a turn whose final message is exactly that line
+  counts; text that quotes it does not. The dispatcher reads it from the worker's output log, also for a worker that ended
+  while no dispatcher ran. The session supervisor reads it from the session's stream.
+- **One pause for the whole runtime** (meta `usage_limit`): the limit belongs to the account. While it is in force no
+  stage is claimed, no session starts and no message is delivered. It ends when its time passes, so a restart changes
+  nothing. `minions resume` ends it early.
+- **Resume time:** the stated reset plus one minute. When it cannot be read, or has just passed (a late notice), the wait is
+  15, 30, then 60 minutes at most.
+- **What is retried:** a stopped worker's lease is released without a hold, and the next claim keeps the attempt number. It
+  is no repair cycle. It still counts as a claim for an owner budget set in attempts. A session's unanswered messages go
+  back to its inbox, and its exit is no crash. If Claude answered several messages in one turn, one may arrive twice.
+- **Shown** as `usage limit, resumes at HH:MM` in `minions status`. The owner gets one message per pause; a retry that hits
+  the limit again at once without a new reset time sends none. Each stop is an event `usage-limit`.
+- **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
+  reset.
+- **Not covered:** the interactive terminal session, and roles on a process harness (Codex has its own limits).
+
 ## Reversed decisions
 
 - Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.
