@@ -1,4 +1,4 @@
-// `minions status --all` (docs/design/autonomy.md Decision 19, host view): the task outcome aggregates, spend and queue
+// `minions status` outside a repository (docs/design/autonomy.md Decision 19, host view): the task outcome aggregates, spend and queue
 // of every project registered on this machine, one row each.
 //
 // Architecture decisions:
@@ -17,6 +17,7 @@ import { displayText } from '../core/control-chars.js';
 import type { TaskStatus } from '../backlog/types.js';
 import { FleetFactsSchema, type FleetFacts } from '../runtime/fleet.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
+import type { IntegrationStatus } from '../runtime/integration-status.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
@@ -30,11 +31,11 @@ export interface StatusAllProject {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; error?: string;
   /** The loaded project.json (real ops), reused by status() so it is read once per project. */
   project?: ProjectJson;
-  /** Not awake; `asleep` only for a project on the minions server (a topic or `layout`). */
-  sleep?: 'falling asleep' | 'asleep';
+  /** The registry's mark; `asleep` only for a project on the minions server (a topic or `layout`). */
+  sleep?: 'awake' | 'falling asleep' | 'asleep';
 }
 
-/** Per-project answer limit and parallelism of `status --all`. */
+/** Per-project answer limit and parallelism. */
 export const STATUS_ALL_TIMEOUT_MS = 15_000;
 export const STATUS_ALL_CONCURRENCY = 8;
 
@@ -55,6 +56,8 @@ export interface StatusAllRow {
   /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
   queue?: number;
   activeWorkers?: number;
+  /** The integration base and what holds landings up, when local integration is or was used. */
+  base?: string;
   sleep?: StatusAllProject['sleep'];
   error?: string;
 }
@@ -93,7 +96,9 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
     .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
-  return { ...base, reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
+  const it = s.integration as Partial<IntegrationStatus> | undefined;
+  const held = it?.halted ? ' (halted)' : it?.problems?.length ? ` (${it.problems.map((x) => x.name).join(', ')})` : '';
+  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
 }
 
 /** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
@@ -161,7 +166,7 @@ export function realStatusAllOps(): StatusAllOps {
           continue;
         }
         const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
-        const sleep = e.sleeping ? 'falling asleep' : !e.autostart && (e.topicId || pj.layout) ? 'asleep' : undefined;
+        const sleep = e.sleeping ? 'falling asleep' : e.autostart ? 'awake' : (e.topicId || pj.layout) ? 'asleep' : undefined;
         out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(sleep ? { sleep } : {}), ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;
@@ -191,6 +196,7 @@ export function humanStatusAll(r: StatusAllReport): string {
       ...(p.spend ? [`tokens today ${tok(p.spend.today.tokens)}, total ${tok(p.spend.total.tokens)}`] : []),
       ...(p.queue !== undefined ? [`queue ${p.queue}`] : []),
       ...(p.activeWorkers !== undefined ? [`${p.activeWorkers} active worker${p.activeWorkers === 1 ? '' : 's'}`] : []),
+      ...(p.base ? [`base ${displayText(p.base)}`] : []),
     ];
     return `${head}: ${parts.join('; ')}`;
   });

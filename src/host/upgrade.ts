@@ -645,7 +645,7 @@ export function formatUpgrade(r: UpgradeResult): string {
   ].join('\n');
 }
 
-// `minions upgrade --all` (docs/design/multi-project.md Part 1): the CLI source phase once, then the per-project
+// `minions upgrade` outside a repository, or with --all (docs/design/multi-project.md Part 1): the CLI source phase once, then the per-project
 // upgrade (runUpgrade, unchanged) for every registered project, one after another, never two at once. Each project
 // runs in its own try/catch: a failure is reported with its step and the next project still runs. A stopped runtime
 // is skipped, never started; a drain that times out without --now is `busy` (runUpgrade's abort already resumed the
@@ -674,12 +674,12 @@ export interface FleetUpgradeOps {
   log?: (msg: string) => void;
 }
 
-/** The source-phase flags belong to one checkout: refused with --all. */
+/** The source-phase flags belong to one checkout: refused for the whole fleet. */
 export function refuseFleetFlags(o: { fromContainer?: unknown; rebuildCli?: boolean }): void {
   const bad = [o.fromContainer !== undefined ? '--from-container' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
   if (bad.length) {
-    throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not available with --all (they belong to one checkout).`,
-      'Run `minions upgrade` with them in that repository first, then `minions upgrade --all`.');
+    throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not available for every project at once (they belong to one checkout).`,
+      'Run `minions upgrade` with them in that repository first, then `minions upgrade` outside a repository.');
   }
 }
 
@@ -751,6 +751,6 @@ export function formatFleetUpgrade(r: FleetUpgradeReport): string {
   }
   const n = (o: FleetOutcome) => r.projects.filter((p) => p.outcome === o).length;
   const counts = (['upgraded', 'planned', 'already current', 'busy', 'skipped', 'failed'] as const).filter((o) => n(o)).map((o) => `${n(o)} ${o}`);
-  L.push('', `${r.dryRun ? 'Upgrade plan (dry run; nothing changed)' : 'Upgrade --all'}: ${counts.join(', ') || 'nothing to do'}.`);
+  L.push('', `${r.dryRun ? 'Upgrade plan (dry run; nothing changed)' : 'Upgrade'}: ${counts.join(', ') || 'nothing to do'}.`);
   return L.join('\n');
 }

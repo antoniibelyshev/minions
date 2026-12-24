@@ -417,7 +417,7 @@ export async function runDoctor(opts: {
       checks.push(isolationCheck(config));
     }
   } catch (e) {
-    add('project', 'warn', isMinionsError(e) ? e.message : String(e), 'Run `minions init` in this repository.');
+    add('project', 'warn', isMinionsError(e) ? e.message : String(e), 'Run `minions setup` in this repository.');
   }
 
   add('merge.readiness', ...mergeReadiness(effective));
@@ -438,7 +438,7 @@ export function applyDoctorExit(r: Pick<DoctorReport, 'healthy'>): void {
   if (!r.healthy) process.exitCode = 1;
 }
 
-// `minions doctor --all` (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
+// `minions doctor` outside a repository (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
 // one after another (each may exec into its runtime). Host-wide checks are printed once; a throw is that project's FAIL.
 export interface FleetDoctorProject { projectId: string; name: string; checks: Check[] }
 export interface FleetDoctorReport { healthy: boolean; host: Check[]; projects: FleetDoctorProject[] }
@@ -447,9 +447,11 @@ export interface FleetDoctorOps {
   exists(path: string): Promise<boolean>;
   currentProjectId(): Promise<string | null>;
   doctor(p: StatusAllProject): Promise<DoctorReport>;
+  /** The host checks when no project gave any. */
+  host(): Promise<DoctorReport>;
 }
 
-const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features';
+const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features' || n.startsWith('host.');
 
 export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
   return {
@@ -457,6 +459,7 @@ export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
     exists: (path) => stat(path).then(() => true, () => false),
     currentProjectId: () => projectForPath(cwd).then((r) => r.projectId, () => null),
     doctor: (p) => runDoctor({ cwd: p.repoPath }),
+    host: () => runDoctor({ cwd }),
   };
 }
 
@@ -475,6 +478,7 @@ export async function runFleetDoctor(ops: FleetDoctorOps): Promise<FleetDoctorRe
       projects.push({ ...base, checks: r.checks.filter((c) => !isHostCheck(c.name)) });
     } catch (e) { failed('doctor', `doctor failed: ${short(e instanceof Error ? e.message : String(e))}`); }
   }
+  if (!host.length) host.push(...(await ops.host()).checks.filter((c) => isHostCheck(c.name)));
   const all = [...host, ...projects.flatMap((p) => p.checks)];
   return { healthy: !all.some((c) => c.status === 'fail'), host, projects };
 }

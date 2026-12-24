@@ -8,7 +8,7 @@
 // One update at a time on the machine: takeUpdateLock().
 //
 // Steps: (a request only) wait until no project has an active worker lease, a drain or a running integration -> keep the installed CLI
-// (cli-backup.ts) -> refresh it from the source it was installed from -> `minions upgrade --all` on the new CLI ->
+// (cli-backup.ts) -> refresh it from the source it was installed from -> `minions upgrade` in the minions home on the new CLI ->
 // health check -> one message to the owner through the publisher bot. No tests run before the switch: the build must
 // succeed, and a CLI whose coordinators are not healthy within HEALTH_WINDOW_MS is rolled back.
 //
@@ -98,7 +98,7 @@ type Exec = (args: string[], input?: string) => Promise<RunResult>;
 export interface UpdateDeps {
   /** Runs a command in the project's runtime; null when the runtime was never started. */
   handle(p: PublisherProject): Promise<Exec | null>;
-  /** The project's coordinator session is up (`upgrade --all` skips the others). */
+  /** The project's coordinator session is up (the fleet upgrade skips the others). */
   running(p: PublisherProject): Promise<boolean>;
   /** npm, git, tar and the installed CLI. */
   runner: Runner;
@@ -536,16 +536,16 @@ class Updater {
   }
 
   /**
-   * `upgrade --all` on the installed CLI, then the health of every coordinator that ran before. `unhealthy` decides a
+   * `upgrade` of every project on the installed CLI, then the health of every coordinator that ran before. `unhealthy` decides a
    * rollback; `failed` names the projects whose upgrade failed although their coordinator is healthy.
    */
   private async upgradeAll(): Promise<{ unhealthy: string; failed: string }> {
     const { u, o } = this;
     let r: FleetUpgradeReport;
     try {
-      // Outside any project, so the command has no checkout to compare the CLI with (upgradeAll in commands.ts).
-      r = parseEnvelope<FleetUpgradeReport>(await o.runner(process.execPath, [cliOf(await o.installed()), '--json', 'upgrade', '--all'],
-        { cwd: hostRoot(), allowFailure: true, timeoutMs: UPGRADE_TIMEOUT_MS * Math.max(1, this.projects.length) }), 'upgrade --all');
+      // In the minions home it upgrades every project and has no checkout to compare the CLI with (upgradeAll in commands.ts).
+      r = parseEnvelope<FleetUpgradeReport>(await o.runner(process.execPath, [cliOf(await o.installed()), '--json', 'upgrade'],
+        { cwd: hostRoot(), allowFailure: true, timeoutMs: UPGRADE_TIMEOUT_MS * Math.max(1, this.projects.length) }), 'upgrade');
     } catch (e) { return { unhealthy: errText(e), failed: '' }; }
     const names = (outcome: string) => r.projects.filter((p) => p.outcome === outcome).map((p) => p.name).join(', ');
     u.upgraded = [`Projects upgraded: ${names('upgraded') || 'none'}`, ...(['busy', 'skipped'] as const).filter(names).map((k) => `Not upgraded (${k === 'busy' ? 'busy: run `minions upgrade` there' : 'stopped'}): ${names(k)}`)].join('\n');
