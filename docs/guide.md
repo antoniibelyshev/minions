@@ -154,7 +154,7 @@ These are the only commands you need day to day. `minions --help` lists exactly 
 | - | - |
 | `minions setup [path]` | Install, configure or reconfigure minions for a repository. Safe to rerun. |
 | `minions start` | Start the team (if needed) and attach to the terminal session, the coordinator you talk to in the terminal. With Telegram the gateway's log is in window 1 (`Ctrl-b n`). Use it after a reboot or to resume work. |
-| `minions status` | Queue, workers, pause state and channel. `minions doctor` checks the host tools, the runtime and Claude authorization; `minions doctor --all` checks every project registered on this machine (host checks once, then one line per project with its warnings and failures). |
+| `minions status` | Queue, workers, pause state and channel. `minions status --dashboard` shows each started task and the last finished ones with the tokens and time per stage, what runs and what waits. `minions doctor` checks the host tools, the runtime and Claude authorization; `minions doctor --all` checks every project registered on this machine (host checks once, then one line per project with its warnings and failures). |
 | `minions settings` | List every setting with its value, source and how a change takes effect: merge mode, testing, reporting, models, concurrency, permissions, tokens (shown only as provisioned/missing), pause/resume. `minions settings set <key> <value>` changes one. See [Changing settings](#changing-settings). |
 | `minions upgrade` | Move the running team onto the installed minions version without losing work. Running workers commit their progress and hand back; they continue after the upgrade. |
 | `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. |
