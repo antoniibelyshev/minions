@@ -86,10 +86,10 @@ Measured on `main` at `5c6f7768` (the merge of F-4, task-144.10) with the comman
 | Command paths | 139, of which 116 leaves | **139**, of which 119 leaves | 0 (+3 leaves) | 4 |
 | Aliases | 1 | 0 | -1 | 5 |
 | Settings keys | 124 (28 sections) | **110** (26 sections) | -14 | 6 |
-| Test files under `test/` | 201: 138 unit, 63 integration | 218: 166 unit, 52 integration | +17 | 7 |
-| Unit tests | 2,303 (2,300 passed, 3 skipped) | 2,495 (2,494 passed, 1 skipped) | +192 | 8 |
+| Test files under `test/` | 201: 138 unit, 63 integration | 218: 156 unit, 62 integration | +17 | 7 |
+| Unit tests (now with 10 unit test files of `packages/`) | 2,303 (2,300 passed, 3 skipped) | 2,495 (2,494 passed, 1 skipped) | +192 | 8 |
 
-The line count is not like for like: task-183 moved most of `src/telegram` to `packages/telegram-channel`, which
+The line count is not like for like: task-181 moved most of `src/telegram` to `packages/telegram-channel`, which
 command 1 does not count (2,811 lines under its `src/` today).
 
 The host-only packages, from [host-only-runtime.md](host-only-runtime.md#removals), "Removals" (command 1 at the head
