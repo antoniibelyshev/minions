@@ -700,7 +700,9 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (stopRequested()) return stopExit();
       d.db.addEvent('team-merge', null, { main, minions, candidate: cand.candidate, state: v.state });
       if (v.state !== 'passed') {
-        saveTeam(d.db, { failedMerge: { main, minions, ...(v.state === 'transient' ? { setup: v.detail.split('\n')[0]!.slice(0, 400) } : {}) } });
+        // Only a setup command's own failure or timeout is a setup failure (runVerification starts its detail this way).
+        const reason = v.state === 'transient' ? v.detail.split('\n')[0]!.slice(0, 400) : null;
+        saveTeam(d.db, { failedMerge: { main, minions, ...(!reason ? {} : reason.startsWith('setup command ') ? { setup: reason } : { unverified: reason }) } });
         return null;
       }
       const l = await swapTeamRef(d.repo, d.db, { branch, read: tb, to: cand.candidate });
@@ -712,6 +714,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     const logFile = join(d.logDir, 'team-base.log');
     const why = !failed ? 'their merge conflicts'
       : failed.setup ? `their merge could not be verified (a setup failure, not a code failure): ${failed.setup} (${logFile})`
+      : failed.unverified ? `their merge could not be verified: ${failed.unverified} (${logFile})`
       : `their merge fails verification (${logFile})`;
     tell('conflict', `Your ${branch} and minions/${branch} both have new commits and ${why}. New tasks and landings wait. In your checkout, on ${branch}, run \`git merge minions/${branch}\` and fix what is left.`);
     return 'held';

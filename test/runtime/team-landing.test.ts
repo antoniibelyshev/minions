@@ -184,6 +184,22 @@ describe('held, halted and recovered', () => {
     expect(notices[0]).not.toMatch(/fails verification/);
   });
 
+  it('a verification command that times out twice is announced with the timeout, not as a setup failure', async () => {
+    const s = await diverged('');
+    const count = join(s.root, 'runs');
+    (await s.deps.config()).verification.commands = [`echo run >> '${count}'; sleep 30`];
+    s.deps.timing = { ...s.deps.timing, commandTimeoutMs: 300 };
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect((await runIntegrator(s.deps)).exit).toBe('held');
+    expect(readFileSync(count, 'utf8')).toBe('run\nrun\n'); // one retry, then held
+    const failed = teamRecord(s.db).failedMerge;
+    expect(failed).toMatchObject({ main: s.main(), minions: s.minions(), unverified: expect.stringMatching(/sleep 30` timed out after/) });
+    expect(failed).not.toHaveProperty('setup');
+    const notices = s.notices('conflict');
+    expect(notices).toEqual([expect.stringMatching(/could not be verified: `.*sleep 30` timed out after/)]);
+    expect(notices[0]).not.toMatch(/setup failure|fails verification/);
+  });
+
   it('a main reset below a landing halts instead of moving forward again', async () => {
     const s = setup();
     s.queue('task-1');

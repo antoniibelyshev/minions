@@ -28,8 +28,8 @@ export interface TeamRecord {
   shared: string | null;
   /** The last commit a landing or a verified merge gave minions/<branch>. */
   landed: string | null;
-  /** `setup`: why the verification could not run (a setup failure or timeout); absent when it ran and failed. */
-  failedMerge?: { main: string; minions: string; setup?: string } | null;
+  /** `setup`: the setup command failure or timeout; `unverified`: any other reason without a verdict (a command timeout, a git error). Neither: it ran and failed. */
+  failedMerge?: { main: string; minions: string; setup?: string; unverified?: string } | null;
   /** The notice of the current waiting period or conflict was queued. */
   notified?: 'waiting' | 'conflict' | null;
   /** Written right before a swap, so that a crash after it still records the shared point read before it. */
