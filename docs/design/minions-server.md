@@ -936,8 +936,12 @@ The coordinator runs the live parts.
 - A project's request cannot reach another chat or topic, another project's poll or file, or an unlisted method.
 - The token appears in no response or log; the socket is 0600 and too long a path is refused.
 - Pacing honours `retry_after`, and one busy project does not starve another.
-- Built so far: the send queue (`Pacer` in `src/host/topic-hub.ts`). A project has one send under way at a time, so its
-  messages keep their order; other projects go on meanwhile. The hub's overflow notice takes its project's turn.
+- Built in three parts. The first (task-221.1) is the sockets themselves with `getMe` and `getUpdates`; every other method
+  is refused with a 403 until the scoped sends follow. The service checks the registry before each of its own polls, so a
+  socket opens or closes within about a minute of the change.
+- The second (task-221.2) is the send queue (`Pacer` in `src/host/topic-hub.ts`). A project has one send under way at a
+  time, so its messages keep their order; other projects go on meanwhile. The hub's overflow notice takes its project's
+  turn.
 
 **9. Project side of the topic.** Depends: 8. Size: src 60, package 60, tests 240.
 - The gateway uses the socket when `topicId` is set and has no token in its environment or secrets directory. `status`
