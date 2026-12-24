@@ -39,8 +39,9 @@ export function gateProfile(h: HostHardening, d: GateDirs, gitDir: string, owner
   for (const p of readable.map(real)) for (let up = dirname(p); up !== dirname(up); up = dirname(up)) parents.add(up);
   return [
     '(version 1)', '(allow default)',
-    // Other programs would do the work outside the profile: apps, and servers such as tmux, docker and ssh-agent.
-    '(deny appleevent-send)', '(deny lsopen)', '(deny network-outbound (remote unix-socket))',
+    // Other programs would do the work outside the profile: apps, launchd jobs, and servers such as tmux, docker and
+    // ssh-agent. macOS 15 leaves job-creation out of `allow default` already; the deny does not rely on that.
+    '(deny appleevent-send)', '(deny lsopen)', '(deny job-creation)', '(deny network-outbound (remote unix-socket))',
     `(allow network-outbound (literal "/private/var/run/mDNSResponder") ${paths('subpath', own)})`,
     '(deny file-write*)',
     `(allow file-write* (regex #"^/dev/(null|zero|tty.*|ptmx|fd/.*|stdout|stderr|dtracehelper)$") ${paths('subpath', own)})`,

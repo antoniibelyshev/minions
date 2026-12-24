@@ -24,6 +24,8 @@ it('writes only the worktree and run directories; denies secrets, the data root 
     expect(i, `${start} ${parts.join(' ')}`).toBeGreaterThan(-1);
     return i;
   };
+  for (const op of ['appleevent-send', 'lsopen', 'job-creation', 'network-outbound (remote unix-socket)']) expect(lines).toContain(`(deny ${op})`);
+  expect(g.argv[2]).not.toMatch(/\(allow (appleevent-send|lsopen|job-creation)/);
   const run = ['home', 'minions-home', 'tmp'].map((d) => `${dirs.runDir}/${d}`);
   const writes = lines[at('(allow file-write*', dirs.dir, ...run)]!;
   expect(writes.match(/\(subpath /g)).toHaveLength(4);

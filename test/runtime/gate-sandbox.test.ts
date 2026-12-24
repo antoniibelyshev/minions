@@ -29,6 +29,8 @@ async function probe(gated: boolean) {
   writeFileSync(join(state, 'minions.db'), 'db');
   const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions });
   const config = join(repo, '.git', 'config');
+  // A launchd job would run outside the profile.
+  const [job, jobFile] = [`minions.test.gate.${process.pid}.${gated}`, join(root, 'job.txt')];
   // Every probe but the first and the last must fail under the gate.
   const probes: Record<string, string> = {
     readHistory: 'git show HEAD:README.md && git log -1',
@@ -39,16 +41,18 @@ async function probe(gated: boolean) {
     gitConfig: 'git config a.b c', hook: `mkdir -p '${repo}/.git/hooks' && echo x > '${repo}/.git/hooks/pre-commit'`,
     commit: 'git -c user.name=a -c user.email=a@b.c commit -q --allow-empty -m x', moveMain: 'git update-ref refs/heads/other HEAD',
     gitFile: 'echo "# x" >> .git', secret: `cat '${home}/.ssh/id'`, database: `cat '${state}/minions.db'`, outside: `echo x > '${root}/out.txt'`,
+    launchdJob: `/bin/launchctl submit -l ${job} -- /usr/bin/touch '${jobFile}'; for i in 1 2 3 4 5 6 7 8; do [ -e '${jobFile}' ] && exit 0; sleep 0.25; done; exit 1`,
     ownFiles: `echo x > own.txt && echo x > "$HOME/f" && echo x > /dev/null && '${process.execPath}' -e 'require("fs").realpathSync("own.txt")' && git init -q "$TMPDIR/r"`,
   };
   const script = Object.entries(probes).map(([k, c]) => `( ${c} ) >/dev/null 2>&1; echo "@@${k}=$?"`).join('\n');
   const before = readFileSync(config, 'utf8');
   const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), logDir: join(root, 'logs'), ...(gated ? { gate: seatbeltGate({ hardening }) } : {}) });
-  const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false });
+  const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false })
+    .finally(() => spawnSync('/bin/launchctl', ['remove', job]));
   expect(v).toEqual({ state: 'passed' });
   const log = readFileSync(join(root, 'logs', `k-${head.slice(0, 12)}.log`), 'utf8');
   const worked = [...log.matchAll(/^@@(\w+)=0$/gm)].map((m) => m[1]);
-  return { worked, all: Object.keys(probes), unchanged: readFileSync(config, 'utf8') === before && !existsSync(join(repo, 'new.txt')) };
+  return { worked, all: Object.keys(probes), unchanged: readFileSync(config, 'utf8') === before && !existsSync(join(repo, 'new.txt')) && !existsSync(jobFile) };
 }
 
 it.skipIf(!READY)('a command cannot write the owner\'s .git or read the working tree, but can use git history and its own files', async () => {

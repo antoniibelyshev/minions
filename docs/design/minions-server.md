@@ -916,9 +916,9 @@ The coordinator runs the live parts.
 - Built in `gate-sandbox.ts`, applied by `runVerification()` to setup and verification commands; `checkTeam()` holds
   landings, with one notice, while the profile cannot be applied. Narrower than S3's text: of the run directory only
   `home`, `minions-home` and `tmp` are writable, and the log is written by minions, not by the command. The worktree's
-  `.git` file is read only. Unix sockets outside those directories, `open` and Apple events are denied, because they reach
-  programs outside the profile. All worktrees of the owner count as the working tree. The network is open: Seatbelt cannot
-  filter by host name.
+  `.git` file is read only. Unix sockets outside those directories, `open`, Apple events and launchd jobs
+  (`job-creation`) are denied, because they reach programs outside the profile. All worktrees of the owner count as the
+  working tree. The network is open: Seatbelt cannot filter by host name.
 - For task 18: any Seatbelt profile also blocks `ps` (setuid) and a nested `sandbox-exec`.
 
 **7. Topic hub: inbound.** Depends: 1, 5 (the `service` deny lands before the queue files). Size: src 130, tests 240.
