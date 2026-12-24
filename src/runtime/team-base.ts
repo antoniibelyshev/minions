@@ -105,6 +105,13 @@ const inside = (path: string, dir: string): string | null => {
   return r === '..' || r.startsWith('../') || isAbsolute(r) ? null : r;
 };
 
+/**
+ * The environment for reading the owner's own git settings: his global and system config stay, every other GIT_* goes.
+ * GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS, which carry the agents' safety settings, would override his values.
+ */
+const ownerGitEnv = (): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') || k === 'GIT_CONFIG_GLOBAL' || k === 'GIT_CONFIG_SYSTEM'));
+
 /** The paths with a `filter` attribute in either commit. Read through a temporary index: `check-attr --source` needs git 2.40. */
 async function filteredPaths(repo: string, revs: string[], paths: string[]): Promise<string[]> {
   const dir = await mkdtemp(join(tmpdir(), 'minions-attr-'));
@@ -112,7 +119,7 @@ async function filteredPaths(repo: string, revs: string[], paths: string[]): Pro
     const hits = new Set<string>();
     for (const rev of revs) {
       const git = (args: string[], input?: string) => run('git', [...HOST_GIT, '-c', 'core.splitIndex=false', ...args],
-        { cwd: repo, env: { ...process.env, GIT_INDEX_FILE: join(dir, rev) }, timeoutMs: 120_000, ...(input ? { input } : {}) });
+        { cwd: repo, env: { ...ownerGitEnv(), GIT_INDEX_FILE: join(dir, rev) }, timeoutMs: 120_000, ...(input ? { input } : {}) });
       await git(['read-tree', rev]);
       const out = (await git(['check-attr', '--cached', '--stdin', '-z', 'filter'], paths.map((p) => `${p}\0`).join(''))).stdout.split('\0');
       for (let i = 0; i + 2 < out.length; i += 3) if (!['unspecified', 'unset'].includes(out[i + 2]!)) hits.add(out[i]!);
@@ -126,7 +133,7 @@ async function hookPaths(trees: string[], paths: string[]): Promise<string[]> {
   const hits = new Set<string>();
   for (const tree of trees) {
     // Not HOST_GIT: it overrides core.hooksPath.
-    const r = await run('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: tree, allowFailure: true, timeoutMs: 15_000 });
+    const r = await run('git', ['config', '--type=path', '--get', 'core.hooksPath'], { cwd: tree, env: ownerGitEnv(), allowFailure: true, timeoutMs: 15_000 });
     if (r.code > 1) throw new Error(`core.hooksPath was not read in ${tree}: ${r.stderr.trim()}`);
     if (r.code === 1 || !r.stdout.trim()) continue;
     let hooks = resolve(tree, r.stdout.trim());

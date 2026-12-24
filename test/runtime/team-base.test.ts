@@ -2,7 +2,7 @@
 // and landing"; integration tier: runs git).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureTeamRef, moveMain, teamBase } from '../../src/runtime/team-base.js';
 import { git, makeRepo, withHome } from '../host/fixtures.js';
 
@@ -10,7 +10,7 @@ let home: ReturnType<typeof withHome>;
 let repo: string;
 let base: string;
 beforeEach(() => { home = withHome(); repo = makeRepo(home.root); base = head(); });
-afterEach(() => home.cleanup());
+afterEach(() => { vi.unstubAllEnvs(); home.cleanup(); });
 
 const REF = 'refs/remotes/minions/main';
 const head = (ref = 'refs/heads/main') => git(repo, 'rev-parse', ref);
@@ -215,6 +215,27 @@ describe('moveMain: the six conditions', () => {
     }
     git(repo, 'config', 'core.hooksPath', join(home.root, 'my-hooks'));
     expect(await move(l)).toMatchObject({ state: 'moved' });
+  });
+
+  it('5 and 6: settings injected through the environment do not hide the owner\'s own', async () => {
+    const inject = (key: string, value: string) => {
+      vi.stubEnv('GIT_CONFIG_COUNT', '1');
+      vi.stubEnv('GIT_CONFIG_KEY_0', key);
+      vi.stubEnv('GIT_CONFIG_VALUE_0', value);
+    };
+    const empty = join(home.root, 'empty');
+    mkdirSync(empty);
+    const hook = landed({ '.husky/pre-commit': 'echo agent\n' });
+    const bin = landed({ 'a.bin': 'x\n' });
+    write(home.root, 'attributes', '*.bin filter=lfs\n');
+    git(repo, 'config', 'core.hooksPath', '.husky');
+    git(repo, 'config', 'core.attributesFile', join(home.root, 'attributes'));
+    inject('core.hooksPath', empty);
+    // The injected value does win for git itself.
+    expect(git(repo, 'config', '--get', 'core.hooksPath')).toBe(empty);
+    await waits(hook, 6, /git hooks: \.husky\/pre-commit$/);
+    inject('core.attributesFile', '/dev/null');
+    await waits(bin, 5, /Git LFS\): a\.bin$/);
   });
 
   it('a git failure waits and moves nothing', async () => {
