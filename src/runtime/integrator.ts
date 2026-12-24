@@ -88,6 +88,11 @@ export interface IntegrationRow {
 const inList = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(', ');
 const DETAIL_MAX = 3_000;
 const clip = (s: string) => redact(s).slice(-DETAIL_MAX);
+/** The reason as one line, always kept, then as much of the end of the output as fits in DETAIL_MAX. */
+export const clipDetail = (reason: string, tail: string[] = []) => {
+  const first = redact(reason).replace(/\s*[\r\n]+\s*/g, ' ').slice(0, DETAIL_MAX / 2);
+  return tail.length ? `${first}\n${redact(tail.join('\n')).slice(-(DETAIL_MAX - first.length - 1))}` : first;
+};
 
 // ---------------------------------------------------------------- queue
 
@@ -216,7 +221,8 @@ export interface FlakyCommand { command: string; detail: string }
 export type VerifyResult =
   | { state: 'passed'; flaky?: FlakyCommand[] }
   | { state: 'red'; command: string; detail: string }
-  | { state: 'transient'; detail: string }
+  /** The first line of `detail` is the reason. `timeout`: a verification command ran out of time (not a setup problem). */
+  | { state: 'transient'; detail: string; timeout?: { command: string; after: string } }
   | { state: 'stopped' };
 
 export interface VerifyInput {
@@ -330,10 +336,10 @@ async function runOne(cmd: string, i: VerifyInput, log: WriteStream, tail: strin
 /** `sh` exits 127 when the command (or a tool it calls) is not found: a setup problem, not a code failure. */
 export const COMMAND_NOT_FOUND_EXIT = 127;
 const isCommandNotFound = (r: CommandOutcome) => r.state === 'failed' && r.code === COMMAND_NOT_FOUND_EXIT && !r.signal;
-const commandNotFound = (cmd: string, setup: string[], tail: string[]) =>
+const commandNotFound = (cmd: string, setup: string[]) =>
   `\`${cmd}\` failed (exit ${COMMAND_NOT_FOUND_EXIT}: command not found): a setup problem, not a code failure; ${setup.length
     ? `check that verification.setupCommands (${setup.join('; ')}) install the tools it needs`
-    : 'verification.setupCommands is empty, so dependencies are not installed in the integration worktree (for example set it to `npm ci`)'}\n${tail.join('\n')}`;
+    : 'verification.setupCommands is empty, so dependencies are not installed in the integration worktree (for example set it to `npm ci`)'}`;
 
 /** Runs the gate on `candidate` (see the header). Never throws. */
 export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
@@ -364,7 +370,7 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
           if (r.state === 'stopped') return r;
           if (r.state !== 'passed') {
             const why = r.state === 'timeout' ? `timed out after ${minutes}` : r.state === 'spawn-error' ? `could not start: ${r.message}` : `failed (${r.signal ?? `exit ${r.code}`})`;
-            return { state: 'transient', detail: clip(`setup command \`${cmd}\` ${why}\n${tail.join('\n')}`) };
+            return { state: 'transient', detail: clipDetail(`setup command \`${cmd}\` ${why}`, tail) };
           }
         }
         await writeFile(hashFile, hash + '\n');
@@ -376,9 +382,9 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
       const r = await runOne(cmd, i, log, tail);
       if (r.state === 'passed') continue;
       if (r.state === 'stopped') return r;
-      if (r.state === 'timeout') return { state: 'transient', detail: clip(`\`${cmd}\` timed out after ${minutes}\n${tail.join('\n')}`) };
-      if (r.state === 'spawn-error') return { state: 'transient', detail: clip(`\`${cmd}\` could not start: ${r.message}`) };
-      if (isCommandNotFound(r)) return { state: 'transient', detail: clip(commandNotFound(cmd, i.setupCommands, tail)) };
+      if (r.state === 'timeout') return { state: 'transient', detail: clipDetail(`\`${cmd}\` timed out after ${minutes}`, tail), timeout: { command: redact(cmd), after: minutes } };
+      if (r.state === 'spawn-error') return { state: 'transient', detail: clipDetail(`\`${cmd}\` could not start: ${r.message}`) };
+      if (isCommandNotFound(r)) return { state: 'transient', detail: clipDetail(commandNotFound(cmd, i.setupCommands), tail) };
       const first = clip(`\`${cmd}\` failed (${r.signal ?? `exit ${r.code}`})\n${tail.join('\n')}`);
       // Decision 2: a failed command is rerun once, in place (same tree, nothing reset). A pass on the rerun
       // continues (the landing carries a flaky notice); a second failure (or a rerun that does not finish) is red.
@@ -388,13 +394,13 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
       const again = await runOne(cmd, i, log, tail);
       if (again.state === 'stopped') return again;
       if (again.state === 'passed') { flaky.push({ command: cmd, detail: first }); continue; }
-      if (isCommandNotFound(again)) return { state: 'transient', detail: clip(commandNotFound(cmd, i.setupCommands, tail)) };
+      if (isCommandNotFound(again)) return { state: 'transient', detail: clipDetail(commandNotFound(cmd, i.setupCommands), tail) };
       const why = again.state === 'failed' ? `failed again on its rerun (${again.signal ?? `exit ${again.code}`})` : again.state === 'timeout' ? `timed out on its rerun after ${minutes}` : `could not start on its rerun: ${again.message}`;
       return { state: 'red', command: cmd, detail: clip(`\`${cmd}\` failed twice: ${why}\n${tail.join('\n')}`) };
     }
     return flaky.length ? { state: 'passed', flaky } : { state: 'passed' };
   } catch (e) {
-    return { state: 'transient', detail: clip(`the verification did not run: ${(e as Error)?.message ?? e}`) };
+    return { state: 'transient', detail: clipDetail(`the verification did not run: ${(e as Error)?.message ?? e}`) };
   } finally {
     await new Promise<void>((r) => (log ? log.end(r) : r()));
   }

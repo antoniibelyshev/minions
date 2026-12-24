@@ -9,7 +9,7 @@ import { claimWithBrief, submitResult, type HandoffPaths } from '../../src/runti
 import { Scheduler, VERIFY_FULL_LABEL } from '../../src/runtime/scheduler.js';
 import { asWorkerInput, preBashHook, stopHook, WORKER_LEASE_ENV } from '../../src/runtime/hooks.js';
 import { parseStreamLine, summarizeWorkerLog, workerEnv } from '../../src/runtime/dispatch-launch.js';
-import { verifiedTree, type VerifyResult } from '../../src/runtime/integrator.js';
+import { clipDetail, verifiedTree, type VerifyResult } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { PERIODIC_META, type VerifyRun } from '../../src/runtime/verify-step.js';
 import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
@@ -447,6 +447,26 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     expect((await env.backlog.getTask('task-1')).status).toBe('blocked');
     expect(env.db.repairCycles('task-1')).toBe(0);
     expect(notified).toEqual([expect.objectContaining({ kind: 'blocked', message: expect.stringMatching(/a setup problem, not a code failure.*verification\.setupCommands/) })]);
+  });
+
+  it('the reason of a transient detail stays its first line, whole, when the output tail is longer than the limit', () => {
+    const d = clipDetail('`npm run test:unit` timed out after 30 min', [...Array.from({ length: 30 }, () => 'x'.repeat(300)), 'the end']);
+    expect(d.split('\n')[0]).toBe('`npm run test:unit` timed out after 30 min');
+    expect(d).toMatch(/\nthe end$/);
+    expect(d).toHaveLength(3_000);
+  });
+
+  it('transient (a timeout): blocked with the command, the limit and the last output lines, not a setup problem', async () => {
+    const v = verifier(() => ({ state: 'transient', detail: '`npm run test:unit` timed out after 30 min\nold line\n\u2713 a.test.ts\n\n\u2713 b.test.ts\n\u2713 c.test.ts',
+      timeout: { command: 'npm run test:unit', after: '30 min' } }));
+    const { env, disp, notified } = setup(approve, unit, undefined, { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect((await env.backlog.getTask('task-1')).status).toBe('blocked');
+    expect(env.db.repairCycles('task-1')).toBe(0);
+    expect(notified.map((h) => h.kind)).toEqual(['blocked']);
+    expect(notified[0]!.message).toMatch(/the verification of [0-9a-f]{12} timed out after 30 min on `npm run test:unit` \(the last output lines: \u2713 a\.test\.ts \| \u2713 b\.test\.ts \| \u2713 c\.test\.ts\)/);
+    expect(notified[0]!.message).not.toMatch(/setup/);
   });
 
   it('no verification commands: no verify step; verify:full adds the periodic commands', async () => {

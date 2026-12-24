@@ -39,7 +39,9 @@
 // - Process experiments (Decision 29, ./experiments.ts): after the outcomes are recorded, each pass (also a paused one)
 //   evaluates the experiments whose tasks landed, rolls a missed one back and hands the result over once, as a hold on
 //   the experiment's task or, without a task, through deps.experiments.wake.
-import { readFile, rm, readdir } from 'node:fs/promises';
+// - Usage limit (Decision 30, ./usage-limit.ts): a worker the Claude plan's limit stopped (its output log ends with the
+//   notice) is released without a hold; the scheduler starts nothing until the limit resets, then the stage runs again.
+import { readFile, rm, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
 import type { Task } from '../backlog/types.js';
@@ -64,6 +66,7 @@ import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
 import { recordOutcomes } from './outcomes.js';
+import { limitInLog, noteUsageLimit } from './usage-limit.js';
 import { evaluateExperiments, experimentNote, type ExperimentRecord } from './experiments.js';
 
 export { DISPATCH_HOLDER };
@@ -265,16 +268,32 @@ export class Dispatcher {
     const cfg = await this.d.config();
     const sched = await this.d.scheduler(cfg);
     let outcome: 'recorded' | 'released';
+    const limited = await this.noteLimit(l, true);
     try {
       const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0, ...await this.masking() });
       outcome = 'recorded';
       await this.afterRecord(cfg, sched, l, r, rec?.corrections ?? 1, rec?.sessionId ?? null);
     } catch {
-      await sched.release(l.id, 'the dispatcher restarted and this worker ended without a result; the next attempt continues from its branch').catch(() => undefined);
+      await sched.release(l.id, limited ? limitReason(l.role) : 'the dispatcher restarted and this worker ended without a result; the next attempt continues from its branch').catch(() => undefined);
       outcome = 'released';
     }
     await rm(runRecordPath(this.d.paths.state, l.id), { force: true });
     return outcome;
+  }
+
+  /**
+   * Records the pause when the Claude usage limit ended this worker's run (its output log says so). `late`: the worker
+   * may have ended long ago, so the notice is as old as the log's last write.
+   */
+  private async noteLimit(l: Pick<Lease, 'id' | 'task_id' | 'role'>, late = false): Promise<boolean> {
+    const file = join(dispatchRunDir(this.d.paths.state), `${l.id}.log`);
+    const text = limitInLog(await readFile(file, 'utf8').catch(() => ''));
+    if (!text) return false;
+    const now = this.now();
+    const written = late ? await stat(file).then((s) => (s.mtime < now ? s.mtime : now), () => now) : now;
+    const p = noteUsageLimit(this.d.db, text, { source: 'worker', taskId: l.task_id, leaseId: l.id, role: l.role }, now, written);
+    this.log(`dispatch: ${l.task_id} ${l.role} (${l.id}) hit the usage limit; ${Date.parse(p.until) > now.getTime() ? `no new stage starts before ${p.until}` : 'it has reset since'}`);
+    return true;
   }
 
   /** Adopted workers that have ended since the last pass (one past its wall-clock limit is stopped first). */
@@ -578,6 +597,7 @@ export class Dispatcher {
     this.log(`dispatch: ${run.taskId} ${run.role} ended (${run.leaseId}, ${why}${exit.tokens !== null ? `, ${exit.tokens} tokens` : ''})`);
     if (!lease || lease.status !== 'active') return;
     const usage = exit.tokens !== null ? { tokens: exit.tokens, model: exit.model } : undefined;
+    const limited = await this.noteLimit(lease);
     let r: RecordResponse;
     try {
       r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}), ...await this.masking() });
@@ -587,6 +607,11 @@ export class Dispatcher {
       // Stopped for a drain (an upgrade) without a partial: not a failed attempt; the stage stays runnable.
       if (exit.stopped === 'drain') {
         await sched.release(run.leaseId, 'stopped for a drain before it submitted; the next attempt continues from its branch', usage ? { usage } : {});
+        return;
+      }
+      // The usage limit: not a decision either; the stage runs again after the reset.
+      if (limited) {
+        await sched.release(run.leaseId, limitReason(run.role), usage ? { usage } : {});
         return;
       }
       // No submitted result: the worker ran out of turns or time, or crashed. The lease ends; the coordinator decides.
@@ -624,6 +649,8 @@ export class Dispatcher {
     });
   }
 }
+
+const limitReason = (role: string) => `the Claude usage limit stopped the ${role} worker (not a failed attempt); the stage runs again after the reset and continues from its branch`;
 
 function storedResult(db: RuntimeDb, leaseId: string): { status?: string; findings?: unknown[] } {
   try { return JSON.parse(db.lease(leaseId)?.result_json ?? '{}') as { status?: string; findings?: unknown[] }; } catch { return {}; }
