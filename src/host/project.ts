@@ -84,7 +84,7 @@ export const runtimeProjectInfo = (p: ProjectJson) => ({
   projectId: p.projectId, visibility: p.visibility, mode: p.mode,
   baseBranch: p.baseBranch, remoteUrl: p.remoteUrl, gitIdentity: p.gitIdentity,
   ...(p.telegramOwner ? { telegramOwner: p.telegramOwner } : {}),
-  ...(p.layout ? { layout: p.layout } : {}),
+  ...(p.layout ? { layout: p.layout, repoPath: p.repoPath, gitCommonDir: p.gitCommonDir } : {}),
 });
 
 /** Removes fields that are personal and must not be committed to shared configuration. */

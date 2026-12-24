@@ -20,7 +20,7 @@ import { maskValues } from '../core/redact.js';
 import { CONTAINER } from '../core/paths.js';
 import { resolveOnPath } from '../host/auth.js';
 import { generatePlugin } from '../plugin/generate.js';
-import { coordinatorSettings, effectivePermissionMode, runtimeAuthMethod, withLeaseFences, type HostHardening, type RuntimeAuthMethod } from './coordinator.js';
+import { coordinatorSettings, defaultHost, effectivePermissionMode, leaseGitDirs, runtimeAuthMethod, withLeaseFences, type HostHardening, type RuntimeAuthMethod } from './coordinator.js';
 import type { RuntimeDb } from './db.js';
 import { dispatchRunDir, workerPrompt, type LaunchInput, type WorkerExit, type WorkerHandle } from './dispatcher.js';
 import { leaseResultsDir } from './handoff.js';
@@ -129,10 +129,12 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   const configDir = join(runDir, 'config', claim.leaseId);
   const resultsDir = leaseResultsDir(deps.paths, claim.leaseId);
   // Per-lease read fences (docs/design/security-gaps.md B1): other leases' files stay out of the sandboxed Bash.
-  const flagSettings = withLeaseFences(coordinatorSettings(cfg, { telegram: false, auth: method, host: deps.host, paths: deps.paths }), {
+  const host = deps.host === undefined ? defaultHost() : deps.host;
+  const flagSettings = withLeaseFences(coordinatorSettings(cfg, { telegram: false, auth: method, host, paths: deps.paths }), {
     shared: [runDir, join(deps.paths.state, 'run', 'sessions'), deps.paths.results, deps.paths.scratch],
     readable: [join(runDir, 'plugin')],
     own: [configDir, workerLogPath(deps.paths.state, claim.leaseId), claim.scratchDir ?? join(deps.paths.scratch, claim.leaseId), resultsDir],
+    ...(host?.checkout ? { git: leaseGitDirs(host.checkout.gitCommonDir, host.workspace, claim.worktree) } : {}),
   });
   const pluginDir = deps.pluginDir ? await deps.pluginDir(cfg) : await livePluginDir(cfg, deps.paths);
   const model = stage.agentModel ?? stage.suggestedModel;

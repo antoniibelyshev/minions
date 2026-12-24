@@ -900,6 +900,14 @@ The coordinator runs the live parts.
 - `hostSettings` and `withLeaseFences` produce the table's rules for a checkout project.
 - Every project's settings, old or migrated, deny `Read` and `Edit` on `<MINIONS_HOME>/service` and everything in it;
   a test names `service/update.json` and `service/queue/<id>.json`.
+- Built in `coordinator.ts` (`checkoutRules()`, `leaseGitDirs()`); `runtime/project.json` of a checkout project now names the
+  repository and its git directory. Both fallbacks of the [probes](#sandbox-probes-task-1) are in, plus denies for
+  `G/config.worktree` and `G/modules`. `test/runtime/lease-isolation.test.ts` runs the rules under Seatbelt, with and
+  without `G` opened. The own git dir is found by its `gitdir` file, because an agent can rewrite a worktree's `.git` file.
+- A session without a lease (the coordinator, a chat) gets no writable `G/worktrees/<name>`: nobody commits in `repo`.
+- The denies by name (branches starting with "a", other worktrees, top-level entries) are those at launch time.
+- Tool directories in or around the repository are not re-opened for reading. So the sandboxed `minions` command cannot run
+  from a CLI linked to the project's own checkout; task 18 must solve that for the minions project.
 
 **6. The gate profile.** Depends: 1, 4. Size: src 90, tests 150.
 - Verification commands of a checkout project run under the Seatbelt profile; a test command cannot write the owner's
