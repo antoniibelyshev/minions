@@ -21,9 +21,13 @@ import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
-import { loadRegistry, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
-import { serviceHost, serviceState } from './publisher-service.js';
-import { endSleep, parkStep } from './sleep.js';
+import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
+import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
+import { endSleep, parkStep, sleepAll } from './sleep.js';
+import { realStatusAllOps } from './status-all.js';
+import { autostartFile } from './autostart.js';
+import { displayText } from '../core/control-chars.js';
+import { rm } from 'node:fs/promises';
 import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
@@ -200,6 +204,26 @@ async function sleepHere(json: boolean, projectId: string): Promise<void> {
   }
 }
 
+/** `minions down` outside a repository: every team asleep, then the server removed. */
+async function downServer(o: { json: boolean; dryRun: boolean; now: boolean }): Promise<void> {
+  const reg = (await loadRegistry()).projects;
+  const teams = [];
+  for (const p of await realStatusAllOps().projects()) {
+    const e = reg[p.projectId];
+    if (!p.error && (e?.autostart || e?.sleeping || await ownCoordinatorRunning(p.projectId, undefined, p.project))) teams.push(p);
+  }
+  const names = teams.map((t) => displayText(t.name));
+  const plan = `${names.length ? `Put ${names.join(', ')} to sleep${o.now ? ' at once' : ''}, then remove` : 'Remove'} the minions server (no publishing and no General until \`minions start\` outside a repository).`;
+  if (o.dryRun) { emit({ dryRun: true, teams: names }, { json: o.json, human: () => plan }); return; }
+  if (!(await confirm(`${plan} Continue? (y/n)`))) throw new MinionsError('PRECONDITION', 'Not confirmed; nothing was changed.', 'Answer y in a terminal; inside a repository `minions down` stops only that team.');
+  const service = await sleepAll(teams, { now: o.now, say: (l) => say(o.json, l), remove: async () => {
+    const r = await removePublisherService(serviceHost());
+    await rm(autostartFile(), { force: true }); // a later server starts the awake teams again, also on the same boot
+    return r;
+  } });
+  emit({ teams: names, service }, { json: o.json, human: () => `${names.length ? `Asleep: ${names.join(', ')}. ` : ''}Minions server: ${service.action}.` });
+}
+
 const hostRepoPresent = async (host: HostRuntime) =>
   (await host.exec(['git', '-C', host.paths.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0;
 
@@ -363,12 +387,11 @@ export function register(program: Command): void {
     }));
 
   program.command('doctor')
-    .description('Check host tools, the host runtime, Claude auth, and configuration')
-    .option('--all', 'check every project registered on this machine (host-wide checks once)')
-    .action(action(async (o: { all?: boolean }, cmd: Command) => {
+    .description('Check host tools, the host runtime, Claude auth, and configuration; outside a repository: every project on this machine')
+    .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
-      if (o.all) {
+      if (await outsideRepo()) {
         const f = await runFleetDoctor(realFleetDoctorOps(process.cwd()));
         emit(json ? { host: f.host, projects: f.projects } : f, { json, human: formatFleetDoctor });
         return applyDoctorExit(f);
@@ -379,11 +402,16 @@ export function register(program: Command): void {
     }));
 
   program.command('start')
-    .description('Start the host runtime, import the repo, and attach the coordinator')
+    .description('Start the host runtime, import the repo, and attach the coordinator; outside a repository: install and start the minions server')
     .option('--no-attach', 'start the runtime without attaching to the coordinator')
     .action(action(async (o: { attach: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
+      if (await outsideRepo()) {
+        const service = await installPublisherService(serviceHost());
+        emit({ service }, { json, human: () => [`Minions server: ${service.action}, started. It starts the teams that are awake.`, ...service.warnings.map((w) => `warning: ${w}`)].join('\n') });
+        return;
+      }
       const { projectId, entry } = await projectForPath(process.cwd());
       await loadHostProject(projectId);
       await setAutostart(projectId, true); // the host service starts it again after a reboot (multi-project.md part 4)
@@ -392,22 +420,24 @@ export function register(program: Command): void {
     }));
 
   program.command('upgrade')
-    .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace)')
+    .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace); outside a repository: every running project, one after another')
     .option('--timeout <seconds>', `wait this long for active workers (default ${DEFAULT_UPGRADE_TIMEOUT_SEC}; 0 with --now)`)
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
     .option('--from-container [branch]', 'first export the agents\' branches from the runtime workspace and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
-    .option('--all', 'upgrade every project registered on this machine, one after another (stopped ones are skipped)')
+    .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
     .action(action(async (o: UpgradeFlags & { all?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text> [--sync [branch]]`.');
       }
-      if (o.all) refuseFleetFlags(o);
+      const outside = await outsideRepo();
+      const fleet = !!o.all || outside;
+      if (fleet) refuseFleetFlags(o);
       const timeoutSec = upgradeTimeout(o.timeout, !!o.now);
-      if (o.all) { await upgradeAll(o, { json, dryRun, timeoutSec }); return; }
-      const ref = await projectForPath(process.cwd());
+      const ref = outside ? null : await projectForPath(process.cwd());
+      if (fleet || !ref) { await upgradeAll(ref, o, { json, dryRun, timeoutSec }); return; }
       const r = await upgradeProject(await loadProjectJson(ref.projectId), ref.repoPath, o, { json, dryRun, timeoutSec, source: true });
       emit(r, { json, human: formatUpgrade });
       if (!r.ok) process.exitCode = 1;
@@ -457,9 +487,8 @@ export function register(program: Command): void {
     });
   }
 
-  /** `minions upgrade --all`: the source phase once (current checkout), then each registered project in turn. */
-  async function upgradeAll(o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number }): Promise<void> {
-    const cwdRef = await projectForPath(process.cwd()).catch(() => null);
+  /** Every registered project in turn; with --all in a repository the source phase of that checkout first, once. */
+  async function upgradeAll(cwdRef: ProjectRef | null, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number }): Promise<void> {
     const cwdProject = cwdRef ? await loadProjectJson(cwdRef.projectId).catch(() => null) : null;
     const flags = ['--all', ...(o.timeout !== undefined ? ['--timeout', String(g.timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
     const r = await runFleetUpgrade({
@@ -480,12 +509,13 @@ export function register(program: Command): void {
   }
 
   program.command('down')
-    .description('Stop the team: the host runtime\'s tmux server (workspace and state kept); on the minions server its workers and jobs finish first')
+    .description('Stop the team: the host runtime\'s tmux server (workspace and state kept); on the minions server its workers and jobs finish first. Outside a repository: every team, then the server itself')
     .option('--now', 'do not wait for running workers and jobs')
     .option('--dry-run', 'show what would be stopped')
     .action(action(async (o: { now?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
+      if (await outsideRepo()) return downServer({ json, dryRun, now: !!o.now });
       const { projectId, entry } = await projectForPath(process.cwd());
       const project = await loadHostProject(projectId);
       if (!o.now && !dryRun && (project.layout || entry.topicId !== undefined)) return sleepHere(json, projectId);

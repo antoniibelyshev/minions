@@ -236,7 +236,6 @@ describe('minions status --dashboard', () => {
 
   it('refuses bad flag combinations and values, and delegates on the host', async () => {
     vi.stubEnv('MINIONS_RUNTIME', '');
-    expect(await run('--dashboard', '--all')).toContain('--dashboard or --all');
     expect(await run('--recent', '3')).toContain('only used with --dashboard');
     expect(await run('--dashboard', '--recent', '-1')).toContain('--recent must be');
     expect(await run('--dashboard', '--width', '5')).toContain('--width must be');

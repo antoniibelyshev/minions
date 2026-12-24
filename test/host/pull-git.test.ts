@@ -102,7 +102,7 @@ function world() {
           if (args[1] === 'notify') w.outbox.push(input!);
           return ok({ activeLeases: [], requests: request ? [{ id: 'cr_0000000a', kind: 'upgrade', status: 'proposed' }] : [] });
         },
-        runner: async (cmd, args, o) => (cmd === 'git' ? run(cmd, args, o) : args.includes('--all') ? ok({ ok: true, projects: [] }) : ok({})),
+        runner: async (cmd, args, o) => (cmd === 'git' ? run(cmd, args, o) : args.at(-1) === 'upgrade' ? ok({ ok: true, projects: [] }) : ok({})),
         installed: async () => ({ path: repo, realPath: repo, kind: 'link', version: '0.1.0', stamp: null, resolved: null, running: true }),
         check: async () => ({ action: 'rebuild' }) as CliCheck,
         apply: async () => { w.built.push(w.head()); },

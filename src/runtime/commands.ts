@@ -20,7 +20,7 @@ import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js'
 import { launchUpdate } from '../host/update-launch.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
-import { projectForPath } from '../host/registry.js';
+import { outsideRepo, projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
@@ -1601,21 +1601,16 @@ export function register(program: Command): void {
     }));
 
   // status / pause / resume (host mode delegates to the runtime)
-  program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --all: every project on this machine (host)')
-    .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
+  program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); outside a repository: every project on this machine, one row each')
     .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
     .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
     .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
-    .action(action(async (o: { all?: boolean; dashboard?: boolean; recent?: string; width?: string }, cmd: Command) => {
-      if (o.dashboard && o.all) throw new MinionsError('PRECONDITION', 'Use --dashboard or --all, not both.');
+    .action(action(async (o: { dashboard?: boolean; recent?: string; width?: string }, cmd: Command) => {
       if (!o.dashboard && (o.recent !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent and --width are only used with --dashboard.');
       const recent = wholeNumber('--recent', o.recent, 0);
       const width = wholeNumber('--width', o.width, 20);
-      if (o.all) {
-        if (runtimeMode() !== 'host') {
-          throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions status --all` runs only in the host CLI: it reports every project on the machine.',
-            'Run it from your own terminal; inside a runtime use `minions status` for this project.');
-        }
+      if (runtimeMode() === 'host' && await outsideRepo()) {
+        if (o.dashboard) throw new MinionsError('PRECONDITION', '--dashboard shows one project.', 'Run it inside that project\'s repository.');
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }

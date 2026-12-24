@@ -157,8 +157,7 @@ describe('commands in General', () => {
     expect(sent).toEqual([
       expect.stringMatching(/^shop [^]*\ntotal: 1 project /), expect.stringMatching(/^shop [^\n]*$/), 'No project named "nope". Send status for the list.',
       expect.stringMatching(/^Projects:\n- shop \(main\)/), expect.stringMatching(/^Publish 2 commits to main/),
-      ...Array.from({ length: 2 }, () => expect.stringMatching(/^Commands in General/) as string),
-      expect.stringMatching(/^Send new project <name>/), expect.stringMatching(/^Not created: .*`minions defaults set auth login`/),
+      ...Array.from({ length: 2 }, () => expect.stringMatching(/^Commands in General/) as string), expect.stringMatching(/^Send new project <name>/), expect.stringMatching(/^Not created: .*`minions defaults set auth login`/),
     ]);
     expect(files()).toEqual(before);
   });
