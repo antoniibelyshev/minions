@@ -12,6 +12,7 @@ import { parseStreamLine, summarizeWorkerLog, workerEnv } from '../../src/runtim
 import { clipDetail, verifiedTree, type VerifyResult } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import type { MergeTreeResult } from '../../src/runtime/isolated-git.js';
+import { saveTeam } from '../../src/runtime/team-base.js';
 import { PERIODIC_META, type VerifyRun } from '../../src/runtime/verify-step.js';
 import { commitFile, gitSync, makeDefaultEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
@@ -573,6 +574,54 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.briefs[2]!.merge?.source).toBe('pre-review');
     expect((await s.env.backlog.getTask('task-1')).status).toBe('awaiting-human');
     expect(s.notified.map((h) => h.kind)).toEqual(['replan']);
+  });
+
+  /** A checkout project whose minions/main has a landed commit that the owner's main does not have yet. */
+  function checkoutProject(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}) {
+    const briefs: Brief[] = [];
+    const s = setup((i) => {
+      briefs.push(JSON.parse(readFileSync(join(paths(s.env).briefs, `${i.claim.leaseId}.json`), 'utf8')) as Brief);
+      onLaunch(s.env);
+      return {};
+    }, undefined, undefined, {
+      mergeCheck,
+      scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env), checkout: true }),
+    });
+    const { repo } = s.env.layout;
+    const main = gitSync(repo, 'rev-parse', 'main');
+    const wt = join(s.env.root, 'landed');
+    gitSync(repo, 'worktree', 'add', '--detach', wt, main);
+    const minions = commitFile(wt, 'landed.txt', 'landed');
+    gitSync(repo, 'update-ref', 'refs/remotes/minions/main', minions);
+    saveTeam(s.env.db, { shared: main, landed: minions });
+    s.env.backlog.add({ id: 'task-1' });
+    return { ...s, briefs, main, minions };
+  }
+
+  it('a checkout project: the check uses minions/main when it is ahead of main, and the merge stage names that commit', async () => {
+    const bases: string[] = [];
+    const s = checkoutProject(async (base) => {
+      bases.push(base);
+      // Only the landed commit conflicts; main itself merges cleanly.
+      return base === s.minions ? { state: 'conflict', files: ['landed.txt'] } : { state: 'clean', tree: 't' };
+    });
+    await s.disp.pass(); await s.disp.settled();
+    expect(s.minions).not.toBe(s.main);
+    expect(bases).toEqual([s.minions]);
+    expect(s.env.db.evidenceOfKind('task-1', 'conflict-check').map((e) => e.outcome)).toEqual(['conflict']);
+    await s.disp.pass(); await s.disp.settled();
+    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', instruction: expect.stringContaining(`git merge ${s.minions}`) });
+  });
+
+  it('a checkout project without a common base: recorded as an error, the task goes on to the review', async () => {
+    let checks = 0;
+    const s = checkoutProject(async () => { checks++; return { state: 'clean', tree: 't' }; },
+      (env) => saveTeam(env.db, { swap: { to: 'x', shared: null } })); // a landing is being recorded when the engineer ends
+    await s.disp.pass(); await s.disp.settled();
+    expect(checks).toBe(0);
+    expect(s.env.db.evidenceOfKind('task-1', 'conflict-check').map((e) => e.outcome)).toEqual(['error']);
+    expect((await s.env.backlog.getTask('task-1')).status).toBe('reviewing');
+    expect(s.env.db.repairCycles('task-1')).toBe(0);
   });
 
   it('a partial result is not checked, and a failed merge attempt is a normal repair that still names the conflict', async () => {

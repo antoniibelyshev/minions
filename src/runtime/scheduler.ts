@@ -687,7 +687,7 @@ export class Scheduler {
       const at = `stage ${plan.position + 1}/${plan.stages.length} (${stage.role}) of workflow ${plan.workflow}`;
       const why = [
         task.status === 'changes-requested' ? `changes-requested: repair (cycle ${this.db.repairCycles(task.id)}) at ${at}` : `${task.status}: ${at}`,
-        merge ? 'merge stage: only an integration conflict to resolve' : null,
+        merge ? 'merge stage: only a conflict with the base to resolve' : null,
         stage.inserted === 'legacy' ? 'stage added for a legacy status' : null,
         reset ? `workflow changed: the claim resets the position by evidence at the head${status !== task.status ? ` and moves the task to ${status}` : ''}` : null,
       ].filter(Boolean).join('; ');
