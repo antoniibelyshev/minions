@@ -3,7 +3,8 @@
 // --no-attach` runs after 1 minute, then 5, then 15. After the third failure the server posts one notice in General and
 // stops until the coordinator is seen live again (a wake), the project was asleep, or the service restarts (a reboot, a
 // CLI change). A coordinator that dies within STABLE_MS of a start counts as a failure too. Only the wrapper is watched
-// (its tmux session ends with it); the wrapper restarts its own helpers.
+// (its tmux session ends with it); the wrapper restarts its own helpers. A project without Telegram is skipped: its
+// coordinator starts only in a terminal.
 //
 // Every other project keeps the start pass (docs/design/multi-project.md "Part 4. Teams that come back after a reboot"),
 // until the migration: once per boot, every registry entry marked `autostart` (set by `minions start`, cleared by `minions down`) is started again with
@@ -27,9 +28,10 @@ import { hostRoot } from '../core/paths.js';
 import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
+import { hostChannel } from './channel-cli.js';
 import { loadCredentialRefs } from './credentials.js';
 import { loadRegistry, topicIdOf } from './registry.js';
-import { loadProjectJson } from './project.js';
+import { loadEffectiveConfig, loadProjectJson } from './project.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import { ownerRepoProblem } from './transfer.js';
@@ -46,6 +48,8 @@ export interface AutostartDeps {
   coordinatorLive(p: PublisherProject): Promise<boolean>;
   /** `minions start --no-attach` in the project's repo, once no update replaces the CLI; `asleep`: put to sleep meanwhile, not started. */
   start(p: PublisherProject): Promise<{ ok: boolean; detail: string; asleep?: boolean }>;
+  /** Whether `start --no-attach` launches a coordinator: only a project that uses Telegram gets one without a terminal. */
+  startsDetached(p: PublisherProject): Promise<boolean>;
   upgradePending(p: PublisherProject): Promise<boolean>;
   /** Whether the project has a Telegram bot token stored (the notice only then asks to attach once for Telegram). */
   telegramToken(p: PublisherProject): Promise<boolean>;
@@ -90,6 +94,10 @@ export function realAutostartDeps(): AutostartDeps {
       const err = parseErrorEnvelope(r.stdout);
       return { ok: false, detail: err?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) || `exit ${r.code}`) };
     },
+    async startsDetached(p) {
+      const project = await loadProjectJson(p.projectId);
+      return (await hostChannel(project, (await loadEffectiveConfig(project)).config)).wantsTelegram;
+    },
     upgradePending: async () => false, // no restart check: the host runtime is always upgraded (host-only-runtime.md H5)
     telegramToken: async (p) => await topicIdOf(p.projectId) !== undefined || !!(await loadCredentialRefs(p.projectId)).telegram,
     notify: (p, key, text) => runtimeExec(p, ['minions', 'notify', 'enqueue', '--key', key, '--kind', 'status'], text).catch(() => false),
@@ -102,7 +110,7 @@ export function realAutostartDeps(): AutostartDeps {
 const WAITS_MS = [60_000, 5 * 60_000, 15 * 60_000];
 /** Live this long after a start: the next stop is a new one. */
 const STABLE_MS = 15 * 60_000;
-interface Watch { starts: number; next: number; detail: string; liveSince?: number; queued?: boolean; told?: boolean }
+interface Watch { starts: number; next: number; detail: string; liveSince?: number; queued?: boolean; told?: boolean; skipped?: boolean }
 
 /** The start pass; `deps` replaces the real host (tests). */
 export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
@@ -126,6 +134,11 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
       delete w.liveSince;
     }
     if (w.told || w.queued || now < w.next) return;
+    if (!(await o.startsDetached(project).catch(() => true))) { // unreadable: the start reports why
+      if (!w.skipped) ctx.log(`host service: ${project.name}: not started: it has no Telegram, so its coordinator starts only in a terminal (\`minions start\` in ${project.repoPath})`);
+      w.skipped = true;
+      return;
+    }
     if (w.starts >= WAITS_MS.length) {
       const text = `${project.name} does not stay up: ${WAITS_MS.length} starts failed, the last one: ${redact(w.detail).slice(0, 300)}. I stopped trying. Run \`minions start\` in ${project.repoPath}.`;
       ctx.log(`host service: ${text}`);
