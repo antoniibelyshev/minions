@@ -369,6 +369,20 @@ Reading the table:
 - The first version's go/no-go rule (a saving of at least 25% of coordinator spend) is met by B, C and D. Phase 9
   checks the prediction with the per-role baseline after 3 deliveries.
 
+### Phase 9 result (measured 2026-12-24)
+
+Recorded in [docs/process/reports/2026-12-24-cost-and-reliability.md](../process/reports/2026-12-24-cost-and-reliability.md)
+(`minions work spend --report`, task-268). Mean coordinator tokens per landed task fell from 1.17M (all a share
+of shared sessions; n=20 landed, 29 October to 14 November 2026) to about 0.74M (a 339k share, n=88, plus a 396k
+mean in the task's own sessions, n=74) since task-152.1 made headless sessions the only way: about 37% lower, and
+about 91% below the 8.6M of the measured baseline above (which predates the DB's lease records and includes the
+blocked session).
+The go/no-go rule (at least 25% less coordinator spend) is met on tokens. The USD prediction ("about 40% less per
+delivered task") cannot be confirmed from the records: the coordinator model has no price in `usdPerMTok` and worker
+totals have no input/cache/output split. Worker-side before/after is not comparable (task-notification totals
+before, dispatcher totals after). Reliability over the whole range: 98% of started tasks landed, 81% approved by
+the first review, 60% without a repair cycle (n=139/134/136).
+
 ## Risks
 
 - **R1: async hand-back under `-p`** (U3). If a single-shot `-p` exits before the worker returns, the per-wake model

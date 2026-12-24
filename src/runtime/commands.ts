@@ -22,7 +22,7 @@ import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
-import { fleetFacts, type FleetFacts } from './fleet.js';
+import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
@@ -54,8 +54,10 @@ import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secre
 import { runHook } from './hooks.js';
 import { coordinatorReady, humanReady, isReady, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
+import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
+import { repoName } from './observation.js';
 import { checkOutboxFiles, fileRoots } from './outbox-files.js';
 import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange, type ControlDeps } from './control.js';
 import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
@@ -693,6 +695,16 @@ export async function spendCommand(o: { budget?: string; by?: string; lease?: st
   return { ...spendReport(ctx), ...(notice ? { notice } : {}) };
 }
 
+/** `minions work spend --report`: the measured cost and reliability report (cost-report.ts). Read-only. */
+export async function costReportCommand(o: { since?: string; until?: string },
+  deps: { db: RuntimeDb; config: MinionsConfig; backlog: BacklogAdapter; configJson: string; now?: Date }): Promise<CostReport> {
+  const now = deps.now ?? new Date();
+  return costReport({
+    db: deps.db, tasks: await deps.backlog.listTasks(), project: repoName(runtimeProjectFacts(deps.configJson).remoteUrl) ?? deps.config.projectId, defaultModel: deps.config.models.default, now,
+    since: reportBound('--since', o.since), until: reportBound('--until', o.until), fleet: readFleet(deps.configJson),
+  });
+}
+
 // ---------------------------------------------------------------- context reset
 
 const resetLine = (d: { contextReset?: { reason: string } }) => (d.contextReset ? [d.contextReset.reason] : []);
@@ -859,8 +871,14 @@ export function register(program: Command): void {
     .option('--session [id]', 'record the coordinator session\'s own token total (default id: the coordinator lock session)')
     .option('--tokens <n>', 'cumulative token total for --lease or --session')
     .option('--model <name>', 'model, for the USD estimate with API-key billing')
-    .action(action(async (o: { budget?: string; by?: string; lease?: string; session?: string | boolean; tokens?: string; model?: string }, cmd: Command) => {
+    .option('--report', 'the measured cost and reliability report, as markdown (read-only; not with the options above)')
+    .option('--since <date>', 'with --report: tasks first started on or after this UTC date (YYYY-MM-DD or an ISO time)')
+    .option('--until <date>', 'with --report: tasks first started up to this UTC date (a plain date includes that day)')
+    .action(action(async (o: { budget?: string; by?: string; lease?: string; session?: string | boolean; tokens?: string; model?: string; report?: boolean; since?: string; until?: string }, cmd: Command) => {
+      if (!o.report && (o.since !== undefined || o.until !== undefined)) throw new MinionsError('PRECONDITION', '--since and --until are only used with --report.');
+      if (o.report && [o.budget, o.by, o.lease, o.session, o.tokens, o.model].some((x) => x !== undefined)) throw new MinionsError('PRECONDITION', '--report only reads: use it with --since and --until only.');
       if (runtimeMode() === 'host') return delegate(cmd);
+      if (o.report) return emit(await costReportCommand(o, { ...await context(), configJson: runtimePaths().configJson }), { json: globalOpts(cmd).json, human: costReportMarkdown });
       emit(await spendCommand(o), { json: globalOpts(cmd).json, human: (d) => [humanSpend(d), humanBaseline(d.coordinator.baseline), ...(d.notice ? [d.notice] : [])].join('\n') });
     }));
   work.command('cancel [taskIds...]').description('Best-effort cancel: release every active worker lease of the given tasks (or --all) without a result and mark those tasks blocked; worktrees and branches are kept')

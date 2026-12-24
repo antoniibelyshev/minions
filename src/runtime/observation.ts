@@ -70,7 +70,7 @@ export function resolveObservationTask(o: { explicit: string | null; replied: { 
   return valid(o.explicit) ?? valid(o.replied?.taskId) ?? TASK_RE.exec(o.text)?.[0].toLowerCase() ?? null;
 }
 
-const repoName = (url: string | null) => (url ? /([^/:]+?)(?:\.git)?\/?$/.exec(url)?.[1] ?? null : null);
+export const repoName = (url: string | null) => (url ? /([^/:]+?)(?:\.git)?\/?$/.exec(url)?.[1] ?? null : null);
 const bytes = (s: string) => Buffer.byteLength(s, 'utf8');
 const tailBytes = (s: string, max: number) => (bytes(s) <= max ? s : `…${Buffer.from(s, 'utf8').subarray(bytes(s) - max).toString('utf8').replace(/^�+/, '')}`);
 
