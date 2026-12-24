@@ -22,7 +22,7 @@ import {
 } from './credentials.js';
 import { run, type Runner } from '../core/exec.js';
 import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
-import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, sharedProjectId, updateRegistry, type Identity, type Registry } from './registry.js';
+import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, sharedProjectId, unbindProject, updateRegistry, RegistrySchema, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { askMode, modeRequired, runWizard, type WizardIO } from './wizard.js';
 import { HOST_RUNTIME_SHORT, runtimeOf, type RuntimeKind } from './runtime.js';
@@ -64,14 +64,15 @@ async function rollback(journal: Journal): Promise<string[]> {
     try {
       if (step.kind === 'create') {
         if ((await fileHash(step.path)) === step.sha256) { await rm(step.path, { force: true }); undone.push(step.path); }
+      } else if (step.kind === 'registry') {
+        await unbindProject(journal.projectId, step.backup === undefined ? { version: 1, projects: {} } : RegistrySchema.parse(JSON.parse(Buffer.from(step.backup, 'base64').toString('utf8'))));
+        undone.push(step.path);
       } else if (step.backup !== undefined) {
         const cur = await fileHash(step.path);
-        if (step.kind === 'registry' || cur === step.sha256 || cur === undefined) {
+        if (cur === step.sha256 || cur === undefined) {
           await atomicWrite(step.path, Buffer.from(step.backup, 'base64'));
           undone.push(step.path);
         }
-      } else if (step.kind === 'registry') {
-        await rm(step.path, { force: true });
       }
     } catch { /* best effort; journal stays for inspection only if we can't remove it */ }
   }
