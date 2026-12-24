@@ -1,7 +1,7 @@
 // Sleep and wake (docs/design/minions-server.md S5) through the real commands: `minions down` and `start` in a repo and
 // General's `sleep` and `wake`, with the real registry, marker files and pause control. Only processes are faked: git's
 // repository lookup, tmux, and the runtime's CLI, which answers from a real runtime database.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,7 +24,7 @@ vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] 
 import { hostRuntimePaths } from '../../src/core/paths.js';
 import { handleGeneral } from '../../src/host/general.js';
 import { backgroundQueue, realOps, runProjectPasses, type PublisherCore } from '../../src/host/publisher.js';
-import { autostartFile } from '../../src/host/autostart.js';
+import { autostartFile, realAutostartDeps } from '../../src/host/autostart.js';
 import { loadRegistry, outsideRepo, updateRegistry } from '../../src/host/registry.js';
 import { sleepPass } from '../../src/host/sleep.js';
 import { humanStatusAll, collectStatusAll } from '../../src/host/status-all.js';
@@ -295,7 +295,7 @@ describe('outside a repository', () => {
     }
   });
 
-  it('a repository that is not registered, or that git cannot read, gives the setup hint and never a fleet action', async () => {
+  it('a repository that is not registered, or that git cannot read, gives the setup hint and never a fleet action; nor does the service\'s start of a team whose repository is gone', async () => {
     const repo = makeRepo(home.root, 'other');
     const before = await loadRegistry();
     for (const args of [['status'], ['upgrade'], ['upgrade', '--all'], ['start'], ['down'], ['down', '--now']]) {
@@ -304,6 +304,11 @@ describe('outside a repository', () => {
     const doctor = await cli(repo, 'doctor');
     expect(doctor).toMatch(/No minions project is registered[^]*hint: Run `minions setup`/);
     expect(doctor).not.toContain('shop');
+    for (const gone of [join(teams.shop.repo, '.git'), teams.shop.repo]) {
+      rmSync(gone, { recursive: true });
+      expect(await realAutostartDeps().start({ projectId: teams.shop.id, name: 'shop', repoPath: teams.shop.repo, baseBranch: 'main' }))
+        .toMatchObject({ ok: false, detail: expect.stringContaining(`repo not found at ${teams.shop.repo}`) });
+    }
     expect([teams.shop.stops, fake.service, await loadRegistry()]).toEqual([0, [], before]);
 
     const broken = join(home.root, 'broken', 'sub');
