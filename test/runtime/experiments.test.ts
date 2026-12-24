@@ -24,13 +24,14 @@ const KEY = 'roles.reviewer.model';
 const FLAGS: ExperimentFlags = { experiment: 'h1', landed: '2', metric: 'median_tokens', threshold: 'median_tokens <= 0.8*baseline and repair_rate <= baseline+0.05' };
 
 let n = 0;
-function landed(db: RuntimeDb, min: number, x: { tokens?: number; repairs?: number; outcome?: string; verdicts?: string[] } = {}): void {
+function landed(db: RuntimeDb, min: number, x: { tokens?: number; repairs?: number; outcome?: string; verdicts?: string[]; findings?: string[]; integrations?: string[] } = {}): void {
   const id = `task-${100 + ++n}`;
   db.exec(`INSERT INTO task_outcomes (task_id, outcome, recorded_at, ended_at, wall_ms, tokens, attempts, repair_cycles, holds, questions, integration_retries)
-    VALUES (?, ?, ?, ?, 1000, ?, 1, ?, 0, 0, 0)`, id, x.outcome ?? 'landed', iso(min), iso(min), x.tokens ?? 1000, x.repairs ?? 0);
+    VALUES (?, ?, ?, ?, 1000, ?, 1, ?, 0, 0, ?)`, id, x.outcome ?? 'landed', iso(min), iso(min), x.tokens ?? 1000, x.repairs ?? 0, Math.max(0, (x.integrations?.length ?? 0) - 1));
+  for (const phase of x.integrations ?? []) db.exec("INSERT INTO integrations (task_id, branch, head_sha, phase, queued_at) VALUES (?, 'b', 'h', ?, ?)", id, phase, iso(min));
   for (const verdict of x.verdicts ?? []) {
     db.exec(`INSERT INTO leases (id, task_id, role, attempt, config_revision, started_at, ended_at, status, result_json, result_valid)
-      VALUES (?, ?, 'reviewer', 1, 1, ?, ?, 'completed', ?, 1)`, `lease-${++n}`, id, iso(min), iso(min), JSON.stringify({ verdict }));
+      VALUES (?, ?, 'reviewer', 1, 1, ?, ?, 'completed', ?, 1)`, `lease-${++n}`, id, iso(min), iso(min), JSON.stringify({ verdict, findings: x.findings ?? [] }));
   }
 }
 
@@ -67,7 +68,7 @@ describe('starting an experiment', () => {
     const c = await s.start({ projectNote: 'H1' });
     expect(c.experiment).toMatchObject({
       id: 'h1', result: 'running', revision: 2, n: 2, landed: 0, baselineLanded: 2, note: 'H1', reason: 'cheaper reviews', startedAt: iso(CHANGE), numbers: null,
-      baseline: { median_tokens: 2000, median_wall_ms: 1000, repair_rate: 0.5, approval_rate: 0.75, landed_count: 2 },
+      baseline: { median_tokens: 2000, median_wall_ms: 1000, repair_rate: 0.5, approval_rate: 0.75, landed_count: 2, integration_retries: 0, conflicts: 0 },
     });
     expect(c.experiment!.keys).toEqual([{ key: KEY, after: 'sonnet', new: 'sonnet' }]);
     expect(readJournal(s.state).at(-1)).toMatchObject({ revision: 2, op: 'set', experiment: 'h1' });
@@ -115,8 +116,8 @@ describe('starting an experiment', () => {
 });
 
 describe('threshold expressions', () => {
-  const v = (over: Partial<MetricValues>): MetricValues => ({ median_tokens: 800, median_wall_ms: 1, repair_rate: 0.3, approval_rate: null, landed_count: 10, ...over });
-  const base = v({ median_tokens: 1000, repair_rate: 0.25 });
+  const v = (over: Partial<MetricValues>): MetricValues => ({ median_tokens: 800, median_wall_ms: 1, repair_rate: 0.3, approval_rate: null, landed_count: 10, integration_retries: 0.2, conflicts: 0.5, ...over });
+  const base = v({ median_tokens: 1000, repair_rate: 0.25, integration_retries: 0.4 });
   it.each([
     ['median_tokens <= 0.8*baseline', true],
     ['median_tokens < 0.8*baseline', false],
@@ -124,6 +125,8 @@ describe('threshold expressions', () => {
     ['median_tokens <= baseline - 2*150', false], // * binds tighter than -
     ['median_tokens > 5000 and repair_rate < 1 or landed_count >= 10', true], // and binds tighter than or
     ['landed_count >= 10 and median_tokens > 5000', false],
+    ['integration_retries <= 0.65*baseline and conflicts <= baseline', true],
+    ['integration_retries < 0.5*baseline or conflicts < 0.5', false],
     ['approval_rate >= 0', false], // no data is never met
   ])('%s -> %s', (text, met) => { expect(parseThreshold(text).met(v({}), base)).toBe(met); });
 
@@ -153,6 +156,16 @@ describe('evaluation', () => {
     expect(s.model()).toBe('sonnet');
     expect(s.reports).toEqual([expect.stringMatching(/h1 finished: kept.*median_tokens 750 \(baseline 1000\)/)]);
     expect(s.db.eventsOfKindSince('experiment-finished', iso(0)).map((e) => e.data)).toEqual([expect.objectContaining({ id: 'h1', result: 'kept' })]);
+  });
+
+  it('measures integration retries and conflicts (integrator and reviewer) per landed task', async () => {
+    const s = setup();
+    landed(s.db, 10, { integrations: ['awaiting-approval', 'conflict', 'landed'] });
+    landed(s.db, 20, { integrations: ['landed'], verdicts: ['request-changes'], findings: ['The branch conflicts with main in docs/cli.md.'] });
+    await s.start({ metric: 'integration_retries', threshold: 'integration_retries <= 0.65*baseline and conflicts <= baseline' });
+    landed(s.db, 110, { integrations: ['conflict', 'landed'] }); landed(s.db, 120, { integrations: ['landed'] });
+    await s.evaluate();
+    expect(s.one()).toMatchObject({ result: 'kept', baseline: { integration_retries: 1, conflicts: 1 }, numbers: { integration_retries: 0.5, conflicts: 0.5 } });
   });
 
   it('threshold missed: restores the previous value of exactly that change and keeps later changes', async () => {

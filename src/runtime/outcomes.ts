@@ -14,10 +14,14 @@
 //   each read and never stored, so a fix filed weeks later still counts on its cause.
 // - Conflict repairs (docs/design/local-auto-integration.md, the merge stage): the tokens of the leases between an
 //   integration conflict and the task's next integration, also computed on read, so older tasks have the figure too.
+// - Conflict counts (task-264.3), computed on read from the integration rows and reviewer results: why each integration
+//   retry happened, and the conflicts with the base that a reviewer reported (these never become a retry). The reviewer
+//   count reads free text, so its rule is narrow (`namesBaseConflict`): it misses a conflict rather than invent one.
 // - Aggregates are computed on read over rows recorded since a time (the last retrospective).
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
 import { formatMinutes } from './idle.js';
+import type { WorkerResult } from './results.js';
 
 export const OUTCOMES = ['landed', 'cancelled', 'blocked'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
@@ -185,6 +189,51 @@ function conflictRepairTokens(db: RuntimeDb, taskId: string): number[] {
   });
 }
 
+// How a finding names the base: `main`, "main branch", or "base" as a noun of its own (not "the main reason", "main.ts"
+// or "base class").
+const BASE = String.raw`(?:(?<!\bthe )(?<![\w./-])(?:origin/)?main(?![\w'’/-]|\.\w)|\bmain branch\b|\bbase(?: branch\b| [0-9a-f]{7,40}\b|(?=\W*$|[,:)\x60]| \(| (?:in|at|and|now|moved|conflicts?)\b)))`;
+const BASE_CONFLICT = [
+  // "conflicts with main", "a merge conflict in two files with the current base"
+  String.raw`\bconflict(?:s|ed|ing)?\b(?:(?!\bwith\b).){0,60}\bwith\s+(?:(?:the|its|current|latest|new|moved|brief['’]s|task['’]s)\s+)*\x60?${BASE}`,
+  // "the base 299918b3 conflicts with this branch", "the base moved: the head conflicts with it"
+  String.raw`(?<!\w)(?=base\b)${BASE}.{0,60}?\bconflicts?\s+with\s+(?:it|(?:this|the)\s+(?:branch|head))\b`,
+  // "merging main conflicts in docs/cli.md", "merge main and resolve the conflict"
+  String.raw`\bmerg(?:e|es|ing)\s+(?:\S+\s+){0,3}?\x60?${BASE}.{0,80}?\bconflicts?\b`,
+  String.raw`\bconflict markers?\b`,
+].map((p) => new RegExp(p, 'i'));
+/** "no conflict", "does not conflict", "the conflict was resolved" (but not "must be resolved"). */
+const NO_CONFLICT = /\b(?:no|not|never|without)\s+(?:\w+\s+){0,2}conflict|n['’]t\s+conflict|(?<!\bbe )\bresolved\b/i;
+
+/**
+ * Whether a finding reports a merge conflict with the base: a conflict marker, or one sentence that says the branch
+ * conflicts with `main` or the base, or that merging it conflicts. A sentence about an absent or resolved conflict does
+ * not count. Narrow on purpose: a wrong hit is worse than a miss. A base branch of another name is found only as "base".
+ */
+export const namesBaseConflict = (text: string): boolean => /<{7}|>{7}/.test(text)
+  || text.split(/(?<=[.;!?])\s+|\n/).some((s) => !NO_CONFLICT.test(s) && BASE_CONFLICT.some((r) => r.test(s)));
+
+/** Why a task's integrations were retried, and the conflicts its reviewers reported. */
+export interface ConflictCounts { conflict: number; approvalRequeue: number; reviewer: number }
+
+/**
+ * The conflict counts of a recorded task. A retry is an integration row that another one followed: `conflict` when it
+ * ended in a conflict, `approvalRequeue` when it waited for the owner's approval and the same head was queued again.
+ * Other causes (red, refused, transient) stay in `integrationRetries` only. `reviewer`: request-changes results with a
+ * finding that names a conflict with the base, one per result.
+ */
+export function conflictCounts(db: RuntimeDb, taskId: string, integrationRetries: number): ConflictCounts {
+  // Only the rows the recorded count covers, so the causes never add up to more than it.
+  const rows = integrationRetries ? db.all<{ phase: string; head_sha: string }>('SELECT phase, head_sha FROM integrations WHERE task_id = ? ORDER BY id LIMIT ?', taskId, integrationRetries + 1) : [];
+  const retried = rows.slice(0, -1);
+  const reviews = db.all<{ result_json: string }>("SELECT result_json FROM leases WHERE task_id = ? AND status = 'completed' AND result_valid = 1 AND result_json IS NOT NULL", taskId)
+    .map((l) => JSON.parse(l.result_json) as Partial<WorkerResult>);
+  return {
+    conflict: retried.filter((r) => r.phase === 'conflict').length,
+    approvalRequeue: retried.filter((r, i) => r.phase === 'awaiting-approval' && rows[i + 1]!.head_sha === r.head_sha).length,
+    reviewer: reviews.filter((r) => r.verdict === 'request-changes' && r.findings?.some((f) => namesBaseConflict(typeof f === 'string' ? f : f.text))).length,
+  };
+}
+
 export interface OutcomeAggregate {
   since: string;
   count: number;
@@ -194,6 +243,12 @@ export interface OutcomeAggregate {
   /** Repair cycles in total, and the share of tasks with at least one. */
   repairs: number; repairRate: number;
   holds: number; questions: number; integrationRetries: number;
+  /** Why integrations were retried (`conflictCounts`); other causes are the rest of integrationRetries. Absent from an older runtime. */
+  retryCauses?: { conflict: number; approvalRequeue: number };
+  /** Request-changes results that report a merge conflict with the base (never a retry); absent from an older runtime. */
+  reviewerConflicts?: number;
+  /** Conflicts found by the check before the review: absent until that check exists (task-264.1 fills it). */
+  preReviewConflicts?: number;
   /** Integration conflicts that got a repair, and the tokens each cost (repair and re-review); absent from an older runtime (status-all). */
   conflictRepairs?: { count: number; medianTokens: number; maxTokens: number };
   /** Share of tasks with at least one owner intervention (a hold or a question). */
@@ -218,12 +273,15 @@ export function outcomeAggregate(db: RuntimeDb, since: string, tasks: Regression
   const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, rows.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
   const conflicts = rows.flatMap((r) => conflictRepairTokens(db, r.taskId));
   const sum = (f: (r: OutcomeRecord) => number) => rows.reduce((a, r) => a + f(r), 0);
+  const counts = rows.map((r) => conflictCounts(db, r.taskId, r.integrationRetries));
+  const total = (k: keyof ConflictCounts) => counts.reduce((a, c) => a + c[k], 0);
   return {
     since, count: rows.length, byOutcome,
     tokens: { median: median(rows.map((r) => r.tokens)), max: Math.max(0, ...rows.map((r) => r.tokens)) },
     wallMs: { median: median(rows.map((r) => r.wallMs)), max: Math.max(0, ...rows.map((r) => r.wallMs)) },
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
+    retryCauses: { conflict: total('conflict'), approvalRequeue: total('approvalRequeue') }, reviewerConflicts: total('reviewer'),
     conflictRepairs: { count: conflicts.length, medianTokens: median(conflicts), maxTokens: Math.max(0, ...conflicts) },
     interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
     ...(tasks ? { regressions: sum((r) => r.regressions ?? 0), regressionRate: rate(rows.filter((r) => r.outcome === 'landed' && r.regressions).length, byOutcome.landed) } : {}),
