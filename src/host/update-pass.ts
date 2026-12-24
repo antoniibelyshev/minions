@@ -3,8 +3,8 @@
 // - `/update` from the paired owner: the gateway starts a detached process (update-launch.ts) that runs runOwnerUpdate().
 //   It pulls a linked checkout first (upstream and the agents' landed work) and does not wait for idle projects: the
 //   upgrade drains them. The report goes to the chat that asked.
-// - The host service's pass: applies the open `upgrade` requests of the runtimes, as below. Agents can write a request,
-//   so it never pulls.
+// - The host service's pass, in its background queue: applies the open `upgrade` requests of the runtimes, as below.
+//   Agents can write a request, so it never pulls. `update` in General records one (updateFromGeneral).
 // One update at a time on the machine: takeUpdateLock().
 //
 // Steps: (a request only) wait until no project has an active worker lease, a drain or a running integration -> keep the installed CLI
@@ -39,6 +39,7 @@ import { loadProjectJson } from './project.js';
 import { publishEnv } from './publish.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { fastForwardBase } from './pull.js';
+import { loadRegistry } from './registry.js';
 import { agentWritableDirs, agentWritableHit, HostRuntime, realPathOf, runtimeOf } from './runtime.js';
 import { shellQuote } from './setup.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
@@ -115,10 +116,10 @@ const hostOf = async (p: PublisherProject) => {
   const project = p.project ?? await loadProjectJson(p.projectId);
   return runtimeOf(project) === 'host' ? new HostRuntime(project) : null;
 };
-const realDeps = (): UpdateDeps => ({
+const realDeps = (timeoutMs = 120_000): UpdateDeps => ({
   async handle(p) {
     const host = await hostOf(p);
-    return host && await host.prepared() ? (args, input) => host.exec(args, { input, allowFailure: true, timeoutMs: 120_000 }) : null;
+    return host && await host.prepared() ? (args, input) => host.exec(args, { input, allowFailure: true, timeoutMs }) : null;
   },
   running: async (p) => (await (await hostOf(p))?.isRunning()) ?? false,
   runner: run, installed: () => detectInstalled(), check: checkCli, apply: applyCli, backup: backupInstalledCli,
@@ -158,14 +159,20 @@ export function busyReason(s: Partial<StatusReport>): string | null {
 
 const pollerDown = (s: Partial<StatusReport>) => ['missing', 'dead', 'foreign'].includes(s.telegramPoller?.state ?? '');
 
-/** The update pass; `deps` replaces the real host (tests). It runs once per tick, after the other passes of every project. */
+/** The update pass; `deps` replaces the real host (tests). It runs once per tick, after the other passes of every project, as one job of the queue. */
 export function updatePass(deps: Partial<UpdateDeps> = {}): ProjectPass {
   let waiting = '';
-  return {
+  let queued = false;
+  const pass: ProjectPass = {
     name: 'update',
     async run(project, ctx) {
       const projects = ctx.projects ?? [];
       if (projects.at(-1)?.projectId !== project.projectId) return;
+      if (ctx.queue) { // after the starts and stops before it: they never meet a half-replaced CLI
+        if (!queued) ctx.queue.add(() => pass.run(project, { ...ctx, queue: undefined }).finally(() => { queued = false; }));
+        queued = true;
+        return;
+      }
       const o: UpdateDeps = { ...realDeps(), ...deps }; // not at load time: publisher.ts and this file import each other
       let found: Update | null = null;
       if (!(await loadState()).current) {
@@ -175,8 +182,8 @@ export function updatePass(deps: Partial<UpdateDeps> = {}): ProjectPass {
         waiting = '';
         found = next;
       }
-      const release = ctx.queue?.busy() ? null : takeUpdateLock(); // a start in the queue never meets a half-replaced CLI
-      if (!release) return; // the owner's /update is running, or a start: the next pass tries again
+      const release = takeUpdateLock();
+      if (!release) return; // the owner's /update is running: the next pass tries again
       try {
         const st = await loadState();
         if (!st.current) {
@@ -189,6 +196,33 @@ export function updatePass(deps: Partial<UpdateDeps> = {}): ProjectPass {
       } finally { release(); }
     },
   };
+  return pass;
+}
+
+/** The running update, or the open request and what it waits for; null: neither. */
+export async function updateState(projects: PublisherProject[], o: UpdateDeps = realDeps(15_000)): Promise<string | null> {
+  const release = takeUpdateLock();
+  release?.();
+  if (!release || await recordedUpdate()) return runningText();
+  return (await openUpgrades(o, projects, () => undefined)).length ? `An update is requested. ${await waitText(o, projects)}` : null;
+}
+const waitText = async (o: UpdateDeps, projects: PublisherProject[]) => {
+  const { waits } = await survey(o, projects, true);
+  return waits ? `Waiting${waits}.` : 'It starts within a minute or two.';
+};
+
+/** `update` in General: records one `upgrade` request for the pass, in the minions project or else the first prepared one. */
+export async function updateFromGeneral(projects: PublisherProject[]): Promise<string> {
+  const o = realDeps(15_000);
+  const state = await updateState(projects, o);
+  if (state) return state;
+  for (const p of [...projects].sort((a, b) => Number(isMinionsCheckout(b.repoPath)) - Number(isMinionsCheckout(a.repoPath)))) {
+    const exec = await o.handle(p);
+    if (!exec) continue;
+    parseEnvelope(await exec(['minions', 'settings', 'requests', 'add', 'upgrade', '--reason', 'owner: update from General', '--json']), 'settings requests add');
+    return `Recorded. ${await waitText(o, projects)}`;
+  }
+  return 'Not recorded: no project was ever started. Run `minions upgrade --all` on the host.';
 }
 
 const newUpdate = (o: UpdateDeps, projectId: string, requestId: string | null, chat: string | null, watch: Update['watch']): Update => ({
@@ -259,8 +293,8 @@ async function mark(o: UpdateDeps, projects: PublisherProject[], u: Update, stat
 
 const statusOf = async (exec: Exec) => parseEnvelope<Partial<StatusReport>>(await exec(['minions', 'status', '--json']), 'status');
 
-/** The update to start (the oldest open request, with every project idle), why it waits, or null when none is open. */
-async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContext): Promise<Update | string | null> {
+/** The open upgrade requests the pass applies, oldest first. */
+async function openUpgrades(o: UpdateDeps, projects: PublisherProject[], log: PassContext['log']) {
   const open: { p: PublisherProject; exec: Exec; r: ChangeRequestView }[] = [];
   for (const p of projects) {
     try {
@@ -272,10 +306,14 @@ async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContex
         if (upgradePayloadOf(r.payload ?? {}).sync) continue; // the owner applies it: `minions upgrade --from-container`
         open.push({ p, exec, r });
       }
-    } catch (e) { ctx.log(`host service: ${p.name}: upgrade requests not read: ${errText(e)}`); }
+    } catch (e) { log(`host service: ${p.name}: upgrade requests not read: ${errText(e)}`); }
   }
-  open.sort((a, b) => String(a.r.createdAt).localeCompare(String(b.r.createdAt)));
-  const [first, ...newer] = open;
+  return open.sort((a, b) => String(a.r.createdAt).localeCompare(String(b.r.createdAt)));
+}
+
+/** The update to start (the oldest open request, with every project idle), why it waits, or null when none is open. */
+async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContext): Promise<Update | string | null> {
+  const [first, ...newer] = await openUpgrades(o, projects, ctx.log);
   if (!first) return null;
   const { watch, waits } = await survey(o, projects, true);
   if (waits) return `request ${first.r.id} waits${waits}`;
@@ -288,7 +326,10 @@ async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContex
 /** The coordinators that run now; with `idle`, stops at the first project that is not idle and says why (`waits`). */
 async function survey(o: UpdateDeps, projects: PublisherProject[], idle: boolean): Promise<{ watch: Update['watch']; waits: string | null }> {
   const watch: Update['watch'] = [];
+  const registry = (await loadRegistry()).projects;
   for (const p of projects) {
+    const e = registry[p.projectId];
+    if (idle && e && !e.autostart && !e.sleeping && (e.topicId || p.project?.layout)) continue; // asleep: a lease that a reboot left there is taken over on wake
     let s: Partial<StatusReport>;
     try {
       const exec = await o.handle(p);
@@ -399,7 +440,7 @@ class Updater {
     try {
       if (kind === 'link' && u.chat) await this.pull(realPath);
       let checkout = kind === 'link' ? realPath : this.projects.find((p) => isMinionsCheckout(p.repoPath))?.repoPath;
-      if (checkout) u.notes.push(`Source: checkout ${checkout}${await this.checkoutState(checkout)}`);
+      if (checkout) u.notes.push(`Source: checkout ${checkout}${await this.checkoutState(checkout, this.projects.find((p) => realPathOf(p.repoPath) === realPathOf(checkout!))?.baseBranch ?? 'main')}`);
       else {
         const url = packageJson(realPath).repository?.url?.replace(/^git\+/, '');
         if (!url?.startsWith('https://')) throw new Error('the installed package names no https repository to download from');
@@ -471,13 +512,14 @@ class Updater {
     this.log(`pulled ${dir}: ${n} new commit(s)`);
   }
 
-  /** Uncommitted changes and a diverged branch do not block the build; the report names them. */
-  private async checkoutState(dir: string): Promise<string> {
+  /** Uncommitted changes, a diverged branch and landed work that is not in it do not block the build; the report names them. */
+  private async checkoutState(dir: string, base: string): Promise<string> {
     const git = (args: string[]) => this.o.runner('git', [...HOST_GIT, ...args], { cwd: dir, allowFailure: true, timeoutMs: 60_000 });
     const dirty = (await git(['status', '--porcelain', '--untracked-files=no'])).stdout.trim();
     const lr = await git(['rev-list', '--left-right', '--count', '@{upstream}...HEAD']);
     const [behind, ahead] = lr.code === 0 ? lr.stdout.trim().split(/\s+/).map(Number) : [];
-    const what = [...(dirty ? ['uncommitted changes'] : []), ...(behind && ahead ? [`diverged from its upstream: ${ahead} ahead, ${behind} behind`] : [])];
+    const landed = Number((await git(['rev-list', '--count', `refs/heads/${base}..refs/remotes/minions/${base}`])).stdout) || 0;
+    const what = [...(landed ? [`your ${base} is ${landed} commit${landed === 1 ? '' : 's'} behind minions/${base}`] : []), ...(dirty ? ['uncommitted changes'] : []), ...(behind && ahead ? [`diverged from its upstream: ${ahead} ahead, ${behind} behind`] : [])];
     return what.length ? ` (built as it is: ${what.join('; ')})` : '';
   }
 

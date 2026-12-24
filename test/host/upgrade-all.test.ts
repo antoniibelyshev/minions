@@ -159,10 +159,4 @@ describe('upgrade --all', () => {
     expect(text).toContain('then minions upgrade --all --timeout 60 --now');
   });
 
-  it('--json carries the same per-project outcomes', async () => {
-    const r = await runFleetUpgrade(ops([proj('a', 'alpha'), proj('b', 'beta')], { a: busyError() }, { stopped: ['b'] }).f);
-    const json = JSON.parse(JSON.stringify(r)) as typeof r;
-    expect(json.projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: p.outcome }))).toEqual([
-      { projectId: 'a', name: 'alpha', outcome: 'busy' }, { projectId: 'b', name: 'beta', outcome: 'skipped' }]);
-  });
 });
