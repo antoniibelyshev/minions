@@ -380,3 +380,43 @@ internal. Command 4: **141** command paths, 119 leaves (base 147 and 124); the r
 list`, `config set`, `config show`, `mode show` and `channel show`. Command 5 finds no alias (base: `down` = `stop`).
 `minions help --all` differs from the base only in those rows, the `status` description (no `--check`), `down` (no
 `|stop`) and the `export` description.
+
+## Removals (package 4)
+
+Decision record of package 4 (task-144.6): inventory D, approved by the owner on 2026-11-16 (poll on task-144,
+option 3). One commit per item (D1 has a follow-up declaring `syncOf` for the script's unit test). "Lines" is the net
+change of non-test lines under `src/` (`git diff --numstat` of the item's commits). Removed paths fail with
+commander's `unknown command` or `unknown option`; no alias is kept.
+
+| Item | What was done | Removed paths and functions | Files | Lines |
+|---|---|---|---|---|
+| D1 | One runtime verb, `settings requests add upgrade\|publish`, and one record function, `recordRequest` (a per-kind payload check; an option of the other kind is refused). An upgrade payload is `{ sync }` (`add upgrade --sync [branch]`), named after what the host does with it, as docs/design/host-only-runtime.md asks (H6): once Docker is gone an upgrade request still means "sync the agents' base into the owner's checkout, then upgrade", and only the transport of the sync changes. Rows recorded earlier name it `fromContainer`; `upgradePayloadOf` and the script's `syncOf` read both, so the table and its rows are unchanged (no migration). The supersede rule is the one `db.addChangeRequest` already applied to both kinds: a new request expires the older open one of its kind. `minions upgrade` in the runtime now fails with INCOMPATIBLE_RUNTIME and names the new verb. CLAUDE.md's self-update trigger, templates/plugin/coordinator.md, the generated publishing paragraph, scripts/dev/self-update.mjs (comments, log field `sync`) and scripts/e2e-host.sh use the new verb | `upgrade --reason` and the in-runtime branch of `upgrade`; the runtime flavour of `settings requests publish` (`--summary`, `--sha`, `--task`); `recordUpgradeRequest`, `recordPublishRequest`, `recordPublishFromRuntime` (now `recordFromRuntime`) | host/commands.ts, host/settings-cli.ts, runtime/change-requests.ts, runtime/db.ts (comment), plugin/generate.ts | +13 |
+| D2 | One host approval path. The publisher reads every open upgrade and publish request and asks with the same poll (Approve / Not now; callback data unchanged); approving runs the kind's action: publish = the existing push, upgrade = mark `confirmed` with a detail starting "approved by the owner" (`OWNER_APPROVED`). The publisher never runs `minions upgrade`. Both executors take owner-approved rows: `minions upgrade` on the host marks them `applied` with the proposed and failed ones (`openUpgradeRequests`), and the self-update script's `pickRequest` takes them next to proposed ones (it was proposed only, so the brief's "already takes confirmed requests" needed this change); an executor re-marking a confirmed row records its own detail (`setChangeRequestStatus`). A newer prompt replaces only the asked prompt of its kind; state.json prompts saved before (no `kind`) load as publish prompts. The terminal path `settings requests apply <id>` covers both kinds (`applyFromTerminal`): publish keeps its confirmation prompt; upgrade is marked confirmed | `settings requests publish <id>` (host); `publishFromTerminal` (now `applyFromTerminal`); `formatTerminalPublish` (now `formatTerminalApply`) | host/publisher.ts, host/settings-cli.ts, host/upgrade.ts, host/publish.ts (comment), runtime/change-requests.ts, runtime/db.ts | +102 |
+| Docs | docs/cli.md (`settings requests add`, `settings requests apply`, the `upgrade` and `settings requests` rows), guide.md, design/coordinator-self-update.md (the mark/confirm flow stays; owner-approved rows added), host-runtime.md and autonomy.md name the new verb and path. templates/plugin/skills/** named neither old command | - | docs/ | 0 in src/ |
+
+Total: **+115** non-test lines under `src/` (+248, -133). The package trades two record functions, two runtime entry
+points and two host approval paths for one of each, but the publisher gained the upgrade prompt and its press
+(about 60 lines) and the terminal path a kind switch, so `src/` grew. Surface: 2 options removed from runtime use
+(`upgrade --reason`, `requests publish --summary`), 1 command path more (`settings requests publish` became `add`
+and `apply`, because it had two meanings).
+
+**Kept:** `minions upgrade --from-container` on the host (removed with Docker by the host-only tasks); the hidden
+`settings requests mark` (the executors' outcome).
+
+**Merged with the host service's update pass (task-210, task-211).** While this package waited for approval, main
+retired the dev self-update script (so the D1 and D2 changes to it above are history) and gave upgrade requests a new
+executor, src/host/update-pass.ts. The merge keeps [autonomy.md](autonomy.md) Decision 25: the service applies an open
+upgrade request at the first idle moment without waiting for a tap. The poll shows the same request meanwhile: Not now
+cancels it, Approve marks it `confirmed`, and the pass takes owner-approved rows next to proposed ones. The pass reads
+the payload through `upgradePayloadOf`, so it leaves `--sync` rows and old `fromContainer` rows open, approved or not,
+for the owner's `minions upgrade --from-container` (main expired them, which would close the poll in the pass that asked
+it); `upgrade --all`, which never syncs, does not mark them `applied`. The chat control "update"
+(runtime/controls.ts) records through `settings requests add upgrade`.
+
+**Re-measured** after that merge against main at `ec502304`, both built with `npm run build`: command 1 gives
+**39,879** non-test lines in 152 files (base 39,758; +121), command 2 gives 7,305 comment lines (base 7,278). Command
+3: **28** top-level commands plus `help` (base 28): 7 primary, 12 advanced, 9 internal. Command 4: **136** command
+paths, 116 leaves (base 135 and 115): `settings requests publish` is gone, `settings requests add` and `settings
+requests apply` are new. Command 5 finds no alias. `minions help --all` differs from the base only in the `upgrade`
+description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
+`c7906aed`, `src/` grew by 115 lines (the table above).

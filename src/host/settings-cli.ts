@@ -4,10 +4,11 @@
 // (`minions coordinator restart --recover` in the runtime, the same call `minions upgrade` makes; it is
 // refused while worker leases are active, so running workers are never interrupted).
 // `settings requests [--all]` lists the upgrade and publish requests recorded in the runtime (src/runtime/change-requests.ts);
-// `settings requests publish` records a publish request in the runtime and, on the host, publishes one after a terminal
-// confirmation; the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
+// `settings requests add upgrade|publish` records one in the runtime; `settings requests apply <id>` on the host
+// approves one from the terminal (a publish request is pushed after a confirmation); the hidden `settings requests serve` is the host publisher (docs/design/autonomy.md Decision 17).
 // `settings requests observe [text]` on the host builds the observation bundle in this project's runtime and files it
 // into the intake project directly (docs/design/multi-project.md part 5); without text and --task, a project observation.
+// `settings requests file-task` in the runtime records a task for another project (part 6).
 import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { projectOverlayText } from './control-overlay.js';
@@ -21,13 +22,15 @@ import { openBacklog } from '../backlog/factory.js';
 import { validateConfig } from '../config/resolve.js';
 import { withControl } from '../runtime/control.js';
 import { recordObservation } from '../runtime/observation.js';
+import { formatFileTask, recordFileTask, reportToOf } from '../runtime/file-task.js';
+import { isWorkerCaller } from '../backlog/commands.js';
 import {
-  FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordPublishRequest,
-  runtimeProjectFacts, TASK_ID_PATTERN, withRequestDb, type ChangeRequestView, type RecordResult,
+  FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
+  runtimeProjectFacts, TASK_ID_PATTERN, upgradeNext, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, headOf } from '../runtime/worktree.js';
-import { fileObservation, markIn, NO_INTAKE, publishFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalPublish } from './publisher.js';
+import { fileObservation, observationTarget, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
 import { parseEnvelope } from './transfer.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
@@ -285,24 +288,27 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       const list = await hostRequests(project, runtime, !!o.all);
       emit({ projectId: project.projectId, requests: list }, { json, human: () => formatRequests(list) });
     }));
-  requests.command('publish [requestId]')
-    .description('Runtime: propose publishing the base branch (records a publish request the owner approves in Telegram). Host: publish an open request <requestId> after a confirmation here')
-    .option('--summary <text>', 'runtime: what the publish contains, in one or two sentences (shown to the owner, quoted)')
-    .option('--sha <sha>', 'runtime: the full base-branch commit to publish (default: the base branch head)')
-    .option('--task <id>', 'runtime: a task the publish lands (repeatable, or comma-separated)', (v: string, acc: string[]) => [...acc, v], [] as string[])
-    .option('--dry-run', 'runtime: validate and show the request; record nothing. Host: show the checks; push nothing')
-    .action(action(async (requestId: string | undefined, o: { summary?: string; sha?: string; task: string[] }, c: Command) => {
+  requests.command('add <kind>')
+    .description('Runtime: record an upgrade or publish request for the owner (kind: upgrade | publish); a newer one expires the older open one of its kind')
+    .option('--reason <text>', 'upgrade: why the upgrade is needed (shown to the owner, quoted)')
+    .option('--sync [branch]', 'upgrade: the host first exports the agents\' branches and fast-forwards <branch> (default: the base branch)')
+    .option('--summary <text>', 'publish (required): what the publish contains, in one or two sentences (shown to the owner, quoted)')
+    .option('--sha <sha>', 'publish: the full base-branch commit to publish (default: the base branch head)')
+    .option('--task <id>', 'publish: a task the publish lands (repeatable, or comma-separated)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--dry-run', 'validate and show the request; record nothing')
+    .action(action(async (kind: string, o: AddFlags, c: Command) => {
       const { json, dryRun } = globalOpts(c);
-      if (runtimeMode() !== 'host') {
-        if (requestId) throw new MinionsError('PRECONDITION', 'In the runtime `settings requests publish` records a new request; it takes no request id.', 'Run `minions settings requests publish --summary <text> [--task <id>]... --json`.');
-        const r = await recordPublishFromRuntime({ summary: o.summary, sha: o.sha, tasks: o.task, dryRun });
-        emit(r, { json, human: formatRecord });
-        return;
-      }
-      if (!requestId) throw new MinionsError('PRECONDITION', 'Name the publish request to publish: `minions settings requests publish <requestId>`.', 'List them with `minions settings requests`.');
-      if (o.summary !== undefined || o.sha !== undefined || o.task.length) throw new MinionsError('PRECONDITION', '--summary, --sha and --task are for recording a request in the runtime; on the host the request already says what to publish.');
-      const r = await publishFromTerminal(await currentProject(), requestId, { confirm: json ? async () => null : confirmTerminal, dryRun });
-      emit(r, { json, human: formatTerminalPublish });
+      requireMode('runtime');
+      emit(await recordFromRuntime(kind, o, dryRun), { json, human: formatRecord });
+    }));
+  requests.command('apply <requestId>')
+    .description('Host: approve an open request <requestId> here instead of in Telegram (publish: pushed after a confirmation; upgrade: marked confirmed for the host service or `minions upgrade`)')
+    .option('--dry-run', 'show the checks; change nothing')
+    .action(action(async (requestId: string, _o: unknown, c: Command) => {
+      const { json, dryRun } = globalOpts(c);
+      requireMode('host');
+      const r = await applyFromTerminal(await currentProject(), requestId, { confirm: json ? async () => null : confirmTerminal, dryRun });
+      emit(r, { json, human: formatTerminalApply });
     }));
   requests.command('observe [text]')
     .description('Host: file what you saw, with this project\'s evidence bundle, into the intake project (`minions defaults intake here`); without text, the whole project (or the --task); prints the new task id')
@@ -312,6 +318,22 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
       if (runtimeMode() !== 'host') { emit(await recordTerminalObservation(await stdinText(), o.task), { json, human: formatRequestLine }); return; }
       const r = await observeFromTerminal(await currentProject(), text?.trim() ?? '', o.task);
       emit(r, { json, human: (x: typeof r) => `Filed as ${x.taskId} in ${x.intake} (request ${x.requestId}).` });
+    }));
+  requests.command('file-task')
+    .description('Runtime (the coordinator): file a task into another project on this device (the description on stdin); the host service creates it there as `ready` and marks the request applied with the task id, or rejected with the reason')
+    .requiredOption('--project <name>', 'the target project: its name or projectId')
+    .requiredOption('--title <text>', 'task title (at most 120 characters)')
+    .requiredOption('--key <key>', 'idempotency key: repeating it never creates a second task')
+    .option('--label <label>', 'label (repeatable, at most 10)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--ac <text>', 'acceptance criterion (repeatable)', (v: string, acc: string[]) => [...acc, v], [] as string[])
+    .option('--provenance <p>', 'external-requirement | user-decision | agent-hypothesis | observed-result (default agent-hypothesis)')
+    .action(action(async (o: { project: string; title: string; key: string; label: string[]; ac: string[]; provenance?: string }, c: Command) => {
+      requireMode('runtime');
+      if (isWorkerCaller()) throw new MinionsError('POLICY_DENIED', 'Workers cannot file tasks into other projects.', 'Report the idea in your findings; the coordinator files it.');
+      const paths = runtimePaths();
+      const { projectId } = validateConfig(await readJson(paths.configJson), paths.configJson);
+      const input = { project: o.project, title: o.title, description: await stdinText(), labels: o.label, acceptanceCriteria: o.ac, key: o.key, provenance: o.provenance };
+      emit(await withRequestDb((db) => recordFileTask(db, projectId, input)), { json: globalOpts(c).json, human: formatFileTask });
     }));
   requests.command('serve', { hidden: true })
     .description('Host only: run the host publisher for every registered project (the publisher service runs this)')
@@ -330,11 +352,21 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
     }));
 }
 
+type AddFlags = { reason?: string; sync?: string | boolean; summary?: string; sha?: string; task: string[] };
+
 /**
- * `settings requests publish` in the runtime: the base and remote from the runtime's project.json, the commit from the
- * workspace (default: the base head; a given --sha must be on the base), then recordPublishRequest.
+ * `settings requests add <kind>` in the runtime. Each option belongs to one kind; a publish request takes the base and
+ * remote from the runtime's project.json and the commit from the workspace (default: the base head; a given --sha
+ * must be on the base). Then recordRequest.
  */
-export async function recordPublishFromRuntime(o: { summary?: string; sha?: string; tasks: string[]; dryRun?: boolean }): Promise<RecordResult> {
+export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = false): Promise<RecordResult> {
+  if (kind !== 'upgrade' && kind !== 'publish') throw new MinionsError('PRECONDITION', `"${displayText(kind).slice(0, 40)}" is not a request kind (upgrade | publish).`);
+  const foreign = kind === 'upgrade'
+    ? [o.summary !== undefined && '--summary', o.sha !== undefined && '--sha', o.task.length > 0 && '--task']
+    : [o.reason !== undefined && '--reason', o.sync !== undefined && '--sync'];
+  const bad = foreign.filter(Boolean);
+  if (bad.length) throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not an option of a${kind === 'upgrade' ? 'n' : ''} ${kind} request.`, 'Upgrade: `--reason <text> [--sync [branch]]`. Publish: `--summary <text> [--task <id>]... [--sha <sha>]`.');
+  if (kind === 'upgrade') return withRequestDb((db) => recordRequest(db, { kind, reason: o.reason, sync: o.sync, dryRun }));
   const facts = runtimeProjectFacts();
   if (!facts.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
@@ -350,7 +382,7 @@ export async function recordPublishFromRuntime(o: { summary?: string; sha?: stri
       throw new MinionsError('PRECONDITION', `${sha.slice(0, 12)} is not on ${base}: only commits of the base branch are published.`, `Omit --sha to publish the ${base} head.`);
     }
   }
-  return withRequestDb((db) => recordPublishRequest(db, { base, sha: sha!, tasks: o.tasks, summary: o.summary, remoteUrl: facts.remoteUrl, dryRun: o.dryRun }));
+  return withRequestDb((db) => recordRequest(db, { kind, base, sha: sha!, tasks: o.task, summary: o.summary, remoteUrl: facts.remoteUrl, dryRun }));
 }
 
 /**
@@ -369,7 +401,12 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
   if (!ih) throw down(intake.name);
   const request = parseEnvelope<ChangeRequestView>(await sh.exec(['minions', 'settings', 'requests', 'observe', ...(task ? ['--task', task] : []), '--json'], text), 'settings requests observe');
   try {
-    return { requestId: request.id, taskId: await fileObservation(source, sh, intake, ih, request), intake: intake.name };
+    if (request.payload.reportTo === undefined) return { requestId: request.id, taskId: await fileObservation(source, sh, intake, ih, request), intake: intake.name };
+    const { target, refusal } = observationTarget(projects, request);
+    if (!target) throw new MinionsError('PRECONDITION', refusal);
+    const th = await deps.handle(target);
+    if (!th) throw down(target.name);
+    return { requestId: request.id, taskId: await fileObservation(source, sh, target, th, request), intake: target.name };
   } catch (e) {
     await markIn(sh, request.id, 'rejected', `not filed: ${redact((e as Error).message)}`).catch(() => undefined);
     throw e;
@@ -379,6 +416,8 @@ export async function observeFromTerminal(project: ProjectJson, text: string, ta
 /**
  * Runtime side of the terminal form: builds the bundle and records the request (`via: terminal`: the service skips it).
  * The text on stdin; empty with no --task: a project observation, as a bare `/observe` (src/runtime/observation.ts).
+ * A --task another project filed (`report-to:` in its description) is recorded for the service instead, which files it
+ * into that project: how the coordinator returns a result.
  */
 async function recordTerminalObservation(text: string, task: string | undefined): Promise<ChangeRequestView> {
   if (task !== undefined && !TASK_ID_PATTERN.test(task)) throw new MinionsError('PRECONDITION', `--task: "${displayText(task).slice(0, 40)}" is not a task id (task-<n>).`);
@@ -386,8 +425,10 @@ async function recordTerminalObservation(text: string, task: string | undefined)
   const config = withControl(validateConfig(await readJson(paths.configJson), paths.configJson), paths.state);
   return withRequestDb(async (db) => {
     const backlog = openBacklog(config, { idempotency: { get: (k) => db.idempotency.get(k), put: (k, t) => db.idempotency.put(k, t) }, root: paths.backlog });
+    const reportTo = task ? reportToOf((await backlog.getTask(task).catch(() => null))?.description) : null;
+    if (reportTo && isWorkerCaller()) throw new MinionsError('POLICY_DENIED', 'Workers cannot report results to other projects.', 'Put the result in your findings; the coordinator reports it.');
     const r = await recordObservation({
-      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, via: 'terminal',
+      db, state: paths.state, config, now: new Date(), text, task: task ?? null, replied: null, reply: null, ...(reportTo ? { reportTo } : { via: 'terminal' as const }),
       tasks: () => backlog.listTasks(), getTask: (id) => backlog.getTask(id),
     });
     return r.request;
@@ -396,7 +437,12 @@ async function recordTerminalObservation(text: string, task: string | undefined)
 
 const stdinText = async (): Promise<string> => { const parts: Buffer[] = []; for await (const c of process.stdin) parts.push(c as Buffer); return Buffer.concat(parts).toString('utf8'); };
 
-function formatTerminalPublish(r: TerminalPublish): string {
+function formatTerminalApply(r: TerminalApply): string {
+  if (r.kind === 'upgrade') {
+    return r.approved
+      ? `Upgrade request ${r.request.id} approved (confirmed). ${upgradeNext(r.request.payload)}`
+      : `dry run: upgrade request ${r.request.id} (${r.request.summary}) would be approved; nothing changed.`;
+  }
   if (!r.result) return `dry run: ${r.plan.commits} commit(s) to ${r.plan.base} at ${r.plan.sha.slice(0, 12)} pass the checks (${r.mode}); nothing was pushed.`;
   return [
     r.result.mode === 'direct' ? `Published ${r.plan.sha} to origin/${r.plan.base}.` : `Pushed ${r.result.ref.replace(/^refs\/heads\//, '')}; pull request: ${r.result.prUrl ?? '(no URL reported)'}`,

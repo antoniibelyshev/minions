@@ -29,10 +29,10 @@ export function taskSlug(id: string, title: string): string {
 export const branchFor = (slug: string) => `${BRANCH_PREFIX}${slug}`;
 
 /** git in the workspace. The host runtime adds the hardening of ./git-hardening.ts (the container is unchanged). */
-export const git = (cwd: string, args: string[], allowFailure = false) =>
+export const git = (cwd: string, args: string[], allowFailure = false, timeoutMs = 120_000) =>
   isHostRuntime()
-    ? hardenedGit(cwd, args, allowFailure)
-    : run('git', args, { cwd, allowFailure, timeoutMs: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    ? hardenedGit(cwd, args, allowFailure, { timeoutMs })
+    : run('git', args, { cwd, allowFailure, timeoutMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 
 /** Ref -> commit. Read with the gate git: the heads and bases the gates bind to ignore replace objects (task-71). */
 async function revParse(repo: string, ref: string): Promise<string | null> {
@@ -79,7 +79,7 @@ export function parseWorktreeList(stdout: string): WorktreeEntry[] {
   return out;
 }
 
-async function findWorktree(repo: string, path: string): Promise<WorktreeEntry | undefined> {
+export async function findWorktree(repo: string, path: string): Promise<WorktreeEntry | undefined> {
   const target = real(path);
   return (await listWorktrees(repo)).find((w) => real(w.path) === target);
 }

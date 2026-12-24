@@ -33,7 +33,7 @@ interface HostWorld {
   failShim?: boolean;
   events: string[];
   /** The runtime's upgrade requests (`settings requests` / `settings requests mark`); undefined: the verb fails. */
-  requests?: { id: string; kind: string; status: string }[];
+  requests?: { id: string; kind: string; status: string; payload?: Record<string, unknown> }[];
   /** Live supervisor/dispatcher lock holders (null: the DB is unreadable). */
   helpers: LiveHelper[] | null;
   /** Helpers that ignore SIGTERM. */
@@ -135,6 +135,15 @@ describe('runUpgrade on the host runtime', () => {
     const w3 = world({ requests: [{ id: 'cr_0000000f', kind: 'upgrade', status: 'proposed' }], failShim: true });
     await expect(runUpgrade(opts(w3))).rejects.toThrow();
     expect([w2.requests![0]!.status, w3.requests![0]!.status]).toEqual(['proposed', 'proposed']);
+  });
+
+  it('keepSyncRequests (`upgrade --all` syncs nothing): open --sync requests are not marked applied', async () => {
+    const w = world({ requests: [
+      { id: 'cr_0000000a', kind: 'upgrade', status: 'proposed', payload: { sync: null } }, { id: 'cr_0000000b', kind: 'upgrade', status: 'proposed', payload: { sync: true } },
+      { id: 'cr_0000000c', kind: 'upgrade', status: 'failed', payload: { fromContainer: 'main' } },
+    ] });
+    expect((await runUpgrade(opts(w, { keepSyncRequests: true }))).requestsApplied).toEqual(['cr_0000000a']);
+    expect((await runUpgrade(opts(w))).requestsApplied).toEqual(['cr_0000000b', 'cr_0000000c']);
   });
 
   it('dry run explains each host step and changes nothing', async () => {

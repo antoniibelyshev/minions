@@ -10,7 +10,10 @@
 // - Tokens: the latest figure per lease (as the spend tally counts it), summed over the task's leases.
 // - Wall time: from the first lease start (else the first event) to the last activity on the task (lease end, event,
 //   integration end), at most the time it is recorded.
+// - Regressions (PROVISIONAL, Decision 29 point 4): the backlog tasks whose `regressionOf` names the task, counted on
+//   each read and never stored, so a fix filed weeks later still counts on its cause.
 // - Aggregates are computed on read over rows recorded since a time (the last retrospective).
+import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
 import { formatMinutes } from './idle.js';
 
@@ -41,7 +44,12 @@ export interface OutcomeRecord {
   taskId: string; outcome: Outcome; recordedAt: string; startedAt: string | null; endedAt: string; wallMs: number;
   tokens: number; attempts: number; repairCycles: number; holds: number; questions: number; integrationRetries: number;
   model: string | null; data: { status: string; leases: number };
+  /** Tasks that name this one as `regressionOf`, counted when read; absent when the backlog was not read. */
+  regressions?: number;
 }
+
+/** The backlog's part of an outcome read (null or absent: not read, so no regression numbers). */
+export type RegressionLinks = readonly Pick<Task, 'regressionOf'>[] | null;
 
 const maxIso = (...xs: (string | null | undefined)[]) => xs.filter((x): x is string => !!x).reduce<string | null>((a, b) => (a && a > b ? a : b), null);
 
@@ -90,8 +98,8 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
     firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
     usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
     repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
-    // A job-finished hold only hands a finished job to the coordinator: not an intervention.
-    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished'"),
+    // A job-finished or experiment-finished hold only hands a result to the coordinator: not an intervention.
+    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished')"),
     questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
     integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
   };
@@ -138,6 +146,24 @@ const toRecord = (r: OutcomeRow): OutcomeRecord => {
   };
 };
 
+/** Adds the regression count to each record. */
+function withRegressions(rows: OutcomeRecord[], tasks: RegressionLinks): OutcomeRecord[] {
+  if (!tasks) return rows;
+  const n = new Map<string, number>();
+  for (const { regressionOf } of tasks) if (regressionOf) n.set(regressionOf, (n.get(regressionOf) ?? 0) + 1);
+  return rows.map((r) => ({ ...r, regressions: n.get(r.taskId) ?? 0 }));
+}
+
+/**
+ * Periodic-tier failures since a time: the `verify:periodic` tasks created in it. settlePeriodic (verify-step.ts) logs
+ * each red run and creates the task under the key `verify-periodic:<base>`; a red run while a task is open creates none.
+ */
+function periodicFailures(db: RuntimeDb, since: string): number {
+  return db.get<{ n: number }>(`SELECT COUNT(DISTINCT i.task_id) AS n FROM events e
+    JOIN idempotency i ON i.key = 'verify-periodic:' || json_extract(e.data_json, '$.base')
+    WHERE e.kind = 'verify-periodic' AND e.at >= ? AND json_extract(e.data_json, '$.outcome') = 'red'`, since)?.n ?? 0;
+}
+
 export interface OutcomeAggregate {
   since: string;
   count: number;
@@ -149,9 +175,13 @@ export interface OutcomeAggregate {
   holds: number; questions: number; integrationRetries: number;
   /** Share of tasks with at least one owner intervention (a hold or a question). */
   interventionRate: number;
+  /** Regressions of these tasks in total, and landed tasks with at least one / landed; absent when the backlog was not read. */
+  regressions?: number; regressionRate?: number;
+  /** Periodic-tier failures: `verify:periodic` tasks created since. */
+  periodicFailures: number;
 }
 
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
@@ -160,8 +190,8 @@ const median = (xs: number[]) => {
 const rate = (n: number, of: number) => (of ? Math.round((n / of) * 100) / 100 : 0);
 
 /** Aggregates over the records written at or after `since` (an ISO time). */
-export function outcomeAggregate(db: RuntimeDb, since: string): OutcomeAggregate {
-  const rows = db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord);
+export function outcomeAggregate(db: RuntimeDb, since: string, tasks: RegressionLinks = null): OutcomeAggregate {
+  const rows = withRegressions(db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord), tasks);
   const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, rows.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
   const sum = (f: (r: OutcomeRecord) => number) => rows.reduce((a, r) => a + f(r), 0);
   return {
@@ -171,19 +201,21 @@ export function outcomeAggregate(db: RuntimeDb, since: string): OutcomeAggregate
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
     interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
+    ...(tasks ? { regressions: sum((r) => r.regressions ?? 0), regressionRate: rate(rows.filter((r) => r.outcome === 'landed' && r.regressions).length, byOutcome.landed) } : {}),
+    periodicFailures: periodicFailures(db, since),
   };
 }
 
 /** The last records, newest first. */
-export function recentOutcomes(db: RuntimeDb, limit = OUTCOMES_SHOWN): OutcomeRecord[] {
-  return db.all<OutcomeRow>('SELECT * FROM task_outcomes ORDER BY recorded_at DESC, task_id DESC LIMIT ?', limit).map(toRecord);
+export function recentOutcomes(db: RuntimeDb, limit = OUTCOMES_SHOWN, tasks: RegressionLinks = null): OutcomeRecord[] {
+  return withRegressions(db.all<OutcomeRow>('SELECT * FROM task_outcomes ORDER BY recorded_at DESC, task_id DESC LIMIT ?', limit).map(toRecord), tasks);
 }
 
 export interface OutcomesStatus { recent: OutcomeRecord[]; sinceRetro: OutcomeAggregate }
 
 /** `minions status`: the last records and the aggregates since the last retrospective (`retroAt`; null: since the start). */
-export function outcomesStatus(db: RuntimeDb, retroAt: string | null): OutcomesStatus {
-  return { recent: recentOutcomes(db), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString()) };
+export function outcomesStatus(db: RuntimeDb, retroAt: string | null, tasks: RegressionLinks = null): OutcomesStatus {
+  return { recent: recentOutcomes(db, OUTCOMES_SHOWN, tasks), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString(), tasks) };
 }
 
 /** Compact token count, thousands below 1M and millions to one decimal from 1M: 950, 45k, 150k, 1M, 2.1M. */
@@ -200,6 +232,8 @@ export function outcomeLine(a: OutcomeAggregate): string | null {
     plural(a.repairs, 'repair'),
     plural(a.questions, 'owner question'),
     ...(a.holds ? [plural(a.holds, 'hold')] : []),
+    ...(a.regressions ? [plural(a.regressions, 'regression')] : []),
+    ...(a.periodicFailures ? [plural(a.periodicFailures, 'periodic failure')] : []),
   ].join(', ');
 }
 

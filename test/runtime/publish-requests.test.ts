@@ -1,4 +1,4 @@
-// Publish requests, runtime side (docs/design/autonomy.md Decision 17): `settings requests publish` records a request
+// Publish requests, runtime side (docs/design/autonomy.md Decision 17): `settings requests add publish` records a request
 // for the base branch at one exact SHA (refused without a git remote), a newer one supersedes the older, `settings
 // requests` lists both kinds, and the host's outcome goes through the hidden `mark`. Real program, temp state; git in
 // the workspace is faked (unit tier).
@@ -23,7 +23,7 @@ vi.mock('../../src/core/exec.js', async (orig) => ({
 }));
 import { buildProgram } from '../../src/program.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { parsePublishTasks, publishPayloadOf, recordPublishRequest, requestSummary } from '../../src/runtime/change-requests.js';
+import { parsePublishTasks, publishPayloadOf, recordRequest, requestSummary } from '../../src/runtime/change-requests.js';
 import { defaults } from '../helpers.js';
 
 let state: string;
@@ -66,9 +66,9 @@ async function cli(args: string[]): Promise<{ code: number; env: { ok: boolean; 
 
 const rows = () => { const db = new RuntimeDb(join(state, 'minions.db')); try { return db.changeRequests({ all: true }); } finally { db.close(); } };
 
-describe('settings requests publish (runtime)', () => {
+describe('settings requests add publish (runtime)', () => {
   it('records the base head with the summary and tasks; nothing is pushed', async () => {
-    const { code, env } = await cli(['settings', 'requests', 'publish', '--summary', 'Login and the settings page', '--task', 'task-3', '--task', 'task-4,TASK-5']);
+    const { code, env } = await cli(['settings', 'requests', 'add', 'publish', '--summary', 'Login and the settings page', '--task', 'task-3', '--task', 'task-4,TASK-5']);
     expect(code).toBe(0);
     expect(env.data).toMatchObject({ recorded: true, applied: false, request: { kind: 'publish', status: 'proposed', reason: 'Login and the settings page', payload: { base: 'main', sha: HEAD, tasks: ['task-3', 'task-4', 'task-5'] } } });
     expect(env.data.message).toMatch(/not pushed/);
@@ -76,33 +76,35 @@ describe('settings requests publish (runtime)', () => {
   });
 
   it('accepts an earlier commit of the base and refuses one that is not on it', async () => {
-    expect((await cli(['settings', 'requests', 'publish', '--summary', 's', '--sha', OLD])).env.data.request.payload.sha).toBe(OLD);
-    const off = await cli(['settings', 'requests', 'publish', '--summary', 's', '--sha', OFF_BASE]);
+    expect((await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--sha', OLD])).env.data.request.payload.sha).toBe(OLD);
+    const off = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--sha', OFF_BASE]);
     expect(off.env.error?.message).toMatch(/is not on main/);
-    const short = await cli(['settings', 'requests', 'publish', '--summary', 's', '--sha', 'abc123']);
+    const short = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--sha', 'abc123']);
     expect(short.env.error?.message).toMatch(/full 40-character/);
   });
 
   it('is unavailable without a git remote, and says so', async () => {
     writeProject(null);
-    const { code, env } = await cli(['settings', 'requests', 'publish', '--summary', 's']);
+    const { code, env } = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's']);
     expect(code).not.toBe(0);
     expect(env.error).toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/Publishing is unavailable: this project has no git remote/) });
     expect(rows()).toHaveLength(0);
   });
 
-  it('needs a summary, takes no request id in the runtime, and a dry run records nothing', async () => {
-    expect((await cli(['settings', 'requests', 'publish'])).env.error?.message).toMatch(/--summary is required/);
-    expect((await cli(['settings', 'requests', 'publish', 'cr_00000000', '--summary', 's'])).env.error?.message).toMatch(/takes no request id/);
-    const dry = await cli(['settings', 'requests', 'publish', '--summary', 's', '--dry-run']);
+  it('needs a summary, refuses upgrade options, and a dry run records nothing', async () => {
+    expect((await cli(['settings', 'requests', 'add', 'publish'])).env.error?.message).toMatch(/--summary is required/);
+    for (const flag of [['--reason', 'r'], ['--sync']]) {
+      expect((await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', ...flag])).env.error?.message).toMatch(/not an option of a publish request/);
+    }
+    const dry = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--dry-run']);
     expect(dry.env.data).toMatchObject({ recorded: false, dryRun: true });
     expect(rows()).toHaveLength(0);
   });
 
-  it('a newer request supersedes the open one; both kinds are listed; the host marks the outcome', async () => {
-    const up = await cli(['upgrade', '--reason', 'new minions']);
-    const first = (await cli(['settings', 'requests', 'publish', '--summary', 'one'])).env.data.request.id as string;
-    const second = await cli(['settings', 'requests', 'publish', '--summary', 'two', '--sha', OLD]);
+  it('records one request of each kind through the one verb and lists both; a newer publish supersedes the open one; the host marks the outcome', async () => {
+    const up = await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'new minions']);
+    const first = (await cli(['settings', 'requests', 'add', 'publish', '--summary', 'one'])).env.data.request.id as string;
+    const second = await cli(['settings', 'requests', 'add', 'publish', '--summary', 'two', '--sha', OLD]);
     expect(second.env.data.expired).toEqual([first]);
     const list = (await cli(['settings', 'requests'])).env.data.requests as { id: string; kind: string; summary: string }[];
     expect(list.map((r) => r.kind).sort()).toEqual(['publish', 'upgrade']);
@@ -128,11 +130,11 @@ describe('publish request model', () => {
     expect(requestSummary({}, 'publish')).toBe('publish (malformed request)');
   });
 
-  it('recordPublishRequest refuses without a remote and stores the summary as the reason', () => {
+  it('recordRequest refuses without a remote and stores the summary as the reason', () => {
     const db = new RuntimeDb(join(state, 'minions.db'));
     try {
-      expect(() => recordPublishRequest(db, { base: 'main', sha: HEAD, tasks: [], summary: 's', remoteUrl: null })).toThrow(/no git remote/);
-      const r = recordPublishRequest(db, { base: 'main', sha: HEAD, tasks: ['task-9'], summary: '  ship it  ', remoteUrl: 'https://example.com/r.git' });
+      expect(() => recordRequest(db, { kind: 'publish', base: 'main', sha: HEAD, tasks: [], summary: 's', remoteUrl: null })).toThrow(/no git remote/);
+      const r = recordRequest(db, { kind: 'publish', base: 'main', sha: HEAD, tasks: ['task-9'], summary: '  ship it  ', remoteUrl: 'https://example.com/r.git' });
       expect(r.request).toMatchObject({ kind: 'publish', reason: 'ship it', status: 'proposed' });
     } finally { db.close(); }
   });

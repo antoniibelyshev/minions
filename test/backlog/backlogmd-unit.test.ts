@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BacklogMdAdapter, composeDescription, parseDescription, replaceMeta } from '../../src/backlog/backlogmd.js';
+import { BacklogMdAdapter, composeDescription, parseDescription, replaceMeta, toTask } from '../../src/backlog/backlogmd.js';
 import { BACKLOG_CONFIG_YML, MemoryIdempotencyStore, writeBacklogConfig } from '../../src/backlog/factory.js';
 import { MinionsError } from '../../src/core/errors.js';
 
@@ -177,6 +177,17 @@ describe('adapter CLI handling (fake CLI through the exec seam)', () => {
       await a.addNote('task-7', plain);
       expect(calls.at(-1)).toEqual(['task', 'edit', 'TASK-7', `--append-notes=${plain}`]);
     } finally { done(); }
+  });
+
+  it('stores regressionOf in the meta block on create and update, and reads it back', async () => {
+    const { a, calls, root } = await setup((args) => (args[1] === 'create' ? { stdout: 'Created task TASK-7' } : { stdout: JSON.stringify({ task: RAW }) }));
+    try {
+      await a.createTask({ title: 'Fix', regressionOf: 'task-3', idempotencyKey: 'k' });
+      await a.updateTask('task-7', (await a.getTask('task-7')).version, { regressionOf: 'task-4' });
+      const descriptions = calls.flat().filter((x) => x.startsWith('--description='));
+      expect(descriptions.map((x) => parseDescription(x).meta.regressionOf)).toEqual(['task-3', 'task-4']);
+      expect(toTask({ ...RAW, description: descriptions[1]! }).regressionOf).toBe('task-4');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it('updateTask: CONFLICT on a stale version without editing; label diffs and meta edits as argv; no-op patch edits nothing', async () => {

@@ -1,6 +1,6 @@
 // Publishing (docs/design/autonomy.md Decision 17): pushing the agents' base branch at one exact commit, from the owner's
 // checkout with the owner's git credentials, after the owner approved that commit. The trusted host publisher
-// (src/host/publisher.ts) and `minions settings requests publish <id>` on the host call it; nothing in a runtime does.
+// (src/host/publisher.ts) and `minions settings requests apply <id>` on the host call it; nothing in a runtime does.
 //
 // - planPublish reads only git: the commit must be in the checkout (exported by `minions pull`'s exportRepo), on the
 //   agents' base (refs/remotes/minions/<base>), and a fast-forward of origin/<base> fetched just before. The outgoing

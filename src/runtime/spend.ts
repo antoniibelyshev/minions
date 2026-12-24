@@ -577,6 +577,25 @@ export function taskCapText(c: SpendCaps, taskId: string): string {
   ].join(', ');
 }
 
+/** The `/budget` command that raises a token cap: double it (again while the spend is not clearly below), always with a unit. */
+function raiseTokensCommand(which: 'day' | 'task', cap: number, used: number): string {
+  let n = cap * 2;
+  while (n < used * 1.1) n *= 2;
+  return `/budget ${which} ${shortTokens(n)}${n < 1e3 ? ' tokens' : ''}`;
+}
+
+/** The `/budget` commands that raise the reached caps: the daily ones, or (with a task id) that task's. */
+export function raiseCapText(c: SpendCaps, taskId?: string): string {
+  const which = taskId === undefined ? 'day' : 'task';
+  const { capTokens, capUsd } = taskId === undefined ? c.day : c.task;
+  const tokens = taskId === undefined ? c.day.tokens : c.task.atCapTokens[taskId] ?? c.task.usedTokens ?? 0;
+  const usd = taskId === undefined ? c.day.usedUsd : c.task.atCapUsd[taskId] ?? c.task.usedUsd ?? 0;
+  return [
+    ...(capTokens !== null && tokens >= capTokens ? [`e.g. ${raiseTokensCommand(which, capTokens, tokens)}`] : []),
+    ...(c.enforced && capUsd !== null && usd >= capUsd ? [`/budget ${which} $<amount>`] : []),
+  ].join(' and ');
+}
+
 /**
  * Refuses a new claim when the budget is used up, or (with a task id) when the owner's daily or per-task cap is
  * reached. Running leases are never touched.
@@ -604,14 +623,14 @@ export function assertBudgetAllowsStart(ctx: SpendContext, taskId?: string): voi
  */
 export function dayCapWarning(c: SpendCaps): { threshold: 50 | 80; key: string; text: string } | null {
   if (c.day.exhausted) return null;
-  const shares: { what: string; key: string; share: number }[] = [
-    ...(c.day.capTokens !== null ? [{ what: `${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens)} tokens`, key: `tokens:${c.day.capTokens}`, share: c.day.tokens / c.day.capTokens }] : []),
-    ...(c.enforced && c.day.capUsd !== null ? [{ what: `~$${c.day.usedUsd.toFixed(2)} of $${c.day.capUsd} (estimated)`, key: `usd:${c.day.capUsd}`, share: c.day.usedUsd / c.day.capUsd }] : []),
+  const shares: { what: string; key: string; share: number; raise: string }[] = [
+    ...(c.day.capTokens !== null ? [{ what: `${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens)} tokens`, key: `tokens:${c.day.capTokens}`, share: c.day.tokens / c.day.capTokens, raise: `e.g. ${raiseTokensCommand('day', c.day.capTokens, c.day.tokens)}` }] : []),
+    ...(c.enforced && c.day.capUsd !== null ? [{ what: `~$${c.day.usedUsd.toFixed(2)} of $${c.day.capUsd} (estimated)`, key: `usd:${c.day.capUsd}`, share: c.day.usedUsd / c.day.capUsd, raise: '/budget day $<amount>' }] : []),
   ].sort((a, b) => b.share - a.share);
   const top = shares[0];
   if (!top || top.share < 0.5) return null;
   const threshold = top.share >= 0.8 ? 80 : 50;
-  return { threshold, key: `${top.key}:${threshold}`, text: `Daily spend cap ${threshold}% reached: ${top.what} today (${c.timezone}). At the cap new stages wait; /budget day <amount> changes it.` };
+  return { threshold, key: `${top.key}:${threshold}`, text: `Daily spend cap ${threshold}% reached: ${top.what} today (${c.timezone}). At the cap new stages wait; change it with ${top.raise}.` };
 }
 
 export interface BudgetNotice extends BudgetStatus {

@@ -105,7 +105,7 @@ export interface IntegrationStatusDeps {
   config: MinionsConfig;
   /** The repository the integrator lands on (/workspace/repo). */
   repo: string;
-  /** The backlog (dependency waits); null when it could not be read. */
+  /** The backlog (dependency waits, tasks awaiting a merge approval); null when it could not be read. */
   tasks?: (Pick<Task, 'id' | 'status' | 'dependencies'> & { title?: string })[] | null;
   now?: Date;
   lockView?: LockProcessView;
@@ -140,7 +140,10 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
       : n > 0 ? 'in line' : null;
     return { taskId: q.task_id, head: q.head_sha, queuedAt: q.queued_at, attempt: q.attempt, waiting, lastOutcome: q.outcome };
   });
+  // Nothing clears the publication row when its task is cancelled or blocked, so the task's status decides (task-212.2).
+  // An unread backlog lists nothing: the next status asks.
   const awaitingApproval = d.db.all<{ task_id: string; head_sha: string; error: string | null }>("SELECT task_id, head_sha, error FROM publications WHERE mode = 'local' AND state = 'awaiting-approval' ORDER BY task_id")
+    .filter((p) => statusOf.get(p.task_id)?.status === 'awaiting-human')
     .map((p) => ({ taskId: p.task_id, head: p.head_sha, title: statusOf.get(p.task_id)?.title ?? null, detail: approvalDetail(p.error) }));
   const lastRow = d.db.get<IntegrationRow>(`SELECT * FROM integrations WHERE phase NOT IN (${inList(OPEN_PHASES)}) ORDER BY COALESCE(ended_at, queued_at) DESC, id DESC LIMIT 1`) ?? null;
   const checkout = await (d.inspect ?? inspectBaseCheckout)(d.repo, base).catch((): BaseCheckout => ({ path: null, state: 'unknown' }));

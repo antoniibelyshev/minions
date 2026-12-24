@@ -83,6 +83,52 @@ describe('backlog goals', () => {
     expect(readGoalsState(state).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
   });
 
+  it('shows the host-written fleet snapshot; null when it is absent or malformed', async () => {
+    const fleet = async () => ((await cli(['backlog', 'goals'])).body.data as { fleet: unknown }).fleet;
+    const file = join(state, 'fleet-outcomes.json');
+    expect(await fleet()).toBeNull();
+    const snapshot = { version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [{ projectId: 'p', name: 'shop', reachable: false, sinceReview: null, last30Days: null, experiments: [], controlExperiments: [], error: 'not running' }] };
+    writeFileSync(file, JSON.stringify(snapshot));
+    expect(await fleet()).toEqual(snapshot);
+    for (const bad of ['{"version":1', '{"version":1,"writtenAt":"x","projects":{}}']) { writeFileSync(file, bad); expect(await fleet()).toBeNull(); }
+    rmSync(file);
+  });
+
+  it('record review stores the mark with the tasks landed since the one before; goals and status show the next review', async () => {
+    const land = (id: string, at: string) => {
+      const db = openDb(runtimePaths().db);
+      try {
+        db.exec(`INSERT INTO task_outcomes (task_id, outcome, recorded_at, ended_at, wall_ms, tokens, attempts, repair_cycles, holds, questions, integration_retries)
+          VALUES (?, 'landed', ?, ?, 0, 0, 1, 0, 0, 0, 0)`, id, at, at);
+      } finally { db.close(); }
+    };
+    const review = async () => ((await cli(['backlog', 'goals'])).body.data as { review: unknown }).review as { last: unknown; dueAt: string | null; landedSince: number; outcomes: { count: number } };
+    const config = process.env.MINIONS_CONFIG!;
+    writeFileSync(config, JSON.stringify({ ...defaults(), routine: { enabled: true } }));
+    try {
+      land('task-901', '2026-01-01T00:00:00.000Z');
+      land('task-902', '2026-01-02T00:00:00.000Z');
+      expect(await review()).toMatchObject({ last: null, landedSince: 2, outcomes: { count: 2 } });
+
+      const finding = 'docs/process/findings/0001-2026-01-05.md';
+      const r = await cli(['backlog', 'goals', 'record', 'review', '--finding', finding]);
+      expect(r.code, r.out).toBe(0);
+      const mark = readGoalsState(state).review!;
+      expect(mark).toEqual({ at: expect.any(String), landed: 2, finding });
+      expect(r.body.data).toEqual({ recorded: 'review', ...mark });
+      const v = await review();
+      expect(v).toMatchObject({ last: mark, landedSince: 0 });
+      const days = (Date.parse(v.dueAt!) - Date.parse(mark.at)) / 86_400_000;
+      expect(days).toBeGreaterThan(6);
+      expect(days).toBeLessThan(8);
+
+      expect((await cli(['backlog', 'goals', 'record', 'review'])).code).toBe(0); // the finding is optional
+      expect(readGoalsState(state).review).toMatchObject({ landed: 0, finding: null });
+    } finally { writeFileSync(config, JSON.stringify(defaults())); }
+    expect((await cli(['backlog', 'goals', 'record', 'retro'])).out).toMatch(/`record retro` needs --reason/);
+    expect((await cli(['backlog', 'goals', 'record', 'retro', '--reason', 'x', '--finding', 'y'])).out).toMatch(/--finding is only used/);
+  });
+
   it('record blocked compute asks the owner once; record idle never covers the blocked goal; answer applies the choice', async () => {
     writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n\n## Docs\n');
     const job = JSON.stringify({ command: 'scripts/sprt.sh', ref: 'base', wallMinutes: 240, exclusive: true });

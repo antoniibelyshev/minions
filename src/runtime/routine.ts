@@ -3,7 +3,8 @@
 // One deterministic pass, no model call anywhere in it:
 //   1. the routine lock (meta `routine_lock`, {pid, start}: a dead or reused pid is taken over) and the interval
 //      (at most once per half tick unless --force; the watchdog only when the last pass is older than 2 ticks);
-//   2. the wake decision (decideWake, a pure function) and its action: the planning message to the general session;
+//   2. the wake decision (decideWake, a pure function) and its action: the planning (or weekly review) message to the
+//      general session;
 //   3. a `routine` event with the counts, the decision and the reasons (`--last` reads it back).
 // The autopilot dispatcher runs every stage (docs/design/autonomy.md Decision 10); a hold goes to its task session,
 // so only planning is left for the pass. No claude is ever restarted to wake it
@@ -15,12 +16,14 @@ import type { MinionsConfig } from '../config/schema.js';
 import type { RuntimeDb, RoutineLock } from './db.js';
 import { lastOwnerMessageAt } from './coordinator-usage.js';
 import { TRANSCRIPT_META } from './context-reset.js';
-import { localDayStart } from './zoned-time.js';
-import { blockedSummary, type GoalsView } from './goals.js';
+import { localDate, localDayStart, zonedTimeToUtc } from './zoned-time.js';
+import { blockedSummary, type GoalsState, type GoalsView } from './goals.js';
+import { outcomeAggregate, type OutcomeAggregate, type RegressionLinks } from './outcomes.js';
 
 export const ROUTINE_DEFAULTS = {
   tickMinutes: 15, timezone: 'Europe/Berlin',
   maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24,
+  reviewEveryDays: 7, reviewHour: 8,
 } as const;
 /** The main transcript must be idle this long before a wake (the prompt cache has expired by then). */
 export const IDLE_MINUTES = 10;
@@ -35,6 +38,14 @@ export const WAKE_EVENT = 'routine-wake';
 export const PLAN_WAKE_EVENT = 'routine-plan-wake';
 /** The constant planning prompt: the general session gets it as its message. */
 export const PLAN_PROMPT = '/minions:orchestrate plan';
+/**
+ * A wake for the weekly review (docs/design/autonomy.md Decision 29). The review ends with the plan step, so it is also
+ * recorded as a WAKE_EVENT and a PLAN_WAKE_EVENT: it counts for the plan cap and gap.
+ */
+export const REVIEW_WAKE_EVENT = 'routine-review-wake';
+export const REVIEW_PROMPT = '/minions:orchestrate review';
+/** A review needs this many landed tasks since the last one. */
+export const REVIEW_MIN_LANDED = 3;
 
 export interface RoutineSettings {
   enabled: boolean; tickMinutes: number;
@@ -48,6 +59,10 @@ export interface RoutineSettings {
   overnight: string;
   /** Hours after which an `other` goal block lapses. */
   blockedRecheckHours: number;
+  /** Days between two reviews (0: no review). */
+  reviewEveryDays: number;
+  /** The hour of the day in `timezone` from which a review is due. */
+  reviewHour: number;
 }
 
 /** Effective routine settings: unset = off, every unset field its default (planWhenIdle: by the mode). */
@@ -62,14 +77,19 @@ export function routineSettings(cfg: Pick<MinionsConfig, 'routine'> & { mode?: M
     minPlanGapMinutes: r.minPlanGapMinutes ?? ROUTINE_DEFAULTS.minPlanGapMinutes,
     overnight: r.overnight ?? ROUTINE_DEFAULTS.overnight,
     blockedRecheckHours: r.blockedRecheckHours ?? ROUTINE_DEFAULTS.blockedRecheckHours,
+    reviewEveryDays: r.reviewEveryDays ?? ROUTINE_DEFAULTS.reviewEveryDays,
+    reviewHour: r.reviewHour ?? ROUTINE_DEFAULTS.reviewHour,
   };
 }
 
 export type RoutineTrigger = 'clock' | 'watchdog' | 'manual';
 export const ROUTINE_TRIGGERS: readonly RoutineTrigger[] = ['clock', 'watchdog', 'manual'];
 
-/** Why the general session gets a message: the queue is empty and a goal is open (Decision 16; planReason). */
-export type WakeReason = { kind: 'plan'; detail: string };
+/**
+ * Why the general session gets a message: the queue is empty and a goal is open (Decision 16; planReason), or the
+ * weekly review is due (Decision 29; reviewReason).
+ */
+export type WakeReason = { kind: 'plan' | 'review'; detail: string };
 
 /** How the coordinator stands, as the pass reads it. */
 export interface CoordinatorView {
@@ -100,13 +120,13 @@ export interface WakeInputs {
 
 export type WakeDecision =
   | { action: 'none'; why: string }
-  /** The planning message goes to the general session (never a restart). */
+  /** The planning or review message goes to the general session (never a restart). */
   | { action: 'wake'; why: string };
 
 const minutesSince = (now: Date, at: string | null) => (at ? (now.getTime() - Date.parse(at)) / 60_000 : Infinity);
 
 /**
- * The wake decision (decision 3), pure: the plan reason goes to the general session when the coordinator runs and is
+ * The wake decision (decision 3), pure: the plan or review reason goes to the general session when the coordinator runs and is
  * idle, with no active lease, no drain, starts open, no owner message for 30 minutes, within the budget and the plan
  * cap and gap. A coordinator that is not running is never started or restarted here.
  */
@@ -176,6 +196,50 @@ export function planReason(f: PlanFacts): { reason: WakeReason | null; why: stri
   return { reason: { kind: 'plan', detail: `the queue is empty and ${plannable} goal(s) are open${others ? ` (${others} not counted)` : ''}${ideas}: plan the next tasks` }, why: 'plan due' };
 }
 
+/** The weekly review as `backlog goals` and `minions status` show it. */
+export interface ReviewStatus {
+  last: NonNullable<GoalsState['review']> | null;
+  /** The earliest time the routine asks for the next review; null when it never does (routine off, reviewEveryDays 0). */
+  dueAt: string | null;
+  /** Tasks landed since the last review (since the start without one). */
+  landedSince: number;
+  /** Outcome aggregates since the last review: the finding's numbers. */
+  outcomes: OutcomeAggregate;
+}
+
+/**
+ * The next review: reviewHour on the day `reviewEveryDays` calendar days after the last one (days in the routine's
+ * timezone, so the time a review takes never moves the next one later); without a last review, reviewHour today.
+ */
+export function reviewStatus(db: RuntimeDb, s: RoutineSettings, last: GoalsState['review'], now: Date, tasks: RegressionLinks = null): ReviewStatus {
+  let dueAt: string | null = null;
+  if (s.enabled && s.reviewEveryDays) {
+    const d = last ? localDate(new Date(last.at), s.timezone, s.reviewEveryDays) : localDate(now, s.timezone);
+    dueAt = zonedTimeToUtc(d.year, d.month, d.day, s.reviewHour, 0, s.timezone).toISOString();
+  }
+  const outcomes = outcomeAggregate(db, last?.at ?? new Date(0).toISOString(), tasks);
+  return { last: last ?? null, dueAt, landedSince: outcomes.byOutcome.landed, outcomes };
+}
+
+export interface ReviewFacts extends Pick<ReviewStatus, 'dueAt' | 'landedSince'>, Pick<PlanFacts, 'intakePaused' | 'sessionBusy'> {}
+
+/** The review reason (pure): due, enough tasks landed, intake open (the review files tasks) and the session free. */
+export function reviewReason(f: ReviewFacts, now: Date): { reason: WakeReason | null; why: string } {
+  const no = (why: string) => ({ reason: null, why });
+  if (!f.dueAt) return no('no review (routine.reviewEveryDays is 0)');
+  if (now.getTime() < Date.parse(f.dueAt)) return no(`the next review is due ${f.dueAt}`);
+  if (f.landedSince < REVIEW_MIN_LANDED) return no(`${f.landedSince} task(s) landed since the last review (needs ${REVIEW_MIN_LANDED})`);
+  if (f.intakePaused) return no('intake is paused');
+  if (f.sessionBusy) return no(f.sessionBusy);
+  return { reason: { kind: 'review', detail: `the review is due since ${f.dueAt} and ${f.landedSince} task(s) landed since the last one` }, why: 'review due' };
+}
+
+/** One status line for the next review (null: the routine never asks for one). */
+export function humanReview(r: Pick<ReviewStatus, 'last' | 'dueAt' | 'landedSince'>): string | null {
+  if (!r.dueAt) return null;
+  return `review: last ${r.last?.at ?? 'never'}; next from ${r.dueAt}, once ${REVIEW_MIN_LANDED} tasks landed (${r.landedSince} since the last)`;
+}
+
 // ---------------------------------------------------------------- reasons
 
 /** When the main session last did anything (its transcript), else when its lock was taken. */
@@ -215,8 +279,10 @@ export interface RoutinePassDeps {
   mtime?: (path: string) => number | null;
   /** Planning (Decision 16): the goals and the queue, read only when the routine may plan. Default: never plans. */
   planFacts?: () => Promise<PlanFacts>;
-  /** Hands PLAN_PROMPT to the general session. */
-  planSession?: () => Promise<string>;
+  /** The weekly review (Decision 29). Default: never reviews. */
+  reviewFacts?: () => Promise<ReviewFacts>;
+  /** Hands PLAN_PROMPT or REVIEW_PROMPT to the general session. */
+  planSession?: (prompt: string) => Promise<string>;
 }
 
 export type RoutineSkip = 'disabled' | 'locked' | 'interval' | 'fresh';
@@ -234,8 +300,10 @@ export interface RoutineReport {
   reasons?: WakeReason[];
   /** Why the pass did or did not add a plan reason (null: the routine does not plan). */
   plan?: string | null;
+  /** Why the pass did or did not add a review reason (null: the routine is off or the coordinator is not running). */
+  review?: string | null;
   decision?: WakeDecision;
-  /** What the plan wake did (queued, or the refusal). */
+  /** What the wake did (queued, or the refusal). */
   outcome?: { ok: boolean; detail: string };
   coordinator: { running: boolean; since: string | null };
 }
@@ -283,7 +351,10 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     report.coordinator = coordinatorLine(c);
     const since = c.running ? coordinatorIdleSince(deps.db, c, deps.mtime) : null;
     const reasons: WakeReason[] = [];
-    report.plan = await planCheck(deps, settings, c, reasons);
+    report.review = await reviewCheck(deps, settings, c, reasons);
+    // One message per pass: a due review goes first, and it ends with the plan step.
+    const review = reasons.length > 0;
+    report.plan = review ? 'the review is due (it ends with the plan step)' : await planCheck(deps, settings, c, reasons);
     const day = localDayStart(deps.now(), settings.timezone);
     const decision = decideWake({
       now: deps.now(), settings, coordinator: c, activeLeases: await deps.activeLeases(), drain: drainOrUpgrade(deps), startsPaused: deps.db.paused().starts,
@@ -295,11 +366,12 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     if (decision.action === 'wake') {
       try {
         if (!deps.planSession) throw new Error('no session to plan in');
-        const detail = await deps.planSession();
+        const detail = await deps.planSession(review ? REVIEW_PROMPT : PLAN_PROMPT);
         report.outcome = { ok: true, detail };
         const at = deps.now().toISOString();
         deps.db.addEvent(WAKE_EVENT, null, { reasons: reasons.map((r) => r.kind), detail }, at);
         deps.db.addEvent(PLAN_WAKE_EVENT, null, { via: 'session', detail }, at);
+        if (review) deps.db.addEvent(REVIEW_WAKE_EVENT, null, { via: 'session', detail }, at);
       } catch (e) { report.outcome = { ok: false, detail: msg(e) }; }
     }
     report.why = decision.why;
@@ -307,7 +379,7 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     report.nextAt = settings.enabled ? plusMinutes(at, settings.tickMinutes) : null;
     deps.db.addEvent(ROUTINE_EVENT, null, {
       trigger: report.trigger, durationMs: report.durationMs,
-      reasons: reasons.slice(0, 50), plan: report.plan ?? null, decision, outcome: report.outcome ?? null, coordinator: report.coordinator,
+      reasons: reasons.slice(0, 50), plan: report.plan ?? null, review: report.review ?? null, decision, outcome: report.outcome ?? null, coordinator: report.coordinator,
     }, at);
     return report;
   } finally {
@@ -327,6 +399,16 @@ async function planCheck(deps: Pick<RoutinePassDeps, 'planFacts'>, s: RoutineSet
     if (p.reason) reasons.push(p.reason);
     return p.why;
   } catch (e) { return `planning facts unreadable: ${msg(e)}`; }
+}
+
+/** Adds the review reason when the review is due. Returns why it did or did not. Never throws. */
+async function reviewCheck(deps: Pick<RoutinePassDeps, 'reviewFacts' | 'now'>, s: RoutineSettings, c: CoordinatorView, reasons: WakeReason[]): Promise<string | null> {
+  if (!s.enabled || !c.running || !deps.reviewFacts) return null;
+  try {
+    const r = reviewReason(await deps.reviewFacts(), deps.now());
+    if (r.reason) reasons.push(r.reason);
+    return r.why;
+  } catch (e) { return `review facts unreadable: ${msg(e)}`; }
 }
 
 /** The last recorded pass (`minions sync --routine --last`): what the woken coordinator reads its reasons from. */

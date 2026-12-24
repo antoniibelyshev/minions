@@ -218,7 +218,7 @@ The coordinator talks to the owner through the minions Telegram channel and owns
 layer, so the host manager bot (with its assistant, service and tokens), config change requests, the config history,
 role proposals (`minions config roles`), the setup assistant (`minions setup assist`) and the interactive settings menu
 are gone. Merge approvals are signed in the host terminal (`minions work approve`; since Decision 27 also from Telegram). One request kind stays: `upgrade`
-(`minions upgrade --reason` in the runtime, `settings requests` and the hidden `settings requests mark`), which the
+(`settings requests add upgrade` in the runtime since task-144.6, `settings requests` and the hidden `settings requests mark`), which the
 self-update script reads and marks. `settings set` and `settings restart` are host-only; a `coordinator-restart` key
 applies at the coordinator's next context reset. Old databases keep their `change_requests` and `role_proposals`
 tables; rows of the removed kinds are never listed. A manager service installed earlier (launchd agent or systemd
@@ -278,6 +278,10 @@ them.
   failing command and output tail as the engineer's finding. Timeout, exit 127 or a setup failure: blocked with a setup
   hint, as in the integrator. Green: `verify` evidence with the head's tree. Checked at the gate rather than at the
   producer's record, so a restart, a legacy task or a re-review can never skip it.
+- **`verification.preReview`** (`always` by default; `trust-engineer` for experiment H2, Decision 29). `trust-engineer`
+  skips the step when the engineer's latest result is for that head and reports every command passed. The skip is a
+  `verify-skipped` event (reason `trusted-engineer`) and `skipped` evidence, never `pass`, so the integrator still
+  verifies the merged tree.
 - **The integrator does not repeat it** when the merged tree is the verified tree (the base did not move); otherwise it
   verifies the merged tree as before.
 - **Slow tier: `verification.periodic`** (`commands`, `everyHours`, default 24), run by the dispatcher (it has the
@@ -431,7 +435,7 @@ Decision 8 made minions local only: approved work lands on the local base and th
 the owner approves it with one tap in Telegram. The agents still never push and never hold a push credential: a
 trusted host process does the push, out of every agent's reach.
 
-- **The coordinator proposes, never pushes.** `minions settings requests publish --summary <text> [--task <id>]...
+- **The coordinator proposes, never pushes.** `minions settings requests add publish --summary <text> [--task <id>]...
   [--sha <sha>]` in the runtime records a `publish` change request, a second kind next to `upgrade` (Decision 9): the
   base branch, one exact full SHA (default: the base head; a given SHA must be on the base), the summary (stored as
   the request's reason) and the task ids. A newer request expires the open one, as for upgrades. It is refused without
@@ -484,8 +488,9 @@ trusted host process does the push, out of every agent's reach.
 - **Setup and surface.** `minions setup` gains a `publish` step (with a remote: keep an installed publisher's service
   current, or offer it: the owner's Telegram id when defaults lack it, the token, the service; without a remote:
   skipped as unavailable). No new top-level command: requests already live under `settings requests` (the same
-  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests publish` records one in
-  the runtime and, on the host, publishes `<id>` after a terminal confirmation (the same checks; no flag skips the
+  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests add publish` records one in
+  the runtime and, on the host, `settings requests apply <id>` publishes it after a terminal confirmation (task-144.6
+  merged both kinds into these two verbs and the publisher's one poll) (the same checks; no flag skips the
   question); the token is `auth publisher`, next to the other host-held tokens; the service process is the hidden
   `settings requests serve`. Doctor adds `publish`, `publish.service`, `publish.auth` and `publish.last`, never a
   failure.
@@ -995,7 +1000,13 @@ Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [gui
 
 - **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
-  `--from-container` requests are expired, because they would build the agents' commits unreviewed.
+  the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
+  agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either.
+- **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
+  the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
+  the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it
+  `confirmed`, and the pass takes owner-approved requests too.
 - **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
   the row, and the progress names the tarball a rollback installs.
 - **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
@@ -1052,6 +1063,112 @@ Status: **built (task-212).** Code: src/host/approval-pass.ts and `PublisherCore
 - **A crash during a press** is never retried: the next pass tells the owner that the approval may not be recorded.
 - **`minions work approve` on the host stays** as the fallback: no publisher bot, or a declined, expired or failed
   question.
+
+## Decision 28. Worktrees of finished tasks are removed automatically (owner request, 2026-12-23)
+
+Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the dispatcher.
+
+- **What.** After each pass the dispatcher starts one background step that checks at most one directory of `worktrees/`
+  or `review/`: first those whose task status changed (a landing), then never-checked leftovers, then kept ones last
+  checked 6 hours ago. No step runs during a drain or while an exclusive job waits for or uses the machine.
+- **Removed only when** a lease names it and git has it registered as minions created it, no lease, job or run uses it,
+  its task is done, delivered, cancelled or blocked, nothing is uncommitted or untracked, and its HEAD is in the base
+  branch or in a head recorded as landed (a landed integration; `merge` evidence of an old squash-merged pull request).
+  `git worktree remove` runs without `--force`. Branches stay, so a reopened task gets a new worktree.
+- **Kept** worktrees are in the meta row `worktree_cleanup` with size and reason, shown by `minions status`. Each
+  removal is a `worktree-removed` event and a dispatcher log line.
+- **Left out.** Removing only `node_modules` from kept worktrees.
+
+## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
+
+Status: **point 1 and the finding procedure of point 2 (task-252), the reliability guard of point 4 (task-255), the
+test-maturity rule of point 5 (task-256, src/runtime/maturity.ts), the experiment framework of point 6 (task-253,
+src/runtime/experiments.ts) and point 7 (task-254, [multi-project.md](multi-project.md) part 6) are built, the rest is
+design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
+
+1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.
+   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason that many calendar
+     days after the last review, from `routine.reviewHour` (default 8) in `routine.timezone` (the first review: from
+     that hour on any day), only when 3 or more tasks landed since. The count is this project's until the fleet
+     snapshot (point 7) adds the device's.
+   - Built without a fixed weekday (the design said Monday 08:00): the cadence counts from the last review, so a review
+     that a busy team delays moves the following ones with it.
+   - The gates are those of a plan wake, and the review ends with the plan step: it replaces a plan message in the same
+     pass and counts for the plan cap and gap (events `routine-wake`, `routine-plan-wake`, `routine-review-wake`).
+     Intake must be open, since the review files tasks.
+   - The runtime queues `/minions:orchestrate review` to the general session, as `PLAN_PROMPT` in
+     src/runtime/routine.ts does for planning.
+   - `minions backlog goals record review` writes the mark that ends the review (`review` in
+     `<state>/goals.json`); the next one counts from it. `backlog goals --json` has `review` with the outcomes since.
+2. **One finding file per week**, `docs/process/findings/NNNN-YYYY-MM-DD.md`, with a section per project on this device.
+   - Each section has the numbers (landed, median tokens, median wall time, repair rate, holds, integration retries,
+     regressions), what changed since last week, what is worth measuring next, and 1-3 hypotheses with a threshold.
+   - The review files a `small` docs task with the content, and that task lands the file. Template:
+     [findings/README.md](../process/findings/README.md).
+3. **Owner contact: nothing weekly.** The owner gets one Telegram message when an experiment lands a process change
+   (with the numbers before and after) or when a finding needs a decision. Findings are readable on request.
+4. **Reliability guard (PROVISIONAL).** Cost and time may fall only while reliability does not. Three measures:
+   - the share of landed tasks without a repair cycle (from the outcome records);
+   - failures of the periodic tier (`verify:periodic` tasks);
+   - bugs found after landing: the fix task carries `regression-of: <taskId>`, and the regression is counted on the
+     outcome record of the task that caused it.
+   - Built (task-255): `backlog create|update --regression-of <taskId>` writes `regressionOf` in the task's meta block.
+     `regressions` and `regressionRate` are counted from the backlog on each read and not stored, because the outcome
+     rows are written once (Decision 19) and a fix can be filed weeks later. `periodicFailures` counts the
+     `verify:periodic` tasks created in the window.
+
+   PROVISIONAL: the owner wants to revisit the regression link after four reviews. It is one meta field and one derived
+   count, with no table, so it is easy to remove.
+5. **Test-maturity rule.** How much testing a component needs follows its churn: the landed tasks that touched it in the
+   last 30 days. A component is a top-level `src/<dir>` or a `packages/<name>`.
+   - **Active** (3 or more tasks): tests for user-visible or risky behaviour only, and the reviewer asks for no more.
+   - **Stable** (fewer): full coverage is expected. When a component turns stable, the review files a tests task.
+   - The engineer and reviewer briefs show the rule. The owner's lists of component names in the project config,
+     `testing.maturity.active` and `testing.maturity.stable`, win over churn.
+   - Built (task-256): `minions backlog maturity` reads the merges of `agent/*` branches on the base. Files directly in
+     `src/` are the component `src root`. A component that did not exist when the window started is active whatever its
+     count. The window and the threshold are `testing.maturity.windowDays` and `testing.maturity.activeTasks`.
+6. **Experiments change config-level knobs only:** role models, effort, verification commands, workflows.
+   - Applied with `minions control` and time-boxed to about 10 landed tasks. A missed threshold is rolled back
+     automatically with `control undo`, and the result is kept as an experiment record (Decision 16) either way.
+   - `control undo` restores the whole overlay from before a revision (see Known limits), so the framework must not
+     revert unrelated later changes.
+   - Built (task-253): `control set|unset|apply --experiment`. The rollback restores only the experiment's own keys
+     instead of the snapshot, and no other change may touch those keys while it runs. The allow list decides the keys:
+     `roles.*.model`, `roles.*.effort` and `workflows.*` are allowed although `roles` and `workflows` are host-owned. The
+     baseline is stored at the start, and a result without data for its metric counts as missed.
+   - Never policy, capabilities, sensitive paths or budgets. Code changes to minions itself are normal tasks, not
+     experiments.
+7. **Cross-project.** Experiments also reach the other projects registered on this host (chess-bot, email-helper, ...).
+   - **Out:** a new change-request kind, the reverse of `observation` (src/runtime/change-requests.ts,
+     `fileObservation` in src/host/publisher.ts). The host service files the experiment task into the target project's
+     backlog.
+   - **There:** the target coordinator applies it within its own policy, without polling the owner. The result comes
+     back here as an observation.
+   - **Who:** only a project that landed 5 or more tasks since the last review.
+   - **In:** the host service writes a redacted snapshot of the fleet's outcomes into this runtime's config dir (where
+     `goals.md` is copied) and refreshes it on each service pass. The review reads the other projects' numbers there.
+8. **First hypotheses.**
+   - **H1:** the reviewer on `sonnet` for `small` / `risk:low` tasks: fewer tokens, same approval rate.
+   - **H2:** skip the pre-review verify run when the engineer reported the fast tier green: shorter wall time. The
+     merged tree is verified anyway.
+   - **H3:** split earlier, at 2 repair cycles or 3M tokens. Starts after the first finding.
+9. **Rejected alternatives.**
+   - A `job` script instead of the coordinator: it cannot form hypotheses.
+   - Findings kept only in the state dir: not reviewable, not versioned.
+   - A weekly owner message: the owner asked for none.
+   - This project changing other projects' config directly: it breaks per-project policy.
+
+**Implementation tasks**
+
+1. Review wake and procedure (points 1 to 3)
+2. Process-experiment framework (points 3 and 6)
+3. Cross-project snapshot and filing (point 7)
+4. Regression link (point 4)
+5. Test maturity (point 5)
+6. H1: reviewer on `sonnet` for small, low-risk tasks (point 8)
+7. H2: skip the pre-review verify run on a green engineer report (point 8)
 
 ## Reversed decisions
 
