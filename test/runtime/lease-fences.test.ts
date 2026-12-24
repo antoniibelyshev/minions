@@ -39,7 +39,7 @@ describe('worker launch: per-lease sandbox fences', () => {
     const a = (await leaseCommand(l, 'lease-a')).settings.sandbox!.filesystem;
     const b = (await leaseCommand(l, 'lease-b')).settings.sandbox!.filesystem;
     expect(a.denyRead).toEqual(b.denyRead);
-    expect(b.allowRead.filter((p) => p.includes('lease-'))).toEqual(a.allowRead.filter((p) => p.includes('lease-')).map((p) => p.replace(/lease-a/g, 'lease-b')));
+    expect(b.allowRead.filter((p) => p.includes('lease-'))).toEqual(a.allowRead.filter((p) => p.includes('lease-')).map((p) => p.split(l.root).map((s) => s.replace(/lease-a/g, 'lease-b')).join(l.root))); // the temp root may be in a lease-a… scratch dir
   });
 
   it('changes nothing when the sandbox is off (coordinator.sandbox false)', async () => {

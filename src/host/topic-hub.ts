@@ -11,11 +11,12 @@
 //   It is limited to that topic: chat and topic are set here, only listed methods and fields go on, and polls, files and
 //   replied-to messages must be the project's own (<project id>.owned.json next to its queue, and polls.json).
 //   The bot token stays in this process: a caller's own `/bot<...>/` part is ignored, and no answer or log carries it.
+// - A send into a topic the owner deleted creates the topic again, once, and is repeated there.
 // - Everything the server sends into the group goes through one paced queue (Pacer).
 import { EventEmitter, once } from 'node:events';
 import { chmod, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { z } from 'zod';
@@ -24,7 +25,7 @@ import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
 import { UPLOAD_TIMEOUT_MS, defaultSleep, isForwarded, retryAfterMs, type Fetch, type TelegramChat, type TelegramMessage, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
-import { loadRegistry, type Registry } from './registry.js';
+import { loadRegistry, setTopic, type Registry } from './registry.js';
 
 /** `allowed_updates` while a group is bound. */
 export const HUB_UPDATES = ['message', 'edited_message', 'poll_answer', 'callback_query', 'my_chat_member'];
@@ -69,6 +70,9 @@ const SENDS = new Map([
 /** The field that holds the uploaded file. */
 const UPLOADS = new Map([['sendPhoto', 'photo'], ['sendDocument', 'document']]);
 
+/** Telegram's 400 for a send into a deleted topic: its default text or the server's own. */
+const TOPIC_GONE = /message thread not found|TOPIC_DELETED/i;
+
 /** Why a reply to a forgotten message is refused; the project's side then sends without the reply (src/telegram/topic.ts). */
 export const NOT_OWN_REPLY = 'the message to reply to is not one this project received or sent';
 
@@ -79,7 +83,7 @@ class Refusal extends Error {
 type Fields = Record<string, unknown>;
 interface Answer { status: number; body: { ok?: boolean; result?: unknown; error_code?: number; description?: string; parameters?: { retry_after?: number } } }
 
-type GroupMessage = TelegramMessage & { message_thread_id?: number; is_topic_message?: boolean; sender_chat?: TelegramChat; migrate_to_chat_id?: number };
+export type GroupMessage = TelegramMessage & { message_thread_id?: number; is_topic_message?: boolean; sender_chat?: TelegramChat; migrate_to_chat_id?: number };
 type GroupUpdate = TelegramUpdate & { my_chat_member?: { chat?: TelegramChat; new_chat_member?: { status?: string; can_manage_topics?: boolean } } };
 
 const QueueSchema = z.object({
@@ -198,6 +202,9 @@ export class TopicHub {
 
   stop(): void { this.pacer.stop(); }
 
+  /** Runs one attempt of a send into General on its turn. */
+  inGeneral<T>(run: () => Promise<T>): Promise<T> { return this.pacer.enqueue('general', run); }
+
   /** Queues the projects' updates on disk and returns the rest, to be handled once the offset is saved. Throws when something could not be stored. */
   async accept(updates: TelegramUpdate[]): Promise<{ publisher: TelegramUpdate[]; general: TelegramUpdate[] }> {
     const out = { publisher: [] as TelegramUpdate[], general: [] as TelegramUpdate[] };
@@ -223,9 +230,7 @@ export class TopicHub {
     }
     const press = u.callback_query;
     if (press) {
-      // The publisher's prompts stay in the owner's private chat until they move to General (task 10 of the design).
-      const chat = press.message?.chat?.id;
-      return press.from?.id === ownerId && !press.from.is_bot && (chat === this.group || chat === ownerId) ? 'publisher' : { drop: 'a press of another sender or chat' };
+      return press.from?.id === ownerId && !press.from.is_bot && press.message?.chat?.id === this.group ? 'publisher' : { drop: 'a press of another sender or chat' };
     }
     const member = u.my_chat_member;
     if (member) {
@@ -367,15 +372,14 @@ export class TopicHub {
 
   /** One send into the project's topic, on its turn. A refusal comes before the queue, so it costs nobody a turn. */
   private async send(projectId: string, method: string, body: Fields, gone: AbortSignal): Promise<Answer> {
-    const topicId = (await loadRegistry()).projects[projectId]?.topicId;
-    if (topicId === undefined) throw new Refusal(403, 'this project has no topic');
+    if (await topicOf(projectId) === undefined) throw new Refusal(403, 'this project has no topic');
     if (body.reply_markup != null) throw new Refusal(403, 'reply_markup is not available to a project');
     const out: Fields = {};
     for (const k of SENDS.get(method)!) if (['string', 'number', 'boolean'].includes(typeof body[k])) out[k] = body[k];
     if (method === 'stopPoll') {
       out.message_id = Number(body.message_id);
       if (!(await this.polls()).some(([, project, message]) => project === projectId && message === out.message_id)) throw new Refusal(403, 'this project sent no such poll');
-    } else out.message_thread_id = topicId;
+    }
     if (method === 'sendPoll') out.options = pollOptions(body.options);
     const upload = UPLOADS.get(method);
     if (upload) {
@@ -388,9 +392,15 @@ export class TopicHub {
       out.reply_parameters = reply;
     }
     const answer = await this.pacer.enqueue(projectId, async () => {
-      const a = await this.telegram(method, { ...out, chat_id: this.group }); // read now: the group may have migrated while this waited
-      if (a.status === 429) throw Object.assign(new Error('Telegram asked the bot to wait'), { details: { retryAfterMs: (a.body.parameters?.retry_after ?? 5) * 1000 } });
-      return a;
+      if (method === 'stopPoll') return this.attempt(method, out);
+      const current = await topicOf(projectId); // read now: an earlier send may have made a new topic
+      if (current === undefined) throw new Refusal(403, 'this project has no topic'); // without a thread id it would land in General
+      const a = await this.attempt(method, { ...out, message_thread_id: current });
+      if (a.status !== 400 || !TOPIC_GONE.test(a.body.description ?? '')) return a;
+      const topicId = await this.recreateTopic(projectId);
+      if (topicId === null) return a;
+      delete out.reply_parameters; // that message went with the old topic
+      return this.attempt(method, { ...out, message_thread_id: topicId });
     }, gone);
     const sent = answer.body.result as TelegramMessage | undefined;
     const id = sent?.message_id;
@@ -401,6 +411,24 @@ export class TopicHub {
       for (const w of await Promise.allSettled(writes)) if (w.status === 'rejected') this.o.log(`topic hub: could not remember a message of project ${projectId.slice(0, 8)}: ${this.clean(String(w.reason))}`);
     }
     return answer;
+  }
+
+  /** One call into the group; a 429 is thrown, for the queue. */
+  private async attempt(method: string, fields: Fields): Promise<Answer> {
+    const a = await this.telegram(method, { ...fields, chat_id: this.group }); // read now: the group may have migrated while this waited
+    if (a.status === 429) throw Object.assign(new Error('Telegram asked the bot to wait'), { details: { retryAfterMs: (a.body.parameters?.retry_after ?? 5) * 1000 } });
+    return a;
+  }
+
+  /** A new topic in place of the deleted one, stored in the registry; null when Telegram refused. */
+  private async recreateTopic(projectId: string): Promise<number | null> {
+    const entry = (await loadRegistry()).projects[projectId];
+    if (!entry) return null;
+    const a = await this.attempt('createForumTopic', { name: basename(entry.repoPath).slice(0, 128) });
+    const id = (a.body.result as { message_thread_id?: unknown } | undefined)?.message_thread_id;
+    if (typeof id === 'number') await setTopic(projectId, id);
+    this.o.log(`topic hub: the topic of project ${projectId.slice(0, 8)} was deleted; ${typeof id === 'number' ? `created topic ${id}` : `could not create it again: ${this.clean(a.body.description ?? String(a.status))}`}`);
+    return typeof id === 'number' ? id : null;
   }
 
   private async getFile(projectId: string, id: unknown): Promise<Answer> {
@@ -473,6 +501,8 @@ export class TopicHub {
     return r;
   }
 }
+
+const topicOf = async (projectId: string) => (await loadRegistry()).projects[projectId]?.topicId;
 
 const closeServer = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
 

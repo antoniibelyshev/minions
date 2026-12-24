@@ -926,10 +926,8 @@ The coordinator runs the live parts.
 - Other senders, anonymous admins, forwards and other chats are dropped without an answer.
 - An update is queued on disk before Telegram's offset advances, and survives a crash before confirmation.
 - Built in `src/host/topic-hub.ts` (`TopicHub`), called from the publisher's poll loop. It is active only while
-  `telegram.group` is in `defaults.json`; task 10's `/here` writes it, so until then nothing changes. Task 8 uses
-  `pending()` (the project's `getUpdates` and its confirmation) and `recordPoll()` (`service/polls.json`). General
-  messages are only logged until task 10. Presses are still accepted from the owner's private chat, because the prompts
-  stay there until task 10. Presses and General messages are handled after the offset is saved, so a crash can lose one
+  `telegram.group` is in `defaults.json`, which `/here` (task 10) writes. Task 8 uses
+  `pending()` (the project's `getUpdates` and its confirmation) and `recordPoll()` (`service/polls.json`). Presses and General messages are handled after the offset is saved, so a crash can lose one
   but never runs it twice.
 
 **8. Topic hub: the project socket.** Depends: 7. Size: src 140, tests 230.
@@ -966,6 +964,14 @@ The coordinator runs the live parts.
   recreated once.
 - Publish prompts and presses work in General, and in the private chat while no group is bound.
 - Free text gets the command list; no command changes a project's configuration.
+- Built in `src/host/general.ts`. `/here` checks `getChat` (`type` "supergroup", `is_forum`) and `getChatMember` (`status`
+  "administrator", `can_manage_topics`). The service starts its loop again when `telegram.group` changes. Questions open in the
+  private chat are then dropped and asked again in General, because their message ids mean nothing there; `state.json` keeps
+  the `chat` of the open questions. Sends to General take their turn in the hub's queue.
+- The hub recreates a deleted topic inside the failed send's turn (`recreateTopic()`). It is found by the 400's text only; the
+  fallback of the [probe table](#telegram-probes-task-1) (the send lands in General) waits for the live run. The first topic
+  of a project is created by tasks 16 and 19.
+- `help` lists only what is built; tasks 12, 13 and 19 add `sleep`, `wake`, `update` and `new project`.
 
 **11. Team watch.** Depends: 10. Size: src 155 (125 added, 30 removed), tests 210.
 - A dead wrapper is restarted with backoff and one notice after the third failure; a project that is not awake is not

@@ -371,6 +371,8 @@ export interface ChannelServerOptions {
   now?: () => number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
   random?: () => number;
+  /** With `groups`: the topic's id now, read before each batch is gated, as the topic may be recreated while the server runs. Undefined keeps the known id. */
+  currentThread?: () => Promise<number | undefined>;
   /** The 6-character pairing code (tests). */
   newCode?: () => string;
 }
@@ -380,6 +382,8 @@ export type ChannelState = { active: true } | { active: false; reason: string };
 export class ChannelServer {
   private readonly paths: ReturnType<typeof channelPaths>;
   private readonly config: ChannelConfig;
+  /** config.groups with the topic's current id. */
+  private groups: ChannelConfig['groups'];
   private readonly now: () => number;
   private readonly sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly log: (line: string) => void;
@@ -395,6 +399,7 @@ export class ChannelServer {
 
   constructor(private readonly opts: ChannelServerOptions) {
     this.config = opts.config;
+    this.groups = opts.config.groups;
     this.paths = channelPaths(opts.config.stateDir);
     this.now = opts.now ?? Date.now;
     this.sleep = opts.sleep ?? defaultSleep;
@@ -515,10 +520,19 @@ export class ChannelServer {
     // Acknowledge first (at most once): a crash while handling never replays these updates after a restart.
     this.offset = nextOffset(this.offset, batch);
     await this.offsetFile.save(this.offset!).catch((e) => this.log(`telegram channel: saving the offset failed: ${(e as Error).message}`));
+    await this.refreshThread();
     for (const u of batch) {
       try { await this.handle(u); } catch (e) { this.log(`telegram channel: handling update ${u.update_id} failed: ${(e as Error).message}`); }
     }
     return true;
+  }
+
+  private async refreshThread(): Promise<void> {
+    if (!this.groups || !this.opts.currentThread) return;
+    try {
+      const threadId = await this.opts.currentThread();
+      if (threadId !== undefined) this.groups = { ...this.groups, threadId };
+    } catch (e) { this.log(`telegram channel: reading the topic id failed: ${(e as Error).message}`); }
   }
 
   private async onConflict(signal?: AbortSignal): Promise<boolean> {
@@ -578,7 +592,7 @@ export class ChannelServer {
     if (!got) return;
     const { m, edited } = got;
     const access = await this.access();
-    const { groups } = this.config;
+    const { groups } = this;
     const g = gate(access, m, this.now(), this.opts.newCode ?? (() => randomBytes(3).toString('hex')), groups);
     if (groups && g.action === 'drop') return; // before the commands: a DM answers strangers, a group never does
     const cmd = edited ? null : botCommand(m.text);
