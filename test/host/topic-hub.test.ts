@@ -88,17 +88,16 @@ describe('topic hub: the routing table', () => {
 
   it('General is a message without a topic: also thread id 1, and a plain reply that carries a thread id', async () => {
     const t = telegram([inGeneral(), inTopic(1), inGeneral({ message_thread_id: 11 })]);
-    const logs = await t.serve();
-    expect(logs.filter((l) => /General has no commands yet/.test(l))).toHaveLength(3);
-    expect(t.calls).toEqual([]);
+    await t.serve();
+    expect(t.calls.map((c) => [c.method, c.body.chat_id])).toEqual(Array(3).fill(['sendMessage', GROUP]));
     await nothingQueued();
   });
 
   it('a button press goes to the publisher', async () => {
     const press = (from: { id: number; is_bot?: boolean }, chat: number) => ({ update_id: uid++, callback_query: { id: `cb${uid}`, data: callbackData('pub', 'a'.repeat(24)), from, message: { message_id: 1, chat: { id: chat } } } }) as TelegramUpdate;
     await fileStateStore.save({ version: 1, prompts: [], handled: [] });
-    const mine = press({ id: OWNER }, OWNER);
-    const t = telegram([press({ id: 7 }, OWNER), press({ id: OWNER, is_bot: true }, OWNER), press({ id: OWNER }, -5), mine]);
+    const mine = press({ id: OWNER }, GROUP);
+    const t = telegram([press({ id: 7 }, GROUP), press({ id: OWNER, is_bot: true }, GROUP), press({ id: OWNER }, OWNER), mine]);
     const logs = await t.serve();
     expect(t.calls).toMatchObject([{ method: 'answerCallbackQuery', body: { callback_query_id: mine.callback_query!.id } }]);
     expect(logs.filter((l) => /dropped: a press of another sender or chat/.test(l))).toHaveLength(3);
@@ -571,11 +570,33 @@ describe('topic hub: scoped sends and files', () => {
     expect(calls).toHaveLength(2 * sends.length);
   });
 
+  it.each(['Bad Request: message thread not found', 'Bad Request: TOPIC_DELETED'])('a deleted topic is recreated once and the send repeated there (%s)', async (description) => {
+    let creates = true;
+    const { calls, hub: h } = await start({}, (method) => {
+      const { fields } = calls.at(-1)!;
+      if (method === 'createForumTopic' && creates) return new Response(JSON.stringify({ ok: true, result: { message_thread_id: 44 } }));
+      return method === 'createForumTopic' || fields.message_thread_id === 11 ? new Response(JSON.stringify({ ok: false, error_code: 400, description }), { status: 400 }) : undefined;
+    });
+    await h.accept([inTopic(11, { message_id: 77 })]);
+    creates = false; // Telegram refuses: its error is the answer, and nothing is repeated
+    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject({ status: 400 });
+    expect(calls.map((c) => c.method)).toEqual(['sendMessage', 'createForumTopic']);
+    creates = true;
+    calls.length = 0;
+    const answers = await Promise.all([ask(SHOP, '/bot/sendMessage', { text: 'a', reply_parameters: { message_id: 77 } }), ask(SHOP, '/bot/sendMessage', { text: 'b' })]);
+    expect(answers.map((a) => a.status)).toEqual([200, 200]);
+    expect(calls.map((c) => [c.method, c.fields.message_thread_id ?? c.fields.name])).toEqual([['sendMessage', 11], ['createForumTopic', 'shop'], ['sendMessage', 44], ['sendMessage', 44]]);
+    expect((await loadRegistry()).projects).toMatchObject({ [SHOP]: { topicId: 44 }, [BLOG]: { topicId: 22 } });
+    const next = inTopic(44);
+    await h.accept([next]);
+    expect(await queued(SHOP)).toContain(next.update_id);
+  });
+
   it('Telegram\'s own error is passed on, and a sent message is answered as sent even when it cannot be remembered', async () => {
     const logs: string[] = [];
     let gone = true;
-    await start({ log: (l) => logs.push(l) }, () => (gone ? new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message thread not found' }), { status: 400 }) : undefined));
-    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject(refusal(400, /thread not found/));
+    await start({ log: (l) => logs.push(l) }, () => (gone ? new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message text is empty' }), { status: 400 }) : undefined));
+    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject(refusal(400, /text is empty/));
     gone = false;
     writeFileSync(join(home.home, 'service', 'queue'), ''); // a file where the directory belongs
     expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject({ status: 200, body: { ok: true, result: { message_id: 501 } } });

@@ -42,6 +42,14 @@ export async function setAutostart(projectId: string, on: boolean): Promise<void
   await saveRegistry(reg);
 }
 
+/** Stores a project's topic (nothing when it is no longer registered). */
+export async function setTopic(projectId: string, topicId: number): Promise<void> {
+  const reg = await loadRegistry();
+  if (!reg.projects[projectId]) return;
+  reg.projects[projectId].topicId = topicId;
+  await saveRegistry(reg);
+}
+
 /** The intake project's id and entry, if one is marked. */
 export const intakeOf = (reg: Registry): [string, RegistryEntry] | undefined => Object.entries(reg.projects).find(([, e]) => e.intake);
 

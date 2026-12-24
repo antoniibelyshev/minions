@@ -367,9 +367,28 @@ The gate runs the full suite while workers run theirs; see [The verification gat
 
 **Evidence is tied to commits.** Test results, the review verdict, and local checks are recorded against a head SHA and a config revision. A new commit invalidates stale evidence.
 
+## One Telegram group for every project
+
+Optional, and still being built ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there. Projects keep their own bots for now.
+
+1. Create a Telegram group with only yourself and turn on **Topics** in its settings.
+2. Add the publisher bot (BotFather's `/setjoingroups` must allow it) and make it an administrator with **Manage Topics**; leave every other right off. Keep your own "Remain anonymous" off.
+3. Send `/here` in the General topic.
+
+The bot checks that the group is a supergroup with Topics and that it is an administrator with `can_manage_topics`, names what is missing, or binds the group and lists your projects. It binds one group; to move, run `minions defaults unset telegram.group` on the host and send `/here` in the other group. Questions that were open in the private chat are asked again in General, except one you started with `/publish`: send that again.
+
+Commands in General, with or without the `/`. Only messages from your account (`telegram.owner`) count, and no command changes a project's configuration:
+
+| Command | What it does |
+| - | - |
+| `status [project]` | What every project, or one, is doing |
+| `publish [project]` | Ask now about publishing that project; without a name, the list |
+| `help` | The command list; any other text gets it too (no model reads General) |
+| `/here` | Check the group and the bot's rights again |
+
 ## Publishing
 
-The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own:
+The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat, or in General once you [bound a group](#one-telegram-group-for-every-project)):
 
 > Publish 4 commits (tasks task-12, task-13) to main at 3f2a9c1?  [Publish] [Not now]
 
@@ -377,7 +396,7 @@ The message also shows the project, the remote, how it will be published, the fu
 
 **Set it up once per Mac** (it serves every registered project): `minions setup` offers it when the project has a git remote, or run `minions auth publisher`:
 
-1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable.
+1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable, unless you want to [bind a group](#one-telegram-group-for-every-project).
 2. `minions defaults set telegram.owner <your numeric Telegram user id>` if you have not (`@userinfobot` tells you the id). Only presses from that account count.
 3. `minions auth publisher` stores the token (hidden prompt or `--stdin`; Keychain, Secret Service or a 0600 file) and installs the publisher service: a launchd agent on macOS, a systemd user unit on Linux. Then send `/start` to the new bot so it can message you.
 
