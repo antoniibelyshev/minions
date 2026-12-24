@@ -30,8 +30,9 @@ import {
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, headOf } from '../runtime/worktree.js';
-import { fileObservation, observationTarget, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
+import { fileObservation, observationTarget, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, realOps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
 import { parseEnvelope } from './transfer.js';
+import { runOwnerUpdate } from './update-pass.js';
 import { readlineIO } from './wizard.js';
 import { revisionConflict } from './config-write.js';
 import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
@@ -340,6 +341,12 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
     .action(action(async () => {
       requireMode('host');
       process.exitCode = await runPublisher();
+    }));
+  requests.command('run-update <projectId>', { hidden: true })
+    .description('Host only: update minions and every project, then report in this project\'s chat (the gateway starts it detached for the owner\'s /update)')
+    .action(action(async (projectId: string) => {
+      requireMode('host');
+      await runOwnerUpdate(projectId, await realOps().projects(), (l) => process.stdout.write(`${new Date().toISOString()} ${l}\n`));
     }));
   requests.command('mark <requestId>', { hidden: true })
     .description('Runtime only, called by the host: record the host\'s outcome of an upgrade or publish request')

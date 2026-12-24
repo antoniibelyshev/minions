@@ -367,6 +367,33 @@ describe('gateway: /dashboard', () => {
   });
 });
 
+describe('gateway: /update', () => {
+  it('starts the updater for the paired owner only, answers in the thread, and never reaches a session', async () => {
+    const { d, sent } = gateway();
+    let starts = 0;
+    d.isOwner = async (id) => id === '42';
+    d.startUpdate = async () => { starts++; return 'Update started.'; };
+    const ask = async (text: string, meta: Record<string, string> = {}) => { const r = await routeInbound(d, msg(text, { message_id: '800', user_id: '42', ...meta })); return { r, text: sent.at(-1)?.text }; };
+    expect(await ask('/update')).toEqual({ r: { command: 'update' }, text: 'Update started.' });
+    expect(await ask(' /update@minions_bot ')).toMatchObject({ text: 'Update started.' });
+    expect(sent[0]).toMatchObject({ replyTo: 800 });
+    expect(starts).toBe(2);
+    expect(await ask('/update', { user_id: '43' })).toMatchObject({ text: 'Only the paired owner updates minions.' });
+    expect(await ask('/update the readme')).toMatchObject({ r: { command: 'update' }, text: expect.stringContaining('Nothing started.') });
+    expect(getSession(db, 'thread:800')).toBeNull();
+    // A poll option is the coordinator's text, an edit and a mention are no command.
+    for (const [text, meta] of [['/update', { poll_id: 'p' }], ['(edited) /update', {}], ['send /update', {}], ['/updates', {}]] as const) {
+      expect((await ask(text, meta)).r).not.toEqual({ command: 'update' });
+    }
+    expect(starts).toBe(2);
+    d.startUpdate = async () => { throw new Error('no space left'); };
+    expect(await ask('/update')).toMatchObject({ text: 'The update did not start: no space left' });
+    delete d.isOwner;
+    expect(await ask('/update')).toMatchObject({ text: 'Only the paired owner updates minions.' });
+    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('update');
+  });
+});
+
 describe('gateway: sessions index, topics and handover', () => {
   it('a thread session that continues another hands its messages and thread over, then closes', async () => {
     const { d } = gateway();

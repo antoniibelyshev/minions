@@ -16,6 +16,7 @@ import { EXIT_CODES, MinionsError, type ErrorCode } from '../core/errors.js';
 import { readJson } from '../core/fsutil.js';
 import { emit, redact, reportError } from '../core/output.js';
 import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js';
+import { launchUpdate } from '../host/update-launch.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
@@ -1413,6 +1414,7 @@ export function register(program: Command): void {
         knownTasks: async () => (await (await getBacklog()).listTasks()).map((t) => t.id),
         task: async (id) => { try { return await (await getBacklog()).getTask(id); } catch { return null; } },
         tasks: async () => { try { return await (await getBacklog()).listTasks(); } catch { return null; } },
+        startUpdate: async () => launchUpdate((await getConfig()).projectId),
         // A vote on a compute poll (Decision 18.2) applies the owner's choice without a model turn.
         computeAnswer: async (key, choice) => {
           const k = parseComputeKey(key);

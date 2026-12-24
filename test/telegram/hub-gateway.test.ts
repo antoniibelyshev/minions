@@ -204,6 +204,13 @@ describe('inbound', () => {
     await drain(async (n) => { expect(await routeInbound(deps(), n)).toEqual({ command: 'sessions' }); });
     expect(hub.sent).toMatchObject([{ body: { reply_to: 101 } }]);
   });
+  it('/update through the hub starts the updater', async () => {
+    hub.events = [event({ id: 1, type: 'command', name: 'update' })];
+    const startUpdate = vi.fn(async () => 'Update started.');
+    await drain(async (n) => { expect(await routeInbound({ ...deps(), isOwner: async (id) => id === HUB_OWNER, startUpdate }, n)).toEqual({ command: 'update' }); });
+    expect(startUpdate).toHaveBeenCalledTimes(1);
+    expect(hub.sent).toMatchObject([{ body: { text: 'Update started.', reply_to: 101 } }]);
+  });
   it('an attachment is copied into the inbox of minions, private, under a safe name', async () => {
     const n = await t.notification(event({ id: 1, text: 'look', attachments: [{ id: 7, kind: 'photo', name: 'p' }, { id: 8, kind: 'document', name: '../../etc/a "b".txt' }] }));
     const photo = join(state, 'inbox', '1017-photo.jpg');

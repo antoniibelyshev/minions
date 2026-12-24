@@ -996,7 +996,9 @@ Status: **built (task-208).**
 
 ## Decision 25. "update" from Telegram: the host service applies upgrade requests (owner request, 2026-12-23)
 
-Status: **built (task-210).** Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
+Status: **built (task-210); amended by [Decision 31](#decision-31-update-in-a-projects-chat-owner-request-2026-12-24):** the
+owner's trigger is `/update`, which may build the agents' landed commits. This decision still holds for upgrade requests.
+Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
 
 - **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
@@ -1194,6 +1196,33 @@ two sessions that were to decide about them. The limit reset 6 minutes later, bu
 - **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
   reset.
 - **Not covered:** the interactive terminal session, and roles on a process harness (Codex has its own limits).
+
+## Decision 31. `/update` in a project's chat (owner request, 2026-12-24)
+
+Status: **built (task-269).** Amends Decision 25. Code: src/host/update-launch.ts (the start), src/host/update-pass.ts (the
+steps), src/runtime/gateway.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **Why.** Decision 25 needs the publisher bot and its service. Without them "update" only left a request pending.
+- **The gateway starts it.** `/update` from the paired owner starts a detached host process (`settings requests
+  run-update`), which survives the upgrade that stops the gateway. No request row, file or outbox item starts it, because
+  agents can write those. A poll vote is never a command. As with every host command, an agent that runs outside the
+  sandbox (`coordinator.sandbox false`) acts as the owner's user and is not stopped by this.
+- **The agents' landed commits are built without a separate review** (this reverses that point of Decision 25 for
+  `/update` only): the owner's own `/update` is the approval, the same as `minions pull` and `npm run build` by hand.
+- **One fast-forward.** For a linked checkout the updater fetches the upstream, exports the agents' refs, and moves the
+  base branch once, to the commit that contains both. When there is none, nothing has moved yet and nothing is built.
+- **No idle wait.** `upgrade --all` drains each project. The wait of Decision 25 stays for requests.
+- **One implementation.** Backup, build, upgrade, health check, rollback and report are Decision 25's. `runOwnerUpdate()`
+  takes a project and the project list, so the minions server can call it.
+- **One at a time.** `<MINIONS_HOME>/service/update.lock` is held as an exclusive SQLite transaction by `/update` and by the
+  service's pass. The system ends it with its process, so a dead updater or a reused pid never blocks the next one.
+- **Recovery.** The next `/update` (or the service) continues from the phase in `service/update.json`. When the installed CLI
+  does not start, the updater runs from the kept previous CLI. Agents' file tools are denied `service/`, because
+  `update.json` names the tarball a rollback installs.
+- **A host environment.** The updater gets an allowlist of the gateway's variables: no runtime variables, and no tool cache,
+  temp dir or PATH entry inside the minions home, which agents can write in part. It has no ssh-agent.
+- **Plain "update"** gets a one-line answer to send `/update`: the coordinator is a model and must not start it. Upgrade
+  requests stay for the publisher's poll and the server's General topic (task-226).
 
 ## Reversed decisions
 
