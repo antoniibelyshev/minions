@@ -10,7 +10,7 @@ import { coordinatorReadyChecks } from '../../src/host/doctor.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { coordinatorReady } from '../../src/runtime/coordinator-ready.js';
 import { coordinatorPidAlive, restartCoordinator, shQuote, syncCoordinator } from '../../src/runtime/coordinator.js';
-import { openDb } from '../../src/runtime/db.js';
+import { openDb, pidAlive } from '../../src/runtime/db.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
@@ -27,8 +27,8 @@ beforeAll(async () => {
     define: { __MINIONS_VERSION__: '"test"' }, banner: { js: "import { createRequire as r } from 'node:module'; const require = r(import.meta.url);" } });
 });
 
-const cleanups: (() => void)[] = [];
-afterEach(() => { for (const f of cleanups.splice(0)) f(); });
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => { for (const f of cleanups.splice(0)) await f(); });
 
 let sockets = 0;
 function world(start: { prompts?: string[]; delayMs?: number }, timeoutMs: number) {
@@ -52,7 +52,13 @@ function world(start: { prompts?: string[]; delayMs?: number }, timeoutMs: numbe
   const paths = runtimePaths(env);
   const db = openDb(paths.db);
   const tmux = (...args: string[]) => execFileSync('tmux', ['-L', socket, ...args], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'] });
-  cleanups.push(() => { try { tmux('kill-server'); } catch { /* already gone */ } db.close(); });
+  cleanups.push(async () => {
+    const pid = db.coordinatorLock()?.pid;
+    try { tmux('kill-server'); } catch { /* already gone */ }
+    // The wrapper writes its exit record last: the temp dir is removed only after it.
+    if (pid) await until('the wrapper to exit', () => !pidAlive(pid));
+    db.close();
+  });
   const deps = (over: NodeJS.ProcessEnv = {}) => ({ paths, env: { ...env, ...over }, activeLeases: () => [], lock: db, settleMs: 200 });
   const ready = () => { const l = db.coordinatorLock(); return coordinatorReady(paths, l && coordinatorPidAlive(l.pid, l) ? l : null, { timeoutMs }); };
   return {
