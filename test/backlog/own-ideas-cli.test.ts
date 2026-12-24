@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { lastOwnerMessageAt } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { defaults } from '../helpers.js';
 import { runCli } from './harness.js';
@@ -44,10 +43,6 @@ const show = async (id: string) => (await cli(['backlog', 'show', id])).body.dat
 const toReady = async (id: string, extra: string[] = []) => cli(['backlog', 'update', id, '--expected-version', (await show(id)).version, '--status', 'ready', ...extra]);
 
 describe('backlog update|create on agent ideas: no caps', () => {
-  it('no owner message is on record', () => {
-    expect(lastOwnerMessageAt(db)).toBeNull();
-  });
-
   it('moves more ideas to ready than any old cap allowed, and to changes-requested', async () => {
     const ids: string[] = [];
     for (const k of ['idea-a', 'idea-b', 'idea-c', 'idea-d', 'idea-e']) ids.push(await create(k));

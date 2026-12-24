@@ -271,12 +271,12 @@ same machine. Two kinds of failure come from that load, not from the change:
   runner `EPIPE`. The runtime has no process limit of its own. Bound the suite's own concurrency so
   that the gate and two worker suites fit together, or lower `execution.maxActiveTasks`.
 
-This repository's own `vitest.config.ts` does both: a 20 s default test timeout, at most 4 test
+This repository's own `vitest.config.ts` does both: a 20 s default test timeout, at most 2 test
 workers (`MINIONS_TEST_MAX_WORKERS` overrides it), and fewer threads per spawned process
 (`--v8-pool-size=1` in `NODE_OPTIONS`, `UV_THREADPOOL_SIZE=2`, and `BUN_JSC_useConcurrentJIT=0` for the
-Bun-built `backlog` CLI). One full `npm test` peaks near 120 threads that way, down from about 190 with
-vitest's per-core default, so three suites fit next to the coordinator and its workers.
-`npm test` runs two vitest projects: `npm run test:unit` (no subprocesses; any spawn fails the run) and
+Bun-built `backlog` CLI). With 4 workers one full `npm test` peaked near 120 threads that way, down from
+about 190 with vitest's per-core default, so three suites fit next to the coordinator and its workers.
+`npm test` runs two tiers: `npm run test:unit` (no subprocesses; any spawn fails the run) and
 `npm run test:integration` (the files listed in `test/tiers.ts`, which run git, the CLI, `backlog`, and
 other children). Workers follow one testing rule: engineers run the typecheck and the unit tier (targeted
 files while iterating), reviewers run no tests, task testers run targeted checks, and only the local
@@ -291,6 +291,17 @@ host setup, upgrade and the host runtime's processes, the coordinator lock and p
 worker runner and the local integration gate over real git, the sandbox and harness runners, coordinator
 sessions and the supervisor, the hook shell entry points, and the Telegram channel launch. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
 the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unless it needs a real process.
+
+The unit tier runs in worker threads, without the fsync of atomic writes (`test/setup/no-flush.ts`); a file that calls
+`process.umask()` or `process.chdir()` goes into `PROCESS_STATE_TESTS` in `test/tiers.ts`, which runs on forks.
+`test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and the last pruning:
+[docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md).
+
+**When a new test is worth adding.** Add one when it would catch a failure no existing test catches: a new behaviour,
+a fixed bug, or a refusal of a security gate. Otherwise extend the existing test of that behaviour. In a table keep one
+case per rule or branch, and loop over the cases inside one test (name the input in the assertion message). Do not
+assert prompt or message prose unless code or a safety rule depends on it. Inject the clock instead of waiting; a unit
+test that takes over 0.5 s on an idle machine needs a reason. Over the size budget, merge or delete tests first.
 
 ## Still stuck
 

@@ -30,7 +30,7 @@
     "schema": "node esbuild.config.mjs --schema-only",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:unit": "vitest run --project unit",
+    "test:unit": "vitest run --project unit --project unit-forks",
     "test:integration": "vitest run --project integration",
     "coverage": "vitest run --coverage",
     "demo:usage-limit": "MINIONS_TEST_SHOW=1 vitest run --project integration test/runtime/usage-limit-e2e.test.ts --reporter=default --disableConsoleIntercept",

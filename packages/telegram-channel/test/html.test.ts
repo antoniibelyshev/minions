@@ -16,19 +16,21 @@ function assertValidHtml(html: string): void {
 }
 
 describe('toTelegramHtml', () => {
-  it.each([
-    ['**bold** text', '<b>bold</b> text'],
-    ['a __bold__ word', 'a <b>bold</b> word'],
-    ['~~gone~~', '<s>gone</s>'],
-    ['run `npm test` now', 'run <code>npm test</code> now'],
-    ['# Title', '<b>Title</b>'],
-    ['### Sub **title** ##', '<b>Sub title</b>'],
-    ['- one\n* two\n  - nested', '• one\n• two\n  • nested'],
-    ['**bold `code` inside**', '<b>bold <code>code</code> inside</b>'],
-    ['~~**both**~~', '<s><b>both</b></s>'],
-  ])('converts %j', (input, out) => {
-    expect(toTelegramHtml(input)).toBe(out);
-    assertValidHtml(out);
+  it('converts each inline and line marker', () => {
+    for (const [input, out] of [
+      ['**bold** text', '<b>bold</b> text'],
+      ['a __bold__ word', 'a <b>bold</b> word'],
+      ['~~gone~~', '<s>gone</s>'],
+      ['run `npm test` now', 'run <code>npm test</code> now'],
+      ['# Title', '<b>Title</b>'],
+      ['### Sub **title** ##', '<b>Sub title</b>'],
+      ['- one\n* two\n  - nested', '• one\n• two\n  • nested'],
+      ['**bold `code` inside**', '<b>bold <code>code</code> inside</b>'],
+      ['~~**both**~~', '<s><b>both</b></s>'],
+    ] as const) {
+      expect(toTelegramHtml(input)).toBe(out);
+      assertValidHtml(out);
+    }
   });
 
   it('fenced blocks become <pre> (language ignored), contents escaped but verbatim', () => {

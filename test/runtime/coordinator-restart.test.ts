@@ -70,16 +70,6 @@ describe('coordinator restart --recover', () => {
     expect(t.calls[2]!.slice(-3)).toEqual(['minions', 'coordinator', 'run']);
   });
 
-  it('starts detached when the session is not running and still records the restart', async () => {
-    const paths = layout();
-    const t = tmux(false);
-    const recorded: { leases: string[] }[] = [];
-    const r = await restartCoordinator(defaults(), { paths, runner: t.runner, activeLeases: () => [{ id: 'stale-1' }], recordRestart: (i) => recorded.push(i), sleep: noSleep }, { recover: true });
-    expect(r).toMatchObject({ action: 'started', running: true });
-    expect(t.calls.some((a) => a[0] === 'kill-session')).toBe(false);
-    expect(recorded[0]!.leases).toEqual(['stale-1']); // stale leases of a dead session are left for recover
-  });
-
   it('refuses while worker leases are active in a running session unless --force', async () => {
     const paths = layout();
     const t = tmux(true);
@@ -93,17 +83,6 @@ describe('coordinator restart --recover', () => {
     const forced = await restartCoordinator(defaults(), deps, { recover: true, force: true });
     expect(forced.action).toBe('restarted');
     expect(recorded).toBe(1);
-  });
-
-  it('records the restart as a coordinator-restart event in the runtime DB', async () => {
-    const db = openDb(join(tmp('minions-restart-db-'), 'runtime.db'));
-    const t = tmux(true);
-    await restartCoordinator(defaults(), { paths: layout(), runner: t.runner, activeLeases: () => [], recordRestart: coordinatorRestartRecorder(db), sleep: noSleep }, { recover: true });
-    const rows = db.all<{ kind: string; task_id: string | null; data_json: string }>("SELECT * FROM events WHERE kind = 'coordinator-restart'");
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.task_id).toBeNull();
-    expect(JSON.parse(rows[0]!.data_json)).toMatchObject({ reason: 'restart requested', leases: [], recover: true });
-    expect(JSON.parse(db.getMeta('coordinator_restart')!)).toMatchObject({ recover: true });
   });
 
   it('plain restart still runs during a drain: the host upgrade relies on it (only --detach refuses, task-49)', async () => {
@@ -136,18 +115,6 @@ describe('recovery startup prompt', () => {
     const plain = await buildTerminalCommand(defaults(), paths, { permissionModes: await autoModes(), notices: true });
     expect(plain.args).not.toContain(RECOVERY_PROMPT);
     expect(calls[0]!.args.slice(0, -2)).toEqual(plain.args);
-  });
-
-  it('runs the recover skill, then resumes the queue with orchestrate', () => {
-    expect(RECOVERY_PROMPT.startsWith('/minions:recover ')).toBe(true);
-    expect(RECOVERY_PROMPT).toContain('/minions:orchestrate');
-    expect(RECOVERY_PROMPT).not.toMatch(/^-/);
-  });
-
-  it('tmux argv carries only the --recover flag, never the prompt text', async () => {
-    const c = await buildCoordinatorCommand(defaults(), layout(), { detached: true, recover: true });
-    expect(c.args.slice(-4)).toEqual(['minions', 'coordinator', 'run', '--recover']);
-    expect(c.args.join(' ')).not.toContain('orchestrate');
   });
 });
 

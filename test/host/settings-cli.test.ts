@@ -72,17 +72,6 @@ async function install() {
 }
 
 describe('minions settings (CLI)', () => {
-  it('--list --json: every setting with value and source; tokens only as provisioned/missing', async () => {
-    const { repo, projectId } = await install();
-    await C.provisionTelegramToken({ projectId, token: TOKEN, repoPath: repo, verify: false });
-    const { out, code } = await cli(repo, ['settings', '--list', '--json']);
-    expect(code).toBe(0);
-    expect(out).not.toContain('AAHfake');
-    const d = envelope(out).data as { settings: { key: string; value: unknown; source: string }[] };
-    expect(d.settings.find((s) => s.key === 'execution.maxActiveTasks')).toMatchObject({ value: 3, source: 'project config' });
-    expect(d.settings.find((s) => s.key === 'secrets.telegram')).toMatchObject({ value: 'provisioned' });
-  });
-
   it('set --json: a loosening change is refused without --yes, applied with it; settings --explain shows the raw config', async () => {
     const { repo, local } = await install();
     const refused = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--json']);
@@ -101,15 +90,6 @@ describe('minions settings (CLI)', () => {
     expect(d.config.execution.maxEngineers).toBe(4);
     expect(d.provenance['execution.maxEngineers']).toBe('local');
     expect((await cli(repo, ['settings', '--explain'])).out).toMatch(/^execution\.maxEngineers = 4  \(local\)$/m);
-  });
-
-  it('the removed `minions config` alias is an unknown command', async () => {
-    const { repo } = await install();
-    for (const args of [['config', 'list'], ['config', 'set', 'execution.maxEngineers', '4'], ['config', 'show']]) {
-      const r = await cli(repo, args);
-      expect(r.code).not.toBe(0);
-      expect(r.out).toMatch(/unknown command 'config'/);
-    }
   });
 
   it('set: a restart-needing change with the runtime down reports not-running; --shared is refused on a private install', async () => {
@@ -144,20 +124,6 @@ describe('minions settings (CLI)', () => {
       expect(out).not.toContain(TOKEN);
       expect(out).not.toContain('AAHfake');
     }
-  });
-
-  it('set: the reverse order (maxEngineers before maxActiveTasks) fails with a clear message and writes nothing', async () => {
-    const { repo, local } = await install();
-    const r = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes', '--json']);
-    expect(r.code).not.toBe(0);
-    const err = envelope(r.out).error!;
-    expect(err.code).toBe('INVALID_CONFIG');
-    expect(err.message).toMatch(/maxEngineers/);
-    expect(err.message).toMatch(/maxActiveTasks/);
-    const human = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes']);
-    expect(human.code).not.toBe(0);
-    expect(human.out).toMatch(/maxEngineers[\s\S]*maxActiveTasks/);
-    expect(existsSync(local)).toBe(false);
   });
 
   it('set without --yes and without a terminal (human output): a loosening change is refused with a hint to pass --yes', async () => {

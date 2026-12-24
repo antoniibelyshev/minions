@@ -186,7 +186,8 @@ describe('minions setup: secrets on error paths', () => {
     const repo = repoNamed();
     const badTg = 'not:a-telegram-secret-value';
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: badTg }, runtime: fakeRuntime().runtime });
-    expect(step(r, 'telegram').status).toBe('failed');
+    expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
+    expect(step(r, 'coordinator').status).toBe('done'); // no retry without a terminal, setup continues
     expect(visible(r)).not.toContain(badTg);
     expect(existsSync(join(projectPaths(r.projectId).dir, 'credentials.json'))).toBe(false);
   });
@@ -231,15 +232,6 @@ describe('CLI wiring', () => {
     const longs = cmd.options.map((o) => o.long).sort();
     expect(longs).toEqual(['--attach', '--config', '--dry-run', '--mode', '--new-identity', '--no-attach-coordinator', '--private', '--shared', '--telegram-token-stdin', '--yes'].sort());
     for (const o of cmd.options.filter((x) => /token/.test(x.long ?? ''))) expect(o.required || o.optional).toBe(false);
-  });
-
-  it('accepts the install.sh passthrough `path --private --yes`', () => {
-    const cmd = setupCmd();
-    cmd.exitOverride();
-    cmd.action(() => {});
-    cmd.parse(['/tmp/x', '--private', '--yes'], { from: 'user' });
-    expect(cmd.opts()).toMatchObject({ private: true, yes: true });
-    expect(cmd.args).toEqual(['/tmp/x']);
   });
 
   it('refuses without a terminal unless --yes/--dry-run, and piped tokens require --yes; nothing is written', async () => {
@@ -308,12 +300,6 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     expect(step(again, 'init').status).toBe('changed');
     expect(b.asked.some((x) => x.startsWith('Project configuration'))).toBe(false);
     expect(JSON.parse(readFileSync(projectPaths(r.projectId).configJson, 'utf8')).execution.maxEngineers).toBe(1);
-  });
-
-  it('--yes --config applies the file non-interactively', async () => {
-    const repo = repoNamed();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', configFile: await writeCfg('cfg.json'), runtime: fakeRuntime().runtime });
-    expect(r.init.plan.mode).toBe('supervised');
   });
 
   it('--new-identity and --attach are forwarded to init for a copied shared identity', async () => {

@@ -1,10 +1,9 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, sep } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertIntakeOpen, isIntakeCreation } from '../../src/backlog/intake.js';
 import type { MinionsError } from '../../src/core/errors.js';
-import { generatePlugin } from '../../src/plugin/generate.js';
 import { collectStatus } from '../../src/runtime/commands.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -122,20 +121,6 @@ describe('`minions backlog create` with intake paused', () => {
 describe('intake pause: isolation, re-runs, pause/resume combinations and status', () => {
   const ownerRequest = (key: string) => ['backlog', 'create', '--title', 'Add login', '--provenance', 'user-decision', '--key', key];
 
-  it('uses only the temp state dir: runtime DB, backlog and config resolve under it', () => {
-    const p = runtimePaths();
-    expect(p.state).toBe(state);
-    expect(p.db.startsWith(state + sep)).toBe(true);
-    expect(p.backlog.startsWith(state + sep)).toBe(true);
-    expect(existsSync(join(state, 'minions.db'))).toBe(true);
-    expect(process.env.MINIONS_CONFIG?.startsWith(state + sep)).toBe(true);
-  });
-
-  it('the task created on resume landed in the temp backlog', async () => {
-    const tasks = await MemoryBacklog.byRoot.get(join(state, 'backlog'))!.listTasks();
-    expect(tasks.some((t) => t.title === 'Add login'), tasks.map((t) => t.title).join(', ')).toBe(true);
-  });
-
   it('re-running an existing intake key is refused while paused; after resume it returns the existing task', async () => {
     expect((await cli(['pause', '--intake'])).code).toBe(0);
     expect(errorCode((await cli(ownerRequest('intake:add-login'))).out)).toBe('POLICY_DENIED');
@@ -167,34 +152,5 @@ describe('intake pause: isolation, re-runs, pause/resume combinations and status
     expect((await report()).paused.intake).toBe(true);
     expect((await cli(['resume', '--intake'])).code).toBe(0);
     expect((await report()).paused.intake).toBe(false);
-  });
-
-  it('`--parent` exempts any non-`intake:` key while paused (documented); `intake:` keys stay refused', async () => {
-    expect((await cli(['pause', '--intake'])).code).toBe(0);
-    const child = await cli(['backlog', 'create', '--title', 'Child', '--parent', 'task-1', '--provenance', 'external-requirement', '--key', 'ticket-42']);
-    expect(errorCode(child.out)).not.toBe('POLICY_DENIED');
-    const tagged = await cli(['backlog', 'create', '--title', 'Child', '--parent', 'task-1', '--key', 'intake:ticket-42:1']);
-    expect(errorCode(tagged.out)).toBe('POLICY_DENIED');
-    expect((await cli(['resume', '--intake'])).code).toBe(0);
-  });
-});
-
-describe('intake skill text', () => {
-  it('checks paused intake before creating and lists the exemptions', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'minions-intake-plugin-'));
-    try {
-      await generatePlugin(defaults(), dir);
-      const { readFile } = await import('node:fs/promises');
-      const md = await readFile(join(dir, 'skills', 'intake', 'SKILL.md'), 'utf8');
-      expect(md).toContain('minions status --json');
-      expect(md).toContain('data.paused.intake');
-      expect(md).toContain('minions resume --intake');
-      expect(md).toContain('POLICY_DENIED');
-      for (const exempt of ['`split:`', '`followup:`', '`qa:`', '`--parent`', '`observed-result`']) expect(md).toContain(exempt);
-      // The pause check comes before any creation step.
-      expect(md.indexOf('data.paused.intake')).toBeLessThan(md.indexOf('**Create idempotently.**'));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

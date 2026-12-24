@@ -20,6 +20,7 @@ import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
+import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
@@ -592,6 +593,13 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
+}
+
+/** A numeric flag of at least `min`; undefined when it was not given. */
+function wholeNumber(flag: string, value: string | undefined, min: number): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value) || Number(value) < min) throw new MinionsError('PRECONDITION', `${flag} must be a whole number of at least ${min} (got ${value}).`);
+  return Number(value);
 }
 
 /** Host CLI: run the same command in the project's host runtime and exit with its code. */
@@ -1527,7 +1535,14 @@ export function register(program: Command): void {
   // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); --all: every project on this machine (host)')
     .option('--all', 'host only: task outcomes, tokens and queue of every project registered on this machine, one row each')
-    .action(action(async (o: { all?: boolean }, cmd: Command) => {
+    .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
+    .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
+    .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
+    .action(action(async (o: { all?: boolean; dashboard?: boolean; recent?: string; width?: string }, cmd: Command) => {
+      if (o.dashboard && o.all) throw new MinionsError('PRECONDITION', 'Use --dashboard or --all, not both.');
+      if (!o.dashboard && (o.recent !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent and --width are only used with --dashboard.');
+      const recent = wholeNumber('--recent', o.recent, 0);
+      const width = wholeNumber('--width', o.width, 20);
       if (o.all) {
         if (runtimeMode() !== 'host') {
           throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions status --all` runs only in the host CLI: it reports every project on the machine.',
@@ -1540,6 +1555,12 @@ export function register(program: Command): void {
         const warning = await invalidConfigWarning(); // on stderr, so --json stdout stays one envelope
         if (warning) process.stderr.write(warning + '\n');
         return delegate(cmd);
+      }
+      if (o.dashboard) {
+        const now = new Date();
+        const model = collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent });
+        emit(model, { json: globalOpts(cmd).json, human: (m: DashboardModel) => renderDashboard(m, { width: width ?? (process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 100), now }) });
+        return;
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),

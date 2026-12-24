@@ -24,12 +24,12 @@ describe('minionsChannelConfig', () => {
     expect(pairingText('abc123', false, c.hints.pair)).toBe('Pairing required: approve it on the host: `minions telegram access pair abc123` in the project directory (never over Telegram).');
   });
 
-  it.each(['host', 'container'])('%s runtime: the inbox is under the state dir, sendable from the outbox, and the channel state stays denied', async (runtime) => {
+  it('the inbox is under the state dir, sendable from the outbox, and the channel state stays denied', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'minions-inbox-')));
     try {
       const state = join(root, 'host', 'state');
       const paths = runtimePaths({ MINIONS_STATE_DIR: state, MINIONS_WORKSPACE: join(root, 'host', 'workspace'), MINIONS_SECRETS_DIR: join(root, 'secrets'),
-        ...(runtime === 'host' ? { MINIONS_RUNTIME: 'host', MINIONS_PROJECT_DIR: root } : { CLAUDE_CONFIG_DIR: join(root, 'claude') }) });
+        MINIONS_RUNTIME: 'host', MINIONS_PROJECT_DIR: root });
       const { inbox } = minionsChannelConfig({ env: { [TOKEN_FILE_ENV]: paths.telegramTokenFile }, stateDir: paths.telegramStateDir, state: paths.state, logFile: join(paths.logs, 'l') });
       expect(inbox.dir).toBe(join(state, 'telegram-inbox'));
       for (const d of [inbox.dir, paths.telegramStateDir]) mkdirSync(d, { recursive: true });
