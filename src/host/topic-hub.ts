@@ -1,4 +1,4 @@
-// The topic hub, inbound (docs/design/minions-server.md S2): the host service is the bot's only getUpdates caller and
+// The topic hub (docs/design/minions-server.md S2): the host service is the bot's only getUpdates caller and
 // splits what arrives in the owner's forum group. Active only while a group is bound (`telegram.group` in defaults.json).
 //
 // - Gate: only the owner's own, unforwarded messages in the bound group count, and only the owner's votes. Everything
@@ -7,12 +7,18 @@
 //   returns, and the caller advances Telegram's offset only after that. accept() throws when it could not write, so the
 //   same updates come again; an update already in the queue is not added twice.
 // - The project confirms by asking with a higher offset (pending()), as with Telegram itself.
+// - Each project with a topic has a Unix socket (0600) that speaks the Bot API over HTTP; the socket identifies the project.
+//   The bot token stays in this process: a caller's own `/bot<...>/` part is ignored, and no answer or log carries it.
+import { EventEmitter, once } from 'node:events';
+import { chmod, rm } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
+import { finished } from 'node:stream/promises';
 import { z } from 'zod';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
-import { isForwarded, type TelegramChat, type TelegramMessage, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
+import { isForwarded, type Fetch, type TelegramChat, type TelegramMessage, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
 import { loadRegistry, type Registry } from './registry.js';
 
@@ -22,10 +28,29 @@ export const HUB_UPDATES = ['message', 'edited_message', 'poll_answer', 'callbac
 export const QUEUE_MAX = 500;
 /** Polls remembered; the oldest are forgotten first. */
 const POLLS_MAX = 1000;
+/** Bytes kept of one request on a project's socket. */
+const BODY_MAX = 1024 * 1024;
+/** Telegram's own limits for getUpdates: seconds of a long poll, updates per answer. */
+const LONG_POLL_MAX_SECS = 50;
+const UPDATES_MAX = 100;
 
 const serviceDir = () => join(hostRoot(), 'service');
 export const queueFile = (projectId: string) => join(serviceDir(), 'queue', `${projectId}.json`);
 export const pollsFile = () => join(serviceDir(), 'polls.json');
+export const socketFile = (projectId: string) => join(serviceDir(), `${projectId.slice(0, 8)}.sock`);
+
+/** Why this minions home cannot have project sockets, or null: `sockaddr_un` holds 104 bytes on macOS and 108 on Linux, with the final NUL. */
+export function socketPathProblem(): string | null {
+  const max = process.platform === 'darwin' ? 103 : 107;
+  const bytes = Buffer.byteLength(socketFile('x'.repeat(8)));
+  return bytes <= max ? null : `the project sockets in ${serviceDir()} would have paths of ${bytes} bytes and this system allows ${max}: use a shorter MINIONS_HOME`;
+}
+
+/** A request the hub itself refuses, in the Bot API's shape. Never 401, 404 or 409: the client reads those as a rejected token or a second poller. */
+class Refusal extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+interface Answer { status: number; body: { ok?: boolean; result?: unknown; error_code?: number; description?: string } }
 
 type GroupMessage = TelegramMessage & { message_thread_id?: number; is_topic_message?: boolean; sender_chat?: TelegramChat; migrate_to_chat_id?: number };
 type GroupUpdate = TelegramUpdate & { my_chat_member?: { chat?: TelegramChat; new_chat_member?: { status?: string; can_manage_topics?: boolean } } };
@@ -45,6 +70,8 @@ export interface TopicHubOptions {
   log: (line: string) => void;
   /** Sends a plain message into a topic of the group. */
   tell: (group: number, topicId: number, text: string) => Promise<unknown>;
+  token: string;
+  fetch?: Fetch;
 }
 
 export class TopicHub {
@@ -52,6 +79,9 @@ export class TopicHub {
   warning: string | null = null;
   private group: number;
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly servers = new Map<string, Server>();
+  /** Emits a project's id when an update was queued for it. */
+  private readonly arrivals = new EventEmitter().setMaxListeners(0);
 
   constructor(private readonly o: TopicHubOptions) { this.group = o.group; }
 
@@ -141,8 +171,93 @@ export class TopicHub {
       const overflowed = q.overflowed === true || updates.length > QUEUE_MAX;
       await ensureDir(join(serviceDir(), 'queue'), 0o700);
       await writeJson(queueFile(projectId), { version: 1, updates: updates.slice(-QUEUE_MAX), ...(overflowed ? { overflowed } : {}) }, { mode: 0o600 });
+      this.arrivals.emit(projectId);
       return overflowed && !q.overflowed;
     });
+  }
+
+  /** Opens a socket for every project with a topic and closes the others'. One that cannot be opened is logged and tried again on the next call. */
+  async listen(): Promise<void> {
+    const { projects } = await loadRegistry();
+    for (const [id, server] of this.servers) if (projects[id]?.topicId === undefined) { this.servers.delete(id); await closeServer(server); }
+    for (const [id, entry] of Object.entries(projects)) {
+      if (entry.topicId === undefined || this.servers.has(id)) continue;
+      const path = socketFile(id);
+      const server = createServer((req, res) => void this.handle(id, req, res));
+      try {
+        if ([...this.servers.keys()].some((other) => socketFile(other) === path)) throw new Error('another project has the same socket name');
+        await ensureDir(serviceDir(), 0o700);
+        await chmod(serviceDir(), 0o700); // nobody else gets in before the socket has its own mode
+        await rm(path, { force: true }); // left by a crash: the publisher lock allows one server
+        server.listen(path);
+        await once(server, 'listening');
+        await chmod(path, 0o600);
+        server.on('error', (e) => this.o.log(`topic hub: socket of project ${id.slice(0, 8)}: ${this.clean(e.message)}`));
+        this.servers.set(id, server);
+      } catch (e) {
+        await closeServer(server);
+        this.o.log(`topic hub: no socket for project ${id.slice(0, 8)}: ${this.clean((e as Error).message)}`);
+      }
+    }
+  }
+
+  /** Closes every socket, ending the requests on them. */
+  async close(): Promise<void> {
+    await Promise.all([...this.servers.values()].map(closeServer));
+    this.servers.clear();
+    await this.tail; // a confirmation being written
+  }
+
+  private strip(text: string): string { return text.split(this.o.token).join('[REDACTED_BOT_TOKEN]'); }
+  private clean(text: string): string { return redact(this.strip(text)); }
+
+  /** One request on a project's socket: `/bot<ignored>/<method>`. */
+  private async handle(projectId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const end = new AbortController();
+    res.on('close', () => end.abort());
+    let answer: Answer;
+    try {
+      answer = await this.call(projectId, /^\/bot[^/]*\/([A-Za-z]{1,40})$/.exec(req.url ?? '')?.[1], req, end);
+    } catch (e) {
+      await finished(req.resume()).catch(() => undefined); // read to the end: a caller still sending would get a broken pipe, not the answer
+      if (res.destroyed) return; // the caller left
+      this.o.log(`topic hub: project ${projectId.slice(0, 8)}: request refused: ${this.clean((e as Error).message)}`);
+      const [status, description] = e instanceof Refusal ? [e.status, e.message] : [500, 'the minions server could not handle the request'];
+      answer = { status, body: { ok: false, error_code: status, description } };
+    }
+    res.writeHead(answer.status, { 'content-type': 'application/json' }).end(this.strip(JSON.stringify(answer.body)));
+  }
+
+  /** What a project may call. `end` aborts when the caller leaves. */
+  private async call(projectId: string, method: string | undefined, req: IncomingMessage, end: AbortController): Promise<Answer> {
+    switch (method) {
+      case 'getMe': return this.telegram(method, {});
+      case 'getUpdates': return { status: 200, body: { ok: true, result: await this.updates(projectId, await readBody(req), end) } };
+      default: throw new Refusal(403, `the method ${method ?? '(none)'} is not available to a project`);
+    }
+  }
+
+  /** The long poll of a project, from its own queue. */
+  private async updates(projectId: string, body: Record<string, unknown>, end: AbortController): Promise<TelegramUpdate[]> {
+    const offset = Number.isSafeInteger(body.offset) ? body.offset as number : undefined;
+    const timer = setTimeout(() => end.abort(), Math.min(Math.max(Number(body.timeout) || 0, 0), LONG_POLL_MAX_SECS) * 1000);
+    try {
+      for (;;) {
+        const arrived = once(this.arrivals, projectId, { signal: end.signal }).then(() => true, () => false); // before the read, so that nothing slips between
+        const updates = await this.pending(projectId, offset);
+        if (updates.length || !await arrived) return updates.slice(0, UPDATES_MAX);
+      }
+    } finally { clearTimeout(timer); end.abort(); }
+  }
+
+  /** One call to Telegram, its answer passed on. The error of a failed fetch can carry the URL, and so the token: it is not. */
+  private async telegram(method: string, fields: Record<string, unknown>): Promise<Answer> {
+    const r = await (this.o.fetch ?? fetch)(`https://api.telegram.org/bot${this.o.token}/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fields), signal: AbortSignal.timeout(15_000),
+    }).catch(() => { throw new Refusal(502, 'could not reach the Telegram Bot API'); });
+    const body = await r.json().catch(() => null) as Answer['body'] | null;
+    if (!body) throw new Refusal(502, `Telegram gave no readable answer (${r.status})`);
+    return { status: r.status, body };
   }
 
   private async tellOverflow(topicId: number | undefined): Promise<void> {
@@ -160,4 +275,19 @@ export class TopicHub {
     this.tail = r.catch(() => undefined);
     return r;
   }
+}
+
+const closeServer = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
+
+async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const c of req as AsyncIterable<Buffer>) if ((size += c.length) <= BODY_MAX) chunks.push(c);
+  if (size > BODY_MAX) throw new Refusal(413, 'the request is too large');
+  if (!size) return {};
+  try {
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (typeof body === 'object' && body !== null) return body as Record<string, unknown>;
+  } catch { /* refused below */ }
+  throw new Refusal(400, 'the request body is not a JSON object');
 }

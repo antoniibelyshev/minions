@@ -9,8 +9,8 @@ import { writeGitRepo } from './fs-git.js';
 export const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } }).trim();
 
-export function tempDir(prefix: string): string {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+export function tempDir(prefix: string, base = tmpdir()): string {
+  return realpathSync(mkdtempSync(join(base, prefix)));
 }
 
 /** Temp git repo with one commit on main and a configured identity. */
@@ -28,8 +28,9 @@ function buildRepo(repo: string): void {
   });
 }
 
-export function withHome(): { home: string; root: string; cleanup: () => void } {
-  const root = tempDir('minions-test-');
+/** `base`: a short directory for tests that open Unix sockets under the home (a path has at most 103 bytes). */
+export function withHome(base?: string): { home: string; root: string; cleanup: () => void } {
+  const root = tempDir('minions-test-', base);
   const home = join(root, 'home');
   const prev = process.env.MINIONS_HOME;
   process.env.MINIONS_HOME = home;

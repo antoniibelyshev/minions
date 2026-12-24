@@ -46,7 +46,7 @@ import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { updatePass } from './update-pass.js';
 import { fileTasksPass, fleetPass } from './fleet-pass.js';
-import { HUB_UPDATES, TopicHub } from './topic-hub.js';
+import { HUB_UPDATES, TopicHub, socketPathProblem } from './topic-hub.js';
 import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
@@ -800,6 +800,8 @@ async function serve(o: {
   token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
   ops: PublisherOps; passes: readonly ProjectPass[]; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
+  const problem = o.group === null ? null : socketPathProblem();
+  if (problem) { o.log(`publisher: not started: ${problem}`); await o.beat('error', problem, o.botId); return 1; }
   const api = new BotApi({
     token: o.token, fetch: o.fetch, sleep: o.sleep,
     errors: {
@@ -807,9 +809,13 @@ async function serve(o: {
       conflict: { message: 'Another process polls the publisher bot (Telegram getUpdates 409 Conflict), or a webhook is set.', hint: 'Stop the other publisher (another minions home on this or another machine), or remove the webhook.' },
     },
   });
-  const core = new PublisherCore({ bot: api, ownerId: o.ownerId, ops: o.ops, log: o.log });
-  const hub = o.group === null ? null : new TopicHub({ group: o.group, ownerId: o.ownerId, log: o.log,
+  const hub = o.group === null ? null : new TopicHub({ group: o.group, ownerId: o.ownerId, log: o.log, token: o.token, fetch: o.fetch,
     tell: (chat, topic, text) => api.callRetry('sendMessage', { chat_id: chat, message_thread_id: topic, text }) });
+  try { return await poll(o, api, hub); } finally { await hub?.close(); }
+}
+
+async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub | null): Promise<number | null> {
+  const core = new PublisherCore({ bot: api, ownerId: o.ownerId, ops: o.ops, log: o.log });
   const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
   let offset = await offsetFile.load().catch(() => undefined);
   let nextScan = 0;
@@ -820,6 +826,7 @@ async function serve(o: {
     if (o.signal?.aborted) return 0;
     if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
     try {
+      await hub?.listen();
       if (Date.now() >= nextScan) {
         await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log });
         nextScan = Date.now() + POLL_REQUESTS_MS;

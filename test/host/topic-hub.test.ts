@@ -1,6 +1,7 @@
 // The topic hub, inbound (docs/design/minions-server.md S2): the host service's real poll loop against a fake Bot API
 // that keeps an update until a getUpdates call confirms it with a higher offset, as Telegram does.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { publisherPaths } from '../../src/core/paths.js';
@@ -8,11 +9,12 @@ import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
 import { provisionPublisherToken } from '../../src/host/credentials.js';
 import { callbackData, fileStateStore, runPublisher, type PublisherOps } from '../../src/host/publisher.js';
 import { readHeartbeat } from '../../src/host/publisher-service.js';
-import { saveRegistry } from '../../src/host/registry.js';
-import { HUB_UPDATES, QUEUE_MAX, TopicHub, queueFile } from '../../src/host/topic-hub.js';
+import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
+import { HUB_UPDATES, QUEUE_MAX, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { withHome } from './fixtures.js';
 
+const TOKEN = `1234567:${'A'.repeat(35)}`;
 const OWNER = 4242;
 const GROUP = -1001234567890;
 const SHOP = '11111111-1111-4111-8111-111111111111';
@@ -21,8 +23,8 @@ const OLD = '33333333-3333-4333-8333-333333333333'; // has a bot of its own: no 
 
 let home: ReturnType<typeof withHome>;
 beforeEach(async () => {
-  home = withHome();
-  await provisionPublisherToken({ token: `1234567:${'A'.repeat(35)}` });
+  home = withHome('/tmp');
+  await provisionPublisherToken({ token: TOKEN });
   await saveDefaults({ telegram: { owner: String(OWNER), group: String(GROUP) } });
   const entry = (name: string) => ({ gitCommonDir: `/r/${name}/.git`, repoPath: `/r/${name}`, visibility: 'private' as const });
   await saveRegistry({ version: 1, projects: { [SHOP]: { ...entry('shop'), topicId: 11 }, [BLOG]: { ...entry('blog'), topicId: 22 }, [OLD]: entry('old') } });
@@ -41,8 +43,8 @@ function telegram(waiting: TelegramUpdate[]) {
   const t = { waiting, polls: [] as Fields[], calls: [] as { method: string; body: Fields }[] };
   const unused = async () => { throw new Error('not called'); };
   const ops: PublisherOps = { projects: async () => [], requests: async () => [], mark: unused, prepare: unused, mode: unused, publish: unused };
-  /** Runs the service until nothing waits, or until its first failure. */
-  const serve = async () => {
+  /** Runs the service until nothing waits, or until its first failure; each of `steps` runs during one poll. */
+  const serve = async (steps: (() => Promise<void> | void)[] = []) => {
     const ac = new AbortController();
     const logs: string[] = [];
     const fetch = (async (url: string, init: { body: string }) => {
@@ -53,7 +55,9 @@ function telegram(waiting: TelegramUpdate[]) {
         t.polls.push(body);
         t.waiting = t.waiting.filter((u) => u.update_id >= ((body.offset as number | undefined) ?? 0));
         result = t.waiting;
-        if (!t.waiting.length) ac.abort();
+        const step = steps.shift();
+        if (step) await step();
+        else if (!t.waiting.length) ac.abort();
       } else if (method !== 'setMyCommands') t.calls.push({ method, body });
       return new Response(JSON.stringify({ ok: true, result }));
     }) as unknown as typeof globalThis.fetch;
@@ -62,7 +66,7 @@ function telegram(waiting: TelegramUpdate[]) {
   };
   return Object.assign(t, { serve });
 }
-const hub = (told: unknown[] = []) => new TopicHub({ group: GROUP, ownerId: OWNER, log: () => undefined, tell: async (...a) => { told.push(a); } });
+const hub = (told: unknown[] = [], over: Partial<TopicHubOptions> = {}) => new TopicHub({ group: GROUP, ownerId: OWNER, log: () => undefined, tell: async (...a) => { told.push(a); }, token: TOKEN, ...over });
 const queued = async (project: string) => (await hub().pending(project)).map((u) => u.update_id);
 const nothingQueued = async () => { for (const p of [SHOP, BLOG, OLD]) expect(existsSync(queueFile(p))).toBe(false); };
 
@@ -199,4 +203,110 @@ it('without a bound group the service polls and answers in the private chat as b
   expect(t.polls[0]).toMatchObject({ allowed_updates: ['message', 'callback_query'] });
   expect(t.calls).toMatchObject([{ method: 'sendMessage', body: { chat_id: OWNER } }]);
   await nothingQueued();
+  expect(existsSync(join(home.home, 'service'))).toBe(false); // no sockets either
+});
+
+/** One request as the project's channel server sends it, over the project's socket. */
+const ask = (project: string, path: string, body: string | Fields = {}) => new Promise<{ status: number; body: Fields; raw: string }>((resolve, reject) => {
+  const req = request({ socketPath: socketFile(project), path, method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
+    let raw = '';
+    res.setEncoding('utf8').on('data', (c: string) => { raw += c; }).on('error', reject).on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(raw) as Fields, raw }));
+  });
+  req.on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body));
+});
+const isSocket = (project: string) => existsSync(socketFile(project)) && statSync(socketFile(project)).isSocket();
+
+describe('topic hub: the project sockets', () => {
+  let open: TopicHub | undefined;
+  afterEach(async () => { await open?.close(); open = undefined; });
+  const listening = async (over: Partial<TopicHubOptions> = {}) => { open = hub([], over); await open.listen(); return open; };
+
+  it('the service opens one per project with a topic, follows the registry, and closes them when it stops', async () => {
+    mkdirSync(join(home.home, 'service'), { recursive: true, mode: 0o755 });
+    writeFileSync(socketFile(SHOP), ''); // left by a crash
+    const seen: unknown[] = [];
+    const look = () => { seen.push([SHOP, BLOG, OLD].map(isSocket)); };
+    await telegram([]).serve([async () => {
+      look();
+      seen.push([dirname(socketFile(SHOP)), socketFile(SHOP), socketFile(BLOG)].map((p) => statSync(p).mode & 0o777));
+      const reg = await loadRegistry();
+      delete reg.projects[SHOP]!.topicId;
+      reg.projects[OLD]!.topicId = 33;
+      await saveRegistry(reg);
+    }, look]);
+    expect(seen).toEqual([[true, true, false], [0o700, 0o600, 0o600], [false, true, true]]);
+    expect([SHOP, BLOG, OLD].map((p) => existsSync(socketFile(p)))).toEqual([false, false, false]);
+  });
+
+  it('a minions home too long for a socket path stops the service, and the message names MINIONS_HOME', async () => {
+    process.env.MINIONS_HOME = join(home.root, 'x'.repeat(100)); // home.cleanup() restores it
+    await provisionPublisherToken({ token: TOKEN });
+    await saveDefaults({ telegram: { owner: String(OWNER), group: String(GROUP) } });
+    const logs: string[] = [];
+    const fetch = vi.fn();
+    expect(await runPublisher({ fetch, passes: [], log: (l) => logs.push(l), cliChanged: () => false })).toBe(1);
+    expect(logs).toEqual([expect.stringMatching(/not started: .* bytes .*shorter MINIONS_HOME/)]);
+    expect(await readHeartbeat()).toMatchObject({ state: 'error', detail: expect.stringMatching(/MINIONS_HOME/) });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('getUpdates waits for the project\'s own updates, and a higher offset confirms them', async () => {
+    const h = await listening();
+    expect((await ask(SHOP, '/bot/getUpdates', { timeout: 0 })).body).toEqual({ ok: true, result: [] });
+    const pending = vi.spyOn(h, 'pending');
+    const poll = ask(SHOP, '/bot/getUpdates', { timeout: 50 });
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
+    expect(await pending.mock.results[0]!.value).toEqual([]); // it has read an empty queue and waits
+    const [other, mine, next] = [inTopic(22), inTopic(11), inTopic(11)];
+    await h.accept([other, mine]);
+    expect(await poll).toMatchObject({ status: 200, body: { ok: true, result: [mine] } });
+    await h.accept([next]);
+    expect((await ask(SHOP, '/bot/getUpdates', { offset: mine.update_id + 1, timeout: 50 })).body.result).toEqual([next]);
+    expect(await queued(SHOP)).toEqual([next.update_id]);
+    expect(await queued(BLOG)).toEqual([other.update_id]);
+  });
+
+  it('closing ends a waiting poll', async () => {
+    const h = await listening();
+    const pending = vi.spyOn(h, 'pending');
+    const poll = ask(SHOP, '/bot/getUpdates', { timeout: 50 }).then(() => 'answered', () => 'closed');
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
+    await h.close();
+    expect(await poll).toBe('closed');
+  });
+
+  it('getMe is passed on with the server\'s token; every other method and a bad body are refused in the Bot API\'s shape', async () => {
+    const urls: string[] = [];
+    const fetch = (async (url: string) => { urls.push(url); return new Response(JSON.stringify({ ok: true, result: { id: 1234567, is_bot: true } })); }) as unknown as typeof globalThis.fetch;
+    await listening({ fetch });
+    expect(await ask(SHOP, '/botanything/getMe')).toMatchObject({ status: 200, body: { ok: true, result: { id: 1234567 } } });
+    for (const path of ['/bot/sendMessage', '/bot/setMyCommands', '/bot/getFile', '/bot/getme', '/file/bot/photos/1.jpg', '/']) {
+      expect(await ask(SHOP, path, { chat_id: OWNER, text: 'x' })).toMatchObject({ status: 403, body: { ok: false, error_code: 403, description: expect.stringMatching(/not available to a project/) } });
+    }
+    expect(await ask(SHOP, '/bot/getUpdates', 'no json')).toMatchObject({ status: 400, body: { ok: false, error_code: 400 } });
+    const large = ' '.repeat(3 * 1024 * 1024);
+    expect(await ask(SHOP, '/bot/getUpdates', large)).toMatchObject({ status: 413, body: { ok: false, error_code: 413 } });
+    expect(await ask(SHOP, '/bot/sendDocument', large)).toMatchObject({ status: 403 });
+    expect(urls).toEqual([`https://api.telegram.org/bot${TOKEN}/getMe`]);
+  });
+
+  it('the token is in no answer and no log line', async () => {
+    const leak = `bad request to https://api.telegram.org/bot${TOKEN}/getMe`;
+    const logs: string[] = [];
+    let down = false;
+    const fetch = (async () => { if (down) throw new Error(leak); return new Response(JSON.stringify({ ok: false, error_code: 400, description: leak }), { status: 400 }); }) as unknown as typeof globalThis.fetch;
+    const h = await listening({ fetch, log: (l) => logs.push(l) });
+    const refused = await ask(SHOP, `/bot${TOKEN}/getMe`);
+    expect(refused).toMatchObject({ status: 400, body: { ok: false, error_code: 400, description: expect.stringMatching(/^bad request to .*REDACTED/) } });
+    down = true;
+    const unreachable = await ask(SHOP, `/bot${TOKEN}/getMe`);
+    expect(unreachable).toMatchObject({ status: 502, body: { ok: false, error_code: 502 } });
+    vi.spyOn(h, 'pending').mockRejectedValueOnce(new Error(leak));
+    const broken = await ask(SHOP, `/bot${TOKEN}/getUpdates`);
+    expect(broken).toMatchObject({ status: 500, body: { ok: false, error_code: 500 } });
+    await h.close();
+    await runPublisher({ fetch, passes: [], log: (l) => logs.push(l), cliChanged: () => false, signal: AbortSignal.timeout(10_000), sleep: async () => { throw new Error('stop'); } }).catch(() => undefined);
+    expect(logs.join('\n')).toMatch(/request refused: bad request.*REDACTED[^]*publisher: could not reach/);
+    expect([refused.raw, unreachable.raw, broken.raw, ...logs].join('\n')).not.toContain(TOKEN.split(':')[1]);
+  });
 });
