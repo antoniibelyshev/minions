@@ -12,6 +12,8 @@
 //   integration end), at most the time it is recorded.
 // - Regressions (PROVISIONAL, Decision 29 point 4): the backlog tasks whose `regressionOf` names the task, counted on
 //   each read and never stored, so a fix filed weeks later still counts on its cause.
+// - Conflict repairs (docs/design/local-auto-integration.md, the merge stage): the tokens of the leases between an
+//   integration conflict and the task's next integration, also computed on read, so older tasks have the figure too.
 // - Aggregates are computed on read over rows recorded since a time (the last retrospective).
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
@@ -76,13 +78,8 @@ export function outcomeOf(f: OutcomeFacts, now: Date): OutcomeRecord | null {
   };
 }
 
-/** The facts for one task from the runtime DB. */
-export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
-  const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
-    'SELECT id, role, attempt, started_at, ended_at FROM leases WHERE task_id = ? ORDER BY started_at', taskId);
-  const roleOf = new Map(leases.map((l) => [`lease:${l.id}`, l.role]));
-  const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
-  // Latest figure per lease key (the figure is cumulative for the lease), never the sum of every usage event.
+/** Latest usage figure per lease key (the figure is cumulative for the lease), never the sum of every usage event. */
+function leaseUsage(db: RuntimeDb, taskId: string): Map<string, { tokens: number; model: string | null }> {
   const latest = new Map<string, { tokens: number; model: string | null }>();
   for (const r of db.all<{ data_json: string | null }>("SELECT data_json FROM events WHERE kind = 'usage' AND task_id = ? ORDER BY id", taskId)) {
     try {
@@ -90,6 +87,16 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
       if (d && d.scope === 'lease' && typeof d.key === 'string' && typeof d.tokens === 'number') latest.set(d.key, { tokens: d.tokens, model: typeof d.model === 'string' ? d.model : null });
     } catch { /* not a usage payload */ }
   }
+  return latest;
+}
+
+/** The facts for one task from the runtime DB. */
+export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
+  const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
+    'SELECT id, role, attempt, started_at, ended_at FROM leases WHERE task_id = ? ORDER BY started_at', taskId);
+  const roleOf = new Map(leases.map((l) => [`lease:${l.id}`, l.role]));
+  const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
+  const latest = leaseUsage(db, taskId);
   const count = (q: string) => db.get<{ n: number }>(q, taskId)?.n ?? 0;
   const integ = db.get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(COALESCE(ended_at, started_at, queued_at)) AS last FROM integrations WHERE task_id = ?', taskId);
   return {
@@ -164,6 +171,20 @@ function periodicFailures(db: RuntimeDb, since: string): number {
     WHERE e.kind = 'verify-periodic' AND e.at >= ? AND json_extract(e.data_json, '$.outcome') = 'red'`, since)?.n ?? 0;
 }
 
+/** Tokens of each repaired integration conflict of a task: its leases (repair and re-review) up to the next integration. */
+function conflictRepairTokens(db: RuntimeDb, taskId: string): number[] {
+  const rows = db.all<{ outcome: string | null; queued_at: string; ended_at: string | null }>('SELECT outcome, queued_at, ended_at FROM integrations WHERE task_id = ? ORDER BY id', taskId);
+  if (!rows.some((r) => r.outcome === 'conflict')) return [];
+  const leases = db.all<{ id: string; started_at: string }>('SELECT id, started_at FROM leases WHERE task_id = ?', taskId);
+  const usage = leaseUsage(db, taskId);
+  return rows.flatMap((r, i) => {
+    if (r.outcome !== 'conflict' || !r.ended_at) return [];
+    const until = rows[i + 1]?.queued_at;
+    const repair = leases.filter((l) => l.started_at >= r.ended_at! && (!until || l.started_at < until));
+    return repair.length ? [repair.reduce((a, l) => a + (usage.get(`lease:${l.id}`)?.tokens ?? 0), 0)] : [];
+  });
+}
+
 export interface OutcomeAggregate {
   since: string;
   count: number;
@@ -173,6 +194,8 @@ export interface OutcomeAggregate {
   /** Repair cycles in total, and the share of tasks with at least one. */
   repairs: number; repairRate: number;
   holds: number; questions: number; integrationRetries: number;
+  /** Integration conflicts that got a repair, and the tokens each cost (repair and re-review); absent from an older runtime (status-all). */
+  conflictRepairs?: { count: number; medianTokens: number; maxTokens: number };
   /** Share of tasks with at least one owner intervention (a hold or a question). */
   interventionRate: number;
   /** Regressions of these tasks in total, and landed tasks with at least one / landed; absent when the backlog was not read. */
@@ -193,6 +216,7 @@ const rate = (n: number, of: number) => (of ? Math.round((n / of) * 100) / 100 :
 export function outcomeAggregate(db: RuntimeDb, since: string, tasks: RegressionLinks = null): OutcomeAggregate {
   const rows = withRegressions(db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord), tasks);
   const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, rows.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
+  const conflicts = rows.flatMap((r) => conflictRepairTokens(db, r.taskId));
   const sum = (f: (r: OutcomeRecord) => number) => rows.reduce((a, r) => a + f(r), 0);
   return {
     since, count: rows.length, byOutcome,
@@ -200,6 +224,7 @@ export function outcomeAggregate(db: RuntimeDb, since: string, tasks: Regression
     wallMs: { median: median(rows.map((r) => r.wallMs)), max: Math.max(0, ...rows.map((r) => r.wallMs)) },
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
+    conflictRepairs: { count: conflicts.length, medianTokens: median(conflicts), maxTokens: Math.max(0, ...conflicts) },
     interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
     ...(tasks ? { regressions: sum((r) => r.regressions ?? 0), regressionRate: rate(rows.filter((r) => r.outcome === 'landed' && r.regressions).length, byOutcome.landed) } : {}),
     periodicFailures: periodicFailures(db, since),
@@ -230,6 +255,7 @@ export function outcomeLine(a: OutcomeAggregate): string | null {
     `median ${mTok(a.tokens.median)} tokens`,
     `median ${a.wallMs.median < 60_000 ? `${Math.floor(a.wallMs.median / 1000)}s` : formatMinutes(Math.round(a.wallMs.median / 60_000))}`,
     plural(a.repairs, 'repair'),
+    ...(a.conflictRepairs?.count ? [`${plural(a.conflictRepairs.count, 'conflict repair')} (median ${mTok(a.conflictRepairs.medianTokens)} tokens)`] : []),
     plural(a.questions, 'owner question'),
     ...(a.holds ? [plural(a.holds, 'hold')] : []),
     ...(a.regressions ? [plural(a.regressions, 'regression')] : []),
