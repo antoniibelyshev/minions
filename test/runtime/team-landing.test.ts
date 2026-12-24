@@ -299,8 +299,8 @@ describe('--adopt-base after a rewritten main', () => {
     }
   }, 180_000);
 
-  /** A claimed task branch on the owner's commit `own`, approved and queued; then the owner amends `own` (no halt). */
-  async function openBranch(file: string) {
+  /** A claimed task branch on the owner's commit `own`, approved and queued; then the owner rewrites `own` (no halt). */
+  async function openBranch(file: string, rewrite?: (repo: string) => void) {
     const s = setup();
     await runIntegrator(s.deps);
     const own = commitFile(s.repo, 'own.txt', 'own\n');
@@ -317,7 +317,7 @@ describe('--adopt-base after a rewritten main', () => {
     commitFile(worktree, file, 'task\n');
     await s.sched.release(leaseId, 'test');
     const head = await approve();
-    amend(s, 'own.txt', 'amended\n');
+    if (rewrite) rewrite(s.repo); else amend(s, 'own.txt', 'amended\n');
     return { ...s, own, worktree, approve, head, status: async () => (await s.backlog.getTask('task-1')).status };
   }
 
@@ -335,6 +335,28 @@ describe('--adopt-base after a rewritten main', () => {
     await s.approve();
     await runIntegrator(s.deps);
     expect([s.row('task-1').phase, await s.status(), s.has(s.main(), s.own), s.has(s.main(), s.head)]).toEqual(['landed', 'done', false, false]);
+  });
+
+  it.each([1, 2])('a branch that cleanly merged main after a reset does not bring back the content of %i removed commit(s)', async (removed) => {
+    const s = await openBranch('a.txt', (repo) => gitSync(repo, 'reset', '-q', '--hard', 'HEAD^'));
+    const merge = () => gitSync(s.worktree, 'merge', '-q', '-m', 'repair', 'main');
+    if (removed === 2) {
+      commitFile(s.repo, 'own2.txt', 'own\n');
+      merge();
+      await s.claim('task-2'); // records it as a base
+      gitSync(s.repo, 'reset', '-q', '--hard', 'HEAD^');
+    }
+    commitFile(s.repo, 'm.txt', 'one\n');
+    merge();
+    await s.approve();
+    commitFile(s.repo, 'm.txt', 'two\n'); // a replay from the removed commit alone would conflict here
+    await runIntegrator(s.deps);
+    expect(s.row('task-1').phase).toBe('replayed');
+    await s.approve();
+    await runIntegrator(s.deps);
+    expect(s.row('task-1').phase).toBe('landed');
+    expect(gitSync(s.repo, 'ls-tree', '--name-only', 'main').split('\n')).toEqual(['README.md', 'a.txt', 'm.txt']);
+    expect(gitSync(s.repo, 'show', 'main:m.txt')).toBe('two');
   });
 
   it('a conflicting replay goes to the repair cycle, and the repaired branch does not bring the commit back', async () => {

@@ -100,18 +100,26 @@ export async function integrationCandidate(repo: string, o: CandidateInput, opts
 
 /**
  * Applies only the difference `from`..`head` to `onto`, as one commit whose only parent is `onto`: a merge-tree with
- * `from` as the merge base. `--merge-base` needs git 2.40, so both sides become throwaway commits on `from`. Never throws.
+ * `from` as the merge base. `--merge-base` needs git 2.40, so both sides become throwaway commits on `from`. Several
+ * commits in `from` count as their merge, or as the first one alone when they conflict. Never throws.
  */
-export async function replayOnto(repo: string, o: { from: string; head: string; onto: string; message: string; identity: CandidateInput['identity'] }, opts: { signal?: AbortSignal } = {}): Promise<Exclude<MergeTreeResult, { state: 'clean' }> | { state: 'clean'; candidate: string }> {
+export async function replayOnto(repo: string, o: { from: string[]; head: string; onto: string; message: string; identity: CandidateInput['identity'] }, opts: { signal?: AbortSignal } = {}): Promise<Exclude<MergeTreeResult, { state: 'clean' }> | { state: 'clean'; candidate: string }> {
   try {
     return await withIsolatedRepo(repo, async (iso) => {
-      const commit = async (tree: string, parent: string, message: string) => {
-        const c = await isolatedCommitTree(iso, { tree, parents: [parent], message, identity: o.identity });
+      const commit = async (tree: string, parents: string[], message: string) => {
+        const c = await isolatedCommitTree(iso, { tree, parents, message, identity: o.identity });
         if ('error' in c) throw new Error(c.error);
         return c.sha;
       };
-      const mt = await isolatedMergeTree(iso, await commit(`${o.onto}^{tree}`, o.from, 'onto'), await commit(`${o.head}^{tree}`, o.from, 'head'), 'a replay');
-      return mt.state === 'clean' ? { state: 'clean', candidate: await commit(mt.tree, o.onto, o.message) } : mt;
+      let from = o.from[0]!;
+      for (const next of o.from.slice(1)) {
+        const m = await isolatedMergeTree(iso, from, next, 'a replay');
+        if (m.state === 'conflict') { from = o.from[0]!; break; }
+        if (m.state !== 'clean') return m;
+        from = await commit(m.tree, [from, next], 'from');
+      }
+      const mt = await isolatedMergeTree(iso, await commit(`${o.onto}^{tree}`, [from], 'onto'), await commit(`${o.head}^{tree}`, [from], 'head'), 'a replay');
+      return mt.state === 'clean' ? { state: 'clean', candidate: await commit(mt.tree, [o.onto], o.message) } : mt;
     }, opts);
   } catch (e) {
     return { state: 'error', message: `the replay was not built: ${errText(e)}` };

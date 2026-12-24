@@ -760,7 +760,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     const read = await teamBase(d.repo, { ...rec, branch });
     if (!read.base) return 'held';
     const tasks = await landedIn(a.shared, a.minions);
-    const r = await replayOnto(d.repo, { from: a.shared, head: a.minions, onto: read.base, identity: cfg.git.identity,
+    const r = await replayOnto(d.repo, { from: [a.shared], head: a.minions, onto: read.base, identity: cfg.git.identity,
       message: `Replay landed work onto the rewritten ${branch}\n\n${tasks.map((t) => `${INTEGRATION_TRAILER_TASK}: ${t}\n`).join('')}` }, d.signal ? { signal: d.signal } : {});
     if (stopRequested()) return stopExit();
     let why = r.state === 'conflict' ? `it conflicts in ${r.files.join(', ')}` : r.state === 'clean' ? NO_VERIFICATION_COMMANDS : r.message;
@@ -780,15 +780,18 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   }
 
   /**
-   * The commit to replay `head` from when it contains a recorded base or landing that is not in the team base `B` (the
-   * owner removed it), else null: the newest such commit, or a newer base the branch has merged since.
+   * The commits whose content is not the task's own when `head` contains a recorded base or landing that is not in the
+   * team base `B` (the owner removed it), else null: the removed ones and a base the branch has merged since, without
+   * those contained in another. That base comes first, then the newest removed one.
    */
-  async function removedBase(head: string, B: string): Promise<string | null> {
+  async function removedBase(head: string, B: string): Promise<string[] | null> {
     const known = new Set(d.db.all<{ sha: string | null }>('SELECT base_sha AS sha FROM leases UNION SELECT base_sha FROM integrations UNION SELECT candidate_sha FROM integrations').map((r) => r.sha));
-    const gone = (await gateGit(d.repo, ['rev-list', '--topo-order', head, `^${B}`])).stdout.split('\n').find((sha) => known.has(sha));
-    if (!gone) return null;
+    const gone = (await gateGit(d.repo, ['rev-list', '--topo-order', head, `^${B}`])).stdout.split('\n').filter((sha) => known.has(sha));
+    if (!gone.length) return null;
     const taken = (await gateGit(d.repo, ['merge-base', B, head], true)).stdout.trim();
-    return taken && !(await isAncestor(d.repo, taken, gone)) ? taken : gone;
+    const all = taken ? [taken, ...gone] : gone;
+    const tips = new Set((await gateGit(d.repo, ['merge-base', '--independent', ...all])).stdout.split('\n'));
+    return all.filter((sha) => tips.has(sha));
   }
 
   /** One integration of `row`; returns an exit reason when the loop must stop. */
@@ -825,7 +828,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (!to || to === row.head_sha) {
         const r = await replayOnto(d.repo, { from, head: row.head_sha, onto: B, identity: cfg.git.identity, message: `Replay ${row.branch} onto ${target}\n\n${INTEGRATION_TRAILER_TASK}: ${row.task_id}\n` }, d.signal ? { signal: d.signal } : {});
         if (stopRequested()) return stopped('during the replay');
-        if (r.state === 'conflict') { await settle(row, 'conflict', `${row.branch} contains commits that were removed from ${branch}; replaying its changes since ${from} onto ${target} (${B}) conflicts in: ${r.files.join(', ')}. Merge ${B} into the branch and drop the removed changes`); return null; }
+        if (r.state === 'conflict') { await settle(row, 'conflict', `${row.branch} contains commits that were removed from ${branch}; replaying its changes since ${from.join(' and ')} onto ${target} (${B}) conflicts in: ${r.files.join(', ')}. Merge ${B} into the branch and drop the removed changes`); return null; }
         if (r.state === 'refused') { await settle(row, 'refused', r.message); return null; }
         if (r.state !== 'clean') { await transient(row, r.message); return null; }
         const problem = await moveBranch(d.repo, { branch: row.branch, from: row.head_sha, to: r.candidate, agentsDir: d.team.agentsDir });

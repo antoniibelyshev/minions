@@ -340,7 +340,13 @@ the sandbox, does the rest:
 merging, the integrator checks that the base the branch last took in (`base_sha`) is still in the team base. If not, it
 replays the difference between that base and the branch head onto the team base in the same way. The result is a new head,
 which goes through verification and review again; a conflict goes to the repair cycle. This also covers an
-amended hand-made commit that caused no halt.
+amended hand-made commit that caused no halt. If the branch has merged a newer `main` since (a repair), the replay starts
+from the merge of that `main` and the removed commits, so that only the task's own changes are applied.
+
+**Limit for open branches.** If that merge conflicts, an engineer resolved it by hand in the branch, and the replay starts
+from the newer `main` alone. Whatever the branch still has from the removed commit then counts as the task's change; the
+repair finding asks to drop it, and the review of the new head is what catches a leftover. A removed hand-made commit that
+was never recorded as a base, but was merged into the branch by hand, is not detected.
 
 **The replay** is `merge-tree` with the old base as the merge base. The `--merge-base` option needs git 2.40, and Apple's git
 is 2.39, so both sides are first written as throwaway commits whose only parent is the old base.
