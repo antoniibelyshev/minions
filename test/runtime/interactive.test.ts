@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import type { RunResult } from '../../src/core/exec.js';
 import {
-  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
+  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, READY_HOOK_COMMAND, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
@@ -105,7 +105,10 @@ describe('the terminal session launch', () => {
     expect(args.join(' ')).not.toContain('--channels');
     expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
     const s = settingsOf(args);
-    expect(s.hooks).toEqual({ UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }] });
+    expect(s.hooks).toEqual({
+      UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }],
+      SessionStart: [{ hooks: [expect.objectContaining({ type: 'command', command: READY_HOOK_COMMAND })] }],
+    });
     expect(NOTICES_HOOK_COMMAND).toContain('minions hook prompt');
     expect(s.permissions.allow.some((r) => r.startsWith(MINIONS_TELEGRAM_TOOL_PREFIX))).toBe(false);
     expect(t.calls).toEqual([]); // no gateway window
@@ -133,7 +136,8 @@ describe('the terminal session launch', () => {
     expect(claude.env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION });
     for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
     expect(claude.args.join(' ')).not.toContain('--channels');
-    expect(settingsOf(claude.args).hooks).toBeUndefined(); // the gateway sends the notifications
+    // The gateway sends the notifications: only the ready signal.
+    expect(settingsOf(claude.args).hooks).toEqual({ SessionStart: [{ hooks: [expect.objectContaining({ command: READY_HOOK_COMMAND })] }] });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
   });
 

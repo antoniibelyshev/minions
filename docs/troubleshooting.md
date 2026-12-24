@@ -114,6 +114,45 @@ reason is recorded in `<state>/coordinator-exit.json`; restarts done for context
 `<state>/logs/context-reset.log`. If `minions start` says another coordinator holds the project lock,
 attach to it with `minions start` instead of launching a second one.
 
+## The coordinator waits at a Claude Code startup prompt
+
+Symptoms: `minions status` shows `coordinator: NOT READY`, `minions doctor` fails `coordinator.ready`, you got one
+message with an attach command, or `minions upgrade` fails its `coordinator` step. Telegram may still answer, because
+its messages go to other sessions.
+
+Claude Code asks before it starts a session (trust this folder, an added directory, bypass permissions mode, login)
+and preselects "No, exit". minions never answers these prompts: trust is your decision. Attach with the command shown
+(`tmux -L minions-<id> attach -t coordinator`, or `minions start`), read each prompt and answer it; there can be
+several in a row. The status clears when the session starts. After a failed upgrade, answer the prompts first.
+
+Login and trusted folders are kept per `CLAUDE_CONFIG_DIR`. A restart or upgrade keeps the directory the running
+coordinator was started with. To change it, run `minions down`, then `minions start` with the new one; the start and
+`minions status` then warn that Claude Code may ask again.
+
+### Check the detection by hand
+
+This uses only throwaway state: its own `MINIONS_HOME`, config directory and project, and so its own tmux socket. Run
+it in a new terminal, and do not log in or enter a token in it.
+
+```sh
+T="$(mktemp -d)"; echo "$T"
+export MINIONS_HOME="$T/minions" CLAUDE_CONFIG_DIR="$T/claude" MINIONS_CREDENTIAL_STORE=file
+mkdir -p "$T/project" "$T/claude" && cd "$T/project"
+git init -q -b main && git config user.name test && git config user.email test@example.com
+git commit -q --allow-empty -m init
+minions init --private --mode independent --yes
+minions start                   # Claude Code stops at its first prompt; do not answer, detach with Ctrl-b d
+sleep 90
+minions status                  # coordinator: NOT READY ... tmux -L minions-<id> attach -t coordinator
+minions doctor                  # [FAIL] coordinator.ready
+minions upgrade                 # [FAIL] coordinator: restarted, but ...
+minions down                    # stops only this project's tmux server and helpers
+cd / && rm -rf "$T" && exit     # the exported variables end with this terminal
+```
+
+The new config directory has no login, so the first prompt is Claude Code's own setup, which is enough for this check.
+The throwaway project has no bot, so its alert stays queued and is not sent.
+
 ## Orphaned supervisor or dispatcher after a state restore
 
 Symptoms (host runtime): `minions doctor` warns `helpers.orphans: N orphaned helper process(es)`; `ps`

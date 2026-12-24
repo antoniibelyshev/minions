@@ -12,6 +12,7 @@ import { STATUS_RETRY_MS, UPGRADE_RELEASE_REASON, formatUpgrade, inheritedPause,
 import { makeRepo, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
+const ATTACH = 'tmux -L minions-0123456789ab attach -t coordinator';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 const env = (data: unknown) => ok(JSON.stringify({ ok: true, data }) + '\n');
 type Exec = (args: string[], o?: RunOptions) => Promise<RunResult>;
@@ -42,6 +43,8 @@ interface World {
   draining?: { reason: string; requestedAt: string; eventId: number } | null;
   /** A runtime from before task-3.7: `pause --drain` is an unknown option, status has no draining. */
   noDrain?: boolean;
+  /** coordinatorReady states of the status reads after the coordinator restart (the last one repeats); absent: an older runtime. */
+  ready?: ('starting' | 'waiting' | 'ready')[];
 }
 
 function world(over: Partial<World> = {}): World {
@@ -61,8 +64,10 @@ function harness(w: World) {
     if (line === 'status') {
       if (statusCalls > 0 && w.statusFailures) { w.statusFailures--; events.push('status:failed'); return { code: 1, stdout: '', stderr: 'database is locked' }; }
       if (statusCalls++ > 0 && w.leaseTimeline.length) w.leases = w.leaseTimeline.length > 1 ? w.leaseTimeline.shift()! : w.leaseTimeline[0]!;
-      events.push('status');
-      return env({ paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
+      const restarted = events.includes('coordinator');
+      if (!restarted) events.push('status'); // the readiness reads after the restart show in the coordinator step
+      const state = restarted && w.ready ? (w.ready.length > 1 ? w.ready.shift()! : w.ready[0]!) : null;
+      return env({ ...(state ? { coordinatorReady: { state, since: '2026-12-23T17:37:00.000Z', attach: ATTACH } } : {}), paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
     }
     if (line === 'pause --starts --drain --reason upgrade') {
       if (w.noDrain) return { code: 1, stdout: '', stderr: "error: unknown option '--drain'" };
@@ -117,6 +122,24 @@ function harness(w: World) {
 
 const ids = (r: { steps: { id: string; status: string }[] }) => r.steps.map((s) => `${s.id}:${s.status}`);
 const lease = (id: string, task: string, role = 'engineer'): LeaseInfo => ({ id, task_id: task, role });
+
+describe('runUpgrade: the restarted coordinator\'s startup prompts (task-261)', () => {
+  it('a slow start is waited for', async () => {
+    const h = harness(world({ ready: ['starting', 'starting', 'ready'] }));
+    const r = await runUpgrade(h.opts());
+    expect(r.ok).toBe(true);
+    expect(r.steps.find((s) => s.id === 'coordinator')).toMatchObject({ status: 'done', detail: expect.stringMatching(/; session ready$/) });
+  });
+
+  it.each([['waiting at a prompt', ['starting', 'waiting']], ['still starting at the deadline', ['starting']]] as const)('%s: the upgrade is not healthy and names the attach command', async (_n, ready) => {
+    const h = harness(world({ ready: [...ready] }));
+    const r = await runUpgrade(h.opts());
+    expect(r.ok).toBe(false);
+    expect(r.steps.find((s) => s.id === 'coordinator')).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`^restarted, but .*startup prompt.*${ATTACH}$`)) });
+    expect(r.steps.find((s) => s.id === 'helpers-check')!.detail).not.toContain('did not restart');
+    expect(h.elapsed()).toBeLessThanOrEqual(200_000);
+  });
+});
 
 describe('runUpgrade', () => {
   it('runs every step in order', async () => {
