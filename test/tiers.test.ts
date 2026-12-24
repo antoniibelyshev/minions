@@ -27,7 +27,8 @@ describe('test tiers', () => {
     // 67: checkout-layout.test.ts (task-217) needs real git worktrees, hooks and a remote.
     // 68: coordinator-ready-tmux.test.ts (task-261), which the owner asked to run in a real tmux session.
     // 69: gate-sandbox.test.ts (task-219) runs the verification gate under the real macOS Seatbelt.
-    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(69);
+    // 70: migrate-server.test.ts (task-228) copies commits between real repositories; it goes when `upgrade --server` does.
+    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(70);
   });
 
   it('the unit tier stays within its size budget (task-249)', () => {
