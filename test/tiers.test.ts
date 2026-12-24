@@ -25,7 +25,8 @@ describe('test tiers', () => {
     // 2026-10-30. Raising the cap is a decision: prefer a unit test on a fake (test/host/fs-git.ts, test/runtime/fake-git.ts).
     // 66 since 2026-12-24: team-landing.test.ts (task-215) needs real git, and usage-limit-e2e.test.ts landed beside it.
     // 67: checkout-layout.test.ts (task-217) needs real git worktrees, hooks and a remote.
-    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(67);
+    // 68: coordinator-ready-tmux.test.ts (task-261), which the owner asked to run in a real tmux session.
+    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(68);
   });
 
   it('the unit tier stays within its size budget (task-249)', () => {

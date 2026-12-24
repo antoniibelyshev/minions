@@ -38,6 +38,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/coordinator-lock.test.ts',
   'test/runtime/coordinator-permission-mode-edges.test.ts',
   'test/runtime/coordinator-permission-mode.test.ts',
+  'test/runtime/coordinator-ready-tmux.test.ts',
   'test/runtime/db-open-fresh-race.test.ts',
   'test/runtime/drain-hook-gate.test.ts',
   'test/runtime/handoff.test.ts',

@@ -25,6 +25,7 @@ import {
 import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
+import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
@@ -53,6 +54,8 @@ export { HOOK_SETTINGS_TIMEOUT_S, HOOK_WRAPPER_TIMEOUT_S } from './hook-guard.js
 export const TELEGRAM_HOOK_COMMAND = `${hangGuarded('minions hook pre-telegram')} || exit 2`;
 /** UserPromptSubmit hook of the terminal session without Telegram: shows the due notifications (fails open). */
 export const NOTICES_HOOK_COMMAND = `${hangGuarded('minions hook prompt')} || exit 0`;
+/** SessionStart of the terminal session: tells the wrapper that Claude Code got past its startup prompts (coordinator-ready.ts). */
+export const READY_HOOK_COMMAND = `${hangGuarded('minions hook session-start')} || exit 0`;
 
 /**
  * First user message of a coordinator started by `minions coordinator restart --recover`: run the recover
@@ -384,7 +387,7 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
  * Key methods (api-key/helper) add apiKeyHelper; the login method relies on /login state instead.
  * The host runtime adds the sandbox and credential denies (`host`; default: from the environment).
  */
-export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean } = {}): Record<string, unknown> {
+export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean } = {}): Record<string, unknown> {
   const auth = opts.auth ?? runtimeAuthMethod();
   const host = opts.host === undefined ? (runtimeMode() === 'host-runtime' ? hostHardeningFromEnv() : null) : opts.host;
   const hs = host ? hostSettings(host) : null;
@@ -400,6 +403,11 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
   allow.push(...ssh.map((p) => `Bash(${p})`));
   // Replies go only to allowlisted chats (the minions server gates outbound messages too).
   if (opts.telegram) allow.push(...MINIONS_TELEGRAM_TOOLS);
+  const hooks = {
+    ...(opts.telegram ? { PreToolUse: [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [{ type: 'command', command: TELEGRAM_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] }
+      : opts.notices ? { UserPromptSubmit: [{ hooks: [{ type: 'command', command: NOTICES_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] } : {}),
+    ...(opts.readySignal ? { SessionStart: [{ hooks: [{ type: 'command', command: READY_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] } : {}),
+  };
   return {
     permissions: {
       allow: [...new Set(allow)],
@@ -422,11 +430,7 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
     ...(cfg.coordinator?.toolSearch === false ? {} : { env: { ENABLE_TOOL_SEARCH: 'true' } }),
     ...(cfg.coordinator?.bundledSkills ? {} : { disableBundledSkills: true }),
-    ...(opts.telegram ? {
-      hooks: { PreToolUse: [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [{ type: 'command', command: TELEGRAM_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] },
-    } : opts.notices ? {
-      hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: NOTICES_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] },
-    } : {}),
+    ...(Object.keys(hooks).length ? { hooks } : {}),
   };
 }
 
@@ -551,7 +555,7 @@ This is the owner's conversation in the terminal (\`minions start\`). Headless c
 
 /** argv of the terminal session's claude; run it with terminalEnv. */
 export function buildTerminalCommand(cfg: MinionsConfig, paths: RuntimePaths, opts: { startupPrompt?: string; permissionModes?: readonly string[] | null; notices?: boolean } = {}): Promise<CoordinatorCommand> {
-  return buildClaudeCommand(cfg, paths, { ...opts, telegram: false, extraPrompt: terminalPromptNote });
+  return buildClaudeCommand(cfg, paths, { ...opts, telegram: false, readySignal: true, extraPrompt: terminalPromptNote });
 }
 
 /** The terminal session's env: scoped, never a bot token or the channel server's parameters. */
@@ -579,7 +583,7 @@ export function coordinatorDisallowedTools(cfg: Pick<MinionsConfig, 'coordinator
  * argv of the coordinator's claude process. Never contains a secret. `startupPrompt` becomes the first user message.
  * `permissionModes`: the installed Claude Code's --permission-mode choices (claudePermissionModes); undefined = not checked.
  */
-export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string; notices?: boolean } = {}): Promise<CoordinatorCommand> {
+export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string; notices?: boolean; readySignal?: boolean } = {}): Promise<CoordinatorCommand> {
   const onHost = runtimeMode() === 'host-runtime';
   const prompt = await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (opts.extraPrompt ?? '');
   const disallowed = coordinatorDisallowedTools(cfg);
@@ -676,6 +680,8 @@ export interface LaunchRecord {
   telegram: TelegramDecision;
   /** The launch id the wrapper also passes to the minions channel server (MINIONS_COORDINATOR_LAUNCH); not a secret. Written by host runtime Telegram launches (task-6). */
   launchId?: string;
+  /** This launch's start id, reported back by the SessionStart hook (coordinator-ready.ts); absent in records of older launches. */
+  startId?: string;
 }
 
 export async function readLaunchRecord(paths: RuntimePaths = runtimePaths()): Promise<LaunchRecord | null> {
@@ -742,6 +748,10 @@ export interface RunCoordinatorDeps {
   newLaunchId?: () => string;
   /** Opens the gateway's tmux window (default: runs tmux; only inside tmux). */
   runner?: Runner;
+  /** Started when claude is spawned, stopped when it exits: alerts the owner when the session does not get ready (the CLI passes wrapperReadyWatch). Returns its stop function. */
+  readyWatch?: (launch: { startId: string; startedAt: string }, log: (line: string) => void) => () => void;
+  /** Called with true right before claude takes over the terminal and false once it exited. */
+  claudeRuns?: (running: boolean) => void;
 }
 
 /** Placeholder for the launch id in `minions coordinator --print-command` (each launch makes its own). */
@@ -885,10 +895,12 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   const base: NodeJS.ProcessEnv = { ...(deps.env ?? process.env) };
   // The channel server reads the token from its file: it is never in an env, nor in argv.
   delete base[TELEGRAM_TOKEN_ENV];
-  const env = terminalEnv(base);
+  const startId = randomUUID();
+  const env: NodeJS.ProcessEnv = { ...terminalEnv(base), [START_ID_ENV]: startId };
   const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
-  const record: LaunchRecord = { version: 1, pid: process.pid, startedAt: new Date().toISOString(), fingerprint: launchFingerprint(cfg, token), channel: cfg.communication.channel, telegram: decision, ...(launchId ? { launchId } : {}) };
+  const record: LaunchRecord = { version: 1, pid: process.pid, startedAt: new Date().toISOString(), fingerprint: launchFingerprint(cfg, token), channel: cfg.communication.channel, telegram: decision, ...(launchId ? { launchId } : {}), startId };
   await atomicWrite(paths.coordinatorLaunch, JSON.stringify(record, null, 2) + '\n').catch(() => { /* state not writable: restart detection degrades */ });
+  await recordConfigDir(paths, base).catch(() => { /* not writable: the next restart cannot compare it */ });
   const spawn = deps.spawn ?? (nodeSpawn as unknown as SpawnLike);
   const signals = deps.signals ?? process;
   const proc = deps.proc ?? systemProcessControl;
@@ -942,17 +954,19 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
     for (const s of FORWARDED_SIGNALS) installed.push([s, () => { stopGateway(s); killChild(s); if (!exited) escalate(s); }]);
     for (const [s, h] of installed) signals.on(s, h);
     if (gateway) launchGateway(true);
-    const done = () => { exited = true; stopEscalation(); cleanup(); stopGateway(); };
+    let stopReady: (() => void) | undefined;
+    const done = () => { exited = true; deps.claudeRuns?.(false); stopReady?.(); stopEscalation(); cleanup(); stopGateway(); };
+    deps.claudeRuns?.(true);
     try {
       child = spawn(c.cmd, c.args, { cwd: c.cwd, env, stdio: 'inherit', shell: false });
     } catch (e) {
-      cleanup();
-      stopGateway();
+      done();
       reject(new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start claude: ${(e as Error).message}`));
       return;
     }
     child.on('error', (e) => { done(); reject(new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start claude: ${e.message}`)); });
     child.on('exit', (code, signal) => { done(); resolve(exitCodeOf(code, signal)); });
+    try { stopReady = deps.readyWatch?.({ startId, startedAt: record.startedAt }, log); } catch (e) { log(`minions: the startup prompt watch did not start: ${redact((e as Error).message).slice(0, 300)}`); }
   });
 }
 
@@ -1328,7 +1342,8 @@ export async function coordinatorWrapper(loadConfig: () => Promise<MinionsConfig
   try {
     const cfg = await loadConfig();
     // Before runCoordinator: a refused duplicate must not overwrite the running coordinator's launch record.
-    const log = deps.log ?? ((l: string) => process.stderr.write(l + '\n'));
+    const out = wrapperLog(join(paths.logs, 'coordinator-wrapper.log'));
+    const log = deps.log ?? out.log;
     // Before the lock is awaited (task-40): every hop from taking the lock until claude is spawned is
     // covered (see PreSpawnGuard), the startup step included. A signal while waiting for
     // a previous holder ends the wait; one right after the lock was taken releases it below.
@@ -1363,7 +1378,7 @@ export async function coordinatorWrapper(loadConfig: () => Promise<MinionsConfig
       if (deps.dispatchWatch) {
         try { stopDispatch = deps.dispatchWatch(cfg, log); } catch (e) { log(`minions: the dispatcher watch did not start: ${redact((e as Error).message).slice(0, 300)}`); }
       }
-      return runCoordinator(cfg, { ...deps, preSpawn: g });
+      return runCoordinator(cfg, { ...deps, log, claudeRuns: out.claudeRuns, preSpawn: g });
     })();
     // Errors still reach us through the race; after a pre-spawn signal a late one no longer matters.
     run.catch(() => { /* see above */ });
@@ -1399,9 +1414,13 @@ export interface SyncResult {
   running: boolean;
   reason: string;
   telegram: TelegramDecision | null;
+  /** CLAUDE_CONFIG_DIR differs from the last launch: kept on a restart, changed on a fresh start (also in `reason`). */
+  warning?: string;
 }
 
 export interface SyncDeps {
+  /** This command's environment (default: process.env); the relaunched coordinator inherits it. */
+  env?: NodeJS.ProcessEnv;
   paths?: RuntimePaths;
   runner?: Runner;
   activeLeases: () => { id: string }[];
@@ -1523,12 +1542,17 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
   } else if (running && !rec) {
     reason = 'coordinator is running without a launch record (started by an older minions); restart it to apply Telegram settings';
   }
+  // Login and trusted folders depend on CLAUDE_CONFIG_DIR: a restart keeps the running coordinator's, a fresh start says it changed.
+  const env = deps.env ?? process.env;
+  const change = running ? null : configDirChange(paths, env);
+  const keep = change && action === 'restarted' && opts.startDetached ? change : null; // attached: the caller launches it with its own environment
+  const warning = keep ? configDirKept(keep) : change ? configDirChanged(change) : undefined;
   if (!running && opts.startDetached) {
     if (opts.restart && action === 'none') deps.recordRestart?.({ at: new Date().toISOString(), reason: 'restart requested; coordinator was not running', leases: deps.activeLeases().map((l) => l.id), ...mode });
     const c = await buildCoordinatorCommand(cfg, paths, { detached: true, recover: opts.recover });
     await rm(paths.coordinatorExit, { force: true }).catch(() => { /* a stale record only weakens the message */ });
     const prior = deps.lock?.coordinatorLock();
-    const r = await runner(c.cmd, c.args, { cwd: c.cwd, allowFailure: true, timeoutMs: 30_000 });
+    const r = await runner(c.cmd, c.args, { cwd: c.cwd, allowFailure: true, timeoutMs: 30_000, ...(keep ? { env: withConfigDir(env, keep.from) } : deps.env ? { env } : {}) });
     if (r.code !== 0) throw new MinionsError('INCOMPATIBLE_RUNTIME', `Failed to start the coordinator session: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
     const sleep = deps.sleep ?? defaultSleep;
     const exited = async () => {
@@ -1561,7 +1585,8 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
     if (opts.recover) reason += ' with the recovery prompt';
     reason += lockNote;
   }
-  return { action, running, reason, telegram: rec?.telegram ?? null };
+  if (warning) reason += `; ${warning}`;
+  return { action, running, reason, telegram: rec?.telegram ?? null, ...(warning ? { warning } : {}) };
 }
 
 /**

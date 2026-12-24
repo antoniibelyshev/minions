@@ -52,6 +52,7 @@ import { clearDrain, requestDrain } from './drain.js';
 import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorkerRole, submissionPath, submitResult, sweepScratchOnStart, type CompactClaim } from './handoff.js';
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
+import { coordinatorReady, humanReady, isReady, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
@@ -87,6 +88,7 @@ import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarg
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { worktreeVerifier } from './verify-step.js';
+import { checkMerge } from './integration.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus, type KickInputs } from './integration-status.js';
@@ -197,6 +199,12 @@ export async function coordinatorView(d: RuntimeDb, paths = runtimePaths()): Pro
   const running = !!lock && coordinatorPidAlive(lock.pid, lock);
   const exit = await readExitRecord(paths);
   return { running, lockAcquiredAt: running ? lock!.acquiredAt : null, exit: exit ? { at: exit.at, code: exit.code, ...(exit.error ? { error: exit.error } : {}) } : null };
+}
+
+/** The running coordinator's readiness, from its live lock and launch record. */
+export function runtimeCoordinatorReady(d: RuntimeDb, o: { timeoutMs?: number } = {}): CoordinatorReady | null {
+  const lock = d.coordinatorLock();
+  return coordinatorReady(runtimePaths(), lock && coordinatorPidAlive(lock.pid, lock) ? lock : null, o);
 }
 
 /** An upgrade the host is applying right now (a confirmed upgrade request), or null. */
@@ -360,6 +368,21 @@ export function wrapperDispatchWatch(_cfg: MinionsConfig, log: (line: string) =>
   return () => clearInterval(h);
 }
 
+/** The wrapper's startup prompt watch: one notification to the owner when this launch does not get ready in time. */
+export function wrapperReadyWatch(launch: { startId: string; startedAt: string }, log: (line: string) => void, o: { timeoutMs?: number } = {}): () => void {
+  const paths = runtimePaths();
+  return startReadyWatch({
+    ready: () => isReady(paths, launch.startId),
+    alert: () => {
+      const d = getDb();
+      const r = coordinatorReady(paths, d.coordinatorLock() ?? null, o);
+      enqueue(d, waitingNotice(launch.startId, { since: launch.startedAt, attach: attachCommand(paths), ...(r?.configDirChange ? { configDirChange: r.configDirChange } : {}) }));
+      log('minions: the Claude Code session did not start in time (most likely a startup prompt); the owner is told');
+    },
+    log, ...o,
+  });
+}
+
 /** Spawns `minions <args>` detached with output appended to `log`; returns its pid. */
 function spawnDetachedMinions(args: string[], o: { cwd: string; log: string; env: Record<string, string> }): number | null {
   mkdirSync(dirname(o.log), { recursive: true });
@@ -410,6 +433,8 @@ export interface StatusReport {
   channel?: ChannelStatus;
   /** Running coordinator vs the current launch fingerprint (stale: restart required; the host reports `minions upgrade`). */
   coordinatorLaunch?: LaunchStatus;
+  /** Whether the running coordinator's Claude Code session started, or waits at a startup prompt (src/runtime/coordinator-ready.ts). */
+  coordinatorReady?: CoordinatorReady;
   /** Task-51: whether the Telegram poller (bot.pid) is the running coordinator's; another claude session can take the bot. */
   telegramPoller?: PollerCheck;
   /** Notification outbox: undelivered items wait here until the coordinator sends them (`minions notify pending`). */
@@ -467,7 +492,7 @@ export async function runtimeChannelStatus(cfg: MinionsConfig, paths = runtimePa
   return { configured: r.configured, effective: r.effective, reason: r.reason, source: 'predicted' };
 }
 
-export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig; state?: string; backlog: () => Promise<BacklogAdapter>; channel?: () => Promise<ChannelStatus>; launch?: () => Promise<LaunchStatus>; poller?: () => Promise<PollerCheck>;
+export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig; state?: string; backlog: () => Promise<BacklogAdapter>; channel?: () => Promise<ChannelStatus>; launch?: () => Promise<LaunchStatus>; ready?: () => CoordinatorReady | null; poller?: () => Promise<PollerCheck>;
   /** The local integrator's block (the CLI passes collectIntegrationStatus for /workspace/repo); omitted: no block. */
   integration?: (tasks: Task[] | null) => Promise<IntegrationStatus | null>;
   /** The goals view (the CLI passes runtimeGoals); omitted: no goals line. */
@@ -487,6 +512,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   report.isolation = isolationStatus(cfg);
   if (deps.channel) report.channel = await deps.channel().catch(() => undefined);
   if (deps.launch) report.coordinatorLaunch = await deps.launch().catch(() => undefined);
+  try { const r = deps.ready?.(); if (r) report.coordinatorReady = r; } catch { /* status never fails on it */ }
   if (deps.poller) report.telegramPoller = await deps.poller().catch(() => undefined);
   try { report.notifications = outboxCounts(d); } catch { /* an older DB without the outbox: omit */ }
   try {
@@ -543,6 +569,7 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     ...(s.draining ? [`draining: ${s.draining.reason} since ${s.draining.requestedAt} (${s.activeLeases.length} lease(s) winding down)`] : []),
     ...(s.usageLimit ? [s.usageLimit.message] : []),
     ...(s.lastDrainNotice ? [`last drain notice: ${s.lastDrainNotice.at} to ${s.lastDrainNotice.agentType} ${s.lastDrainNotice.agentId} (lease ${s.lastDrainNotice.leaseId}, ${s.lastDrainNotice.taskId ?? '-'}, drain event ${s.lastDrainNotice.eventId}, via ${s.lastDrainNotice.via})`] : []),
+    ...(s.coordinatorReady ? humanReady(s.coordinatorReady) : []),
     ...(s.isolation ? [humanIsolation(s.isolation, o.color)] : []),
     ...(s.channel ? [`channel: configured ${s.channel.configured}, effective ${s.channel.effective} (${s.channel.source === 'launch' ? 'running coordinator' : 'predicted'}: ${s.channel.reason})${s.channel.restartRequired ? '; restart required: `minions upgrade`' : ''}`] : []),
     ...(s.telegramPoller && s.telegramPoller.state !== 'not-applicable' ? [humanPoller(s.telegramPoller)] : []),
@@ -984,6 +1011,7 @@ export function register(program: Command): void {
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
         verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
+        mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).
         idleFacts: async (tasks) => {
@@ -1149,6 +1177,8 @@ export function register(program: Command): void {
     .action(async () => { await runHook('pre-ssh', async () => ({ sshHosts: (await getConfig()).coordinator?.sshHosts ?? [] })); exitHook(); });
   hook.command('pre-telegram').description('PreToolUse(Telegram tools) hook: only the coordinator itself may use them, never a subagent')
     .action(async () => { await runHook('pre-telegram', hookLoader); exitHook(); });
+  hook.command('session-start').description('SessionStart hook of the terminal session: records that Claude Code got past its startup prompts')
+    .action(async () => { await runHook('session-start', async () => { throw new Error('session-start needs no runtime context'); }); exitHook(); });
   hook.command('prompt').description('UserPromptSubmit hook of the terminal session without Telegram: shows the due notifications at the prompt and acks them')
     .action(async () => { await runHook('prompt', async () => ({ db: getDb(), config: await getConfig() })); exitHook(); });
   // DB plus the config when it loads (role contracts for the notice; no backlog): it runs on every worker tool call while a drain is requested.
@@ -1191,6 +1221,7 @@ export function register(program: Command): void {
         supervisorWatch: wrapperSupervisorWatch,
         integrationWatch: wrapperIntegrationWatch,
         dispatchWatch: wrapperDispatchWatch,
+        readyWatch: wrapperReadyWatch,
         onStart: async (c, l, stop) => {
           // D3b: no process run of the previous session outlives it. Every record that is not done is reaped
           // (cancel or kill, escapee sweep, wip: checkpoint) before anything else touches its scratch dir.
@@ -1577,7 +1608,7 @@ export function register(program: Command): void {
         return;
       }
       const cfg = await getConfig();
-      const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), poller: () => telegramPollerStatus(),
+      const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), ready: () => runtimeCoordinatorReady(getDb()), poller: () => telegramPollerStatus(),
         integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, checkoutProject: !!runtimeProjectFacts().checkout, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });

@@ -204,7 +204,22 @@ rule started the deep engineer on the strongest model, and a full review followe
   conflict and the task's next integration (repair and re-review). It is computed on read from leases and usage events, so
   tasks landed before this change give the "before" figure; compare it with the tasks landed after.
 
-Out of scope: a rebase or merge without a model, and changes to conflict detection.
+**Check before the review** (task-264.1). Finding 0001 showed that about half of the conflicting heads already conflicted
+when the engineer committed them, and still got a verification and a full review first. So when the dispatcher records an
+engineer's `complete` result, it runs the isolated `merge-tree` of the head and the current base (the team base in a
+checkout project), without a worker or a work tree. A conflict starts a merge stage at once and counts a repair cycle,
+with the same limit. A clean head goes on to the verify step. So does an error (git failed, no base now, a custom merge
+driver), with a log line.
+
+- **Record.** The outcome is `conflict-check` evidence for the head (`clean`, `conflict` or `error`), not an
+  `integrations` row: no integration ran, and a row would count as an integration retry. `openConflict` reads both and
+  stays the only place that decides whether a conflict is open. The `merge` block's `source` is `integrator` or `pre-review`.
+- **Review.** A `pre-review` block has no `approvedHead`, because nothing was approved, and a full review follows. When
+  the check finds a new conflict in the result of an integration's merge stage and the next merge is clean, the
+  integration conflict counts again, so that review is still of only the merges.
+- **Measure.** Outcome aggregates count these conflicts as `preReviewConflicts`.
+
+Out of scope: a rebase or merge without a model.
 
 ### Drain, pause and upgrade
 

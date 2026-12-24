@@ -52,6 +52,7 @@ import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from '
 import type { StatusAllProject } from './status-all.js';
 import { isChangeRequestId, ownerApproved, upgradePayloadOf } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
+import { READY_TIMEOUT_MS, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 
 export const DEFAULT_UPGRADE_TIMEOUT_SEC = 1800;
 /** --timeout <seconds>: a whole number >= 0 (empty is refused); default DEFAULT_UPGRADE_TIMEOUT_SEC, or 0 with --now. */
@@ -83,6 +84,8 @@ const HELPER_WATCH: Record<HelperKind, string> = { supervisor: 'within 60 s', di
 /** How long `helpers-check` waits for the stopped helpers to come back after the coordinator restart. */
 export const DEFAULT_HELPER_WAIT_MS = 60_000;
 const HELPER_POLL_MS = 2_000;
+/** The restarted coordinator's own startup (recovery, probes) before it launches claude, on top of READY_TIMEOUT_MS. */
+const READY_MARGIN_MS = 90_000;
 
 /** What an upgrade drives: the host runtime (src/host/upgrade-host.ts builds it; faked in tests). */
 export interface HostUpgradeTarget {
@@ -191,6 +194,8 @@ interface RuntimeStatus {
   pauseChanges?: { starts: PauseChange | null };
   /** Active drain request; absent from runtimes older than task-3.7. */
   draining?: { reason: string; requestedAt: string; eventId: number } | null;
+  /** Whether the coordinator's Claude Code session started; absent from older runtimes and when it is not running. */
+  coordinatorReady?: CoordinatorReady;
 }
 export const UPGRADE_DRAIN_REASON = 'upgrade';
 const DRAIN_PAUSE = ['minions', 'pause', '--starts', '--drain', '--reason', UPGRADE_DRAIN_REASON, '--json'];
@@ -266,7 +271,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     const r = await exec(['minions', 'status', '--json'], { allowFailure: true, timeoutMs: 60_000 });
     if (r.code !== 0 && !r.stdout.trim()) throw new MinionsError('INTERNAL', `status failed in ${where}: ${lastLine(r)}`);
     const d = parseEnvelope<RuntimeStatus>(r.stdout, 'status');
-    return { paused: d.paused, activeLeases: d.activeLeases ?? [], ...(d.pauseChanges ? { pauseChanges: d.pauseChanges } : {}), ...(d.draining !== undefined ? { draining: d.draining } : {}) };
+    return { paused: d.paused, activeLeases: d.activeLeases ?? [], ...(d.pauseChanges ? { pauseChanges: d.pauseChanges } : {}), ...(d.draining !== undefined ? { draining: d.draining } : {}), ...(d.coordinatorReady ? { coordinatorReady: d.coordinatorReady } : {}) };
   };
   const execOk = async (args: string[], what: string, timeoutMs = 120_000) => {
     const r = await exec(args, { allowFailure: true, timeoutMs });
@@ -313,7 +318,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     const now = live === null ? 'not readable now' : live.length ? `running now: ${live.map(helperLabel).join(', ')}` : 'none running now';
     p('helpers', `stop the project's session supervisor and dispatcher if they run (${now}): identity-checked SIGTERM while the drain holds, so the coordinator wrapper restarts them on the installed build`);
     if (userPaused) step('resume', 'skipped', 'starts were paused before the upgrade; left paused'); else p('resume', 'resume new starts (minions resume --starts)');
-    p('coordinator', 'minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain)');
+    p('coordinator', 'minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain), then wait until its Claude Code session started');
     p('helpers-check', `wait up to ${Math.round((opts.helperWaitMs ?? DEFAULT_HELPER_WAIT_MS) / 1000)}s for the stopped helpers to be back under a new pid (else they start on the wrapper's next watch tick)`);
     return result;
   }
@@ -408,6 +413,18 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
         await sleep(STATUS_RETRY_MS[i]!);
         await checkpoint();
       }
+    }
+  };
+
+  /** Waits until the restarted coordinator's Claude Code session started; throws when it waits at a startup prompt. */
+  const awaitReady = async (): Promise<string> => {
+    const deadline = clock() + READY_TIMEOUT_MS + READY_MARGIN_MS;
+    for (;;) {
+      const r = (await pollStatus()).coordinatorReady;
+      if (!r) return '';
+      if (r.state === 'ready') return '; session ready';
+      if (r.state === 'waiting' || clock() >= deadline) throw new MinionsError('PRECONDITION', `restarted, but ${waitingText(r)}`);
+      await sleep(HELPER_POLL_MS);
     }
   };
 
@@ -568,13 +585,15 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     if (ownPause) await attempt('resume', async () => { await resume(); return 'new starts resumed'; });
     else if (drainRequested) await attempt('resume', async () => { await clearDrain(); return `drain request cleared; ${notOurs}`; });
     else step('resume', 'skipped', notOurs);
+    let restarted = false;
     await attempt('coordinator', async () => {
       const r = await exec(['minions', 'coordinator', 'restart', '--recover', '--json'], { allowFailure: true, timeoutMs: 120_000 });
       const d = parseEnvelope<{ action?: string; running?: boolean; reason?: string }>(r.stdout, 'coordinator restart');
       result.coordinator = d;
-      return `${d.action ?? 'unknown'} (${d.reason ?? ''})`;
+      restarted = true;
+      return `${d.action ?? 'unknown'} (${d.reason ?? ''})${await awaitReady()}`;
     });
-    await helpersCheck(host.helpers, stopped, steps.some((x) => x.id === 'coordinator' && x.status === 'done'));
+    await helpersCheck(host.helpers, stopped, restarted);
     if (result.ok) {
       const applied = await closeOpenRequests(exec, new Date(clock()).toISOString(), opts.keepSyncRequests).catch((e: unknown) => { log(`warning: upgrade requests not marked applied: ${errMsg(e)}`); return []; });
       if (applied.length) { result.requestsApplied = applied; log(`requests: marked ${applied.join(', ')} applied`); }

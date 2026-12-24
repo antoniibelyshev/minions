@@ -15,6 +15,7 @@ import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
+import { configDirChanged, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
@@ -252,9 +253,27 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   await prepareHostRuntime(project).catch(() => undefined);
   const ex = (args: string[]) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
   const probe = await ex(['minions', 'coordinator', '--probe', '--json']);
-  if (wantsIntegration) checks.push(...integrationDoctorChecks(await ex(['minions', 'status', '--json'])));
+  if (wantsIntegration) {
+    const status = await ex(['minions', 'status', '--json']);
+    checks.push(...coordinatorReadyChecks(status), ...integrationDoctorChecks(status));
+  }
   add('claude.capabilities', probe.code === 0 ? 'ok' : 'fail', probe.code === 0 ? 'Claude Code supports the coordinator launch flags; launch command resolves; sandbox settings applied' : `coordinator probe failed (exit ${probe.code}): ${short(probe.stderr || probe.stdout)}`);
   return telegramRuntimeChecks(ex, wantsTelegram, checks, { host: true });
+}
+
+/** `coordinator.ready` from the runtime's `minions status --json`; nothing when it is not running or an older build. */
+export function coordinatorReadyChecks(r: { code: number; stdout: string }): Check[] {
+  if (r.code !== 0) return [];
+  try {
+    const c = (JSON.parse(r.stdout) as { data?: { coordinatorReady?: CoordinatorReady } }).data?.coordinatorReady;
+    if (!c) return [];
+    const name = 'coordinator.ready';
+    return [
+      c.state === 'waiting' ? { name, status: 'fail', detail: waitingText(c), hint: `Attach with \`${c.attach}\` and answer the prompt.` }
+        : { name, status: 'ok', detail: c.state === 'ready' ? 'the Claude Code session started' : `starting since ${c.since}` },
+      ...(c.configDirChange ? [{ name: 'coordinator.configDir', status: 'warn' as const, detail: configDirChanged(c.configDirChange) }] : []),
+    ];
+  } catch { return []; }
 }
 
 /**

@@ -20,7 +20,7 @@ import type { RunOptions, RunResult } from '../../src/core/exec.js';
 type Tree = Record<string, string>;
 interface Commit { sha: string; parent: string | null; tree: Tree; message: string }
 interface Worktree { path: string; branch: string | null; head: string }
-interface Repo { path: string; commits: Map<string, Commit>; branches: Map<string, string>; worktrees: Worktree[] }
+interface Repo { path: string; commits: Map<string, Commit>; branches: Map<string, string>; /** Other refs, by full name (refs/remotes/...). */ refs: Map<string, string>; worktrees: Worktree[] }
 
 // Module state: one instance per test file (the vi.mock factory imports this same module as fixtures.ts does), so a
 // file that never installs the fake keeps real git even in a worker that ran one that did.
@@ -88,7 +88,7 @@ function resolveRef(repo: Repo, wt: Worktree, ref: string): string | null {
   let sha: string | null = null;
   if (r === 'HEAD') sha = headSha(repo, wt);
   else if (r.startsWith('refs/heads/')) sha = repo.branches.get(r.slice(11)) ?? null;
-  else if (r.startsWith('refs/')) sha = null;
+  else if (r.startsWith('refs/')) sha = repo.refs.get(r) ?? null;
   else if (repo.branches.has(r)) sha = repo.branches.get(r)!;
   else if (/^[0-9a-f]{4,40}$/.test(r)) {
     const hits = [...repo.commits.keys()].filter((k) => k.startsWith(r));
@@ -250,6 +250,12 @@ export function fakeGit(cwd0: string, args0: string[]): RunResult {
       if (!sha) return fail('fatal: bad revision', 128);
       return ok(`${repo.commits.get(sha)!.message}\n`);
     }
+    case 'update-ref': {
+      const sha = resolveRef(repo, wt, pos[1]!);
+      if (!sha || !pos[0]!.startsWith('refs/remotes/')) return fail(`fatal: cannot update ref '${pos[0]}'`, 128);
+      repo.refs.set(pos[0]!, sha);
+      return ok();
+    }
     case 'config': return ok();
   }
   return fail(`fake git: unsupported command: git ${args.join(' ')}`, 129);
@@ -262,7 +268,7 @@ export function fakeInitRepo(dir: string, branch = 'main'): string {
   const tree: Tree = Object.keys(prior).length ? prior : { 'README.md': '# test\n' };
   checkout(dir, tree);
   const sha = newSha(null, tree, 'init');
-  const repo: Repo = { path: resolve(dir), commits: new Map([[sha, { sha, parent: null, tree, message: 'init' }]]), branches: new Map([[branch, sha]]), worktrees: [] };
+  const repo: Repo = { path: resolve(dir), commits: new Map([[sha, { sha, parent: null, tree, message: 'init' }]]), branches: new Map([[branch, sha]]), refs: new Map(), worktrees: [] };
   repo.worktrees.push({ path: resolve(dir), branch, head: sha });
   repos.push(repo);
   return sha;

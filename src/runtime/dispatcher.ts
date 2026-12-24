@@ -24,6 +24,8 @@
 //   The dispatcher runs it through deps.verify (./verify-step.ts) instead of claiming, one run at a time, and records it
 //   with Scheduler.settleVerification. With the slot free it runs verification.periodic on the base head when due.
 //   Without deps.verify (tests of other paths) nothing is verified.
+// - Conflict check (local-auto-integration.md, "Merge stage"): with deps.mergeCheck an engineer's `complete` head is
+//   checked against the base as its result is recorded (Scheduler.checkConflict), before the verify step and the review.
 // - Jobs (Decision 18.1, ./jobs.ts): with deps.jobs each pass watches the started jobs (collect, backstop, lost) and
 //   starts the due queued ones; no lease, no model. An exclusive job starts only on an idle machine (no lease, no
 //   verification, no integration) and, from its due time, Scheduler.next blocks new starts (EXCLUSIVE_JOB); verification
@@ -62,6 +64,8 @@ import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
 import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
 import { cleanWorktreesStep } from './worktree-cleanup.js';
+import { ENGINEER_ROLE, baseRoleName } from '../config/roles.js';
+import type { MergeTreeResult } from './isolated-git.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
@@ -148,6 +152,8 @@ export interface DispatcherDeps {
   procStart?(pid: number): Promise<string | null>;
   /** Runs verification commands on a commit (production: verify-step.ts worktreeVerifier). Omitted: no verify step. */
   verify?: Verifier;
+  /** Merges a head into a base without a work tree (production: integration.ts checkMerge). Omitted: no conflict check. */
+  mergeCheck?(base: string, head: string): Promise<MergeTreeResult>;
   /** Process and git effects of jobs (production: jobs.ts systemJobHost). Omitted: no job runs. */
   jobs?: JobHost;
   /** The goals and the queue for the idle metrics (Decision 18.3), from the pass's task list. Omitted: no idle intervals are recorded. */
@@ -386,12 +392,14 @@ export class Dispatcher {
     await this.reapAdopted(cfg);
     const sched = await this.d.scheduler(cfg);
     report.cleared = await this.clearResolved(sched);
+    // A result still being recorded here may leave the listed status outdated once it is done: skip its task this pass.
+    const recording = [...this.recording];
     const tasks = await sched.backlog.listTasks();
     const next = await sched.next(tasks);
     report.cleared.push(...await this.capNotices(cfg, sched, next));
     const holds = readHolds(this.d.db);
     report.held = Object.keys(holds);
-    const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
+    const busy = new Set([...this.active().map((r) => r.taskId), ...recording, ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
     if (this.jobs) {
       // Jobs spend no tokens: budget caps never stop them; pause and drain stop new starts (startDue checks).
       report.jobs = await this.jobs.watch(cfg, sched);
@@ -630,8 +638,19 @@ export class Dispatcher {
     return { secretValues: await this.d.secretValues().catch(() => [] as string[]) };
   }
 
+  /** The conflict check of a just recorded engineer head. A failure is logged and leaves the task on the normal path. */
+  private async checkConflict(cfg: MinionsConfig, sched: Scheduler, taskId: string, head: string): Promise<void> {
+    if (!this.d.mergeCheck) return;
+    try {
+      const out = await sched.checkConflict(taskId, head, (base, h) => this.d.mergeCheck!(base, h));
+      if (out) this.log(`dispatch: ${taskId}: ${out.message}`);
+      if (out?.hold) await this.hold(cfg, sched, { taskId, ...out.hold, leaseId: null });
+    } catch (e) { this.log(`dispatch: conflict check of ${taskId} failed: ${(e as Error).message}`); }
+  }
+
   private async afterRecord(cfg: MinionsConfig, sched: Scheduler, lease: Lease, r: RecordResponse, corrections: number, sessionId: string | null, stage?: NextStage): Promise<void> {
     const worker = r.valid ? storedResult(this.d.db, lease.id) : {};
+    if (r.valid && r.headSha && worker.status === 'complete' && baseRoleName(cfg, lease.role) === ENGINEER_ROLE) await this.checkConflict(cfg, sched, lease.task_id, r.headSha);
     const decision = recordDecision(sched, r, worker);
     if (!decision || decision.kind === 'draining') return;
     if (decision.kind === 'invalid' && decision.correctionAllowed && corrections === 0 && stage) {
