@@ -29,7 +29,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { publisherPaths } from '../core/paths.js';
+import { hostRuntimePaths, publisherPaths } from '../core/paths.js';
 import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
@@ -38,6 +38,7 @@ import { HOST_GIT } from './discovery.js';
 import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
+import { INTEGRATION_TRAILER_TASK } from '../runtime/integration.js';
 import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
@@ -559,14 +560,18 @@ export async function preparePublish(project: ProjectJson, sha: string | null): 
   const h = await runtimeHandle(project);
   if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
   await prepareHostRuntime(project);
-  const exported = await exportRepo(project, h.exportTarget);
+  const exported = project.layout ? null : await exportRepo(project, h.exportTarget);
   const target = sha ?? await headOfRef(project.repoPath, `refs/remotes/minions/${project.baseBranch}`);
   if (!target) return { plan: null, tasks: [], error: `the agents have no ${project.baseBranch} branch yet` };
   const { deployKey } = await publishSettings(project);
   const plan = await planPublish({ repo: project.repoPath, base: project.baseBranch, sha: target, deployKey });
   // The delivered/landed tasks whose head is in the outgoing range (for a /publish prompt without a request).
   const tasks: string[] = [];
-  if (!plan.refusal) {
+  if (!plan.refusal && !exported) {
+    // Landed branches are deleted: the integrator's merge commits name their tasks.
+    const log = await run('git', [...HOST_GIT, 'log', '--first-parent', `--format=%(trailers:key=${INTEGRATION_TRAILER_TASK},valueonly)`, target, ...(plan.from ? [`^${plan.from}`] : [])], { cwd: project.repoPath, allowFailure: true, timeoutMs: 60_000 });
+    tasks.push(...new Set(log.stdout.split('\n').filter((t) => /^task-\d+(\.\d+)*$/.test(t))));
+  } else if (!plan.refusal && exported) {
     for (const t of exported.tasks) {
       const inRange = await gitOk(project.repoPath, ['merge-base', '--is-ancestor', t.sha, target]) && !(plan.from && await gitOk(project.repoPath, ['merge-base', '--is-ancestor', t.sha, plan.from]));
       if (inRange) tasks.push(t.taskId);
@@ -613,7 +618,7 @@ export function realOps(): PublisherOps {
     async publish(p, plan, mode, text) {
       const project = await load(p);
       const { deployKey } = await publishSettings(project);
-      return publishCommit({ repo: project.repoPath, base: plan.base, sha: plan.sha, plan, mode, deployKey, ...text });
+      return publishCommit({ repo: project.repoPath, base: plan.base, sha: plan.sha, plan, mode, deployKey, ...(project.layout ? { agentsDir: hostRuntimePaths(project.projectId).workspace } : {}), ...text });
     },
   };
 }

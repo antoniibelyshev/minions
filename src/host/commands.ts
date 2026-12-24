@@ -22,7 +22,7 @@ import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, r
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { projectForPath, setAutostart } from './registry.js';
-import { exportRepo, exportState, importRepo, importState, inspectStateBackup, type TransferTarget } from './transfer.js';
+import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
@@ -121,6 +121,8 @@ const runtimeOfProject = async (projectId: string) => { requireHostProject(await
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
   const p = await openProject(json, opts.cwd);
+  const bad = await ownerRepoProblem(p.project);
+  if (bad) throw new MinionsError('PRECONDITION', `Not started: ${bad.message}.`, bad.hint);
   await requireHostTools();
   const auth = authOf(p.project);
   if (isKeyAuth(auth) && opts.provision) {
@@ -141,8 +143,8 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   // Helpers left over from a state restore keep looping on a replaced DB: stop them before the coordinator starts.
   for (const line of orphanStopLines(await stopStateDirOrphans(host.paths.state, join(host.paths.state, DB_NAME)))) say(json, line);
   let imported: unknown = null;
-  if (!(await hostRepoPresent(host))) {
-    say(json, `Cloning committed history of ${project.baseBranch} into the host runtime workspace (${host.paths.workspace})…`);
+  if (project.layout || !(await hostRepoPresent(host))) {
+    if (!project.layout) say(json, `Cloning committed history of ${project.baseBranch} into the host runtime workspace (${host.paths.workspace})…`);
     const r = await importRepo(project, { repoPath: (await projectForPath(process.cwd())).repoPath, target: host.transferTarget() });
     for (const w of r.warnings) say(json, `warning: ${w}`);
     imported = r;

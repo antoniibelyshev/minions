@@ -8,7 +8,8 @@
 // - Removed only when every condition holds: a lease names it (minions created it) and git has it registered on the
 //   expected branch (a review one detached); no lease, job or worker uses it and its task is over; nothing is
 //   uncommitted or untracked; its HEAD is in the base branch, or in a head recorded as landed (a squash merge).
-//   `git worktree remove` runs without --force, so git checks the tree once more. Branches are never deleted.
+//   `git worktree remove` runs without --force, so git checks the tree once more. The branch stays, except in a checkout
+//   project: there it is the owner's repository, and the merge commit keeps the history.
 // - Everything else stays. The meta row WORKTREES_META holds each directory with its size and the reason; `minions
 //   status` lists them. Removals are `worktree-removed` events and dispatcher log lines.
 import type { Dirent } from 'node:fs';
@@ -19,9 +20,12 @@ import { displayText } from '../core/control-chars.js';
 import type { RuntimeDb } from './db.js';
 import { gateGit } from './git-hardening.js';
 import { activeJobs } from './jobs.js';
+import { teamBase, teamRecord } from './team-base.js';
 import { BRANCH_PREFIX, ensureGitWorktreesDir, findWorktree, git, isDirty, resolveBaseBranch, type WorkspaceLayout } from './worktree.js';
 
 export const WORKTREES_META = 'worktree_cleanup';
+/** The refs the `repo` worktree of a checkout project was last refreshed for. */
+const REPO_REFS_META = 'repo_refs';
 /** A kept worktree is checked again after this long (a manual landing, a cleaned tree). */
 export const RECHECK_MS = 6 * 3_600_000;
 /** Deleting a large node_modules is slow; a removal cut off half-way would leave a tree that looks dirty. */
@@ -45,6 +49,8 @@ export function keptWorktrees(db: Pick<RuntimeDb, 'getMeta'>): KeptWorktree[] {
 
 export interface CleanupInput {
   db: RuntimeDb; layout: WorkspaceLayout; baseBranch: string; tasks: readonly Task[];
+  /** `layout: "checkout"`: also refreshes `repo` and deletes landed branches. */
+  checkout?: boolean;
   /** Tasks a worker process, a result being recorded or a verification still belongs to. */
   busy: ReadonlySet<string>;
   now: Date; log(line: string): void;
@@ -113,9 +119,22 @@ async function removeOrReason(i: CleanupInput, d: Dir): Promise<string | null> {
   // git drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
   await ensureGitWorktreesDir(repo);
   if (r.code !== 0) return `git worktree remove failed: ${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}`;
+  // Not `git branch -D`, which rewrites .git/config.
+  if (i.checkout && entry.branch) await gateGit(repo, ['update-ref', '-d', `refs/heads/${entry.branch}`, entry.head!], true);
   for (const t of d.tasks) i.db.addEvent('worktree-removed', t, { path: d.path, head: entry.head, branch: entry.branch, landed });
   i.log(`dispatch: removed worktree ${d.path} (${d.tasks.join(', ')}; ${at} ${landed})`);
   return null;
+}
+
+/** Checkout project: moves the detached `repo` worktree to the team base after a ref moved, once it is clean. */
+async function refreshRepo(i: CleanupInput): Promise<void> {
+  const { repo } = i.layout;
+  const refs = (await gateGit(repo, ['for-each-ref', '--format=%(objectname)', `refs/heads/${i.baseBranch}`, `refs/remotes/minions/${i.baseBranch}`], true)).stdout;
+  if (!refs || i.db.getMeta(REPO_REFS_META) === refs) return;
+  const { base } = await teamBase(repo, { ...teamRecord(i.db), branch: i.baseBranch });
+  if (!base || await isDirty(repo)) return;
+  await git(repo, ['checkout', '--quiet', '--detach', base]);
+  i.db.setMeta(REPO_REFS_META, refs);
 }
 
 /** Disk use of a directory; symlinks are not followed. */
@@ -130,6 +149,7 @@ async function sizeOf(dir: string): Promise<number> {
 
 /** One step: refreshes which worktrees are in use, then checks the most urgent due directory and removes or records it. */
 export async function cleanWorktreesStep(i: CleanupInput): Promise<void> {
+  if (i.checkout) await refreshRepo(i);
   const before = keptWorktrees(i.db);
   const prior = new Map(before.map((k) => [k.path, k]));
   const status = new Map(i.tasks.map((t) => [t.id, t.status]));

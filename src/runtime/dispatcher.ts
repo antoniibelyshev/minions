@@ -332,7 +332,7 @@ export class Dispatcher {
     if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
     this.cleaning = true;
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
-    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
+    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, checkout: sched.checkout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
       .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
       .finally(() => { this.cleaning = false; this.settling.delete(p); });
     this.settling.add(p);

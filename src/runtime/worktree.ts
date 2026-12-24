@@ -35,7 +35,7 @@ export const git = (cwd: string, args: string[], allowFailure = false, timeoutMs
     : run('git', args, { cwd, allowFailure, timeoutMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 
 /** Ref -> commit. Read with the gate git: the heads and bases the gates bind to ignore replace objects (task-71). */
-async function revParse(repo: string, ref: string): Promise<string | null> {
+export async function revParse(repo: string, ref: string): Promise<string | null> {
   const r = await gateGit(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true);
   return r.code === 0 ? r.stdout.trim() : null;
 }

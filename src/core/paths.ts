@@ -115,6 +115,8 @@ export function hostRuntimePaths(projectId: string) {
     /** PATH shim: `minions` (pins the runtime environment). */
     bin: join(root, 'bin'),
     minionsShim: join(root, 'bin', 'minions'),
+    /** Checkout project: core.hooksPath of the agents' git; empty and read-only, so the owner's hooks never run. */
+    gitHooks: join(root, 'git-hooks'),
     /**
      * Dedicated tmux server socket name (`tmux -L`), so the user's own tmux server is never touched.
      * tmux keeps it in its private per-user directory (/tmp/tmux-<uid>, 0700, ownership-checked);

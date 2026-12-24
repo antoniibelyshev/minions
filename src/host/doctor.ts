@@ -20,6 +20,7 @@ import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
 import { projectForPath } from './registry.js';
+import { ownerRepoProblem } from './transfer.js';
 import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
 import { publishingChecks, type PublishCheck } from './publisher-cli.js';
@@ -233,7 +234,12 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   add('hooks.hangGuard', guard.code === 0 ? 'ok' : 'fail',
     guard.code === 0 ? `hook hang guard works (${via === 'timeout' ? 'coreutils timeout' : 'perl watchdog'})` : `hook hang guard failed (exit ${guard.code}): neither coreutils timeout nor perl works, so every worker hook blocks`,
     guard.code === 0 ? undefined : 'Install perl or coreutils (`brew install coreutils` provides gtimeout; link it as `timeout` on PATH).');
-  await worktreesDirCheck(host.paths.repo, add);
+  if (project.layout) {
+    const bad = await ownerRepoProblem(project);
+    const guarded = /^(\/Volumes\/|.*\/(Desktop|Documents|Downloads|Library\/Mobile Documents)\/)/.test(project.repoPath);
+    add('repository', bad ? 'fail' : guarded ? 'warn' : 'ok', bad?.message ?? (guarded ? `${project.repoPath}: macOS privacy rules can block the host service there` : `${project.repoPath} is usable`),
+      bad?.hint ?? (guarded ? 'Move the repository to another folder, then run `minions init --attach` there.' : undefined));
+  } else await worktreesDirCheck(host.paths.repo, add);
   // Supervisor/dispatcher processes of this project that are not the lock holders (e.g. after a state restore).
   // ps in UTC and the C locale, as the locks record start times (process-facts.ts parsePsLine); local time would
   // make every live holder look like an orphan.

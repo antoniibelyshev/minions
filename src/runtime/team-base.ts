@@ -31,7 +31,7 @@ export interface TeamRecord {
   /** `setup`: the setup command failure or timeout; `unverified`: any other reason without a verdict (a command timeout, a git error). Neither: it ran and failed. */
   failedMerge?: { main: string; minions: string; setup?: string; unverified?: string } | null;
   /** The notice of the current waiting period or conflict was queued. */
-  notified?: 'waiting' | 'conflict' | null;
+  notified?: 'waiting' | 'conflict' | 'repo' | null;
   /** Written right before a swap, so that a crash after it still records the shared point read before it. */
   swap?: { to: string; shared: string | null } | null;
   /**
@@ -42,6 +42,29 @@ export interface TeamRecord {
 }
 export const teamRecord = (db: RuntimeDb): TeamRecord => ({ shared: null, landed: null, ...JSON.parse(db.getMeta(TEAM_META) ?? '{}') as Partial<TeamRecord> });
 export const saveTeam = (db: RuntimeDb, patch: Partial<TeamRecord>): void => db.setMeta(TEAM_META, JSON.stringify({ ...teamRecord(db), ...patch }));
+
+export interface RepoProblem { state: 'missing' | 'other' | 'unsupported' | 'no-branch'; message: string; hint: string }
+
+/**
+ * Why the owner's repository cannot be used now, or null (docs/design/minions-server.md, "Unsafe states"; teamBase and
+ * moveMain cover the states of its refs and working tree). `repo`: the owner's path, with the `commonDir` it was
+ * registered with, or a worktree of it. Reads only.
+ */
+export async function repoState(repo: string, branch: string, commonDir?: string): Promise<RepoProblem | null> {
+  const r = await gateGit(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--is-bare-repository'], true);
+  const [dir, bare] = r.code === 0 ? r.stdout.trim().split('\n') : [];
+  if (!dir || (commonDir && real(dir) !== real(commonDir))) {
+    let at = repo;
+    // A worktree names the repository it belonged to in its .git file.
+    if (!commonDir) try { at = /^gitdir: (.+?)(\/\.git)?\/worktrees\//.exec(readFileSync(join(repo, '.git'), 'utf8'))?.[1] ?? repo; } catch { /* no .git file */ }
+    return { state: dir ? 'other' : 'missing', message: `repo not found at ${at}${dir ? ` (it is now part of ${dir})` : ''}`,
+      hint: 'Mount its volume or put it back. After a move, run `minions init --attach` in the new place.' };
+  }
+  const kind = bare === 'true' ? 'a bare repository' : existsSync(join(dir, 'shallow')) ? 'a shallow clone' : existsSync(join(dir, 'reftable')) ? 'a repository with reftable refs' : null;
+  if (kind) return { state: 'unsupported', message: `${repo} is ${kind}, which minions cannot work in`, hint: 'Use a full clone with a working tree and file refs (`git fetch --unshallow` completes a shallow one).' };
+  if (!(await commitOf(repo, `refs/heads/${branch}`))) return { state: 'no-branch', message: `${repo} has no branch ${branch}`, hint: 'Restore it, or change git.baseBranch.' };
+  return null;
+}
 
 export interface TeamBase {
   /** The row of the design's table, in its order. */
@@ -114,6 +137,8 @@ export async function ensureTeamRef(repo: string, o: TeamState & { landed: strin
 
 /** The team base a claim starts from. Held (CAPACITY: the dispatcher just tries again) while there is none. */
 export async function claimBase(repo: string, branch: string, rec: TeamRecord): Promise<string> {
+  const bad = await repoState(repo, branch);
+  if (bad) throw new MinionsError('CAPACITY', `Claims wait: ${bad.message}.`, bad.hint);
   const tb = rec.swap ? null : await teamBase(repo, { ...rec, branch });
   if (tb?.base) return tb.base;
   throw new MinionsError('CAPACITY', `Claims wait: ${branch} and minions/${branch} have no common base now (${tb?.relation ?? 'a landing is being recorded'}).`, 'The integrator checks every minute; see `minions status`.');
@@ -121,7 +146,8 @@ export async function claimBase(repo: string, branch: string, rec: TeamRecord): 
 
 /** Whether the integrator has something to do besides its queue: create, move, merge or record a ref. */
 export async function teamDue(repo: string, o: TeamState & Pick<TeamRecord, 'adopt'>): Promise<boolean> {
-  if (o.adopt?.to) return true;
+  // The integrator tells the owner about an unusable repository.
+  if (o.adopt?.to || await repoState(repo, o.branch)) return true;
   const { main, minions } = await readRefs(repo, o.branch);
   return !minions || o.shared !== minions || !(await isAncestor(repo, minions, main));
 }

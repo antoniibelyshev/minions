@@ -24,6 +24,7 @@ import { loadCredentialRefs } from './credentials.js';
 import { loadProjectJson } from './project.js';
 import type { ProjectPass, PublisherProject } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
+import { ownerRepoProblem } from './transfer.js';
 
 export const autostartFile = () => join(hostRoot(), 'service', 'autostart.json');
 const StateSchema = z.object({ version: z.literal(1), bootId: z.string(), handled: z.array(z.string()) });
@@ -68,6 +69,8 @@ export function realAutostartDeps(): AutostartDeps {
     save: (s) => writeJson(autostartFile(), s, { mode: 0o600 }),
     coordinatorLive: (p) => ownCoordinatorRunning(p.projectId),
     async start(p) {
+      const bad = await ownerRepoProblem(await loadProjectJson(p.projectId));
+      if (bad) return { ok: false, detail: `${bad.message}. ${bad.hint}` };
       const [bin, ...args] = cli();
       const r = await run(bin!, [...args, '--json', 'start', '--no-attach'], { cwd: p.repoPath, allowFailure: true, timeoutMs: 30 * 60_000 });
       if (r.code === 0) return { ok: true, detail: 'started' };

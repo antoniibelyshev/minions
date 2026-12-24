@@ -8,11 +8,13 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { matchesAny } from '../config/capabilities.js';
 import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
-import { ensureDir } from '../core/fsutil.js';
-import { projectPaths } from '../core/paths.js';
+import { ensureDir, exists } from '../core/fsutil.js';
+import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import { HOST_GIT } from './discovery.js';
 import type { Runner } from '../core/exec.js';
 import { parseStateBackup, stateBackupName, type StateExportResult, type StateImportResult, type StateManifest } from '../runtime/state-backup.js';
+import { hardenedGit } from '../runtime/git-hardening.js';
+import { repoState, type RepoProblem } from '../runtime/team-base.js';
 import type { ProjectJson } from './project.js';
 
 /** Tracked paths that commonly hold secrets. Detection is best effort, never complete. */
@@ -72,7 +74,22 @@ export function parseEnvelope<T>(out: string | RunResult, what: string): T {
 
 export interface ImportResult { bundle: string; commit: string; baseBranch: string; warnings: string[]; container: { head?: string; base?: string; imported?: boolean } }
 
+/** Why a checkout project cannot use the owner's repository now (null: it can, or the project has its own clone). */
+export const ownerRepoProblem = async (p: ProjectJson): Promise<RepoProblem | null> => p.layout ? repoState(p.repoPath, p.baseBranch, p.gitCommonDir) : null;
+
+/** `layout: "checkout"`: makes workspace/repo a detached worktree of the owner's repository; an existing one is only checked. */
+async function addRepoWorktree(p: ProjectJson): Promise<ImportResult> {
+  const { repo } = hostRuntimePaths(p.projectId);
+  const imported = !(await exists(repo));
+  if (imported) await hardenedGit(p.repoPath, ['worktree', 'add', '--quiet', '--force', '--detach', repo, `refs/heads/${p.baseBranch}`], false);
+  const bad = await repoState(repo, p.baseBranch, p.gitCommonDir);
+  if (bad) throw new MinionsError('PRECONDITION', `${repo} is not a worktree of ${p.repoPath}: ${bad.message}.`, 'Move it aside, then run `minions start` again.');
+  const head = (await hardenedGit(repo, ['rev-parse', 'HEAD'], false)).stdout.trim();
+  return { bundle: '', commit: head, baseBranch: p.baseBranch, warnings: [], container: { head, base: p.baseBranch, imported } };
+}
+
 export async function importRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ImportResult> {
+  if (project.layout) return addRepoWorktree(project);
   const runner = opts.runner ?? run;
   const repo = opts.repoPath ?? project.repoPath;
   const { target } = opts;
@@ -150,6 +167,8 @@ async function minionsRefs(runner: Runner, repo: string): Promise<Map<string, st
 }
 
 export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ExportResult> {
+  // The fetch below would overwrite minions/<base>, where this project's landings are.
+  if (project.layout) throw new MinionsError('PRECONDITION', 'The agents of this project work in your repository: there is nothing to pull.', `To take waiting work, run \`git merge --ff-only minions/${project.baseBranch}\` in your checkout.`);
   const runner = opts.runner ?? run;
   const repo = opts.repoPath ?? project.repoPath;
   const { target } = opts;

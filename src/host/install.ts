@@ -14,13 +14,13 @@ import { projectPaths, registryPath, repoPaths } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { generatePlugin } from '../plugin/generate.js';
 import { GOALS_FILE, GOALS_MAX_BYTES } from '../runtime/goals.js';
-import { discover, type Discovery } from './discovery.js';
+import { HOST_GIT, discover, type Discovery } from './discovery.js';
 import { authOf, ensureSecretsDir, isKeyAuth, loadDefaults, resolveOnPath, summarize, type AuthSummary, type ClaudeAuth } from './auth.js';
 import {
   backendLabel, loadCredentialRefs, provisionTelegramToken,
   type CredentialsJson, type Fetch, type TelegramProvisionResult,
 } from './credentials.js';
-import type { Runner } from '../core/exec.js';
+import { run, type Runner } from '../core/exec.js';
 import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
 import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, saveRegistry, sharedProjectId, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
@@ -660,6 +660,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       if (!/^y(es)?$/i.test(ok)) throw new MinionsError('PRECONDITION', 'Installation cancelled; nothing was written.');
     }
     const applied = await apply(prep);
+    // After a move of the owner's repository its worktrees still name the old place.
+    if (opts.attach && (await loadProjectJson(plan.projectId)).layout) await run('git', [...HOST_GIT, 'worktree', 'repair'], { cwd: plan.repoPath, allowFailure: true, timeoutMs: 60_000 });
     // The secrets directory holds the Claude key copy and the token copies.
     await ensureSecretsDir(plan.projectId);
     // `minions setup` runs the Telegram step itself after the plan is applied.
