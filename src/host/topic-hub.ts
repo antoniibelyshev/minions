@@ -390,7 +390,9 @@ export class TopicHub {
     }
     const answer = await this.pacer.enqueue(projectId, async () => {
       if (method === 'stopPoll') return this.attempt(method, out);
-      const a = await this.attempt(method, { ...out, message_thread_id: await topicOf(projectId) }); // read now: an earlier send may have made a new topic
+      const current = await topicOf(projectId); // read now: an earlier send may have made a new topic
+      if (current === undefined) throw new Refusal(403, 'this project has no topic'); // without a thread id it would land in General
+      const a = await this.attempt(method, { ...out, message_thread_id: current });
       if (a.status !== 400 || !TOPIC_GONE.test(a.body.description ?? '')) return a;
       const topicId = await this.recreateTopic(projectId);
       if (topicId === null) return a;

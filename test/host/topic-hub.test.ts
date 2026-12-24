@@ -570,6 +570,19 @@ describe('topic hub: scoped sends and files', () => {
     expect(calls).toHaveLength(2 * sends.length);
   });
 
+  it('a queued send whose project loses its topic meanwhile is refused, never posted in General', async () => {
+    const c = clock();
+    const dropTopic = async (ms: number) => {
+      c.t += ms;
+      const registry = await loadRegistry();
+      delete registry.projects[SHOP]!.topicId;
+      await saveRegistry(registry);
+    };
+    const { calls } = await start({ now: c.now, sleep: dropTopic }, () => new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 0 } }), { status: 429 }));
+    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject(refusal(403, /has no topic/));
+    expect(calls.map((call) => call.fields.message_thread_id)).toEqual([11]);
+  });
+
   it.each(['Bad Request: message thread not found', 'Bad Request: TOPIC_DELETED'])('a deleted topic is recreated once and the send repeated there (%s)', async (description) => {
     let creates = true;
     const { calls, hub: h } = await start({}, (method) => {
