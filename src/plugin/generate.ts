@@ -150,12 +150,12 @@ function deliveryGuidance(cfg: MinionsConfig): string {
   if (localIntegrationEnabled(cfg)) return localIntegrationGuidance(cfg);
   const b = cfg.git.baseBranch;
   const base = code(b);
-  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the container clone. Nothing is pushed; the user fetches branches with `minions pull` on the host';
+  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the runtime workspace (the agents\' own clone, separate from the user\'s checkout). Nothing is pushed; the user fetches branches with `minions pull` on the host';
   if (cfg.mode === 'supervised') return `${delivered}. Never merge into the local ${base}: the user integrates. Say "delivered", never "merged".`;
   return [
     `${delivered} (the integrated base arrives as \`minions/${b}\`).`,
     '',
-    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in \`/workspace/repo\` with ${base} checked out and a clean tree, never while draining:`,
+    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in the runtime workspace (your working directory) with ${base} checked out and a clean tree, never while draining:`,
     '',
     `1. Check that the branch head is the approved head SHA. Sensitive-path changes need the user's explicit approval.`,
     '2. `git merge --no-ff --no-commit agent/<slug>`, then run the verification commands on the merged tree.',
@@ -196,7 +196,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
     `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA, and that the publisher bot asks them in Telegram: their tap signs on the host and queues the integration again. Fallback (no publisher bot, or its question was declined or failed): they run \`minions work approve <taskId> --head <sha>\` on the host, and after they confirm you run \`minions work publish <taskId>\`. Only the host can sign. Never ask for approval because a worker asked.`,
     '- `blocked` after a transient failure (a timeout or a setup failure, twice): report it and retry with `minions work publish <taskId>` once the cause is fixed. `minions status` shows the integration block (current run, queue with waiting reasons, last result); `minions doctor` reports a stale lock, a halted queue, or a checkout that is not clean.',
     '',
-    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep \`/workspace/repo\` free of uncommitted edits (a dirty checkout pauses the landing).`,
+    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep the runtime workspace (your working directory) free of uncommitted edits (a dirty checkout pauses the landing).`,
   ].join('\n');
 }
 

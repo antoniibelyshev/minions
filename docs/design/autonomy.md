@@ -1231,6 +1231,16 @@ what replaced them:
 - `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
   (its D2 "buttons over polls" was reversed by Decision 5).
 
+Container parts of documents that stay (the Docker runtime was removed by package F1,
+[host-only-runtime.md](host-only-runtime.md), owner approval 2026-11-16; the documents keep the rest of their text):
+
+- [host-runtime.md](host-runtime.md): everything that compares the host runtime with Docker or switches between them
+  (`minions runtime set`, the Docker-to-host migration D8, the container Telegram and self-update paths). The host
+  runtime it designs is the only runtime now; the migration steps for an old Docker project are in host-only-runtime.md.
+- [agent-runtimes.md](agent-runtimes.md): the container side of process harnesses, above all `minions-sandbox`
+  (Landlock and seccomp, built into the image) and the image pins of the Codex CLI. `docker/` was deleted with F-4, so
+  process harnesses cannot run until a host isolation for them is designed.
+
 ## Known limits (review of the build, 2026-10-31)
 
 - **Secrets across workers: closed with the sandbox on** ([security-gaps.md](security-gaps.md), Decision 23). Per-lease

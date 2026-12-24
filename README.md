@@ -1,6 +1,6 @@
 # minions
 
-A small Claude Code development team for your Git project. A **coordinator** takes requests from the terminal or Telegram, keeps a backlog, and hands work to **engineer** and **reviewer** workers. Verified work lands as local commits; you push it yourself. By default agents run in a Docker container and your Mac runs only the `minions` CLI; `supervised` mode runs them on your Mac instead ([Running without Docker](docs/guide.md#running-without-docker)).
+A small Claude Code development team for your Git project. A **coordinator** takes requests from the terminal or Telegram, keeps a backlog, and hands work to **engineer** and **reviewer** workers. Verified work lands as local commits; you push it yourself. The agents run on your Mac in their own clone of the repository, as your user, with their shell commands fenced by the Claude Code sandbox ([The runtime](docs/guide.md#the-runtime), [Security model](docs/guide.md#security-model)).
 
 ## Built with minions
 
@@ -8,7 +8,7 @@ A small Claude Code development team for your Git project. A **coordinator** tak
 
 ## Install
 
-Requires macOS, git, Node.js 22.13+ and a Claude account, plus Docker Desktop (running) for the default Docker runtime. `supervised` mode runs on the host instead and needs tmux, the Claude Code CLI and Backlog.md ([host runtime tools](docs/guide.md#running-without-docker)). Telegram is optional: without it you talk to the team in the terminal.
+Requires macOS (Linux is not supported for now), git, Node.js 22.13+, tmux, the Claude Code CLI, Backlog.md and a Claude account ([runtime tools](docs/guide.md#the-runtime)). Telegram is optional: without it you talk to the team in the terminal.
 
 ```sh
 npm install -g github:antoniibelyshev/minions
@@ -32,4 +32,4 @@ Then talk to the coordinator in plain language: "Add rate limiting to the public
 
 [Guide](docs/guide.md) · [CLI reference](docs/cli.md) · [Troubleshooting](docs/troubleshooting.md) · [Security model](docs/guide.md#security-model)
 
-MIT licensed, see [LICENSE](LICENSE). Claude Code, installed into the image at build time, is under Anthropic's own terms.
+MIT licensed, see [LICENSE](LICENSE). Claude Code, which you install yourself, is under Anthropic's own terms.
