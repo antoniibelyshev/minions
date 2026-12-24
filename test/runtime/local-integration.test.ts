@@ -12,6 +12,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import { signApproval, verifyAnyApproval } from '../../src/core/approval.js';
 import { clearDrain, requestDrain } from '../../src/runtime/drain.js';
 import { drainHook } from '../../src/runtime/hooks.js';
+import { checkMerge } from '../../src/runtime/integration.js';
 import { integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { defaults } from '../helpers.js';
@@ -168,6 +169,29 @@ describe('repair hand-back', () => {
     expect(await nextStage(env)).toMatchObject({ agentType: 'minions:engineer-deep', modelRule: 'repair-after-failure' });
     expect((await mergeMain(env)).eng.merge).toBeUndefined();
     expect((await env.sched.claim('task-1', 'reviewer')).merge).toBeUndefined();
+  });
+
+  it('the check before the review: real conflict paths, no checkout change; after a merge stage the review stays on the merges', async () => {
+    const { env, head } = await conflicted(0);
+    const check = (h: string) => env.sched.checkConflict('task-1', h, (base, x) => checkMerge(env.layout.repo, base, x));
+    const merge = async () => {
+      const eng = await env.sched.claim('task-1', 'engineer');
+      gitSync(eng.worktree, 'merge', '-q', '-X', 'ours', '-m', 'merge main', 'main');
+      const h = gitSync(eng.worktree, 'rev-parse', 'HEAD');
+      await env.sched.record(eng.leaseId, result({ branch: eng.branch, headSha: h, modifiedPaths: ['shared.txt'] }));
+      return { eng, h };
+    };
+    const first = await merge();
+    commitFile(env.layout.repo, 'shared.txt', 'main again\n'); // the base moved during the merge stage
+    const before = [mainOf(env), gitSync(env.layout.repo, 'status', '--porcelain')];
+    expect((await check(first.h))!.message).toMatch(/conflict found before the review.*conflicts in: shared\.txt$/);
+    expect([mainOf(env), gitSync(env.layout.repo, 'status', '--porcelain')]).toEqual(before);
+    const second = await merge();
+    expect(second.eng.merge).toMatchObject({ source: 'pre-review' });
+    expect((await check(second.h))!.message).toMatch(/merges cleanly/);
+    const t = await env.sched.claim('task-1', 'tester');
+    await env.sched.record(t.leaseId, result({ branch: t.branch, headSha: second.h, modifiedPaths: ['shared.txt'] }));
+    expect((await env.sched.claim('task-1', 'reviewer')).merge).toMatchObject({ source: 'integrator', approvedHead: head });
   });
 
   it('a failed merge attempt falls back to the deep engineer; a released one stays a merge stage', async () => {

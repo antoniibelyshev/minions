@@ -98,6 +98,10 @@ export async function integrationCandidate(repo: string, o: CandidateInput, opts
   }
 }
 
+/** Whether merging `head` into `base` conflicts (the check before the review). An isolated merge-tree: no ref, index or work tree changes. */
+export const checkMerge = (repo: string, base: string, head: string): Promise<MergeTreeResult> =>
+  withIsolatedRepo(repo, (iso) => isolatedMergeTree(iso, base, head, 'the conflict check'));
+
 /**
  * Applies only the difference `from`..`head` to `onto`, as one commit whose only parent is `onto`: a merge-tree with
  * `from` as the merge base. `--merge-base` needs git 2.40, so both sides become throwaway commits on `from`. Several

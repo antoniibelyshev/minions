@@ -135,7 +135,7 @@ describe('aggregates since the last retrospective', () => {
     expect(a).toEqual({
       since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
-      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
+      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, preReviewConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
     });
     expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
@@ -173,13 +173,14 @@ describe('aggregates since the last retrospective', () => {
     review('task-1', 'request-changes', ['A test is missing.']);
     review('task-1', 'approve', ['The branch conflicts with main in docs/cli.md.']);
     review('task-1', 'request-changes', ['The branch conflicts with main in docs/cli.md.'], 0);
+    // Found before the review: neither a retry nor a reviewer conflict.
+    for (const outcome of ['conflict', 'clean', 'error', 'conflict']) d.addEvidence({ task_id: 'task-1', head_sha: 'h1', kind: 'conflict-check', config_revision: 1, outcome, details_json: null });
     run('task-2', 'conflict', 'h', 20); // cancelled after its only run: nothing was retried
     recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
     lease(d, 'task-2', 'engineer', 1, 0, 5);
     recordOutcomes(d, [{ id: 'task-2', status: 'cancelled' }], at(100));
     const a = outcomeAggregate(d, iso(0));
-    expect(a).toMatchObject({ integrationRetries: 4, retryCauses: { conflict: 1, approvalRequeue: 1 }, reviewerConflicts: 2 });
-    expect(a).not.toHaveProperty('preReviewConflicts');
+    expect(a).toMatchObject({ integrationRetries: 4, retryCauses: { conflict: 1, approvalRequeue: 1 }, reviewerConflicts: 2, preReviewConflicts: 2 });
   });
 
   it.each([
