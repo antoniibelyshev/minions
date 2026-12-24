@@ -515,7 +515,7 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
 });
 
 describe('dispatcher: the conflict check before the review (docs/design/local-auto-integration.md, Merge stage)', () => {
-  interface Brief { merge?: { source: string; approvedHead?: string; conflict: string; instruction: string }; priorFindings: { role: string }[] }
+  interface Brief { merge?: { source: string; approvedHead?: string; conflict: string; instruction: string }; priorFindings: { role: string; nextAction?: string }[] }
   /** Runs task-1 with a merge check that gives `answers` in turn (then clean), and records the order of what ran. */
   function checked(answers: (() => MergeTreeResult)[], mutate?: (c: MinionsConfig) => void, script: Script = (i) => (i.claim.role === 'reviewer' ? { verdict: 'approve' } : {})) {
     const order: string[] = [], log: string[] = [], calls: [string, string][] = [];
@@ -577,14 +577,14 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
   });
 
   /** A checkout project whose minions/main has a landed commit that the owner's main does not have yet. */
-  function checkoutProject(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}) {
+  function checkoutProject(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}, mutate?: (c: MinionsConfig) => void, more: Partial<DispatcherDeps> = {}) {
     const briefs: Brief[] = [];
     const s = setup((i) => {
       briefs.push(JSON.parse(readFileSync(join(paths(s.env).briefs, `${i.claim.leaseId}.json`), 'utf8')) as Brief);
       onLaunch(s.env);
       return {};
-    }, undefined, undefined, {
-      mergeCheck,
+    }, mutate, undefined, {
+      ...more, mergeCheck,
       scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env), checkout: true }),
     });
     const { repo } = s.env.layout;
@@ -611,6 +611,21 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.env.db.evidenceOfKind('task-1', 'conflict-check').map((e) => e.outcome)).toEqual(['conflict']);
     await s.disp.pass(); await s.disp.settled();
     expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', instruction: expect.stringContaining(`git merge ${s.minions}`) });
+    expect(s.briefs[1]!.priorFindings.find((f) => f.role === 'conflict-check')!.nextAction).toContain(`Merge minions/main (\`git merge ${s.minions}\`) into the branch`);
+  });
+
+  it('a checkout project: periodic verification runs on minions/main while main waits, and not without a common base', async () => {
+    const runs: VerifyRun[] = [];
+    const verify: DispatcherDeps['verify'] = async (r) => { runs.push(r); return { state: 'red', command: 'npm run slow', detail: 'it broke' }; };
+    const s = checkoutProject(undefined, undefined, (c) => { c.verification.periodic = { commands: ['npm run slow'] }; }, { verify });
+    saveTeam(s.env.db, { swap: { to: 'x', shared: null } }); // a landing is being recorded
+    await s.disp.pass(); await s.disp.settled();
+    expect(runs).toEqual([]);
+    saveTeam(s.env.db, { swap: null });
+    await s.disp.pass(); await s.disp.settled();
+    expect(runs.filter((r) => r.key === 'periodic').map((r) => r.head)).toEqual([s.minions]);
+    const filed = [...s.env.backlog.tasks.values()].find((t) => t.labels.includes('verify:periodic'));
+    expect(filed!.description).toContain(`failed on minions/main at ${s.minions}`);
   });
 
   it('a checkout project without a common base: recorded as an error, the task goes on to the review', async () => {

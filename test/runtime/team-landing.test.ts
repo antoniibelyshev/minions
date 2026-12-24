@@ -1,17 +1,18 @@
 // Landing through minions/main for `layout: "checkout"` projects (docs/design/minions-server.md, "Team base and
 // landing") on real temporary repositories (integration tier: runs git). The old path is integrator.test.ts.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { integrationCandidate } from '../../src/runtime/integration.js';
 import { adoptIntegrationBase, enqueueIntegration, integrationHalt, integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
+import { maturityReport } from '../../src/runtime/maturity.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { saveTeam, teamDue, teamRecord } from '../../src/runtime/team-base.js';
 import { defaults } from '../helpers.js';
-import { commitFile, FakeBacklog, gitSync, initRepo, tmp } from './fixtures.js';
+import { commitFile, FakeBacklog, gitSync, initRepo, result, tmp } from './fixtures.js';
 
 function setup(commands = ['true']) {
   const root = tmp('minions-team-landing-');
@@ -34,6 +35,7 @@ function setup(commands = ['true']) {
   const queue = (task: string, file = `${task}.txt`, content = 'x\n', from = init) => {
     const wt = join(tmp('minions-team-wt-'), 'wt');
     gitSync(repo, 'worktree', 'add', '-q', '-b', `agent/${task}`, wt, from);
+    mkdirSync(dirname(join(wt, file)), { recursive: true });
     const head = commitFile(wt, file, content);
     gitSync(repo, 'worktree', 'remove', '--force', wt);
     enqueueIntegration(db, { taskId: task, branch: `agent/${task}`, head });
@@ -84,6 +86,49 @@ describe('landing on minions/main', () => {
     s.queue('task-4');
     await runIntegrator(s.deps);
     expect(s.notices('waiting')).toHaveLength(2);
+  });
+
+  it('a task that conflicts with work on minions/main while main waits is repaired by merging the commit its brief names', async () => {
+    const s = setup();
+    s.deps.onSettled = async (r) => { if (s.db.publication(r.task_id)) await s.sched.settleIntegration(r); };
+    await runIntegrator(s.deps); // creates the ref
+    const eng = await s.claim('task-2');
+    expect(eng.baseBranch).toBe('main'); // nothing waits yet
+    s.dirty();
+    s.queue('task-1', 'src/a/shared.txt', 'landed\n');
+    await runIntegrator(s.deps);
+    expect(s.main()).toBe(s.init);
+    // The table counts the landing that main does not have yet.
+    const at = new Date(Date.now() + 1000);
+    expect((await maturityReport(s.repo, await s.deps.config(), at, teamRecord(s.db))).components).toMatchObject([{ name: 'src/a', tasks: ['task-1'] }]);
+    expect((await maturityReport(s.repo, await s.deps.config(), at)).components).toEqual([]);
+
+    const approve = async (head: string) => {
+      await s.backlog.updateTask('task-2', (await s.backlog.getTask('task-2')).version, { status: 'merging' });
+      s.db.upsertPublication({ task_id: 'task-2', branch: eng.branch, head_sha: head, mode: 'local', config_revision: 1 });
+      enqueueIntegration(s.db, { taskId: 'task-2', branch: eng.branch, head });
+    };
+    mkdirSync(join(eng.worktree, 'src/a'), { recursive: true });
+    const head = commitFile(eng.worktree, 'src/a/shared.txt', 'task\n');
+    await s.sched.record(eng.leaseId, result({ branch: eng.branch, headSha: head, modifiedPaths: ['src/a/shared.txt'] }));
+    await approve(head);
+    await runIntegrator(s.deps);
+    expect(s.row('task-2').phase).toBe('conflict');
+
+    const repair = await s.sched.claim('task-2', 'engineer');
+    expect(repair).toMatchObject({ baseBranch: 'minions/main', baseSha: s.minions() });
+    const command = `git merge ${s.minions()}`;
+    expect(repair.merge!.instruction).toContain(`Merge minions/main into the branch (\`${command}\``);
+    expect(repair.priorFindings.find((f) => f.role === 'integrator')).toMatchObject({
+      findings: [expect.stringContaining(`into minions/main (${s.minions()}) conflicts in: src/a/shared.txt`), expect.not.stringContaining('main')],
+      nextAction: expect.stringContaining(`Merge minions/main (\`${command}\`) into the branch`),
+    });
+    gitSync(repair.worktree, 'merge', '-q', '-X', 'ours', '-m', 'repair', s.minions());
+    const repaired = gitSync(repair.worktree, 'rev-parse', 'HEAD');
+    await s.sched.record(repair.leaseId, result({ branch: repair.branch, headSha: repaired, modifiedPaths: ['src/a/shared.txt'] }));
+    await approve(repaired);
+    await runIntegrator(s.deps);
+    expect([s.row('task-2').phase, s.main(), s.has(s.minions(), repaired)]).toEqual(['landed', s.init, true]);
   });
 
   it('a landing after a hand-made commit, with minions/main still behind main, contains that commit', async () => {

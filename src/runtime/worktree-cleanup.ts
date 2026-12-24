@@ -20,7 +20,7 @@ import { displayText } from '../core/control-chars.js';
 import type { RuntimeDb } from './db.js';
 import { gateGit } from './git-hardening.js';
 import { activeJobs } from './jobs.js';
-import { teamBase, teamRecord } from './team-base.js';
+import { teamBase, teamBaseName, teamRecord } from './team-base.js';
 import { BRANCH_PREFIX, ensureGitWorktreesDir, findWorktree, git, isDirty, resolveBaseBranch, type WorkspaceLayout } from './worktree.js';
 
 export const WORKTREES_META = 'worktree_cleanup';
@@ -86,12 +86,14 @@ function usedBy(i: CleanupInput, d: Dir): string | null {
   return open ? `${open.id} is ${open.status}` : null;
 }
 
-/** Where `head` landed: the base branch, or a recorded landing of one of the tasks (squash merges); null: nowhere. */
+/** Where `head` landed: the base (the team base of a checkout project), or a recorded landing of one of the tasks (squash merges); null: nowhere. */
 async function landedIn(i: CleanupInput, head: string, tasks: string[]): Promise<string | null> {
   const repo = i.layout.repo;
   const contains = async (sha: string) => (await gateGit(repo, ['merge-base', '--is-ancestor', head, sha], true)).code === 0;
-  const base = await resolveBaseBranch(repo, i.baseBranch);
-  if (await contains(base.sha)) return `in ${base.branch}`;
+  if (i.checkout) {
+    const tb = await teamBase(repo, { ...teamRecord(i.db), branch: i.baseBranch });
+    if (tb.base && await contains(tb.base)) return `in ${teamBaseName(tb, i.baseBranch)}`;
+  } else if (await contains((await resolveBaseBranch(repo, i.baseBranch)).sha)) return `in ${i.baseBranch}`;
   for (const t of tasks) {
     // `merge` evidence: pull requests merged by the removed GitHub delivery. Its `published` rows only mean "pushed".
     const recorded = i.db.all<{ sha: string }>(`SELECT head_sha AS sha FROM integrations WHERE task_id = ? AND phase = 'landed'
@@ -111,7 +113,7 @@ async function removeOrReason(i: CleanupInput, d: Dir): Promise<string | null> {
   if (await isDirty(d.path)) return 'uncommitted or untracked files';
   const at = entry.head?.slice(0, 12) ?? '(no commit)';
   const landed = entry.head ? await landedIn(i, entry.head, d.tasks) : null;
-  if (!landed) return `unmerged: ${at} is not in ${i.baseBranch}`;
+  if (!landed) return `unmerged: ${at} is not in ${i.checkout ? 'minions/' : ''}${i.baseBranch}`;
   // A claim since the check (a reopened task) wins.
   const used = usedBy(i, d);
   if (used) return used;

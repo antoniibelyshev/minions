@@ -253,7 +253,7 @@ export function systemJobHost(o: { repo: string; env?: NodeJS.ProcessEnv }): Job
   return {
     async resolveRef(ref, sched, cfg) {
       let sha: string | null;
-      if (ref === 'base') sha = await headOf(o.repo, cfg.git.baseBranch);
+      if (ref === 'base') sha = (await sched.teamHead())?.sha ?? await headOf(o.repo, cfg.git.baseBranch);
       else {
         const t = await sched.backlog.getTask(ref.slice('task:'.length));
         sha = await headOf(o.repo, sched.branchForTask(t).branch);
@@ -415,7 +415,11 @@ export class JobRunner {
       return false;
     };
     let sha: string;
-    try { sha = await this.d.host.resolveRef(spec.ref, sched, cfg); } catch (e) { return fail(`ref ${spec.ref}: ${(e as Error).message}`); }
+    try { sha = await this.d.host.resolveRef(spec.ref, sched, cfg); } catch (e) {
+      // No team base now (claims wait too): the job stays queued.
+      if (e instanceof MinionsError && e.code === 'CAPACITY') { db.exec("UPDATE jobs SET state = 'queued', started_at = NULL WHERE id = ?", row.id); return false; }
+      return fail(`ref ${spec.ref}: ${(e as Error).message}`);
+    }
     db.exec('UPDATE jobs SET sha = ? WHERE id = ?', sha, row.id);
     try { await sched.backlog.updateTask(task.id, task.version, { status: 'implementing' }); } catch (e) {
       // The task changed under us (a cancel, an edit): back to the queue; the next pass re-reads it.

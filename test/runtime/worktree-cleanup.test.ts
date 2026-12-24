@@ -7,6 +7,7 @@ import { Dispatcher } from '../../src/runtime/dispatcher.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { ensureBranchWorktree, ensureReviewWorktree, headOf } from '../../src/runtime/worktree.js';
 import { cleanWorktreesStep, keptWorktrees, RECHECK_MS } from '../../src/runtime/worktree-cleanup.js';
+import { saveTeam } from '../../src/runtime/team-base.js';
 import type { TaskStatus } from '../../src/backlog/types.js';
 import { commitFile, gitSync, makeDefaultEnv, type Env } from './fixtures.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -16,8 +17,8 @@ const T0 = Date.parse('2026-12-23T10:00:00Z');
 function setup() {
   const env = makeDefaultEnv();
   const log: string[] = [];
-  const step = async (o: { at?: number; busy?: string[] } = {}) => cleanWorktreesStep({
-    db: env.db, layout: env.layout, baseBranch: 'main', tasks: await env.backlog.listTasks(), busy: new Set(o.busy ?? []), now: new Date(o.at ?? T0), log: (l) => { log.push(l); },
+  const step = async (o: { at?: number; busy?: string[]; checkout?: boolean } = {}) => cleanWorktreesStep({
+    db: env.db, layout: env.layout, checkout: !!o.checkout, baseBranch: 'main', tasks: await env.backlog.listTasks(), busy: new Set(o.busy ?? []), now: new Date(o.at ?? T0), log: (l) => { log.push(l); },
   });
   const steps = async (n: number) => { for (let i = 0; i < n; i++) await step(); };
   const reasons = () => Object.fromEntries(keptWorktrees(env.db).map((k) => [k.path.slice(env.layout.root.length + 1), k.reason]));
@@ -52,6 +53,19 @@ describe('worktree cleanup', () => {
     expect(env.db.events('task-1', 'worktree-removed').map((e) => (e.data as { path: string }).path)).toEqual([t.path, review]);
     expect(await headOf(env.layout.repo, t.branch)).toBe(t.head);
     expect(await ensureBranchWorktree(env.layout, 'task-1-x', 'main')).toMatchObject({ worktree: t.path, head: t.head, created: true });
+  });
+
+  it('a checkout project: work on minions/main counts as landed while main waits; without the layout it does not', async () => {
+    const { env, log, step, reasons } = setup();
+    const { repo } = env.layout;
+    const t = await task(env, 1, 'done');
+    gitSync(repo, 'update-ref', 'refs/remotes/minions/main', t.head);
+    saveTeam(env.db, { shared: gitSync(repo, 'rev-parse', 'main') });
+    await step();
+    expect(reasons()).toEqual({ 'worktrees/task-1-x': `unmerged: ${t.head.slice(0, 12)} is not in main` });
+    await step({ checkout: true, at: T0 + RECHECK_MS });
+    expect(existsSync(t.path)).toBe(false);
+    expect(log).toEqual([expect.stringContaining('in minions/main)')]);
   });
 
   it('keeps dirty, unmerged, leased, open, moved, foreign and unregistered directories with a reason; a second round changes nothing', async () => {
