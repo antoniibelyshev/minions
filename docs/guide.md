@@ -111,7 +111,7 @@ That one command asks everything it needs and runs the whole setup. You don't ne
 `minions setup` walks through these steps in order. Optional integrations default to **no**, and core steps default to **yes**:
 
 1. **Project.** The first question is the [mode](#modes): `independent` or `supervised` (no default). The mode decides everything else: visibility, runtime, channel, merging, limits and policy. The project step then asks only what [`minions defaults`](#host-defaults) does not answer (Claude authorization, the git identity of agent commits), shows the plan and applies it after you confirm.
-2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)).
+2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)). With a [bound Telegram group](#one-telegram-group-for-every-project) there is no question: a new project gets a topic in the group.
 3. **Runtime.** It prepares the host runtime, imports the committed history of the base branch, and sets up the coordinator. Then it prints exactly how to attach (`minions start`).
 4. **Attach.** Finally it offers to attach the coordinator.
 
@@ -181,7 +181,7 @@ No mode grants repository admin rights or overrides employer policy, organizatio
 
 ### Host defaults
 
-`minions defaults set <key> <value>` stores answers for every new project in `<MINIONS_HOME>/defaults.json`: `auth` (a Claude authorization method; methods with a source use `minions auth set <method> --global`), `git.name` and `git.email` (the author of agent commits), and `telegram.owner` (your numeric Telegram user id: a new project's bot starts allowlisted to you, no pairing). `minions defaults show` lists them.
+`minions defaults set <key> <value>` stores answers for every new project in `<MINIONS_HOME>/defaults.json`: `auth` (a Claude authorization method; methods with a source use `minions auth set <method> --global`), `git.name` and `git.email` (the author of agent commits), and `telegram.owner` (your numeric Telegram user id: a new project's bot starts allowlisted to you, no pairing). `projects.dir` is where [`new project`](#a-new-project-from-the-chat) creates repositories (default `~/projects`). `minions defaults show` lists them.
 
 ## Working with the team
 
@@ -371,7 +371,7 @@ The gate runs the full suite while workers run theirs; see [The verification gat
 
 ## One Telegram group for every project
 
-Optional, and still being built ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there. Projects keep their own bots for now.
+Optional, and still being built ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there and gives every new project a topic of its own. Projects you already have keep their own bots for now.
 
 1. Create a Telegram group with only yourself and turn on **Topics** in its settings.
 2. Add the publisher bot (BotFather's `/setjoingroups` must allow it) and make it an administrator with **Manage Topics**; leave every other right off. Keep your own "Remain anonymous" off.
@@ -383,6 +383,7 @@ Commands in General, with or without the `/`. Only messages from your account (`
 
 | Command | What it does |
 | - | - |
+| `new project <name> [path]` | Start a project ([below](#a-new-project-from-the-chat)) |
 | `status [project]` | What every project, or one, is doing |
 | `sleep <project>` | Start nothing new, let running workers and jobs finish, then stop the team (`minions down`). There is no time limit; `status` shows "falling asleep" and a message says when it is asleep |
 | `wake <project>` | Start the team again (`minions start`), or cancel a sleep that still waits. A pause of your own stays |
@@ -390,6 +391,17 @@ Commands in General, with or without the `/`. Only messages from your account (`
 | `publish [project]` | Ask now about publishing that project; without a name, the list |
 | `help` | The command list; any other text gets it too (no model reads General) |
 | `/here` | Check the group and the bot's rights again |
+
+### A new project from the chat
+
+- `new project blog` creates `~/projects/blog`: a git repository with a README and one commit by your default identity, without a remote. The folder must not exist yet, or be empty. `minions defaults set projects.dir <directory>` chooses another directory.
+- `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow.
+
+The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done, with a link.
+
+If a step fails, General says why: send the same command again and it goes on from there. Nothing that was created is deleted.
+
+`minions setup` in a terminal creates the same kind of project (worktrees of your repository and a topic) while a group is bound. A project that was set up before keeps its private clone and its own bot.
 
 ## Publishing
 

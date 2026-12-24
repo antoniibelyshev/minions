@@ -108,8 +108,9 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
       return importRepo(up().project, { repoPath, target: up().host.transferTarget() });
     },
     async launchCoordinator() {
-      // The host runtime has no Telegram: the session starts when the user attaches (`minions start`).
-      const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json'], { allowFailure: true, timeoutMs: 60_000 });
+      // Without a topic the session starts when the user attaches (`minions start`).
+      const topic = await topicIdOf(up().project.projectId) !== undefined;
+      const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
         return null;
