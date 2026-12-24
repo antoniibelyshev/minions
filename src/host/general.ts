@@ -1,5 +1,5 @@
 // The General topic of the owner's group (docs/design/minions-server.md S2, S6): `/here` binds the group once, and
-// `new project`, `status`, `sleep`, `wake`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
+// `new project`, `status`, `sleep`, `wake`, `update`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
 // Only the owner's own messages come here (the hub's gate; hereGroup() applies the same one while no group is bound).
 // Nothing here changes a project's configuration.
 import { basename } from 'node:path';
@@ -7,17 +7,19 @@ import { displayText } from '../core/control-chars.js';
 import { redact } from '../core/output.js';
 import { BotApi, isForwarded, type BotApiOptions, type BotMenuCommand, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
-import { findProject, type BackgroundQueue, type PublisherCore } from './publisher.js';
+import { findProject, realOps, type BackgroundQueue, type PublisherCore } from './publisher.js';
 import { newProject } from './new-project.js';
 import { loadRegistry } from './registry.js';
 import { realSleepDeps, sleepFromGeneral, wakeFromGeneral } from './sleep.js';
 import { collectStatusAll, humanStatusAll, realStatusAllOps } from './status-all.js';
 import type { GroupMessage, TopicHub } from './topic-hub.js';
+import { updateFromGeneral, updateState } from './update-pass.js';
 
 export const GENERAL_MENU: BotMenuCommand[] = [
   { command: 'status', description: 'Every project, or one: /status <project>' },
   { command: 'sleep', description: 'Stop a team once its work has finished: /sleep <project>' },
   { command: 'wake', description: 'Start a team again: /wake <project>' },
+  { command: 'update', description: 'Update minions and every running project' },
   { command: 'publish', description: 'Publish a project now: /publish <project>' },
   { command: 'help', description: 'The commands' },
 ];
@@ -28,6 +30,7 @@ export const GENERAL_HELP = [
   'status [project] - what every project, or one, is doing',
   'sleep <project> - let its workers and jobs finish, start nothing new, then stop the team',
   'wake <project> - start the team again',
+  'update - update minions and every running project, once no worker runs',
   'publish [project] - ask now about publishing that project; without a name, the list',
   'help - this list',
   '/here - check this group and the bot\'s rights',
@@ -35,6 +38,7 @@ export const GENERAL_HELP = [
 ].join('\n');
 
 const HERE = /^\/here(?:@\w+)?$/i;
+const UPDATE = /^\/?update(?:@\w+)?$/i;
 
 /** The bot in General: its sends and edits take their turn in the hub's queue, which also waits out a 429. */
 export class GeneralBot extends BotApi {
@@ -76,7 +80,7 @@ export async function here(api: Pick<BotApi, 'call'>, botId: string, group: numb
 
 async function status(arg: string): Promise<string> {
   const ops = realStatusAllOps();
-  if (!arg) return humanStatusAll(await collectStatusAll(ops));
+  if (!arg) return [humanStatusAll(await collectStatusAll(ops)), await updateState(await realOps().projects())].filter(Boolean).join('\n');
   const project = findProject(await ops.projects(), arg, 'status');
   if (typeof project === 'string') return project;
   return humanStatusAll(await collectStatusAll({ ...ops, projects: async () => [project] })).split('\n')[0]!; // without the total
@@ -100,5 +104,8 @@ export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore;
   const name = word?.toLowerCase();
   if (name === 'publish') return o.core.publishCommand(arg.trim());
   if (name === 'sleep' || name === 'wake') return o.core.notify(await sleepOrWake(name, arg.trim(), o));
+  if (UPDATE.test(text)) {
+    return o.core.notify(await updateFromGeneral(await realOps().projects()).catch((e: unknown) => `The update was not recorded: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`));
+  }
   await o.core.notify(redact(name ? await status(arg.trim()) : HERE.test(text) ? await o.here() : GENERAL_HELP));
 }

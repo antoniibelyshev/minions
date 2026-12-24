@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { run } from '../../src/core/exec.js';
 import { fastForwardBase } from '../../src/host/pull.js';
-import { runOwnerUpdate, type UpdateDeps } from '../../src/host/update-pass.js';
+import { runOwnerUpdate, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck } from '../../src/host/upgrade-source.js';
 import { git, makeRepo, withHome } from './fixtures.js';
 
@@ -96,9 +96,12 @@ function world() {
     repo, commit, start: git(repo, 'rev-parse', 'main'), agents: '', built: [] as string[], outbox: [] as string[],
     push: (sha: string) => git(repo, 'push', '-q', origin, `${sha}:refs/heads/main`),
     head: () => git(repo, 'rev-parse', 'HEAD'),
-    async update() {
+    async update(request = false) {
       const deps: Partial<UpdateDeps> = {
-        handle: async () => async (args, input) => { if (args[1] === 'notify') w.outbox.push(input!); return ok({}); },
+        handle: async () => async (args, input) => {
+          if (args[1] === 'notify') w.outbox.push(input!);
+          return ok({ activeLeases: [], requests: request ? [{ id: 'cr_0000000a', kind: 'upgrade', status: 'proposed' }] : [] });
+        },
         runner: async (cmd, args, o) => (cmd === 'git' ? run(cmd, args, o) : args.includes('--all') ? ok({ ok: true, projects: [] }) : ok({})),
         installed: async () => ({ path: repo, realPath: repo, kind: 'link', version: '0.1.0', stamp: null, resolved: null, running: true }),
         check: async () => ({ action: 'rebuild' }) as CliCheck,
@@ -106,7 +109,8 @@ function world() {
         backup: async () => ({ name: 'b', file: join(home.root, 'b.tgz'), version: '0.1.0', stamp: '' }),
         exportAgents: async () => { if (w.agents) git(repo, 'update-ref', 'refs/remotes/minions/main', w.agents); return true; },
       };
-      await runOwnerUpdate(project.projectId, [project], () => undefined, deps);
+      if (request) await updatePass(deps).run(project, { publisher: null, log: () => undefined, projects: [project] });
+      else await runOwnerUpdate(project.projectId, [project], () => undefined, deps);
       return w.outbox.at(-1)!;
     },
   };
@@ -126,6 +130,15 @@ describe('/update pulls a linked checkout', () => {
     expect(text).toMatch(/Commits brought in \(2\):\n- \w+ Add agents\.txt\n- \w+ Add upstream\.txt\n/);
     expect(readFileSync(join(w.repo, 'mine.txt'), 'utf8')).toBe('mine\n');
     expect(await w.update()).toContain('No new commits.');
+  });
+
+  it('an upgrade request pulls nothing; its report says how far main is behind minions/main', async () => {
+    const w = world();
+    w.agents = w.commit(w.commit('main', 'one.txt'), 'two.txt');
+    git(w.repo, 'update-ref', 'refs/remotes/minions/main', w.agents);
+    expect(await w.update(true)).toContain('your main is 2 commits behind minions/main');
+    expect(w.built).toEqual([w.start]);
+    expect(await w.update()).not.toContain('behind minions/main');
   });
 
   it('an unreachable upstream is reported and the agents\' work still comes in', async () => {
