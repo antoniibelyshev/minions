@@ -13,19 +13,14 @@ const noBun = () => hostChannelServerProbe({ claudeVersion: '2.0.1 (Claude Code)
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
 describe('resolution matrix: channel × token stored × runtime', () => {
+  // The runtime only changes the answer for auto without a token.
   const cases: [ChannelSetting, ChannelFacts['token'], ChannelFacts['runtime'], 'terminal' | 'telegram', boolean, RegExp][] = [
     ['terminal', 'ok', 'docker', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'missing', 'docker', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'ok', 'host', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'missing', 'host', 'terminal', false, /^communication.channel is terminal$/],
     ['auto', 'ok', 'docker', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
     ['auto', 'missing', 'docker', 'terminal', false, /^auto: no Telegram bot token is stored.*minions auth telegram/],
-    ['auto', 'ok', 'host', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
     ['auto', 'missing', 'host', 'terminal', false, /^auto: the host runtime runs the coordinator in the terminal \(no Telegram bot token is stored\)$/],
     ['telegram', 'ok', 'docker', 'telegram', true, /minions channel server is available/],
     ['telegram', 'missing', 'docker', 'terminal', true, /not provisioned; run `minions auth telegram`/],
-    ['telegram', 'ok', 'host', 'telegram', true, /minions channel server is available/],
-    ['telegram', 'missing', 'host', 'terminal', true, /not provisioned; run `minions auth telegram`/],
   ];
   for (const [channel, token, runtime, effective, wants, reason] of cases) {
     it(`${channel} / token ${token} / ${runtime} -> ${effective}`, () => {

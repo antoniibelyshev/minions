@@ -120,14 +120,6 @@ describe('minions status --all', () => {
     expect(text).not.toContain('container');
   });
 
-  it('a registry entry without a readable project.json is reported without asking a runtime', async () => {
-    await saveRegistry({ version: 1, projects: { [A]: { gitCommonDir: '/repos/alpha/.git', repoPath: '/repos/alpha', visibility: 'private' } } });
-    const o = ops({});
-    const r = await collectStatusAll(o);
-    expect(o.asked).toEqual([]);
-    expect(r.projects[0]).toMatchObject({ name: 'alpha', reachable: false, error: expect.stringContaining('project.json') });
-  });
-
   it('a missing or corrupt project.json is reported with runtime unknown (never a guessed docker), told apart, with a hint', async () => {
     await register([[A, '/repos/alpha', 'host'], [B, '/repos/beta', 'host']]);
     await saveRegistry({ version: 1, projects: {

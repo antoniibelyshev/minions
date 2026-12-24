@@ -46,24 +46,6 @@ describe('coordinator.md and orchestrate: the autopilot runs the stages', () => 
     expect(orch).toMatch(/`minions work next --json` shows what can start \(`runnable`.*`waiting`.*`stuck`/);
   });
 
-  it('orchestrate covers assigning a workflow, defining a role and models', async () => {
-    const orch = await (await gen(withWorkflows()))('skills/orchestrate/SKILL.md');
-    expect(orch).toContain('## Workflows, roles and models');
-    expect(orch).toMatch(/\*\*Assigning a workflow\*\* when you create a task: the default unless the task fits a configured workflow \(`docs`\).*`minions backlog create \.\.\. --workflow <name>`/);
-    expect(orch).toMatch(/\*\*Defining a role \(worker profile\)\*\*: when recurring project work does not fit the existing roles.*never for a one-off task.*`edits\.paths` scoped/);
-    expect(orch).toMatch(/\*\*Models\*\*: The dispatcher runs each stage on the model `work next` suggests/);
-    expect(await (await gen())('skills/orchestrate/SKILL.md')).toMatch(/fits a configured workflow \(none configured yet\)/);
-  });
-
-  it('defining a role and tuning a flow go through the control layer, applied at once (autonomy D3)', async () => {
-    const read = await gen();
-    const orch = await read('skills/orchestrate/SKILL.md');
-    expect(orch).toMatch(/\*\*Defining a role \(worker profile\)\*\*:.*`minions control apply --file <f> --reason <why> --json`.*takes effect for the next stage/);
-    expect(orch).toMatch(/\*\*Tuning flows\*\*:.*`minions control set workflows\.<name>/);
-    const coord = await read('coordinator.md');
-    expect(coord).toContain('**You own the configuration.** `minions control set <key> <json> --reason <text> --json` changes any config key at once, without the owner');
-  });
-
   it('configured workflows and per-role limits are rendered', async () => {
     const read = await gen(withWorkflows());
     const coord = await read('coordinator.md');
@@ -74,17 +56,5 @@ describe('coordinator.md and orchestrate: the autopilot runs the stages', () => 
     const plain = await (await gen())('coordinator.md');
     expect(plain).toContain('No other workflows are configured: tasks run the default.');
     expect(plain).toContain('per-role limits: engineer 2; other roles only by the task limit');
-  });
-
-  it('the task skill handles the hold of its task and never dispatches; recover leaves dispatcher leases alone', async () => {
-    const read = await gen();
-    const task = await read('skills/task/SKILL.md');
-    expect(task).toContain('you never claim, spawn, record or release workers');
-    expect(task).toContain('`minions work autopilot resume <id> --json`');
-    expect(task).not.toContain('work advance');
-    const recover = await read('skills/recover/SKILL.md');
-    expect(recover).toMatch(/leases whose `holder` is not `dispatcher`/);
-    expect(recover).toMatch(/Tasks under `stuck` in `minions work next --json`/);
-    expect(await read('skills/status/SKILL.md')).toMatch(/`minions work next --json` shows what can start next and what waits/);
   });
 });

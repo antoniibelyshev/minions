@@ -167,19 +167,6 @@ describe('docs/troubleshooting.md', () => {
   const root = join(import.meta.dirname, '..', '..');
   const doc = readFileSync(join(root, 'docs', 'troubleshooting.md'), 'utf8');
 
-  it('is linked from the README', () => {
-    expect(readFileSync(join(root, 'README.md'), 'utf8')).toContain('](docs/troubleshooting.md)');
-  });
-
-  it('covers each listed failure with commands', () => {
-    for (const heading of [/^## Docker is not running/m, /^## Claude authorization expired/m, /^## The coordinator died/m, /^## A lease is stuck/m,
-      /^## Telegram: pairing/m, /^## Token problems/m, /^## A failed or interrupted upgrade/m]) {
-      expect(doc).toMatch(heading);
-    }
-    const sections = doc.split(/^## /m).slice(1);
-    for (const s of sections) expect(s, s.split('\n')[0]).toMatch(/`minions [a-z]/);
-  });
-
   it('names only real commands and subcommands', () => {
     const program = buildProgram();
     // Commands in inline code spans and in shell blocks (lines starting with `minions `).

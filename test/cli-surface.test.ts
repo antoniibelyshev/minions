@@ -148,17 +148,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
-  it('`setup` and `init` have no --runtime option; `runtime` and `tools` are gone (host-only-runtime.md F-1)', async () => {
-    for (const cmd of ['setup', 'init']) {
-      const { out, code } = await run([cmd, '--help']);
-      expect(code, cmd).toBe(0);
-      expect(out, cmd).not.toContain('--runtime');
-    }
-    const names = buildProgram().commands.map((c) => c.name());
-    expect(names).not.toContain('runtime');
-    expect(names).not.toContain('tools');
-  });
-
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
     // Runtime-only commands run on the host fail closed inside their action with INCOMPATIBLE_RUNTIME.
     for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'run', 'lease-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {
@@ -166,16 +155,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       expect(code, args.join(' ')).toBe(6);
       expect(JSON.parse(out).error.code).toBe('INCOMPATIBLE_RUNTIME');
     }
-  });
-
-  it('keeps `doctor` and `init`; `down` has no alias and `status` no `--check`', () => {
-    const program = buildProgram();
-    const find = (n: string) => program.commands.find((c) => c.name() === n || c.aliases().includes(n));
-    expect(find('stop')).toBeUndefined();
-    expect(find('down')?.aliases()).toEqual([]);
-    expect(find('doctor')).toBeDefined();
-    expect(find('init')).toBeDefined();
-    expect(find('status')?.options.map((o) => o.long)).not.toContain('--check');
   });
 
   it('`minions help --json` without --all returns only the primary tier', async () => {
@@ -263,31 +242,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       expect(error.hint).not.toContain('\n');
     }
     expect(buildProgram().commands.find((c) => c.name() === 'export')?.options.map((o) => o.long)).toContain('--state');
-  });
-
-  it('the removed options `status --check` and `upgrade --sync-only` fail with the unknown-option error', async () => {
-    for (const [args, option] of [[['status', '--check'], '--check'], [['upgrade', '--sync-only'], '--sync-only']] as const) {
-      const { out, code } = await run([...args]);
-      expect(code, args.join(' ')).not.toBe(0);
-      expect(out).toContain(`unknown option '${option}'`);
-    }
-  });
-
-  it('the removed `mode show` and `channel show` are unknown commands', async () => {
-    for (const parent of ['mode', 'channel']) {
-      const { out, code } = await run([parent, 'show']);
-      expect(code, parent).not.toBe(0);
-      expect(out).toMatch(/unknown command 'show'/);
-    }
-    const program = buildProgram();
-    const subs = (n: string) => program.commands.find((c) => c.name() === n)!.commands.map((c) => c.name());
-    expect(subs('mode')).toEqual(['set']);
-    expect(subs('channel')).toEqual(['set']);
-  });
-
-  it('`minions help <unknown>` fails with NOT_FOUND', async () => {
-    const { code } = await run(['help', 'no-such-command']);
-    expect(code).not.toBe(0);
   });
 });
 

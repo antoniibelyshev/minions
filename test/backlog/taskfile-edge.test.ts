@@ -184,10 +184,11 @@ describe('task file parser: plain scalars outside the summary cross-check', () =
     ] as const) expect(parseTaskFile(doc(v)), name).toBeNull();
   });
 
-  // One case per rule of the allowlist: a refused first character, a reserved word, `#`, `:`, a character no class allows.
+  // The allowlist's rules, with one case per kind of refused first character: a refused first character, a reserved word, `#`, `:`, a character no class allows.
   it('returns null for another plain list item outside the allowlist', () => {
     for (const [name, v] of [
       ['colon-space mapping', 'a: b'], ['hash', 'a#b'], ['hex', '0x1F'], ['signed', '+1'], ['dot float', '.5'],
+      ['-.inf', '-.inf'], ['value key', '='], ['flow map', '{a}'], ['backslash start', '\\x'],
       ['bool', 'True'], ['tilde', '~'], ['yes', 'yes'], ['merge key', '<<'], ['anchor', '&a'], ['alias', '*a'], ['tag', '!x'],
       ['flow seq', '[a]'], ['question', '? a'], ['inner tab', 'a\tb'], ['nbsp', 'TASK-1\u00a0'], ['zero width', 'a\u200bb'],
     ] as const) expect(parseTaskFile(doc(v)), name).toBeNull();

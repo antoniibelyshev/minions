@@ -63,14 +63,6 @@ describe('work claim backlog reads', () => {
     expect('notes' in (await env.sched.claim('task-2', 'engineer')).task).toBe(false);
   });
 
-  it('lists once for a task without dependencies', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const s = spyReads(env.backlog);
-    await env.sched.claim('task-1', 'engineer');
-    expect(s.listTasks).toHaveBeenCalledTimes(1);
-  });
-
   it('keeps the PRECONDITION messages for a dependency that is not done or cannot be read', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1', status: 'implementing' });

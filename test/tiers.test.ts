@@ -27,7 +27,7 @@ describe('test tiers', () => {
   });
 
   it('the unit tier stays within its size budget (task-249)', () => {
-    // 31,200 lines on 2026-12-24. A size, not a time, so a loaded machine cannot fail it. Over budget: first merge or
+    // 30,700 lines on 2026-12-24. A size, not a time, so a loaded machine cannot fail it. Over budget: first merge or
     // delete tests that repeat a behaviour (docs/troubleshooting.md, "When a new test is worth adding"); raising it is a decision.
     const unit = ALL.filter((f) => !INTEGRATION_TESTS.some((e) => matches(e, f)));
     const lines = unit.reduce((n, f) => n + readFileSync(join(ROOT, f), 'utf8').split('\n').length - 1, 0);
