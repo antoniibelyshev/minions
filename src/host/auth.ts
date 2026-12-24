@@ -168,6 +168,8 @@ export const DefaultsSchema = z.object({
     /** The forum group the host service serves (topic-hub.ts); absent: no group is bound. */
     group: z.string().regex(/^-\d{1,20}$/, 'must be a numeric Telegram group id').optional(),
   }).strict().optional(),
+  /** Where `new project <name>` creates repositories (new-project.ts); absent: ~/projects. */
+  projects: z.object({ dir: z.string().startsWith('/', 'must be an absolute path or start with ~/').optional() }).strict().optional(),
 }).strict();
 export type Defaults = z.infer<typeof DefaultsSchema>;
 export const loadDefaults = async (): Promise<Defaults> => (await readJsonIfExists(defaultsPath(), DefaultsSchema)) ?? {};
@@ -176,6 +178,7 @@ export async function saveDefaults(d: Defaults): Promise<void> { await writeJson
 // ---------------------------------------------------------------- description (never contains secrets)
 
 export const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? join(homedir(), p.slice(1)) : p);
+export const projectsDir = (d: Defaults) => d.projects?.dir ?? expandHome('~/projects');
 
 /** `runtime`: the project's runtime; `login` means the host's own Claude Code login in the host runtime. */
 export function describeSource(a: ClaudeAuth, runtime: 'docker' | 'host' = 'docker'): string {

@@ -1,5 +1,5 @@
 // The General topic of the owner's group (docs/design/minions-server.md S2, S6): `/here` binds the group once, and
-// `status`, `sleep`, `wake`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
+// `new project`, `status`, `sleep`, `wake`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
 // Only the owner's own messages come here (the hub's gate; hereGroup() applies the same one while no group is bound).
 // Nothing here changes a project's configuration.
 import { basename } from 'node:path';
@@ -8,6 +8,7 @@ import { redact } from '../core/output.js';
 import { BotApi, isForwarded, type BotApiOptions, type BotMenuCommand, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
 import { findProject, type BackgroundQueue, type PublisherCore } from './publisher.js';
+import { newProject } from './new-project.js';
 import { loadRegistry } from './registry.js';
 import { realSleepDeps, sleepFromGeneral, wakeFromGeneral } from './sleep.js';
 import { collectStatusAll, humanStatusAll, realStatusAllOps } from './status-all.js';
@@ -22,6 +23,8 @@ export const GENERAL_MENU: BotMenuCommand[] = [
 ];
 export const GENERAL_HELP = [
   'Commands in General, with or without the /:',
+  'new project <name> - create a repository in the projects directory and start its team in a new topic',
+  'new project <name> <path> - the same for a repository you already have',
   'status [project] - what every project, or one, is doing',
   'sleep <project> - let its workers and jobs finish, start nothing new, then stop the team',
   'wake <project> - start the team again',
@@ -88,9 +91,11 @@ async function sleepOrWake(name: string, arg: string, o: { core: PublisherCore; 
 }
 
 /** One message of the owner in General of the bound group. An edit or a message without text is not a command. */
-export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; queue: BackgroundQueue; here: () => Promise<string> }): Promise<void> {
+export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; queue: BackgroundQueue; api: Pick<BotApi, 'callRetry'>; here: () => Promise<string> }): Promise<void> {
   const text = u.message?.text?.trim();
   if (!text) return;
+  const create = /^\/?new(?:@\w+)?\s+project(?:\s+(.*))?$/is.exec(text);
+  if (create) return o.core.notify(await newProject(create[1] ?? '', { api: o.api, deps: realSleepDeps(), queue: o.queue, tell: (t) => o.core.notify(t) }));
   const [, word, arg = ''] = /^\/?(status|sleep|wake|publish)(?:@\w+)?(?:\s+(.*))?$/is.exec(text) ?? [];
   const name = word?.toLowerCase();
   if (name === 'publish') return o.core.publishCommand(arg.trim());

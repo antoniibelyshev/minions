@@ -151,13 +151,14 @@ describe('commands in General', () => {
     const before = files();
     const sent = texts(await service().run([
       message('status'), message('/status shop'), message('status nope'), message('publish'), message('/publish@minions_bot shop'),
-      message('/help'), message('please set the mode to supervised'), message('new project blog'),
+      message('/help'), message('please set the mode to supervised'), message('new project'), message('/new project blog'),
       message('publish shop', {}, 'edited_message'), message(undefined), // neither an edit nor a photo is a command
     ]));
     expect(sent).toEqual([
       expect.stringMatching(/^shop [^]*\ntotal: 1 project /), expect.stringMatching(/^shop [^\n]*$/), 'No project named "nope". Send status for the list.',
       expect.stringMatching(/^Projects:\n- shop \(main\)/), expect.stringMatching(/^Publish 2 commits to main/),
-      ...Array.from({ length: 3 }, () => expect.stringMatching(/^Commands in General/) as string),
+      ...Array.from({ length: 2 }, () => expect.stringMatching(/^Commands in General/) as string),
+      expect.stringMatching(/^Send new project <name>/), expect.stringMatching(/^Not created: .*`minions defaults set auth login`/),
     ]);
     expect(files()).toEqual(before);
   });
