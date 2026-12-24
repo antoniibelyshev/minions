@@ -22,7 +22,7 @@ import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
-import { fleetFacts, type FleetFacts } from './fleet.js';
+import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
@@ -57,6 +57,7 @@ import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
+import { repoName } from './observation.js';
 import { checkOutboxFiles, fileRoots } from './outbox-files.js';
 import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange, type ControlDeps } from './control.js';
 import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
@@ -699,7 +700,7 @@ export async function costReportCommand(o: { since?: string; until?: string },
   deps: { db: RuntimeDb; config: MinionsConfig; backlog: BacklogAdapter; configJson: string; now?: Date }): Promise<CostReport> {
   const now = deps.now ?? new Date();
   return costReport({
-    db: deps.db, tasks: await deps.backlog.listTasks(), project: deps.config.project.name, defaultModel: deps.config.models.default, now,
+    db: deps.db, tasks: await deps.backlog.listTasks(), project: repoName(runtimeProjectFacts(deps.configJson).remoteUrl) ?? deps.config.projectId, defaultModel: deps.config.models.default, now,
     since: reportBound('--since', o.since), until: reportBound('--until', o.until), fleet: readFleet(deps.configJson),
   });
 }

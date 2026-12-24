@@ -15,11 +15,10 @@
 // - A model without a known price gets no USD figure, rather than another model's price.
 import type { Task } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
-import { totalOf, weightedMTok } from './coordinator-usage.js';
-import type { RuntimeDb } from './db.js';
-import { DISPATCH_HOLDER } from './dispatch-state.js';
+import { weightedMTok } from './coordinator-usage.js';
+import { DISPATCH_HOLDER, type RuntimeDb } from './db.js';
 import type { FleetSnapshot } from './fleet.js';
-import { median, outcomeFacts, TERMINAL_OUTCOME, type Outcome } from './outcomes.js';
+import { outcomeFacts, TERMINAL_OUTCOME, type Outcome } from './outcomes.js';
 import type { WorkerResult } from './results.js';
 import { usageEntries, usdPerMTok, type KeyTally } from './spend.js';
 import { PERIODIC_LABEL } from './verify-step.js';

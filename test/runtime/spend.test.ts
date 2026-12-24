@@ -301,7 +301,7 @@ describe('CLI wiring', () => {
 
   it('adds --usage to record and release and a work spend subcommand (no new top-level command)', () => {
     expect(flags('release')).toEqual(['--model', '--reason', '--usage']);
-    expect(flags('spend')).toEqual(['--budget', '--by', '--lease', '--model', '--session', '--tokens']);
+    expect(flags('spend')).toEqual(['--budget', '--by', '--lease', '--model', '--report', '--session', '--since', '--tokens', '--until']);
     expect(program.commands.map((c) => c.name())).not.toContain('spend');
     expect(program.commands.map((c) => c.name())).not.toContain('budget');
   });
