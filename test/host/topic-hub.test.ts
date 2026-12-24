@@ -11,7 +11,7 @@ import { callbackData, fileStateStore, runPublisher, type PublisherOps } from '.
 import { readHeartbeat } from '../../src/host/publisher-service.js';
 import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
 import { HUB_UPDATES, Pacer, QUEUE_MAX, SENDS_PER_MINUTE, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
-import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
+import { BotApi, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { withHome } from './fixtures.js';
 
 const TOKEN = `1234567:${'A'.repeat(35)}`;
@@ -405,13 +405,13 @@ describe('topic hub: the project sockets', () => {
     const fetch = (async (url: string) => { urls.push(url); return new Response(JSON.stringify({ ok: true, result: { id: 1234567, is_bot: true } })); }) as unknown as typeof globalThis.fetch;
     await listening({ fetch });
     expect(await ask(SHOP, '/botanything/getMe')).toMatchObject({ status: 200, body: { ok: true, result: { id: 1234567 } } });
-    for (const path of ['/bot/sendMessage', '/bot/setMyCommands', '/bot/getFile', '/bot/getme', '/file/bot/photos/1.jpg', '/']) {
+    for (const path of ['/bot/setMyCommands', '/bot/editMessageText', '/bot/toString', '/bot/getme', '/']) {
       expect(await ask(SHOP, path, { chat_id: OWNER, text: 'x' })).toMatchObject({ status: 403, body: { ok: false, error_code: 403, description: expect.stringMatching(/not available to a project/) } });
     }
     expect(await ask(SHOP, '/bot/getUpdates', 'no json')).toMatchObject({ status: 400, body: { ok: false, error_code: 400 } });
     const large = ' '.repeat(3 * 1024 * 1024);
     expect(await ask(SHOP, '/bot/getUpdates', large)).toMatchObject({ status: 413, body: { ok: false, error_code: 413 } });
-    expect(await ask(SHOP, '/bot/sendDocument', large)).toMatchObject({ status: 403 });
+    expect(await ask(SHOP, '/bot/setMyCommands', large)).toMatchObject({ status: 403 });
     expect(urls).toEqual([`https://api.telegram.org/bot${TOKEN}/getMe`]);
   });
 
@@ -433,5 +433,177 @@ describe('topic hub: the project sockets', () => {
     await runPublisher({ fetch, passes: [], log: (l) => logs.push(l), cliChanged: () => false, signal: AbortSignal.timeout(10_000), sleep: async () => { throw new Error('stop'); } }).catch(() => undefined);
     expect(logs.join('\n')).toMatch(/request refused: bad request.*REDACTED[^]*publisher: could not reach/);
     expect([refused.raw, unreachable.raw, broken.raw, ...logs].join('\n')).not.toContain(TOKEN.split(':')[1]);
+  });
+});
+
+/** The project's side of build 9: its own Bot API client, with a transport that goes to the socket. */
+const client = (project: string) => new BotApi({
+  token: 'none', errors: { auth: { message: 'auth', hint: '' }, conflict: { message: 'conflict', hint: '' } },
+  fetch: (async (url: string, init: RequestInit) => {
+    const r = new Request(url, init);
+    const body = Buffer.from(await r.arrayBuffer());
+    return new Promise<Response>((resolve, reject) => {
+      request({ socketPath: socketFile(project), path: new URL(url).pathname, method: r.method, headers: Object.fromEntries(r.headers) }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c)).on('error', reject).on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode! })));
+      }).on('error', reject).end(body);
+    });
+  }) as unknown as typeof globalThis.fetch,
+});
+
+describe('topic hub: scoped sends and files', () => {
+  let open: TopicHub | undefined;
+  afterEach(async () => { await open?.close(); open = undefined; });
+
+  /** Telegram, noting each call; `answer` may replace its answer. */
+  async function start(over: Partial<TopicHubOptions> = {}, answer: (method: string) => Response | undefined = () => undefined) {
+    const calls: { method: string; fields: Fields }[] = [];
+    let id = 500;
+    const fetch = (async (url: string, init: RequestInit) => {
+      const [, download, method] = /^https:\/\/api\.telegram\.org\/(file\/)?bot1234567:A{35}\/(.+)$/.exec(url)!;
+      const fields = init.body instanceof FormData ? Object.fromEntries(init.body) : init.body ? JSON.parse(init.body as string) as Fields : {};
+      calls.push({ method: method!, fields });
+      const other = answer(method!);
+      if (other) return other;
+      if (download) return new Response('file bytes');
+      const result = method === 'getFile' ? { file_id: fields.file_id, file_path: 'photos/file 1.jpg' }
+        : method === 'sendChatAction' ? true
+          : method === 'stopPoll' ? { id: 'poll-1', is_closed: true }
+            : { message_id: ++id, ...(method === 'sendPoll' ? { poll: { id: `poll-${id}` } } : {}) };
+      return new Response(JSON.stringify({ ok: true, result }));
+    }) as unknown as typeof globalThis.fetch;
+    const restart = async () => { await open?.close(); open = hub([], { fetch, ...over }); await open.listen(); return open; };
+    return { calls, restart, hub: await restart() };
+  }
+  const refusal = (status: number, why: RegExp) => ({ status, body: { ok: false, error_code: status, description: expect.stringMatching(why) } });
+  const localFile = () => { const path = join(home.root, 'note.txt'); writeFileSync(path, 'my file'); return path; };
+
+  it('the project\'s Bot API client works over the socket; the hub sets chat and topic, whatever the project sent', async () => {
+    const { calls, hub: h, restart } = await start();
+    const api = client(SHOP);
+    const received = inTopic(11, { message_id: 77, photo: [{ file_id: 'small' }, { file_id: 'large' }] });
+    await h.accept([received]);
+    const first = await api.sendMessage(OWNER, '<b>hi</b>', { html: true, replyTo: 77 });
+    expect(first).toBe(501);
+    const poll = await api.sendPoll(-5, 'Which?', ['a', 'b'], { multiple: true });
+    expect(poll).toEqual({ messageId: 502, pollId: 'poll-502' });
+    expect(await api.sendPhoto(-5, localFile(), { caption: 'look', replyTo: first! })).toBe(503); // a reply to its own message
+    expect(await api.sendDocument(-5, localFile())).toBe(504);
+    await api.sendChatAction(-5);
+    await restart(); // what belongs to the project is on disk
+    await api.stopPoll(-5, poll!.messageId);
+    const file = await api.getFile('large');
+    await api.downloadFile(file.file_path!, join(home.root, 'got'), 100);
+    expect(readFileSync(join(home.root, 'got'), 'utf8')).toBe('file bytes');
+
+    const to = { chat_id: GROUP, message_thread_id: 11 };
+    const form = { chat_id: String(GROUP), message_thread_id: '11' };
+    expect(calls).toEqual([
+      { method: 'sendMessage', fields: { ...to, text: '<b>hi</b>', parse_mode: 'HTML', disable_web_page_preview: true, reply_parameters: { message_id: 77, allow_sending_without_reply: true } } },
+      { method: 'sendPoll', fields: { ...to, question: 'Which?', options: [{ text: 'a' }, { text: 'b' }], is_anonymous: false, allows_multiple_answers: true } },
+      { method: 'sendPhoto', fields: { ...form, caption: 'look', photo: expect.any(File), reply_parameters: '{"message_id":501,"allow_sending_without_reply":true}' } },
+      { method: 'sendDocument', fields: { ...form, document: expect.any(File) } },
+      { method: 'sendChatAction', fields: { ...to, action: 'typing' } },
+      { method: 'stopPoll', fields: { chat_id: GROUP, message_id: 502 } },
+      { method: 'getFile', fields: { file_id: 'large' } },
+      { method: 'photos/file%201.jpg', fields: {} },
+    ]);
+    const sent = calls[3]!.fields.document as File;
+    expect([sent.name, await sent.text()]).toEqual(['note.txt', 'my file']);
+    const answer = vote('poll-502');
+    await open!.accept([answer]); // the hub recorded the poll as the project's
+    expect(await queued(SHOP)).toEqual([received.update_id, answer.update_id]);
+  });
+
+  it('passes only listed fields on', async () => {
+    const { calls, hub: h } = await start();
+    await h.accept([inTopic(11, { message_id: 77 })]);
+    const extra = { chat_id: OWNER, message_thread_id: 22, business_connection_id: 'x', entities: [], link_preview_options: { url: 'https://e.example' } };
+    await ask(SHOP, '/bot/sendMessage', { ...extra, text: 'a', parse_mode: { a: 1 }, reply_parameters: { message_id: 77, chat_id: -5, quote: 'q' } });
+    await ask(SHOP, '/bot/sendMessage', { ...extra, text: 'b', reply_to_message_id: 77 });
+    await ask(SHOP, '/bot/sendPoll', { ...extra, question: 'q', options: ['a', { text: 'b', media: { type: 'photo', media: 'https://e.example/x.jpg' } }], media: { type: 'photo', media: 'id' } });
+    const to = { chat_id: GROUP, message_thread_id: 11 };
+    const reply_parameters = { message_id: 77, allow_sending_without_reply: false };
+    expect(calls.map((c) => c.fields)).toEqual([
+      { ...to, text: 'a', reply_parameters }, { ...to, text: 'b', reply_parameters }, { ...to, question: 'q', options: [{ text: 'a' }, { text: 'b' }] },
+    ]);
+  });
+
+  describe('refused in the Bot API\'s shape, and nothing reaches Telegram', () => {
+    // BLOG owns message 88, poll message 501, the file `theirs` and its path; SHOP owns message 77.
+    it.each<[string, string, Fields, number, RegExp]>([
+      ['another project\'s poll', '/bot/stopPoll', { message_id: 501 }, 403, /sent no such poll/],
+      ['a message that is no poll', '/bot/stopPoll', { message_id: 77 }, 403, /sent no such poll/],
+      ['another project\'s file', '/bot/getFile', { file_id: 'theirs' }, 403, /received no such file/],
+      ['the path of another project\'s file', '/file/bot/photos/file%201.jpg', {}, 403, /received no such file/],
+      ['a path outside the files', '/file/bot/../bot/getMe', {}, 403, /received no such file/],
+      ['a file id instead of an upload', '/bot/sendPhoto', { photo: 'theirs' }, 400, /not a file id or a URL/],
+      ['a URL instead of an upload', '/bot/sendDocument', { document: 'https://e.example/x' }, 400, /not a file id or a URL/],
+      ['buttons', '/bot/sendMessage', { text: 'x', reply_markup: { inline_keyboard: [] } }, 403, /reply_markup/],
+      ['a reply to another project\'s message', '/bot/sendMessage', { text: 'x', reply_parameters: { message_id: 88 } }, 403, /message to reply to/],
+      ['the same in the older form', '/bot/sendMessage', { text: 'x', reply_to_message_id: 88 }, 403, /message to reply to/],
+      ['a poll option without a text', '/bot/sendPoll', { question: 'q', options: [{ media: 'x' }] }, 400, /list of texts/],
+    ])('%s', async (_, path, body, status, why) => {
+      const { calls, hub: h } = await start();
+      await h.accept([inTopic(11, { message_id: 77 }), inTopic(22, { message_id: 88, document: { file_id: 'theirs' } })]);
+      expect(await client(BLOG).sendPoll(GROUP, 'q', ['a', 'b'])).toMatchObject({ messageId: 501 });
+      await client(BLOG).getFile('theirs');
+      calls.length = 0;
+      expect(await ask(SHOP, path, body)).toMatchObject(refusal(status, why));
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it('every send goes through the pacer: a 429 is waited out and the send repeated', async () => {
+    const c = clock();
+    let refuse = false;
+    const { calls } = await start(c, () => {
+      refuse = !refuse;
+      return refuse ? new Response(JSON.stringify({ ok: false, error_code: 429, parameters: { retry_after: 7 } }), { status: 429 }) : undefined;
+    });
+    const api = client(SHOP);
+    await open!.recordPoll(SHOP, 'p', 9);
+    const sends = [() => api.sendMessage(1, 'x'), () => api.sendPoll(1, 'q', ['a', 'b']), () => api.stopPoll(1, 9), () => api.sendPhoto(1, localFile()), () => api.sendDocument(1, localFile()), () => api.sendChatAction(1)];
+    for (const [i, send] of sends.entries()) {
+      await send();
+      expect(c.t).toBe((i + 1) * 7000);
+    }
+    expect(calls).toHaveLength(2 * sends.length);
+  });
+
+  it('Telegram\'s own error is passed on, and a sent message is answered as sent even when it cannot be remembered', async () => {
+    const logs: string[] = [];
+    let gone = true;
+    await start({ log: (l) => logs.push(l) }, () => (gone ? new Response(JSON.stringify({ ok: false, error_code: 400, description: 'Bad Request: message thread not found' }), { status: 400 }) : undefined));
+    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject(refusal(400, /thread not found/));
+    gone = false;
+    writeFileSync(join(home.home, 'service', 'queue'), ''); // a file where the directory belongs
+    expect(await ask(SHOP, '/bot/sendMessage', { text: 'x' })).toMatchObject({ status: 200, body: { ok: true, result: { message_id: 501 } } });
+    expect(logs).toEqual([expect.stringMatching(/could not remember a message/)]);
+  });
+
+  it('the token is in no answer, file path or log line of a send, a getFile or a download', async () => {
+    const leak = `bad request to https://api.telegram.org/bot${TOKEN}/x`;
+    const logs: string[] = [];
+    let mode: 'ok' | 'error' | 'down' = 'ok';
+    const { hub: h } = await start({ log: (l) => logs.push(l) }, () => {
+      if (mode === 'down') throw new Error(leak);
+      return mode === 'error' ? new Response(JSON.stringify({ ok: false, error_code: 400, description: leak }), { status: 400 }) : undefined;
+    });
+    await h.accept([inTopic(11, { document: { file_id: 'mine' } })]);
+    const raw: string[] = [];
+    const all = async () => {
+      const answers = [await ask(SHOP, `/bot${TOKEN}/getFile`, { file_id: 'mine' }), await ask(SHOP, `/bot${TOKEN}/sendMessage`, { text: 'x' })];
+      if (mode !== 'ok') answers.push(await ask(SHOP, `/file/bot${TOKEN}/photos/file%201.jpg`));
+      raw.push(...answers.map((a) => a.raw));
+      return answers.map((a) => a.status);
+    };
+    expect(await all()).toEqual([200, 200]);
+    mode = 'error';
+    expect(await all()).toEqual([400, 400, 502]);
+    mode = 'down';
+    expect(await all()).toEqual([502, 502, 502]);
+    expect(logs).toHaveLength(4);
+    expect([...raw, ...logs].join('\n')).not.toContain(TOKEN.split(':')[1]);
   });
 });

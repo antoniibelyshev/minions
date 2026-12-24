@@ -8,18 +8,21 @@
 //   same updates come again; an update already in the queue is not added twice.
 // - The project confirms by asking with a higher offset (pending()), as with Telegram itself.
 // - Each project with a topic has a Unix socket (0600) that speaks the Bot API over HTTP; the socket identifies the project.
+//   It is limited to that topic: chat and topic are set here, only listed methods and fields go on, and polls, files and
+//   replied-to messages must be the project's own (<project id>.owned.json next to its queue, and polls.json).
 //   The bot token stays in this process: a caller's own `/bot<...>/` part is ignored, and no answer or log carries it.
 // - Everything the server sends into the group goes through one paced queue (Pacer).
 import { EventEmitter, once } from 'node:events';
 import { chmod, rm } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { finished } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import { finished, pipeline } from 'node:stream/promises';
 import { z } from 'zod';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
-import { defaultSleep, isForwarded, retryAfterMs, type Fetch, type TelegramChat, type TelegramMessage, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
+import { UPLOAD_TIMEOUT_MS, defaultSleep, isForwarded, retryAfterMs, type Fetch, type TelegramChat, type TelegramMessage, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
 import { loadRegistry, type Registry } from './registry.js';
 
@@ -29,8 +32,11 @@ export const HUB_UPDATES = ['message', 'edited_message', 'poll_answer', 'callbac
 export const QUEUE_MAX = 500;
 /** Polls remembered; the oldest are forgotten first. */
 const POLLS_MAX = 1000;
-/** Bytes kept of one request on a project's socket. */
+/** Message ids, and file ids with file paths, remembered per project; the oldest are forgotten first. */
+const OWNED_MAX = 2000;
+/** Bytes kept of one request on a project's socket; an upload may have Telegram's 50 MB and some room for the form. */
 const BODY_MAX = 1024 * 1024;
+const UPLOAD_MAX = 51 * BODY_MAX;
 /** Telegram's own limits for getUpdates: seconds of a long poll, updates per answer. */
 const LONG_POLL_MAX_SECS = 50;
 const UPDATES_MAX = 100;
@@ -40,6 +46,7 @@ const MINUTE_MS = 60_000;
 
 const serviceDir = () => join(hostRoot(), 'service');
 export const queueFile = (projectId: string) => join(serviceDir(), 'queue', `${projectId}.json`);
+const ownedFile = (projectId: string) => join(serviceDir(), 'queue', `${projectId}.owned.json`);
 export const pollsFile = () => join(serviceDir(), 'polls.json');
 export const socketFile = (projectId: string) => join(serviceDir(), `${projectId.slice(0, 8)}.sock`);
 
@@ -50,11 +57,24 @@ export function socketPathProblem(): string | null {
   return bytes <= max ? null : `the project sockets in ${serviceDir()} would have paths of ${bytes} bytes and this system allows ${max}: use a shorter MINIONS_HOME`;
 }
 
+/** The sends a project may make and the plain fields passed on. send() adds what it checks itself; anything else in a request is left out. */
+const SENDS = new Map([
+  ['sendMessage', ['text', 'parse_mode', 'disable_web_page_preview']],
+  ['sendPoll', ['question', 'is_anonymous', 'allows_multiple_answers']],
+  ['stopPoll', []],
+  ['sendPhoto', ['caption']],
+  ['sendDocument', ['caption']],
+  ['sendChatAction', ['action']],
+]);
+/** The field that holds the uploaded file. */
+const UPLOADS = new Map([['sendPhoto', 'photo'], ['sendDocument', 'document']]);
+
 /** A request the hub itself refuses, in the Bot API's shape. Never 401, 404 or 409: the client reads those as a rejected token or a second poller. */
 class Refusal extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
-interface Answer { status: number; body: { ok?: boolean; result?: unknown; error_code?: number; description?: string } }
+type Fields = Record<string, unknown>;
+interface Answer { status: number; body: { ok?: boolean; result?: unknown; error_code?: number; description?: string; parameters?: { retry_after?: number } } }
 
 type GroupMessage = TelegramMessage & { message_thread_id?: number; is_topic_message?: boolean; sender_chat?: TelegramChat; migrate_to_chat_id?: number };
 type GroupUpdate = TelegramUpdate & { my_chat_member?: { chat?: TelegramChat; new_chat_member?: { status?: string; can_manage_topics?: boolean } } };
@@ -65,8 +85,9 @@ const QueueSchema = z.object({
   /** Updates were dropped since the project last confirmed; the topic was told once. */
   overflowed: z.boolean().optional(),
 }).strict();
-/** Poll id and project id, oldest first. */
-const PollsSchema = z.object({ version: z.literal(1), polls: z.array(z.tuple([z.string(), z.string()])) }).strict();
+/** Poll id, project id and the poll's message id, oldest first. */
+const PollsSchema = z.object({ version: z.literal(1), polls: z.array(z.tuple([z.string(), z.string(), z.number().optional()])) }).strict();
+const OwnedSchema = z.object({ version: z.literal(1), messages: z.array(z.number()), files: z.array(z.string()) }).strict();
 
 type Sleep = (ms: number, signal?: AbortSignal) => Promise<void>;
 interface Send { run: () => Promise<void>; drop: (why: string) => void; gone?: AbortSignal }
@@ -234,10 +255,10 @@ export class TopicHub {
   }
 
   /** Remembers which project sent a poll: a vote names neither chat nor topic. */
-  recordPoll(projectId: string, pollId: string): Promise<void> {
+  recordPoll(projectId: string, pollId: string, messageId?: number): Promise<void> {
     return this.serial(async () => {
       await ensureDir(serviceDir(), 0o700);
-      await writeJson(pollsFile(), { version: 1, polls: [...await this.polls(), [pollId, projectId]].slice(-POLLS_MAX) }, { mode: 0o600 });
+      await writeJson(pollsFile(), { version: 1, polls: [...await this.polls(), messageId === undefined ? [pollId, projectId] : [pollId, projectId, messageId]].slice(-POLLS_MAX) }, { mode: 0o600 });
     });
   }
 
@@ -258,11 +279,22 @@ export class TopicHub {
       if (q.updates.some((x) => x.update_id === u.update_id)) return false;
       const updates = [...q.updates, u];
       const overflowed = q.overflowed === true || updates.length > QUEUE_MAX;
-      await ensureDir(join(serviceDir(), 'queue'), 0o700);
+      const files: string[] = [];
+      JSON.stringify(u, (key, v: unknown) => { if (key === 'file_id' && typeof v === 'string') files.push(v); return v; });
+      const id = (u.message ?? u.edited_message)?.message_id;
+      await this.own(projectId, id === undefined ? [] : [id], files); // first: what the project can see it can also use
       await writeJson(queueFile(projectId), { version: 1, updates: updates.slice(-QUEUE_MAX), ...(overflowed ? { overflowed } : {}) }, { mode: 0o600 });
       this.arrivals.emit(projectId);
       return overflowed && !q.overflowed;
     });
+  }
+
+  /** Remembers message ids and files as the project's. Call inside serial(). */
+  private async own(projectId: string, messages: number[], files: string[]): Promise<void> {
+    const had = await this.owned(projectId);
+    const add = <T>(old: T[], more: T[]) => [...old.filter((x) => !more.includes(x)), ...more].slice(-OWNED_MAX);
+    await ensureDir(join(serviceDir(), 'queue'), 0o700);
+    await writeJson(ownedFile(projectId), { version: 1, messages: add(had.messages, messages), files: add(had.files, files) }, { mode: 0o600 });
   }
 
   /** Opens a socket for every project with a topic and closes the others'. One that cannot be opened is logged and tried again on the next call. */
@@ -300,12 +332,14 @@ export class TopicHub {
   private strip(text: string): string { return text.split(this.o.token).join('[REDACTED_BOT_TOKEN]'); }
   private clean(text: string): string { return redact(this.strip(text)); }
 
-  /** One request on a project's socket: `/bot<ignored>/<method>`. */
+  /** One request on a project's socket: `/bot<ignored>/<method>` or `/file/bot<ignored>/<path>`. */
   private async handle(projectId: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
     const end = new AbortController();
     res.on('close', () => end.abort());
     let answer: Answer;
     try {
+      const file = /^\/file\/bot[^/]*\/(.+)$/.exec(req.url ?? '')?.[1];
+      if (file) return await this.download(projectId, file, res, end.signal);
       answer = await this.call(projectId, /^\/bot[^/]*\/([A-Za-z]{1,40})$/.exec(req.url ?? '')?.[1], req, end);
     } catch (e) {
       await finished(req.resume()).catch(() => undefined); // read to the end: a caller still sending would get a broken pipe, not the answer
@@ -322,8 +356,68 @@ export class TopicHub {
     switch (method) {
       case 'getMe': return this.telegram(method, {});
       case 'getUpdates': return { status: 200, body: { ok: true, result: await this.updates(projectId, await readBody(req), end) } };
-      default: throw new Refusal(403, `the method ${method ?? '(none)'} is not available to a project`);
+      case 'getFile': return this.getFile(projectId, (await readBody(req)).file_id);
     }
+    if (method === undefined || !SENDS.has(method)) throw new Refusal(403, `the method ${method ?? '(none)'} is not available to a project`);
+    return this.send(projectId, method, await readBody(req, UPLOADS.has(method) ? UPLOAD_MAX : BODY_MAX), end.signal);
+  }
+
+  /** One send into the project's topic, on its turn. A refusal comes before the queue, so it costs nobody a turn. */
+  private async send(projectId: string, method: string, body: Fields, gone: AbortSignal): Promise<Answer> {
+    const topicId = (await loadRegistry()).projects[projectId]?.topicId;
+    if (topicId === undefined) throw new Refusal(403, 'this project has no topic');
+    if (body.reply_markup != null) throw new Refusal(403, 'reply_markup is not available to a project');
+    const out: Fields = {};
+    for (const k of SENDS.get(method)!) if (['string', 'number', 'boolean'].includes(typeof body[k])) out[k] = body[k];
+    if (method === 'stopPoll') {
+      out.message_id = Number(body.message_id);
+      if (!(await this.polls()).some(([, project, message]) => project === projectId && message === out.message_id)) throw new Refusal(403, 'this project sent no such poll');
+    } else out.message_thread_id = topicId;
+    if (method === 'sendPoll') out.options = pollOptions(body.options);
+    const upload = UPLOADS.get(method);
+    if (upload) {
+      if (!(body[upload] instanceof Blob)) throw new Refusal(400, `${method} needs an uploaded file in ${upload}, not a file id or a URL`);
+      out[upload] = body[upload];
+    }
+    const reply = (method === 'stopPoll' || method === 'sendChatAction') ? undefined : replyOf(body);
+    if (reply) {
+      if (!(await this.owned(projectId)).messages.includes(reply.message_id)) throw new Refusal(403, 'the message to reply to is not one this project received or sent');
+      out.reply_parameters = reply;
+    }
+    const answer = await this.pacer.enqueue(projectId, async () => {
+      const a = await this.telegram(method, { ...out, chat_id: this.group }); // read now: the group may have migrated while this waited
+      if (a.status === 429) throw Object.assign(new Error('Telegram asked the bot to wait'), { details: { retryAfterMs: (a.body.parameters?.retry_after ?? 5) * 1000 } });
+      return a;
+    }, gone);
+    const sent = answer.body.result as TelegramMessage | undefined;
+    const id = sent?.message_id;
+    if (typeof id === 'number') {
+      const writes = [this.serial(() => this.own(projectId, [id], []))];
+      if (sent?.poll?.id) writes.push(this.recordPoll(projectId, sent.poll.id, id));
+      // The message is out: an error answer would make the project send it again.
+      for (const w of await Promise.allSettled(writes)) if (w.status === 'rejected') this.o.log(`topic hub: could not remember a message of project ${projectId.slice(0, 8)}: ${this.clean(String(w.reason))}`);
+    }
+    return answer;
+  }
+
+  private async getFile(projectId: string, id: unknown): Promise<Answer> {
+    if (typeof id !== 'string' || !(await this.owned(projectId)).files.includes(id)) throw new Refusal(403, 'this project received no such file');
+    const answer = await this.telegram('getFile', { file_id: id });
+    const path = (answer.body.result as { file_path?: unknown } | undefined)?.file_path;
+    if (typeof path === 'string') await this.serial(() => this.own(projectId, [], [path]));
+    return answer;
+  }
+
+  /** Streams a file whose path getFile gave to this project; `path` is as it stands in the URL. */
+  private async download(projectId: string, path: string, res: ServerResponse, gone: AbortSignal): Promise<void> {
+    if (!(await this.owned(projectId)).files.some((f) => f.split('/').map(encodeURIComponent).join('/') === path)) throw new Refusal(403, 'this project received no such file');
+    const r = await this.reach(`file/bot${this.o.token}/${path}`, { signal: AbortSignal.any([gone, AbortSignal.timeout(UPLOAD_TIMEOUT_MS)]) });
+    if (!r.ok || !r.body) {
+      await r.body?.cancel();
+      throw new Refusal(502, `Telegram did not serve the file (${r.status})`);
+    }
+    res.writeHead(200, { 'content-type': 'application/octet-stream' });
+    await pipeline(Readable.fromWeb(r.body as Parameters<typeof Readable.fromWeb>[0]), res);
   }
 
   /** The long poll of a project, from its own queue. */
@@ -339,14 +433,23 @@ export class TopicHub {
     } finally { clearTimeout(timer); end.abort(); }
   }
 
-  /** One call to Telegram, its answer passed on. The error of a failed fetch can carry the URL, and so the token: it is not. */
-  private async telegram(method: string, fields: Record<string, unknown>): Promise<Answer> {
-    const r = await (this.o.fetch ?? fetch)(`https://api.telegram.org/bot${this.o.token}/${method}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(fields), signal: AbortSignal.timeout(15_000),
-    }).catch(() => { throw new Refusal(502, 'could not reach the Telegram Bot API'); });
+  /** One call to Telegram, its answer passed on; a form when it uploads a file. */
+  private async telegram(method: string, fields: Fields): Promise<Answer> {
+    let init: RequestInit = { headers: { 'content-type': 'application/json' }, body: JSON.stringify(fields), signal: AbortSignal.timeout(15_000) };
+    if (UPLOADS.has(method)) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(fields)) if (v instanceof Blob) form.append(k, v); else form.append(k, typeof v === 'string' ? v : JSON.stringify(v));
+      init = { body: form, signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS) };
+    }
+    const r = await this.reach(`bot${this.o.token}/${method}`, { method: 'POST', ...init });
     const body = await r.json().catch(() => null) as Answer['body'] | null;
     if (!body) throw new Refusal(502, `Telegram gave no readable answer (${r.status})`);
     return { status: r.status, body };
+  }
+
+  /** The error of a failed fetch can carry the URL, and so the token: it is not passed on. */
+  private reach(path: string, init: RequestInit): Promise<Response> {
+    return (this.o.fetch ?? fetch)(`https://api.telegram.org/${path}`, init).catch(() => { throw new Refusal(502, 'could not reach the Telegram Bot API'); });
   }
 
   /** Queued, not awaited: polling goes on while the notice waits for its turn. */
@@ -357,6 +460,7 @@ export class TopicHub {
   }
 
   private async queue(projectId: string): Promise<z.infer<typeof QueueSchema>> { return await readJsonIfExists(queueFile(projectId), QueueSchema) ?? { version: 1, updates: [] }; }
+  private async owned(projectId: string): Promise<z.infer<typeof OwnedSchema>> { return await readJsonIfExists(ownedFile(projectId), OwnedSchema) ?? { version: 1, messages: [], files: [] }; }
   private async polls() { return (await readJsonIfExists(pollsFile(), PollsSchema))?.polls ?? []; }
 
   /** One read-modify-write at a time: polling and a project's confirmation touch the same files. */
@@ -369,15 +473,37 @@ export class TopicHub {
 
 const closeServer = (server: Server) => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); });
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+/** A form carries a nested value as JSON text. */
+function nested(v: unknown): unknown {
+  try { return typeof v === 'string' ? JSON.parse(v) : v; } catch { return undefined; }
+}
+
+/** The text of each option, nothing else: an option can also name a file. */
+function pollOptions(v: unknown): { text: string }[] {
+  const options = nested(v);
+  const texts = Array.isArray(options) ? options.map((o: unknown) => (typeof o === 'string' ? o : (o as Fields | null)?.text)) : [undefined];
+  if (!texts.every((t) => typeof t === 'string')) throw new Refusal(400, 'options must be a list of texts');
+  return texts.map((text) => ({ text }));
+}
+
+/** The reply a request asks for, in the current or the older form, without a chat or a quote. */
+function replyOf(body: Fields): { message_id: number; allow_sending_without_reply: boolean } | undefined {
+  if (body.reply_parameters == null && body.reply_to_message_id == null) return undefined;
+  const r = (body.reply_parameters == null ? { ...body, message_id: body.reply_to_message_id } : nested(body.reply_parameters)) as Fields | null | undefined;
+  return { message_id: Number(r?.message_id), allow_sending_without_reply: String(r?.allow_sending_without_reply) === 'true' };
+}
+
+async function readBody(req: IncomingMessage, max = BODY_MAX): Promise<Fields> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const c of req as AsyncIterable<Buffer>) if ((size += c.length) <= BODY_MAX) chunks.push(c);
-  if (size > BODY_MAX) throw new Refusal(413, 'the request is too large');
+  for await (const c of req as AsyncIterable<Buffer>) if ((size += c.length) <= max) chunks.push(c);
+  if (size > max) throw new Refusal(413, 'the request is too large');
   if (!size) return {};
+  const type = req.headers['content-type'] ?? '';
   try {
+    if (/^multipart\/form-data/i.test(type)) return Object.fromEntries(await new Response(Buffer.concat(chunks), { headers: { 'content-type': type } }).formData());
     const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (typeof body === 'object' && body !== null) return body as Record<string, unknown>;
+    if (typeof body === 'object' && body !== null) return body as Fields;
   } catch { /* refused below */ }
-  throw new Refusal(400, 'the request body is not a JSON object');
+  throw new Refusal(400, 'the request body is not a JSON object or a form');
 }
