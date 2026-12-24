@@ -194,7 +194,7 @@ function usageRows(db: RuntimeDb): UsageRow[] {
   return out;
 }
 
-interface KeyTally { key: string; scope: 'lease' | 'session'; taskId: string | null; tokens: number; model: string | null; components?: UsageComponents }
+export interface KeyTally { key: string; scope: 'lease' | 'session'; taskId: string | null; tokens: number; model: string | null; components?: UsageComponents }
 
 const COMPONENT_KEYS = ['input', 'cacheRead', 'cacheWrite', 'output'] as const;
 const isComponents = (c: unknown): c is UsageComponents => typeof c === 'object' && c !== null && COMPONENT_KEYS.every((k) => typeof (c as Record<string, unknown>)[k] === 'number');
@@ -225,6 +225,17 @@ function tally(rows: UsageRow[], since?: string): KeyTally[] {
       tokens: Math.max(0, r.data.tokens - (b?.data.tokens ?? 0)), model: r.data.model, ...(components ? { components } : {}),
     };
   });
+}
+
+/** The tally of the figures recorded in [since, until), a session entry with its role and session key (the measured report, cost-report.ts). */
+export function usageEntries(db: RuntimeDb, since?: string, until?: string): (KeyTally & { role?: string; sessionKey?: string; firstAt: string })[] {
+  const rows = usageRows(db).filter((r) => !until || r.at < until);
+  const info = new Map<string, { role?: string; sessionKey?: string; firstAt: string }>();
+  for (const r of rows) {
+    const { role, sessionKey } = r.data as UsageEventData & { sessionKey?: string };
+    info.set(r.data.key, { ...(role ? { role } : {}), ...(sessionKey ? { sessionKey } : {}), firstAt: info.get(r.data.key)?.firstAt ?? r.at });
+  }
+  return tally(rows, since).map((t) => ({ ...t, ...info.get(t.key)! }));
 }
 
 export interface SpendFigures { tokens: number; attempts: number; estimatedUsd?: number }
