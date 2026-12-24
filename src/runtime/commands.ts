@@ -698,7 +698,7 @@ export function register(program: Command): void {
   const withExperiment = (c: Command) => c
     .option('--experiment <id>', 'make the change a time-boxed process experiment under this id: kept when --threshold is met, rolled back when it is missed (needs --landed, --metric and --threshold)')
     .option('--landed <n>', 'experiment: evaluate once this many tasks landed after the change')
-    .option('--metric <name>', 'experiment: median_tokens | median_wall_ms | repair_rate | approval_rate | landed_count')
+    .option('--metric <name>', 'experiment: median_tokens | median_wall_ms | repair_rate | approval_rate | landed_count | integration_retries | conflicts')
     .option('--threshold <expr>', 'experiment: what keeps the change, e.g. "median_tokens <= 0.8*baseline and repair_rate <= baseline+0.05"')
     .option('--baseline-landed <n>', 'experiment: landed tasks before the change that make the baseline (default: --landed)')
     .option('--project-note <text>', 'experiment: free text kept with the record')

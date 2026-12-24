@@ -830,6 +830,14 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
   a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
+- **Conflict counts** (task-264.3), also computed on read, so older tasks have them. `retryCauses` splits
+  `integrationRetries`: `conflict`, and `approvalRequeue` (the same head queued again after the owner's merge approval);
+  the rest are red, refused or transient runs. `reviewerConflicts` counts request-changes results with a finding that
+  reports a merge conflict with the base; these never become a retry. The rule reads the text and is narrow, because a
+  wrong hit is worse than a miss: a conflict marker, or one sentence that says the branch conflicts with `main` or the
+  base, or that merging it conflicts; not when the sentence says there is none or it was resolved. `preReviewConflicts`
+  is reserved for the check before the review and absent until it exists. The experiment metrics (Decision 29) are
+  `integration_retries` and `conflicts` (`retryCauses.conflict` plus `reviewerConflicts`), both per landed task.
 - **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
   its `minions status --json`, one after another (never opening another project's DB, never starting a runtime), and
   shows the `sinceRetro` line, tokens today and total, queue and workers per project plus totals; unreachable is a row.
