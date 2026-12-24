@@ -89,6 +89,7 @@ import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarg
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { worktreeVerifier } from './verify-step.js';
+import { checkMerge } from './integration.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus, type KickInputs } from './integration-status.js';
@@ -1027,6 +1028,7 @@ export function register(program: Command): void {
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
         verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
+        mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).
         idleFacts: async (tasks) => {

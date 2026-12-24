@@ -836,7 +836,7 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
   reports a merge conflict with the base; these never become a retry. The rule reads the text and is narrow, because a
   wrong hit is worse than a miss: a conflict marker, or one sentence that says the branch conflicts with `main` or the
   base, or that merging it conflicts; not when the sentence says there is none or it was resolved. `preReviewConflicts`
-  is reserved for the check before the review and absent until it exists. The experiment metrics (Decision 29) are
+  counts the conflicts found by the [check before the review](local-auto-integration.md#merge-stage) (`conflict-check` evidence). The experiment metrics (Decision 29) are
   `integration_retries` and `conflicts` (`retryCauses.conflict` plus `reviewerConflicts`), both per landed task.
 - **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
   its `minions status --json`, one after another (never opening another project's DB, never starting a runtime), and

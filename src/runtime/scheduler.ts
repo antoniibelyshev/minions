@@ -24,9 +24,10 @@ import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
 import { assertBudgetAllowsStart, billingOf, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type Billing, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
 import { gateGit } from './git-hardening.js';
+import type { MergeTreeResult } from './isolated-git.js';
 import { briefMaturity, maturityReport, type MaturityReport } from './maturity.js';
 import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
-import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
+import { CONFLICT_CHECK_EVIDENCE, enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
 import { runtimeProjectFacts } from './change-requests.js';
 import { claimBase, teamRecord } from './team-base.js';
@@ -251,7 +252,7 @@ export interface TaskBrief {
   testMaturity?: string[];
   /** Present when the previous stage of this task was wound down by a drain (upgrade): continue from its checkpoint. */
   resume?: DrainResume;
-  /** Present when the stage only repairs (producer) or re-reviews (gate) an integration conflict of an approved head. */
+  /** Present when the stage only repairs (producer) a conflict with the base, or re-reviews (gate) that repair of an approved head. */
   merge?: MergeScope;
   /**
    * The lease's own disk-backed, exec-allowed scratch dir (set by claimWithBrief): the worker uses it as TMPDIR
@@ -270,7 +271,16 @@ export interface TaskBrief {
 }
 
 /** The merge stage (docs/design/local-auto-integration.md): what the conflict was, and what this worker is limited to. */
-export interface MergeScope { approvedHead: string; conflict: string; instruction: string }
+export interface MergeScope {
+  /** Who found the conflict: the integrator, or the check before the review. */
+  source: 'integrator' | 'pre-review';
+  /** Absent for `pre-review`: that head was not reviewed yet. */
+  approvedHead?: string;
+  conflict: string; instruction: string;
+}
+
+/** A conflict of a task's head with the base that no later check or integration replaced. */
+interface OpenConflict { source: MergeScope['source']; head: string; base: string | null; detail: string | null; since: Lease[] }
 
 /** The checkpoint a drained worker left: its partial result and the head it committed (`wip:` commit). */
 export interface DrainResume {
@@ -561,20 +571,30 @@ export class Scheduler {
   }
 
   /**
-   * The conflict of the task's latest integration, with the leases recorded since (drained and released ones do not
-   * count); null when that integration did not end in a conflict.
+   * The task's open conflict with the base, with the leases recorded since (drained and released ones do not count): the
+   * latest check before the review when it found one and no integration was queued after it, else the latest integration
+   * when it ended in one. A clean check therefore uncovers the integration conflict its merge stage repaired.
    */
-  private openConflict(taskId: string): { row: IntegrationRow; since: Lease[] } | null {
+  private openConflict(taskId: string): OpenConflict | null {
     const row = integrationRows(this.db, taskId).at(-1);
-    if (row?.phase !== 'conflict' || !row.ended_at) return null;
+    const check = this.db.evidenceOfKind(taskId, CONFLICT_CHECK_EVIDENCE).at(-1);
+    let found: Omit<OpenConflict, 'since'>, at: string;
+    if (check?.outcome === 'conflict' && !(row && row.queued_at > check.recorded_at)) {
+      const d = JSON.parse(check.details_json ?? '{}') as { base?: string; detail?: string };
+      found = { source: 'pre-review', head: check.head_sha, base: d.base ?? null, detail: d.detail ?? null };
+      at = check.recorded_at;
+    } else if (row?.phase === 'conflict' && row.ended_at) {
+      found = { source: 'integrator', head: row.head_sha, base: row.base_sha, detail: row.detail };
+      at = row.ended_at;
+    } else return null;
     const since = this.db.leases({ taskId, all: true })
-      .filter((l) => l.started_at >= row.ended_at! && (l.status === 'completed' || l.status === 'unvalidated') && !this.wasDrained(l));
-    return { row, since };
+      .filter((l) => l.started_at >= at && (l.status === 'completed' || l.status === 'unvalidated') && !this.wasDrained(l));
+    return { ...found, since };
   }
 
   /**
-   * Whether the task's next producer stage is a merge stage: the integrator reported a conflict and nothing was recorded
-   * since. A failed merge attempt, a red verification or a reviewer finding after it is a normal repair again.
+   * Whether the task's next producer stage is a merge stage: the integrator or the check before the review reported a
+   * conflict and nothing was recorded since. A failed merge attempt, a red verification or a reviewer finding after it is a normal repair again.
    */
   private isMergeStage(task: Task, def: RoleDef): boolean {
     // At the repair limit the coordinator replans and may rewrite the task: that needs a normal attempt.
@@ -587,8 +607,15 @@ export class Scheduler {
     const open = this.openConflict(task.id);
     if (!open) return undefined;
     const base = this.config.git.baseBranch;
-    const approvedHead = open.row.head_sha;
-    const scope = { approvedHead, conflict: open.row.detail ?? '(no detail)' };
+    const conflict = open.detail ?? '(no detail)';
+    if (open.source === 'pre-review') {
+      if (!this.isMergeStage(task, def)) return undefined;
+      // In a checkout project the team base can be ahead of the owner's branch, so the checked commit is named.
+      const target = this.checkout && open.base ? open.base : base;
+      return { source: open.source, conflict, instruction: `The task's work is complete at ${open.head} but not reviewed yet; it conflicts with ${base}, and only the merge is left. Merge the base into the branch (\`git merge ${target}\`, a merge commit, no rebase), resolve the conflicts so that both sides keep their behaviour, run the fast checks and commit. Change nothing else, except what the merge itself breaks. A full review follows.` };
+    }
+    const approvedHead = open.head;
+    const scope = { source: open.source, approvedHead, conflict };
     if (this.isMergeStage(task, def)) {
       return { ...scope, instruction: `The task's work is approved at ${approvedHead}; only the merge is left. Merge ${base} into the branch (\`git merge ${base}\`, a merge commit, no rebase), resolve the conflicts so that both sides keep their behaviour, run the fast checks and commit. Change nothing else, except what the merge itself breaks. In acceptanceEvidence refer to the approved head.` };
     }
@@ -660,7 +687,7 @@ export class Scheduler {
       const at = `stage ${plan.position + 1}/${plan.stages.length} (${stage.role}) of workflow ${plan.workflow}`;
       const why = [
         task.status === 'changes-requested' ? `changes-requested: repair (cycle ${this.db.repairCycles(task.id)}) at ${at}` : `${task.status}: ${at}`,
-        merge ? 'merge stage: only an integration conflict to resolve' : null,
+        merge ? 'merge stage: only a conflict with the base to resolve' : null,
         stage.inserted === 'legacy' ? 'stage added for a legacy status' : null,
         reset ? `workflow changed: the claim resets the position by evidence at the head${status !== task.status ? ` and moves the task to ${status}` : ''}` : null,
       ].filter(Boolean).join('; ');
@@ -983,6 +1010,8 @@ export class Scheduler {
       });
     const integ = this.integratorFinding(task.id);
     if (integ) priorFindings.push(integ);
+    const conflict = this.preReviewFinding(task.id);
+    if (conflict) priorFindings.push(conflict);
     const verify = this.verifyFinding(task.id);
     if (verify) priorFindings.push(verify);
     const resume = this.drainResume(task.id, lease, x.branch);
@@ -1492,9 +1521,61 @@ export class Scheduler {
     };
   }
 
+  /** The conflict found before the review, until a complete result follows it: repair brief input. */
+  private preReviewFinding(taskId: string): TaskBrief['priorFindings'][number] | null {
+    const open = this.openConflict(taskId);
+    if (open?.source !== 'pre-review' || open.since.some((l) => l.result_valid === 1 && (JSON.parse(l.result_json!) as WorkerResult).status === 'complete')) return null;
+    return {
+      leaseId: 'conflict-check', role: 'conflict-check', status: 'needs_changes', findings: [`conflict before the review: ${open.detail ?? '(no detail)'}`],
+      nextAction: 'Merge the base into the branch, fix the conflicts, re-test, and record the new head.',
+    };
+  }
+
   /** An owner notice of the integration (outbox; one line each). A failure to queue it is an event, never fatal. */
   private integrationNotice(n: { key: string; kind: 'approval' | 'blocker' | 'other'; taskId: string; text: string }): void {
     try { enqueueNotice(this.db, { ...n, text: n.text.slice(0, 3_900) }, () => this.now()); } catch (e) { this.db.addEvent('integration-notice-error', n.taskId, { key: n.key, error: (e as Error).message }); }
+  }
+
+  // ---------------------------------------------------------------- the check before the review (local-auto-integration.md, "Merge stage")
+
+  /**
+   * Checks an engineer's just recorded `head` against the current base (the one a claim would start from) and records
+   * the outcome. A conflict sends the task to the merge stage with a counted repair cycle, as an integration conflict
+   * does; clean or an error (no base, git failed, a custom merge driver) changes nothing. null: no stage follows, or the
+   * task moved on during the check.
+   */
+  async checkConflict(taskId: string, head: string, merge: (base: string, head: string) => Promise<MergeTreeResult>): Promise<{ message: string; hold?: { kind: 'replan'; message: string } } | null> {
+    const cfg = this.config;
+    const st = this.db.taskStage(taskId);
+    const stages = st ? parseStages(st.stages_json) : null;
+    if (!st || !stages || st.position >= stages.length) return null;
+    const branch = cfg.git.baseBranch;
+    let base: string | null = null;
+    let r: MergeTreeResult;
+    try {
+      base = this.checkout ? await claimBase(this.layout.repo, branch, teamRecord(this.db)) : (await resolveBaseBranch(this.layout.repo, branch)).sha;
+      r = await merge(base, head);
+    } catch (e) { r = { state: 'error', message: (e as Error).message }; }
+    const task = await this.backlog.getTask(taskId);
+    if (await headOf(this.layout.repo, this.branchForTask(task).branch) !== head || this.db.activeLeases().some((l) => l.task_id === taskId)) return null;
+    const outcome = r.state === 'clean' || r.state === 'conflict' ? r.state : 'error';
+    const detail = r.state === 'conflict' ? `merging ${head} into ${branch} (${base}) conflicts in: ${r.files.join(', ')}` : r.state === 'clean' ? null : r.message;
+    let cycles = 0;
+    this.db.transaction(() => {
+      this.db.addEvidence({ task_id: taskId, head_sha: head, kind: CONFLICT_CHECK_EVIDENCE, config_revision: cfg.configRevision,
+        outcome, details_json: JSON.stringify({ base, detail: detail?.slice(0, 3_000) ?? null }) });
+      if (outcome !== 'conflict') return;
+      cycles = this.db.incrementRepairs(taskId);
+      this.db.setTaskStage(taskId, st.workflow, stages, repairTarget(cfg, stages, st.position));
+    });
+    if (outcome === 'clean') return { message: `conflict check: ${head.slice(0, 12)} merges cleanly into ${branch}` };
+    if (outcome === 'error') return { message: `conflict check of ${head.slice(0, 12)} failed, the normal path goes on: ${detail}` };
+    const replan = cycles >= cfg.execution.maxRepairCyclesBeforeReplan;
+    const status: TaskStatus = replan ? 'awaiting-human' : 'changes-requested';
+    const message = `conflict found before the review; task → ${status} (repair cycle ${cycles}${replan ? `, the limit ${cfg.execution.maxRepairCyclesBeforeReplan}: replan before more repairs` : ''}): ${detail}`;
+    if (status !== task.status) await this.backlog.updateTask(taskId, task.version, { status });
+    await this.note(taskId, `minions: ${message}.`);
+    return { message, ...(replan ? { hold: { kind: 'replan', message } } : {}) };
   }
 
   // ---------------------------------------------------------------- the verify step (docs/design/autonomy.md Decision 12)
