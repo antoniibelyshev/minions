@@ -27,7 +27,7 @@ import { pauseControl } from '../../src/runtime/commands.js';
 import { openDb, type RuntimeDb } from '../../src/runtime/db.js';
 import { initFromTemplate, withHome } from './fixtures.js';
 
-interface Team { id: string; name: string; repo: string; db: RuntimeDb; live: boolean; workers: number; jobs: string[]; stops: number }
+interface Team { id: string; name: string; repo: string; db: RuntimeDb; live: boolean; dispatcher: boolean; workers: number; jobs: string[]; stops: number }
 let home: ReturnType<typeof withHome>;
 let teams: Record<'shop' | 'blog', Team>;
 let service: ReturnType<typeof server>;
@@ -38,7 +38,7 @@ async function team(name: string, topicId: number | undefined): Promise<Team> {
   const paths = hostRuntimePaths(id); // a runtime that was started before
   mkdirSync(paths.bin, { recursive: true });
   writeFileSync(paths.minionsShim, '');
-  return { id, name, repo, db: openDb(join(home.root, `${name}.db`)), live: true, workers: 0, jobs: [], stops: 0 };
+  return { id, name, repo, db: openDb(join(home.root, `${name}.db`)), live: true, dispatcher: true, workers: 0, jobs: [], stops: 0 };
 }
 
 /** The runtime's CLI. */
@@ -47,8 +47,11 @@ function runtime(t: Team, args: string[]): unknown {
   switch (args[0]) {
     case 'status': return { paused: t.db.paused(), pauseChanges: t.db.pauseChanges(), draining: null, activeLeases: Array.from({ length: t.workers }, (_, i) => ({ id: `l${i}` })) };
     case 'pause': case 'resume': return pause(args[0]);
-    case 'work': return { jobs: t.jobs.map((state) => ({ state })) };
-    case 'coordinator': if (args[1] === 'sync') t.live = true; return {};
+    case 'work': return args[1] === 'autopilot' ? { dispatcher: t.dispatcher ? 'live' : 'stale' } : { jobs: t.jobs.map((state) => ({ state })) };
+    case 'coordinator':
+      if (args[1] === 'sync') t.live = t.dispatcher = true;
+      if (args[1] === 'stop-helpers') t.dispatcher = false;
+      return {};
     default: return {};
   }
 }
@@ -158,6 +161,27 @@ describe('sleep and wake', () => {
     open();
     await service.idle();
     expect([shop.stops, shop.live, shop.db.paused().starts]).toEqual([0, true, false]);
+  });
+
+  it.each([['worker', { workers: 1 }], ['job', { jobs: ['running'] }]])('without a coordinator, a park still waits for a %s of the live dispatcher', async (what, work) => {
+    const { shop } = teams;
+    Object.assign(shop, { live: false, ...work });
+    await service.say('sleep shop');
+    expect(service.told).toEqual([expect.stringContaining(`it waits for 1 ${what}.`)]);
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, shop.dispatcher, shop.db.paused().starts, (await entry(shop)).sleeping]).toEqual([0, true, true, true]);
+    Object.assign(shop, { workers: 0, jobs: [] });
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, shop.dispatcher, service.told.at(-1)]).toEqual([1, false, 'shop is asleep.']);
+  });
+
+  it('with coordinator and dispatcher gone, as after a reboot, a leftover lease is not waited for', async () => {
+    const { shop } = teams;
+    Object.assign(shop, { live: false, dispatcher: false, workers: 1 });
+    expect(await cli(shop, 'down')).toContain('Asleep: the team is stopped');
+    expect([shop.stops, shop.db.paused().starts, await entry(shop)]).toEqual([1, false, expect.not.objectContaining({ sleeping: true })]);
   });
 
   it('a pause that a wake could not lift is lifted by the next pass', async () => {

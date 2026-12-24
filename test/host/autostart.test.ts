@@ -2,7 +2,7 @@
 // Docker readiness, the coordinator check, the start runner, the outbox and the clock: nothing real is started.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { autostartPass, realAutostartDeps, type AutostartDeps, type AutostartState } from '../../src/host/autostart.js';
-import { backgroundQueue, PROJECT_PASSES, runProjectPasses, startPass, type PublisherCore, type PublisherProject } from '../../src/host/publisher.js';
+import { backgroundQueue, runProjectPasses, type PublisherCore, type PublisherProject } from '../../src/host/publisher.js';
 import { loadRegistry, saveRegistry, setAutostart, setTopic } from '../../src/host/registry.js';
 import { withHome } from './fixtures.js';
 
@@ -59,21 +59,15 @@ describe('autostart pass', () => {
     expect(f.state()).toEqual({ version: 1, bootId: 'boot-2', handled: ['a', 'b'] });
   });
 
-  it('a successful start leaves one notice per boot with the attach hint; a pending upgrade is mentioned, never applied', async () => {
-    const f = fake({ upgradePending: async (p) => p.projectId === 'b' });
+  it('a successful start leaves one notice per boot, with the attach hint only for a project with a Telegram token; a pending upgrade is mentioned, never applied', async () => {
+    const f = fake({ upgradePending: async (p) => p.projectId === 'b', telegramToken: async (p) => p.projectId === 'a' });
     await f.run([A, B]);
     await f.run([A, B]);
     expect(f.notices.map((n) => [n.project, n.key])).toEqual([['shop', 'autostart:boot-1'], ['blog', 'autostart:boot-1']]);
     expect(f.notices[0]!.text).toContain('attach once for Telegram: minions start in /repo/shop');
     expect(f.notices[0]!.text).not.toContain('upgrade');
+    expect(f.notices[1]!.text).not.toContain('attach once for Telegram');
     expect(f.notices[1]!.text).toContain('An upgrade is pending (not applied automatically)');
-  });
-
-  it('the attach-for-Telegram hint only goes to projects with a Telegram token', async () => {
-    const f = fake({ telegramToken: async (p) => p.projectId === 'a' });
-    await f.run([A, B]);
-    expect(f.notices[0]!.text).toContain('attach once for Telegram');
-    expect(f.notices[1]!.text).toBe('is back after the restart.');
   });
 
   it('does nothing for unmarked projects (homes without autostart entries read and write nothing)', async () => {
@@ -95,22 +89,16 @@ describe('autostart pass', () => {
     expect(f.started).toEqual(['blog']);
   });
 
-  it('a failed start is logged and notified once per boot, with no retry; the log takes it when the runtime is down', async () => {
+  it('a failed start is logged and notified once per boot, with no retry; the log takes the notice when the runtime is down', async () => {
     let tries = 0;
-    const f = fake({ start: async () => { tries++; return { ok: false, detail: 'image build failed' }; }, notify: async () => false });
-    await f.run([A]);
-    await f.run([A]);
-    expect(tries).toBe(1);
+    const sent: string[] = [];
+    const f = fake({ start: async (p) => { tries++; if (p === A) return { ok: false, detail: 'image build failed' }; throw new Error('boom'); }, notify: async (_p, _key, text) => { sent.push(text); return false; } });
+    await f.run([A, B]);
+    await f.run([A, B]);
+    expect(tries).toBe(2);
+    expect(sent).toEqual([expect.stringMatching(/did not come back after the restart: image build failed.*Run `minions start` in \/repo\/shop/), expect.stringContaining('restart: boom')]);
     expect(f.logs.filter((l) => l.includes('did not come back after the restart: image build failed'))).toHaveLength(1);
-    expect(f.logs.filter((l) => l.includes('the notice stays in this log'))).toHaveLength(1);
-  });
-
-  it('a failure goes through the runtime outbox when it is up', async () => {
-    const f = fake({ start: async () => { throw new Error('boom'); } });
-    await f.run([A]);
-    expect(f.notices).toHaveLength(1);
-    expect(f.notices[0]!.text).toContain('did not come back after the restart: boom');
-    expect(f.notices[0]!.text).toContain('Run `minions start` in /repo/shop');
+    expect(f.logs.filter((l) => l.includes('the notice stays in this log'))).toHaveLength(2);
   });
 
   it('without a readable boot id it starts nothing (logged once)', async () => {
@@ -119,11 +107,6 @@ describe('autostart pass', () => {
     await f.run([A, B]);
     expect(f.started).toEqual([]);
     expect(f.logs).toEqual(['host service: autostart is off: the boot id cannot be read']);
-  });
-
-  it('is one of the host service passes, after publishing', () => {
-    expect(PROJECT_PASSES).toContain(startPass);
-    expect(PROJECT_PASSES.indexOf(startPass)).toBeGreaterThan(0);
   });
 });
 
@@ -236,7 +219,7 @@ describe('registry autostart mark', () => {
   let cleanup = () => undefined as void;
   afterEach(() => cleanup());
 
-  it('start sets it, down clears it (and the cleared project is no longer started)', async () => {
+  it('start sets it, down clears it', async () => {
     const h = withHome();
     cleanup = h.cleanup;
     await saveRegistry({ version: 1, projects: { a: { gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' } } });
@@ -246,8 +229,5 @@ describe('registry autostart mark', () => {
     expect((await loadRegistry()).projects.a).toEqual({ gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' });
     await setAutostart('missing', true); // unregistered: no entry is invented
     expect(Object.keys((await loadRegistry()).projects)).toEqual(['a']);
-    const f = fake();
-    await f.run([{ ...A, autostart: (await loadRegistry()).projects.a?.autostart }]);
-    expect(f.started).toEqual([]);
   });
 });

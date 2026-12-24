@@ -7,8 +7,8 @@
 // - <project dir>/sleep.json names the pause that sleep made (the upgrade's marker and inheritedPause rule). An owner's
 //   own pause, made before or during the sleep, is another `controls` event and stays after the wake.
 // - The minute pass checks a waiting park; only its final stop goes into the background queue, which checks again.
-// - A coordinator that is already gone (a reboot, a crash) is not waited for: nothing would finish its work before the
-//   wake, whose recovery takes it over.
+// - The detached dispatcher outlives its coordinator and goes on with the work, so a park waits while either is live. With
+//   both gone (a reboot) it does not: nothing would finish the work before the wake, whose recovery takes it over.
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { displayText } from '../core/control-chars.js';
@@ -56,8 +56,9 @@ const ask = async <T>(h: Pick<RuntimeHandle, 'exec'>, ...args: string[]) => pars
 
 /** Pauses starts (unless they are) and says what the park waits for; null: the team can be stopped. */
 export async function parkWaits(id: string, d: SleepDeps): Promise<string | null> {
-  const h = await d.live(id) ? await d.handle(id) : null;
+  const h = await d.handle(id);
   if (!h) return null;
+  if (!(await d.live(id)) && (await ask<{ dispatcher: string }>(h, 'work', 'autopilot', 'status')).dispatcher !== 'live') return null;
   let s = await ask<StatusReport>(h, 'status');
   if (!s.paused.starts) {
     const marker: UpgradeMarker = { pausedStarts: true, at: new Date().toISOString() };
