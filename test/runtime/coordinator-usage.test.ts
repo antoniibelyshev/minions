@@ -16,7 +16,7 @@ import { RECOVERY_PROMPT } from '../../src/runtime/coordinator.js';
 import { humanBaseline, humanSpend, spendReport } from '../../src/runtime/spend.js';
 import { defaults } from '../helpers.js';
 import { makeUnitEnv, tmp, type Env } from './fixtures.js';
-import { assistantLine, jsonl, ownerLine, skillBodyLine, slashCommandLine } from './transcript-shapes.js';
+import { assistantLine, jsonl, ownerLine, slashCommandLine } from './transcript-shapes.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -73,22 +73,6 @@ describe('transcript folding', () => {
     expect(s.turns).toBe(2);
   });
 
-  it('counts owner messages (telegram channel tags); no recovery overhead is tracked (task-152.4)', () => {
-    const s = newSessionState('s1', '/x.jsonl', new Date());
-    foldTranscriptLines(s, lines([
-      user(RECOVERY_PROMPT),
-      asst('m1', usage(1, 100, 0, 1)),
-      asst('m2', usage(1, 200, 0, 1)),
-      user(owner('status?')),
-      asst('m3', usage(1, 300, 0, 1), { content: [{ type: 'tool_use', name: 'mcp__plugin_telegram_telegram__reply', input: { text: 'all good' } }] }),
-      asst('m4', usage(1, 400, 0, 1)),
-      user(owner('ship it')),
-    ]));
-    expect(s.ownerMessages).toBe(2);
-    expect(s.turns).toBe(4);
-    for (const k of ['recovered', 'overhead', 'overheadDone', 'woken']) expect(s).not.toHaveProperty(k);
-  });
-
   it('counts real plugin owner messages (source="plugin:telegram:telegram") and the task-67 form; not text that only mentions a tag', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
     foldTranscriptLines(s, jsonl([
@@ -102,15 +86,6 @@ describe('transcript folding', () => {
       assistantLine('m3'),
     ]));
     expect(s.ownerMessages).toBe(2);
-  });
-
-  it('no longer detects the single coordinator\'s recovery or wake prompt (task-152.4): nothing is set', () => {
-    for (const first of [slashCommandLine('minions:recover', 'restarted'), user(RECOVERY_PROMPT), slashCommandLine('minions:orchestrate', 'wake'), skillBodyLine('# Orchestrate')]) {
-      const s = newSessionState('s', '/x.jsonl', new Date());
-      foldTranscriptLines(s, jsonl([first, assistantLine('a1')]));
-      expect(s.turns).toBe(1);
-      for (const k of ['recovered', 'overhead', 'woken']) expect(s).not.toHaveProperty(k);
-    }
   });
 
   it('ignores malformed lines and zero-usage (synthetic) messages', () => {

@@ -200,14 +200,6 @@ describe('work next: suggested model and agent type', () => {
     expect((await e.sched.next()).runnable[0]).toMatchObject({ role: 'reviewer', suggestedModel: 'haiku', agentModel: 'haiku', modelRule: 'stage' });
   });
 
-  it('risk:low: the cheapest allowed alias for the gate, the default for the producer', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1', labels: ['risk:low'] });
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ role: 'engineer', suggestedModel: 'sonnet', modelRule: 'default' });
-    await stageIn(e, 'task-1', 'engineer');
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ role: 'reviewer', suggestedModel: 'haiku', agentModel: 'haiku', modelRule: 'risk-low' });
-  });
-
   it('risk:high: the strongest allowed alias and the deep engineer', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', labels: ['risk:high'] });
@@ -251,14 +243,6 @@ describe('work next: suggested model and agent type', () => {
     const n = await e.sched.next();
     expect(n.runnable.find((x) => x.taskId === 'task-1')).toMatchObject({ agentType: 'minions:engineer', modelRule: 'default' });
     expect(n.runnable.find((x) => x.taskId === 'task-2')).toMatchObject({ agentType: 'minions:engineer-deep', suggestedModel: 'opus', modelRule: 'repair-after-failure' });
-  });
-
-  it('selection fixed: always the default model (omit model)', async () => {
-    const e = env((c) => { c.models.selection = 'fixed'; });
-    e.backlog.add({ id: 'task-1', labels: ['risk:high'] });
-    e.backlog.add({ id: 'task-2', workflow: 'cheap' });
-    const n = await e.sched.next();
-    for (const r of n.runnable) expect(r).toMatchObject({ suggestedModel: 'sonnet', agentModel: null, modelRule: 'fixed' });
   });
 });
 

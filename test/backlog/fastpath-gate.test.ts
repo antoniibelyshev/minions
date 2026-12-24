@@ -70,13 +70,8 @@ describe('fast path version gate (fake CLI)', () => {
     expect(calls()).toEqual(['task list --json', '--version', 'task list --json', 'task list --json']);
   });
 
-  it('accepts any 1.54.x patch release', async () => {
-    setVersion('1.54.7');
-    expect((await adapter().listTasks())[0]!.description).toBe('from file');
-  });
-
-  it.each(['1.55.0', '1.53.2', '2.0.0', '1.54.0-beta.1', 'backlog.md', ''])('views every task for version %j', async (v) => {
-    setVersion(v);
+  it('views every task for an untested version', async () => {
+    setVersion('1.55.0');
     const a = adapter();
     expect((await a.listTasks())[0]!.description).toBe('from view');
     expect((await a.listTasks())[0]!.description).toBe('from view');

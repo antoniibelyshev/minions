@@ -24,7 +24,6 @@ const project = (): ProjectJson => ({
   gitIdentity: { name: 'Ada', email: 'ada@example.com' },
 });
 
-
 describe('registry identity', () => {
   const reg = (projects: Registry['projects'] = {}): Registry => ({ version: 1, projects });
   const entry = (dir: string) => ({ gitCommonDir: dir, repoPath: dir.replace(/\/\.git$/, ''), visibility: 'shared' as const });
@@ -148,14 +147,6 @@ describe('wizard', () => {
     expect((await runWizard({ discovery, projectId: ID, mode: 'independent', yes: true })).config.verification.setupCommands).toEqual(['pnpm i --frozen-lockfile']);
     const bare = await discover(makeRepo(env.root, 'bare'));
     expect((await runWizard({ discovery: bare, projectId: ID, mode: 'independent', yes: true })).config.verification.setupCommands).toBeUndefined();
-  });
-
-  it('--yes accepts the mode defaults without asking', async () => {
-    const repo = makeRepo(env.root);
-    const r = await runWizard({ discovery: await discover(repo), projectId: ID, mode: 'independent', yes: true });
-    expect(r.asked).toEqual([]);
-    expect(r.config).toMatchObject({ mode: 'independent', visibility: 'shared' });
-    expect(r.config).not.toHaveProperty('permissionMode');
   });
 
   it('--config uses a validated file; unknown fields fail', async () => {

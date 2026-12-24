@@ -144,39 +144,41 @@ describe('minions work cancel never deletes worktrees or branches', () => {
 });
 
 describe('credential masking of stored send errors', () => {
-  it.each([
-    ['401 for bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'],
-    ['remote: ghp_abcdefghijklmnopqrstuvwxyz0123456789 denied', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
-    ['https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r', 'ghs_abcdefghijklmnopqrstuvwxyz0123'],
-    ['github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz', 'github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz'],
-    ['Authorization: Bearer abcdefghijklmnop', 'abcdefghijklmnop'],
-    ['token=abcdefghijklmnop', 'abcdefghijklmnop'],
-    ['login failed: password=hunter2 user=bob', 'hunter2'],
-    ['PASSWORD: Sup3rS3cret!', 'Sup3rS3cret!'],
-    ['db passwd=letmein', 'letmein'],
-    ['GET /v1?api_key=k-12345&q=1 failed', 'k-12345'],
-    ['ApiKey: abc123xyz', 'abc123xyz'],
-    ['apikey=QWERTY', 'QWERTY'],
-    ['api-key = zzz999', 'zzz999'],
-    ['secret: s3cr3t', 's3cr3t'],
-    ['client_secret=cs_live_42', 'cs_live_42'],
-    ['{"password":"p@ss word"}', 'p@ss'],
-    ['{"password":"p@ss phrase"}', 'phrase'],
-    ["password='two words here'", 'words here'],
-    ["config {'Secret': 'shh'}", 'shh'],
-    ['upstream said token abc123def456ghi', 'abc123def456ghi'],
-    ['Authorization: token 0123456789abcdef0123456789abcdef01234567', '0123456789abcdef0123456789abcdef01234567'],
-    ['Authorization: Basic dXNlcjpwYXNzd29yZA==', 'dXNlcjpwYXNzd29yZA=='],
-    ['authorization=Digest username-and-response', 'username-and-response'],
-    ['{"Authorization":"token 0123456789abcdef"}', '0123456789abcdef'],
-    ['secret_key=sk-abc', 'sk-abc'],
-    ['access_key: AKIAEXAMPLE', 'AKIAEXAMPLE'],
-    ['private-key=pk_9', 'pk_9'],
-    ['AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG', 'wJalrXUtnFEMI'],
-    ['clone https://bob:hunter2@example.com/r.git failed', 'hunter2'],
-  ])('masks %s', (input, secret) => {
-    expect(redactError(input)).not.toContain(secret);
-    expect(redactError(input)).toContain('[redacted]');
+  it('masks each credential shape', () => {
+    for (const [input, secret] of [
+      ['401 for bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'],
+      ['remote: ghp_abcdefghijklmnopqrstuvwxyz0123456789 denied', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
+      ['https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r', 'ghs_abcdefghijklmnopqrstuvwxyz0123'],
+      ['github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz', 'github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz'],
+      ['Authorization: Bearer abcdefghijklmnop', 'abcdefghijklmnop'],
+      ['token=abcdefghijklmnop', 'abcdefghijklmnop'],
+      ['login failed: password=hunter2 user=bob', 'hunter2'],
+      ['PASSWORD: Sup3rS3cret!', 'Sup3rS3cret!'],
+      ['db passwd=letmein', 'letmein'],
+      ['GET /v1?api_key=k-12345&q=1 failed', 'k-12345'],
+      ['ApiKey: abc123xyz', 'abc123xyz'],
+      ['apikey=QWERTY', 'QWERTY'],
+      ['api-key = zzz999', 'zzz999'],
+      ['secret: s3cr3t', 's3cr3t'],
+      ['client_secret=cs_live_42', 'cs_live_42'],
+      ['{"password":"p@ss word"}', 'p@ss'],
+      ['{"password":"p@ss phrase"}', 'phrase'],
+      ["password='two words here'", 'words here'],
+      ["config {'Secret': 'shh'}", 'shh'],
+      ['upstream said token abc123def456ghi', 'abc123def456ghi'],
+      ['Authorization: token 0123456789abcdef0123456789abcdef01234567', '0123456789abcdef0123456789abcdef01234567'],
+      ['Authorization: Basic dXNlcjpwYXNzd29yZA==', 'dXNlcjpwYXNzd29yZA=='],
+      ['authorization=Digest username-and-response', 'username-and-response'],
+      ['{"Authorization":"token 0123456789abcdef"}', '0123456789abcdef'],
+      ['secret_key=sk-abc', 'sk-abc'],
+      ['access_key: AKIAEXAMPLE', 'AKIAEXAMPLE'],
+      ['private-key=pk_9', 'pk_9'],
+      ['AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG', 'wJalrXUtnFEMI'],
+      ['clone https://bob:hunter2@example.com/r.git failed', 'hunter2'],
+    ] as const) {
+      expect(redactError(input), input).not.toContain(secret);
+      expect(redactError(input), input).toContain('[redacted]');
+    }
   });
 
   // Known gaps (reported to the coordinator as a defect): the bot token inside a Telegram Bot API URL
@@ -303,16 +305,15 @@ describe('credential masking of stored send errors', () => {
     expect(redactError('GET /x?h=Authorization%3A%20Basic%20dXNlcjpwYXNzd29yZA%3D%3D&y=1')).toBe('GET /x?h=Authorization%3A%20Basic%20[redacted]&y=1');
   });
 
-  it.each(['="', 'a="', '\\', '\\"', ', a=', ' a=', '= ', ' ', '=\\"', 'a=\\"\\\\', ',', '"', '=', ' =  ', 'a="\\'])(
-    'redacts a 100 KB adversarial Authorization value of %j quickly',
-    (unit) => {
+  it('redacts 100 KB adversarial Authorization values quickly', () => {
+    for (const unit of ['="', 'a="', '\\', '\\"', ', a=', ' a=', '= ', ' ', '=\\"', 'a=\\"\\\\', ',', '"', '=', ' =  ', 'a="\\']) {
       const value = unit.repeat(Math.ceil(100_000 / unit.length));
       const t0 = Date.now();
       redactError(`Authorization: Digest ${value}`);
       redactError(`x Authorization: Basic ${value} Proxy-Authorization: Digest ${value}`);
-      expect(Date.now() - t0).toBeLessThan(500);
-    },
-  );
+      expect(Date.now() - t0, JSON.stringify(unit)).toBeLessThan(500);
+    }
+  });
 
   it('masks a bearer token in a JSON-quoted Authorization header', () => {
     expect(redactError('{"Authorization":"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig"}')).not.toContain('eyJhbGciOiJIUzI1NiJ9');
@@ -341,28 +342,29 @@ describe('Authorization credential masking over every follower and context', () 
   ];
   /** Every 6-character window of each secret: a partly masked secret leaks too. */
   const windows = (secrets: string[]) => secrets.flatMap((s) => Array.from({ length: s.length - 5 }, (_, i) => s.slice(i, i + 6)));
-  const cases = CREDENTIALS.flatMap((c) => FOLLOWERS.map((follower) => ({ ...c, follower })));
 
-  it.each(cases)('$name followed by $follower', ({ scheme, credential, secrets, follower }) => {
-    const value = `${scheme} ${credential}${follower}`;
-    const header = `Authorization: ${value}`;
-    const plain = [header, `${header} retrying`, `send failed: ${header} -> 401 Unauthorized`, `Proxy-Authorization: ${value} (retrying)`, `{'Authorization': '${value}'}`];
-    const json = [
-      JSON.stringify({ error: `bad header ${header}`, code: 401 }),
-      JSON.stringify({ error: `${header} -> 401`, code: 401 }),
-      JSON.stringify([header, 'next']),
-      JSON.stringify({ Authorization: value, x: 'y' }),
-      JSON.stringify({ headers: { 'Proxy-Authorization': value }, status: 407 }, null, 2),
-      JSON.stringify(header),
-    ];
-    for (const input of [...plain, ...json]) {
-      const out = redactError(input);
-      for (const w of windows(secrets)) expect(out, `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toContain(w);
-      expect(out).toContain('[redacted]');
-    }
-    for (const input of json) {
-      const out = redactError(input);
-      expect(() => JSON.parse(out), `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toThrow();
+  it.each(CREDENTIALS)('$name, whatever follows it', ({ scheme, credential, secrets }) => {
+    for (const follower of FOLLOWERS) {
+      const value = `${scheme} ${credential}${follower}`;
+      const header = `Authorization: ${value}`;
+      const plain = [header, `${header} retrying`, `send failed: ${header} -> 401 Unauthorized`, `Proxy-Authorization: ${value} (retrying)`, `{'Authorization': '${value}'}`];
+      const json = [
+        JSON.stringify({ error: `bad header ${header}`, code: 401 }),
+        JSON.stringify({ error: `${header} -> 401`, code: 401 }),
+        JSON.stringify([header, 'next']),
+        JSON.stringify({ Authorization: value, x: 'y' }),
+        JSON.stringify({ headers: { 'Proxy-Authorization': value }, status: 407 }, null, 2),
+        JSON.stringify(header),
+      ];
+      for (const input of [...plain, ...json]) {
+        const out = redactError(input);
+        for (const w of windows(secrets)) expect(out, `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toContain(w);
+        expect(out).toContain('[redacted]');
+      }
+      for (const input of json) {
+        const out = redactError(input);
+        expect(() => JSON.parse(out), `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toThrow();
+      }
     }
   });
 
@@ -423,45 +425,45 @@ describe('Authorization credential masking over every follower and context', () 
 // in valid JSON that is the only kind of unescaped quote inside a string. Any other `"` is a quoted value
 // or a stray quote, so it never lets a credential through.
 describe('quoted credentials and stray quotes in plain text', () => {
-  it.each([
-    ['Authorization: Bearer "Zq9S3cr3tVal"', 'Authorization: Bearer [redacted]'],
-    ["Authorization: Bearer 'Zq9S3cr3tVal'", 'Authorization: Bearer [redacted]'],
-    ['Authorization: Bearer \\"Zq9S3cr3tVal\\"', 'Authorization: Bearer [redacted]'],
-    ['Authorization: Token "abc123def456"', 'Authorization: Token [redacted]'],
-    ['Authorization: Basic "dXNlcjpwYXNzd29yZA=="', 'Authorization: Basic [redacted]'],
-    ['auth failed; Authorization: Bearer "Zq9S3cr3tVal", retrying', 'auth failed; Authorization: Bearer [redacted], retrying'],
-    ['Authorization: Bearer "Zq9S3cr3tVal" -> 401 Unauthorized', 'Authorization: Bearer [redacted] -> 401 Unauthorized'],
-    ['Proxy-Authorization: Bearer "Zq9S3cr3tVal" (retrying)', 'Proxy-Authorization: Bearer [redacted] (retrying)'],
-    ['Bearer "Zq9S3cr3tVal"', 'Bearer "[redacted]"'],
-    ["got Bearer 'Zq9S3cr3tVal' back", "got Bearer '[redacted]' back"],
-    // The JSON-escaped form inside a JSON string.
-    [JSON.stringify({ error: 'Authorization: Bearer "Zq9S3cr3tVal"', code: 401 }), '{"error":"Authorization: Bearer [redacted]","code":401}'],
-    [JSON.stringify({ error: 'got Bearer "Zq9S3cr3tVal" back' }), '{"error":"got Bearer \\"[redacted]\\" back"}'],
-  ])('masks a quoted credential after the scheme: %s', (input, expected) => {
-    expect(redactError(input)).toBe(expected);
+  it('masks a quoted credential after the scheme', () => {
+    for (const [input, expected] of [
+      ['Authorization: Bearer "Zq9S3cr3tVal"', 'Authorization: Bearer [redacted]'],
+      ["Authorization: Bearer 'Zq9S3cr3tVal'", 'Authorization: Bearer [redacted]'],
+      ['Authorization: Bearer \\"Zq9S3cr3tVal\\"', 'Authorization: Bearer [redacted]'],
+      ['Authorization: Token "abc123def456"', 'Authorization: Token [redacted]'],
+      ['Authorization: Basic "dXNlcjpwYXNzd29yZA=="', 'Authorization: Basic [redacted]'],
+      ['auth failed; Authorization: Bearer "Zq9S3cr3tVal", retrying', 'auth failed; Authorization: Bearer [redacted], retrying'],
+      ['Authorization: Bearer "Zq9S3cr3tVal" -> 401 Unauthorized', 'Authorization: Bearer [redacted] -> 401 Unauthorized'],
+      ['Proxy-Authorization: Bearer "Zq9S3cr3tVal" (retrying)', 'Proxy-Authorization: Bearer [redacted] (retrying)'],
+      ['Bearer "Zq9S3cr3tVal"', 'Bearer "[redacted]"'],
+      ["got Bearer 'Zq9S3cr3tVal' back", "got Bearer '[redacted]' back"],
+      // The JSON-escaped form inside a JSON string.
+      [JSON.stringify({ error: 'Authorization: Bearer "Zq9S3cr3tVal"', code: 401 }), '{"error":"Authorization: Bearer [redacted]","code":401}'],
+      [JSON.stringify({ error: 'got Bearer "Zq9S3cr3tVal" back' }), '{"error":"got Bearer \\"[redacted]\\" back"}'],
+    ] as const) expect(redactError(input), input).toBe(expected);
   });
 
-  it.each([
-    ['msg "oops password=hunter2', 'msg "oops password=[redacted]'],
-    ['msg "oops password=hunter2 user=bob', 'msg "oops password=[redacted] user=bob'],
-    ['login "failed: password="Zq9S3cr3tVal" rejected', 'login "failed: password="[redacted]" rejected'],
-    ['"API_KEY="Zq9S3cr3tVal"', '"API_KEY="[redacted]"'],
-    ['""password":"Zq9S3cr3tVal', '""password":"[redacted]'],
-    ['msg "oops api_key: "Zq9S3cr3tVal" end', 'msg "oops api_key: "[redacted]" end'],
-    ["msg \"oops api_key='Zq9S3cr3tVal' end", "msg \"oops api_key='[redacted]' end"],
-    // Over-masking accepted: after a stray quote the credential runs to where that "string" ends.
-    ['msg "oops Authorization: Bearer "Zq9S3cr3tVal" retrying', 'msg "oops Authorization: Bearer [redacted]'],
-  ])('masks password/api_key/Authorization values after an unbalanced quote: %s', (input, expected) => {
-    expect(redactError(input)).toBe(expected);
+  it('masks password/api_key/Authorization values after an unbalanced quote', () => {
+    for (const [input, expected] of [
+      ['msg "oops password=hunter2', 'msg "oops password=[redacted]'],
+      ['msg "oops password=hunter2 user=bob', 'msg "oops password=[redacted] user=bob'],
+      ['login "failed: password="Zq9S3cr3tVal" rejected', 'login "failed: password="[redacted]" rejected'],
+      ['"API_KEY="Zq9S3cr3tVal"', '"API_KEY="[redacted]"'],
+      ['""password":"Zq9S3cr3tVal', '""password":"[redacted]'],
+      ['msg "oops api_key: "Zq9S3cr3tVal" end', 'msg "oops api_key: "[redacted]" end'],
+      ["msg \"oops api_key='Zq9S3cr3tVal' end", "msg \"oops api_key='[redacted]' end"],
+      // Over-masking accepted: after a stray quote the credential runs to where that "string" ends.
+      ['msg "oops Authorization: Bearer "Zq9S3cr3tVal" retrying', 'msg "oops Authorization: Bearer [redacted]'],
+    ] as const) expect(redactError(input), input).toBe(expected);
   });
 
-  it.each([
-    ['he said "hi; Authorization: Bearer "Zq9S3cr3tVal" and password="hunter2pw"', 'he said "hi; Authorization: Bearer [redacted]'],
-    ['retry "1 of 3": Authorization: Basic "dXNlcjpwYXNzd29yZA==", password=hunter2pw, api_key="k-123456"', 'retry "1 of 3": Authorization: Basic [redacted]'],
-    ['msg "oops Bearer "Zq9S3cr3tVal" then token=abc123def456ghi', 'msg "oops Bearer "[redacted]" then token=[redacted]'],
-    ['x "a" Authorization: Token "abc123def456" password="hunter2pw" done', 'x "a" Authorization: Token [redacted] done'],
-  ])('masks every secret on a mixed line: %s', (input, expected) => {
-    expect(redactError(input)).toBe(expected);
+  it('masks every secret on a mixed line', () => {
+    for (const [input, expected] of [
+      ['he said "hi; Authorization: Bearer "Zq9S3cr3tVal" and password="hunter2pw"', 'he said "hi; Authorization: Bearer [redacted]'],
+      ['retry "1 of 3": Authorization: Basic "dXNlcjpwYXNzd29yZA==", password=hunter2pw, api_key="k-123456"', 'retry "1 of 3": Authorization: Basic [redacted]'],
+      ['msg "oops Bearer "Zq9S3cr3tVal" then token=abc123def456ghi', 'msg "oops Bearer "[redacted]" then token=[redacted]'],
+      ['x "a" Authorization: Token "abc123def456" password="hunter2pw" done', 'x "a" Authorization: Token [redacted] done'],
+    ] as const) expect(redactError(input), input).toBe(expected);
   });
 
   it('masks every stray-quote prefix, quoted credential and follower combination', () => {

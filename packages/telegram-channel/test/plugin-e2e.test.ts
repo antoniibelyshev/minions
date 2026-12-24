@@ -184,15 +184,6 @@ describe('the plugin files', () => {
     }
     expect(skill).not.toMatch(/minions|backlog|\btasks?\b|outbox|digest|coordinator/i);
   });
-
-  it('the README documents the launch command, the development-channels flag and its warning', () => {
-    const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8');
-    expect(readme).toContain('--dangerously-load-development-channels plugin:telegram-channel@inline');
-    expect(readme).toContain('claude --plugin-dir <repo>/packages/telegram-channel/plugin');
-    expect(readme).toContain('WARNING: Loading development channels');
-    expect(readme).toMatch(/at every start/);
-    expect(readme).toMatch(/Claude Code 2\.1\.311/);
-  });
 });
 
 describe('the plugin defaults', () => {

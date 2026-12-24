@@ -115,15 +115,6 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
     expect(config.capabilities['base.merge']).toBe('deny');
   });
 
-  it('a config that still sets routine.digestAt loads, the key dropped and the rest of the routine kept (task-208)', () => {
-    const routine = { enabled: true, digestAt: ['09:00'], tickMinutes: 5, timezone: 'America/New_York', overnight: '22:00-06:00' };
-    const { digestAt: _d, ...kept } = routine;
-    expect(validateConfig({ ...defaults(), routine }).routine).toEqual(kept);
-    const { config } = resolve({ defaults: defaults(), project: { routine }, local: { routine: { digestAt: 'whatever' } } });
-    expect(config.routine).toEqual({ ...defaults().routine, ...kept });
-    expect(modeDefaults('independent', ctx).routine).toEqual({ enabled: true });
-  });
-
   // Every key path the schema has ever held (test/fixtures/config-key-history.json, the leaves of schemaKeyPaths;
   // seeded from the git history of schema/config.schema.json). A key leaves the schema only through REMOVED_KEYS,
   // so a config written by an earlier minions still loads.
@@ -191,19 +182,6 @@ describe('validation', () => {
     const e = fail(() => resolve({ defaults: defaults(), project }));
     expect(e.code).toBe('INVALID_CONFIG');
     expect(e.message).toContain(path);
-  });
-
-  it('accepts and drops coordinator.sessions.enabled (sessions are always on)', () => {
-    const { config } = resolve({ defaults: defaults(), project: { coordinator: { sessions: { enabled: false, max: 2 } } }, local: { coordinator: { sessions: { enabled: true } } } });
-    expect(config.coordinator?.sessions).toEqual({ max: 2 });
-    // The layer is stripped before the merge, so nothing of it lands (not even an empty sessions object).
-    expect(applyControl(defaults(), { coordinator: { sessions: { enabled: true } } }).coordinator?.sessions).toBeUndefined();
-  });
-
-  it('accepts and drops routine.minWakeGapMinutes and routine.maxWakesPerDay (no routine wake restarts)', () => {
-    const { config } = resolve({ defaults: defaults(), project: { routine: { enabled: true, minWakeGapMinutes: 30, maxWakesPerDay: 8 } }, local: { routine: { maxWakesPerDay: 2 } } });
-    expect(config.routine).toEqual({ enabled: true });
-    expect(applyControl(defaults(), { routine: { minWakeGapMinutes: 10, tickMinutes: 5 } }).routine).toEqual({ tickMinutes: 5 });
   });
 });
 

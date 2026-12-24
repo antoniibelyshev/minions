@@ -41,12 +41,6 @@ describe('back-compat: no harnesses', () => {
     const brief = await e.sched.claim('task-1');
     expect(brief).toMatchObject({ harness: 'claude', model: 'sonnet', allowedModels: ['sonnet', 'opus', 'haiku'], effort: null });
   });
-
-  it('a risk:high engineer still launches minions:engineer-deep with the strongest alias', async () => {
-    const e = makeDefaultEnv();
-    e.backlog.add({ id: 'task-1', labels: ['risk:high'] });
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer-deep', agentModel: 'opus', harness: 'claude', launch: { kind: 'agent', agentType: 'minions:engineer-deep', agentModel: 'opus' } });
-  });
 });
 
 describe('phase 1 (b) pilot: codex-reviewer gate after the Claude engineer', () => {

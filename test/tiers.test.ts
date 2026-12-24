@@ -1,10 +1,10 @@
 // The unit/integration split (task-137.1): the list in test/tiers.ts stays exact, and the unit tier's
 // subprocess guard is really installed (this file runs in the unit tier).
 import cp, { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { INTEGRATION_TESTS } from './tiers.js';
+import { INTEGRATION_TESTS, PROCESS_STATE_TESTS } from './tiers.js';
 
 const ROOT = join(import.meta.dirname, '..');
 // test/ and the in-repo packages' test dirs (packages/*/test, task-181), as the unit project includes them.
@@ -24,6 +24,22 @@ describe('test tiers', () => {
     // 2026-11-14: 61 entries (60 files, 736 tests, 147 s summed), down from 162 files / 3246 tests / 736 s on
     // 2026-10-30. Raising the cap is a decision: prefer a unit test on a fake (test/host/fs-git.ts, test/runtime/fake-git.ts).
     expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(65);
+  });
+
+  it('the unit tier stays within its size budget (task-249)', () => {
+    // 30,700 lines on 2026-12-24. A size, not a time, so a loaded machine cannot fail it. Over budget: first merge or
+    // delete tests that repeat a behaviour (docs/troubleshooting.md, "When a new test is worth adding"); raising it is a decision.
+    const unit = ALL.filter((f) => !INTEGRATION_TESTS.some((e) => matches(e, f)));
+    const lines = unit.reduce((n, f) => n + readFileSync(join(ROOT, f), 'utf8').split('\n').length - 1, 0);
+    expect(lines, `${unit.length} unit test files`).toBeLessThanOrEqual(35_000);
+  });
+
+  it('every process-state entry names one existing unit-tier file', () => {
+    expect(new Set(PROCESS_STATE_TESTS).size).toBe(PROCESS_STATE_TESTS.length);
+    for (const f of PROCESS_STATE_TESTS) {
+      expect(ALL, f).toContain(f);
+      expect(INTEGRATION_TESTS.some((e) => matches(e, f)), f).toBe(false);
+    }
   });
 
   it('this file is in the unit tier, and the unit tier refuses subprocesses', async () => {
