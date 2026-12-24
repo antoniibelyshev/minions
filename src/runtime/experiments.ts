@@ -22,7 +22,7 @@ import type { RuntimeDb } from './db.js';
 import { conflictCounts, median } from './outcomes.js';
 
 export const EXPERIMENT_FINISHED = 'experiment-finished';
-export const EXPERIMENT_KEYS: readonly RegExp[] = [/^roles\.[^.]+\.(model|effort)$/, /^(models|workflows|dispatch|execution)\./, /^verification\.commands$/];
+export const EXPERIMENT_KEYS: readonly RegExp[] = [/^roles\.[^.]+\.(model|effort)$/, /^(models|workflows|dispatch|execution)\./, /^verification\.(commands|preReview)$/];
 
 export const METRICS = ['median_tokens', 'median_wall_ms', 'repair_rate', 'approval_rate', 'landed_count', 'integration_retries', 'conflicts'] as const;
 export type Metric = (typeof METRICS)[number];
@@ -225,7 +225,7 @@ export function experimentOptions(o: ExperimentFlags): ExperimentOptions {
 
 function checkKeys(keys: string[]): void {
   const refused = keys.filter((k) => !EXPERIMENT_KEYS.some((r) => r.test(k)));
-  if (refused.length) throw bad(`An experiment may not change ${refused.join(', ')}.`, 'Allowed: roles.*.model, roles.*.effort, models.*, workflows.*, verification.commands, dispatch.*, execution.*.');
+  if (refused.length) throw bad(`An experiment may not change ${refused.join(', ')}.`, 'Allowed: roles.*.model, roles.*.effort, models.*, workflows.*, verification.commands, verification.preReview, dispatch.*, execution.*.');
 }
 
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + '.') || b.startsWith(a + '.');
