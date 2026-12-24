@@ -4,8 +4,8 @@
 // (./server.ts) reads and writes files and talks to the Bot API.
 //
 // - access.json keeps the official plugin's schema and semantics (dmPolicy pairing | allowlist | disabled, allowFrom,
-//   groups, pending), so an existing pairing works unchanged. Groups are always ignored (minions supports one owner in
-//   a DM). A bot sender and a forwarded message are dropped (only what the owner types counts).
+//   groups, pending), so an existing pairing works unchanged. Its groups are always ignored: a group or topic is served
+//   only through the config's `groups` (one owner, one chat, one topic), without access.json. A bot sender and a forwarded message are dropped (only what the owner types counts).
 // - Meta values are strings the sender cannot forge; content stays untrusted owner text. Quoted text is one line of at
 //   most 300 characters.
 import { displayText, truncateCodePoints } from '../util/control-chars.js';
@@ -58,6 +58,9 @@ export const serializeAccess = (a: ChannelAccess) => ({ ...a.rest, dmPolicy: a.d
 /** A disabled access (access.json unreadable or corrupt): nothing gets through, nothing is written. */
 export const LOCKED_ACCESS: ChannelAccess = { dmPolicy: 'disabled', allowFrom: [], groups: {}, pending: {}, rest: {} };
 
+/** One owner in one group: `threadId` is the forum topic, null for General or a group without topics. */
+export interface ChannelGroups { chatId: number; threadId: number | null; ownerId: number }
+
 export type GateResult =
   | { action: 'deliver' }
   | { action: 'drop'; why: string }
@@ -67,12 +70,20 @@ export type GateResult =
 /**
  * The inbound gate for one message (the plugin's rule, DM only): an allowlisted sender in a private chat is delivered;
  * under `pairing` an unknown DM sender gets a code (at most two replies per code, at most three pending codes, 1 h);
- * everything else is dropped. `newCode` makes the 6-character code (tests pass a fixed one).
+ * everything else is dropped. With `groups` only the owner's own messages in that chat and topic are delivered, whatever
+ * `access` says. `newCode` makes the 6-character code (tests pass a fixed one).
  */
-export function gate(access: ChannelAccess, m: TelegramMessage, now: number, newCode: () => string): GateResult {
+export function gate(access: ChannelAccess, m: TelegramMessage, now: number, newCode: () => string, groups?: ChannelGroups): GateResult {
   const from = m.from;
   if (!from || !m.chat) return { action: 'drop', why: 'no sender' };
   if (from.is_bot === true) return { action: 'drop', why: 'bot sender' };
+  if (groups) {
+    if (m.sender_chat) return { action: 'drop', why: 'an anonymous admin or a channel' };
+    if (isForwarded(m)) return { action: 'drop', why: 'forwarded message' };
+    // Telegram gives General no thread id; id 1 is General too.
+    const thread = m.is_topic_message && m.message_thread_id !== 1 ? m.message_thread_id ?? null : null;
+    return m.chat.id === groups.chatId && thread === groups.threadId && from.id === groups.ownerId ? { action: 'deliver' } : { action: 'drop', why: 'another chat, topic or sender' };
+  }
   if (m.chat.type !== 'private') return { action: 'drop', why: `chat type ${m.chat.type ?? 'unknown'} (groups are never forwarded)` };
   if (isForwarded(m)) return { action: 'drop', why: 'forwarded message' };
   if (access.dmPolicy === 'disabled') return { action: 'drop', why: 'DM policy disabled' };
@@ -133,10 +144,10 @@ export function botCommand(text: string | undefined): BotCommand | null {
 /**
  * The server's own answer to a bot command in a DM, or null (dropped: not a DM, a bot, policy disabled, or a stranger
  * under `allowlist`). /status never shows another sender's code or any id. An owner's /help lists `extra` (the host's
- * commands), then `base` (the config's botCommands).
+ * commands), then `base` (the config's botCommands). `dm`: false drops it; a caller that gated a group message passes true.
  */
-export function commandReply(cmd: BotCommand, access: ChannelAccess, m: TelegramMessage, now: number, extra: BotMenuCommand[] = [], base: BotMenuCommand[] = SERVER_COMMANDS): string | null {
-  if (!m.from || m.from.is_bot === true || m.chat?.type !== 'private' || access.dmPolicy === 'disabled') return null;
+export function commandReply(cmd: BotCommand, access: ChannelAccess, m: TelegramMessage, now: number, extra: BotMenuCommand[] = [], base: BotMenuCommand[] = SERVER_COMMANDS, dm = m.chat?.type === 'private'): string | null {
+  if (!m.from || m.from.is_bot === true || !dm || access.dmPolicy === 'disabled') return null;
   const sender = String(m.from.id);
   const owner = access.allowFrom.includes(sender);
   if (!owner && access.dmPolicy === 'allowlist') return null;
@@ -336,7 +347,9 @@ export function toNotification(m: TelegramMessage, o: { botId: string; messages:
     }
   }
   const r = m.reply_to_message;
-  if (r && typeof r.message_id === 'number') {
+  // In a topic, a message that replies to nothing can point at the topic's root message: that is not a reply.
+  const root = r?.forum_topic_created != null || (m.is_topic_message === true && r?.message_id === m.message_thread_id);
+  if (r && !root && typeof r.message_id === 'number') {
     meta.reply_to_message_id = String(r.message_id);
     if (r.from?.is_bot === true && String(r.from.id) === o.botId) meta.reply_to_from = 'bot';
     else if (r.from && r.from.id === m.from.id) meta.reply_to_from = 'owner';

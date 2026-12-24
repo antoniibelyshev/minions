@@ -788,3 +788,25 @@ describe('owner photos and documents (task-176)', () => {
     expect(left).not.toContain('old-204');
   });
 });
+
+describe('groups', () => {
+  it('serves the topic without access.json: commands and votes of the owner, silence for others, sends to the group', async () => {
+    const chat = { id: -100, type: 'supergroup' };
+    const say = (update_id: number, text: string, over = {}): TelegramUpdate => ({ update_id, message: { message_id: update_id, text, from: { id: OWNER }, chat, is_topic_message: true, message_thread_id: 7, ...over } });
+    const bot = fakeBot([[say(1, '/help'), say(2, '/help', { from: { id: 777 } }), say(3, 'hello')]]);
+    const { s } = server(bot, { config: { groups: { chatId: -100, threadId: 7, ownerId: OWNER } } });
+    const got: string[] = [];
+    s.onNotification((n) => got.push(n.content));
+    await s.activate();
+    await s.pollOnce();
+    expect(got).toEqual(['hello']);
+    expect(bot.sends()).toMatchObject([{ body: { chat_id: -100, text: expect.stringContaining('/status') } }]);
+    const { pollId } = await s.sendPoll({ question: 'Ship?', options: ['Yes', 'No'] });
+    bot.queue.push([{ update_id: 4, poll_answer: { poll_id: pollId, user: { id: 777 }, option_ids: [1] } }, { update_id: 5, poll_answer: { poll_id: pollId, user: { id: OWNER }, option_ids: [0] } }]);
+    await s.pollOnce();
+    expect(got.slice(1)).toEqual(['[poll answer] Ship?: Yes']);
+    expect(bot.calls.find((c) => c.method === 'sendPoll')!.body.chat_id).toBe('-100');
+    await expect(s.send({ text: 'x', chatId: String(OWNER) })).rejects.toThrow(/not allowlisted/);
+    expect(existsSync(join(dir, 'access.json'))).toBe(false);
+  });
+});

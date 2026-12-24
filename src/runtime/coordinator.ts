@@ -17,6 +17,7 @@ import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import { checkTelegramCredential } from '../telegram/hub-client.js';
+import { topicIdOf } from '../host/registry.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
 import {
   hostChannelServerProbe, MINIONS_CHANNEL_SPEC, MINIONS_TELEGRAM_TOOL_PREFIX, MINIONS_TELEGRAM_TOOLS, minionsChannelArgs,
@@ -690,6 +691,15 @@ export async function readMountedToken(file: string, readText: (p: string) => Pr
   try { return { state: 'ok', ...checkTelegramCredential(text) }; } catch { return { state: 'invalid', detail: 'not a Telegram bot token' }; }
 }
 
+const TOPIC_BOT = 'topic';
+const isTopic = (t: MountedToken): boolean => t.state === 'ok' && t.botId === TOPIC_BOT;
+
+/** What the launch reaches Telegram with: the project's topic when it has one (its id stands in for a token), else the mounted token. */
+export async function channelToken(projectId: string, file: string, readText?: (p: string) => Promise<string>): Promise<MountedToken> {
+  const topicId = await topicIdOf(projectId).catch(() => undefined);
+  return topicId === undefined ? readMountedToken(file, readText) : { state: 'ok', token: `topic:${topicId}`, botId: TOPIC_BOT };
+}
+
 export interface TelegramDecision {
   enabled: boolean;
   reason: string;
@@ -711,7 +721,7 @@ export function runtimeChannelFacts(cfg: MinionsConfig, token: MountedToken, pro
  */
 export function decideTelegram(cfg: MinionsConfig, token: MountedToken, probe: ChannelFacts['probe'], hostRuntime = runtimeMode() === 'host-runtime'): TelegramDecision {
   const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, token, probe, hostRuntime));
-  const auto = r.configured === 'auto' ? ' (communication.channel auto: bot token stored)' : '';
+  const auto = r.configured === 'auto' ? ` (communication.channel auto: ${isTopic(token) ? 'the project has a topic' : 'bot token stored'})` : '';
   if (r.effective === 'telegram') return { enabled: true, server: 'minions', reason: `Telegram enabled${auto}: minions channel server ${MINIONS_CHANNEL_SPEC}` };
   return { enabled: false, reason: r.reason };
 }
@@ -916,7 +926,7 @@ const defaultTimer = (fn: () => void, ms: number) => { const t = setTimeout(fn, 
 export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDeps = {}): Promise<number> {
   const paths = deps.paths ?? runtimePaths();
   const log = deps.log ?? ((l: string) => process.stderr.write(l + '\n'));
-  const token = await readMountedToken(paths.telegramTokenFile, deps.readText);
+  const token = await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText);
   const probe: ChannelFacts['probe'] = await hostChannelProbe(cfg, token, paths, deps).catch(() => null) ?? null;
   // A signal during the probe window cancels the launch (see PreSpawnGuard); checked after every await.
   const cancelled = () => (deps.preSpawn?.signal ? exitCodeOf(null, deps.preSpawn.signal) : null);
@@ -952,7 +962,7 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   delete base[TELEGRAM_TOKEN_ENV];
   const startId = randomUUID();
   const env: NodeJS.ProcessEnv = { ...terminalEnv(base), [START_ID_ENV]: startId };
-  const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
+  const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: isTopic(token) ? undefined : gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
   const record: LaunchRecord = { version: 1, pid: process.pid, startedAt: new Date().toISOString(), fingerprint: launchFingerprint(cfg, token), channel: cfg.communication.channel, telegram: decision, ...(launchId ? { launchId } : {}), startId };
   await atomicWrite(paths.coordinatorLaunch, JSON.stringify(record, null, 2) + '\n').catch(() => { /* state not writable: restart detection degrades */ });
   await recordConfigDir(paths, base).catch(() => { /* not writable: the next restart cannot compare it */ });
@@ -1514,7 +1524,7 @@ export async function coordinatorLaunchStatus(cfg: MinionsConfig, deps: { paths?
   if (!running) return { state: 'not-running', reason: 'coordinator is not running' };
   const rec = await readLaunchRecord(paths);
   if (!rec) return { state: 'unrecorded', reason: 'coordinator is running without a launch record (started by an older minions)' };
-  const want = launchFingerprint(cfg, await readMountedToken(paths.telegramTokenFile, deps.readText));
+  const want = launchFingerprint(cfg, await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText));
   if (rec.fingerprint === want) return { state: 'current', reason: `coordinator launched ${rec.startedAt} with the current channel and Telegram configuration` };
   return { state: 'stale', reason: rec.channel !== cfg.communication.channel
     ? `communication.channel changed since the coordinator launched (${rec.channel} -> ${cfg.communication.channel})`
@@ -1566,7 +1576,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
   const paths = deps.paths ?? runtimePaths();
   const runner = deps.runner ?? run;
   let running = await tmuxHas(runner, paths);
-  const token = await readMountedToken(paths.telegramTokenFile, deps.readText);
+  const token = await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText);
   const want = launchFingerprint(cfg, token);
   const rec = await readLaunchRecord(paths);
   let action: SyncResult['action'] = running ? 'unchanged' : 'none';

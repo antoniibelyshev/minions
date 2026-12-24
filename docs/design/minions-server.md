@@ -184,8 +184,8 @@ now the project.
 
 **Message id reuse.** A new group counts its messages from 1, while `tg_messages` and `thread:<message id>` keys hold
 ids from the old bot chat. Without care, a reply in the topic could reach an unrelated old session. `tg_messages` gets
-a `chat_id` column (null: the old chat) used in every lookup. Topic-mode thread keys are the message id plus 10^12,
-which fits the existing key pattern and cannot meet an old id.
+a `chat_id` column (null: the old chat) used in every lookup. Topic-mode thread keys are the message id plus 2 * 10^12
+(telegram-hub's ids already start at 10^12), which fits the existing key pattern and cannot meet an old id.
 
 ### Access and pairing
 
@@ -952,6 +952,14 @@ The coordinator runs the live parts.
 - `groups` works in the package; the implicit topic reply is not a reply.
 - An old message id never routes a topic message to an old session (`chat_id` column and key offset).
 - `/budget`, goal votes, polls, files and `/observe` work in a topic; a project with its own bot is unchanged.
+- Built in `src/telegram/topic.ts`: the topic from the registry and `defaults.json`, and a `fetch` to the socket. The launch
+  takes the topic id in place of a token (`channelToken`), so setting `topicId` restarts the coordinator as a token change
+  does. A stored token stays in the credential store, for a way back, but is not copied to the secrets directory.
+- The current chat is the runtime DB's `telegram_chat` (null: the old chat), written by the gateway when it starts. The key
+  offset is 2 * 10^12, not 10^12: with telegram-hub, message ids and keys already start at 10^12.
+- The poller state stays the launch's `channel.lock`: a server that is down is not a dead poller, so the update pass's
+  health check does not fail for it. The gateway tries the socket again every 5 seconds.
+- A reply to a message the server no longer remembers is sent without the reply. A send may wait 2 minutes for its turn.
 
 **10. General and publish taps.** Depends: 8. Size: src 125, tests 220.
 - `/here` binds once and checks the rights; `status`, `publish` and `help` work as designed; a deleted topic is

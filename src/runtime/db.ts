@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -263,6 +263,8 @@ const MIGRATIONS: Record<number, Migration> = {
       baseline_json TEXT NOT NULL, started_at TEXT NOT NULL, state TEXT NOT NULL, numbers_json TEXT, detail TEXT,
       finished_at TEXT, reported_at TEXT);
   `,
+  // The chat a message id belongs to (docs/design/minions-server.md S2): every chat counts from 1. NULL: the project's own bot's chat.
+  21: (sql) => { addColumn(sql, 'tg_messages', 'chat_id', 'TEXT'); },
 };
 
 let warningFilterInstalled = false;
@@ -521,6 +523,9 @@ export class RuntimeDb {
   getMeta(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)?.value; }
   setMeta(key: string, value: string): void { this.exec('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value); }
   deleteMeta(key: string): void { this.exec('DELETE FROM meta WHERE key = ?', key); }
+  /** The group whose topic the gateway serves; null: the project's own bot's chat. Every tg_messages lookup and row uses it. */
+  telegramChat(): string | null { return this.getMeta('telegram_chat') ?? null; }
+  setTelegramChat(chatId: number | null): void { if (chatId === null) this.deleteMeta('telegram_chat'); else this.setMeta('telegram_chat', String(chatId)); }
 
   getControl(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM controls WHERE key = ?', key)?.value; }
   setControl(key: string, value: string): void { this.exec('INSERT INTO controls (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value); }

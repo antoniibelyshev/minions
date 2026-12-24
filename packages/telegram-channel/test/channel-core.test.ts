@@ -230,3 +230,31 @@ describe('commandReply', () => {
     expect(commandReply('help', allow, dm('/help', { from: 7 }), NOW, extra)).toBeNull();
   });
 });
+
+describe('groups: one owner in one topic', () => {
+  const groups = { chatId: -100, threadId: 7, ownerId: OWNER };
+  const topic = (over: Partial<TelegramMessage> = {}): TelegramMessage => ({ ...dm('hi'), chat: { id: -100, type: 'supergroup' }, is_topic_message: true, message_thread_id: 7, ...over });
+  const pass = (m: TelegramMessage, g: typeof groups | { chatId: number; threadId: null; ownerId: number } = groups) => gate(parseAccess(null), m, NOW, () => 'x', g).action;
+
+  it('delivers only the owner\'s own messages of that topic; nobody is asked to pair', () => {
+    expect(pass(topic())).toBe('deliver');
+    for (const over of [
+      { chat: { id: -200, type: 'supergroup' } }, { message_thread_id: 8 }, { is_topic_message: undefined }, { from: { id: 777 } }, { from: { id: OWNER, is_bot: true } },
+      { sender_chat: { id: -100 } }, { forward_origin: { type: 'user' } },
+    ]) expect(pass(topic(over)), JSON.stringify(over)).toBe('drop');
+    expect(pass(dm('hi'))).toBe('drop');
+  });
+
+  it('General is a message without a topic, also with thread id 1 or a plain reply\'s thread id', () => {
+    const general = { ...groups, threadId: null };
+    for (const over of [{ is_topic_message: undefined, message_thread_id: undefined }, { message_thread_id: 1 }, { is_topic_message: undefined }]) expect(pass(topic(over), general)).toBe('deliver');
+    expect(pass(topic(), general)).toBe('drop');
+  });
+
+  it('the implicit reply to the topic\'s root message is not a reply; an explicit one is', () => {
+    const reply = (r: TelegramMessage) => toNotification(topic({ reply_to_message: r }), { botId: BOT, messages: new MessageMap() })!.meta.reply_to_message_id;
+    expect(reply({ message_id: 7 })).toBeUndefined();
+    expect(reply({ message_id: 9, forum_topic_created: { name: 'shop' } })).toBeUndefined();
+    expect(reply({ message_id: 9, text: 'x' })).toBe('9');
+  });
+});

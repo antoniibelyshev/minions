@@ -61,7 +61,7 @@ export function parseObserveCommand(text: string): { text: string; task: string 
 /** The replied-to bot message's outbox row (its kind and task), from the sent-message map. */
 export function repliedOutbox(db: RuntimeDb, messageId: number | null): { kind: string; taskId: string | null } | null {
   if (!messageId) return null;
-  return db.get<{ kind: string; taskId: string | null }>('SELECT o.kind AS kind, o.task_id AS taskId FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? ORDER BY t.id DESC LIMIT 1', messageId) ?? null;
+  return db.get<{ kind: string; taskId: string | null }>('SELECT o.kind AS kind, o.task_id AS taskId FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND t.chat_id IS ? ORDER BY t.id DESC LIMIT 1', messageId, db.telegramChat()) ?? null;
 }
 
 /** The task: an explicit --task, else the replied message's outbox row, else a task-N in the text. */
