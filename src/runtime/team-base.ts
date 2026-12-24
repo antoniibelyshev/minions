@@ -1,7 +1,7 @@
 // The team base of a checkout project (docs/design/minions-server.md, "Team base and landing"): teamBase() relates the
 // owner's branch to refs/remotes/minions/<branch>, ensureTeamRef() creates that ref, and moveMain() fast-forwards the
-// owner's branch when that is safe. A library only: nothing calls it yet (the landing, task 3a, will). The shared point
-// and the last landed commit live in the runtime DB: callers pass them in and store what is returned.
+// owner's branch when that is safe. swapTeamRef() lands on that ref (the integrator, its only writer). The shared
+// point and the last landed commit live in the runtime DB (teamRecord): callers pass them in and store what is returned.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { gateGit } from './git-hardening.js';
-import { land } from './integration.js';
+import type { RuntimeDb } from './db.js';
+import { land, type LandResult } from './integration.js';
 import { isolatedMergeTree, withIsolatedRepo } from './isolated-git.js';
 import { parseWorktreeList } from './worktree.js';
 import { HOST_GIT } from '../host/discovery.js';
@@ -21,6 +22,20 @@ export interface TeamState {
   /** The newest commit known to be in both refs (null: never recorded). */
   shared: string | null;
 }
+
+const TEAM_META = 'team_base';
+export interface TeamRecord {
+  shared: string | null;
+  /** The last commit a landing or a verified merge gave minions/<branch>. */
+  landed: string | null;
+  failedMerge?: { main: string; minions: string } | null;
+  /** The notice of the current waiting period or conflict was queued. */
+  notified?: 'waiting' | 'conflict' | null;
+  /** Written right before a swap, so that a crash after it still records the shared point read before it. */
+  swap?: { to: string; shared: string | null } | null;
+}
+export const teamRecord = (db: RuntimeDb): TeamRecord => ({ shared: null, landed: null, ...JSON.parse(db.getMeta(TEAM_META) ?? '{}') as Partial<TeamRecord> });
+export const saveTeam = (db: RuntimeDb, patch: Partial<TeamRecord>): void => db.setMeta(TEAM_META, JSON.stringify({ ...teamRecord(db), ...patch }));
 
 export interface TeamBase {
   /** The row of the design's table, in its order. */
@@ -89,6 +104,46 @@ export async function ensureTeamRef(repo: string, o: TeamState & { landed: strin
   const r = await gateGit(repo, ['update-ref', '--no-deref', '--create-reflog', '-m', `minions: ${action}`, teamRef(o.branch), at, minions ?? ''], true);
   if (r.code !== 0) throw new MinionsError('CONFLICT', `${teamRef(o.branch)} was not ${action}: ${r.stderr.trim().slice(0, 300)}`);
   return { action, at, old: minions, shared: restore?.shared ?? main };
+}
+
+/** The team base a claim starts from. Held (CAPACITY: the dispatcher just tries again) while there is none. */
+export async function claimBase(repo: string, branch: string, rec: TeamRecord): Promise<string> {
+  const tb = rec.swap ? null : await teamBase(repo, { ...rec, branch });
+  if (tb?.base) return tb.base;
+  throw new MinionsError('CAPACITY', `Claims wait: ${branch} and minions/${branch} have no common base now (${tb?.relation ?? 'a landing is being recorded'}).`, 'The integrator checks every minute; see `minions status`.');
+}
+
+/** Whether the integrator has something to do besides its queue: create, move, merge or record a ref. */
+export async function teamDue(repo: string, o: TeamState): Promise<boolean> {
+  const { main, minions } = await readRefs(repo, o.branch);
+  return !minions || o.shared !== minions || !(await isAncestor(repo, minions, main));
+}
+
+/**
+ * Steps 1 to 3 of a landing: `to` must contain what `read` saw, the owner's branch must not have moved since, and
+ * minions/<branch> is swapped from the value read. The caller finishes the record (finishSwap).
+ */
+export async function swapTeamRef(repo: string, db: RuntimeDb, o: { branch: string; read: TeamBase; to: string }): Promise<LandResult> {
+  const { base, main, minions } = o.read;
+  const error = (message: string): LandResult => ({ state: 'error', message, baseUnchanged: true });
+  if (!minions) return error(`minions/${o.branch} does not exist`);
+  for (const sha of [base ?? main, minions]) if (!(await isAncestor(repo, sha, o.to))) return error(`${short(o.to)} does not contain ${short(sha)}`);
+  const now = await readRefs(repo, o.branch);
+  if (now.main !== main) return { state: 'moved', expected: main, current: now.main };
+  // An `ahead` base is not in main yet: only main as it was read is a new shared point.
+  saveTeam(db, { swap: { to: o.to, shared: base === minions && base !== main ? o.read.shared : main } });
+  const r = await gateGit(repo, ['update-ref', '--no-deref', '--create-reflog', '-m', `minions: land ${short(o.to)}`, teamRef(o.branch), o.to, minions], true);
+  if (r.code === 0) return { state: 'landed', method: 'update-ref', checkout: null, from: minions, to: o.to };
+  const current = await commitOf(repo, teamRef(o.branch));
+  return current !== minions ? { state: 'moved', expected: minions, current } : error(`git update-ref failed: ${r.stderr.trim().slice(0, 300)}`);
+}
+
+/** Records a swap that happened (also one a crash left unrecorded) and drops one that did not. */
+export async function finishSwap(repo: string, db: RuntimeDb, branch: string): Promise<void> {
+  const { swap } = teamRecord(db);
+  if (!swap) return;
+  const at = await commitOf(repo, teamRef(branch));
+  saveTeam(db, { swap: null, ...(at && await isAncestor(repo, swap.to, at) ? { shared: swap.shared, landed: swap.to } : {}) });
 }
 
 type Condition = 1 | 2 | 3 | 4 | 5 | 6;

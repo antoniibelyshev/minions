@@ -608,7 +608,7 @@ and start. A sleeping team stays asleep across a reboot. `minions start` in a te
 
 ### `update` from General
 
-> **Changed by task-269** ([autonomy.md Decision 30](autonomy.md#decision-30-update-in-a-projects-chat-owner-request-2026-12-24)).
+> **Changed by task-269** ([autonomy.md Decision 31](autonomy.md#decision-31-update-in-a-projects-chat-owner-request-2026-12-24)).
 > A project's `/update` now starts the update itself: no request, no idle wait, and the pull is part of it. Task 13
 > (task-226) should call the same `runOwnerUpdate()` in src/host/update-pass.ts from the owner's message in General, with the
 > report going to General, instead of recording a request. Task 21 (task-234) must keep `exportRepo` and `fastForwardBase`
@@ -860,6 +860,9 @@ The coordinator runs the live parts.
 - An owner commit during verification requeues the task; one made just before the swap survives and gives the diverged row.
 - A diverged base gives one verified merge; a conflict holds claims and landings and queues one notice.
 - A crash after the swap is recovered as landed. Active only with `layout: "checkout"`; old path unchanged.
+- Built in `integrator.ts` (`checkTeam()`) and `team-base.ts` (`swapTeamRef()`, `claimBase()`). The runtime DB's
+  `team_base` record holds the shared point, the last landed commit and the swap in progress; it is written before the
+  swap, so a crash cannot lose the shared point. 3b clears `landed` and sets `shared` there.
 
 **3b. Rewritten main.** Depends: 3a. Size: src 65, tests 220.
 - After a reset of `main`, and after an amend, followed by `--adopt-base` and one more landing, the removed commits are in

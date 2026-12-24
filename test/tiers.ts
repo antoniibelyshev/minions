@@ -64,6 +64,8 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/supervisor.test.ts',
   'test/runtime/task-sessions.test.ts',
   'test/runtime/team-base.test.ts',
+  'test/runtime/team-landing.test.ts',
+  'test/runtime/usage-limit-e2e.test.ts',
   'test/runtime/workspace.test.ts',
   'test/runtime/worktree-cleanup-git.test.ts',
   'test/telegram/launch.test.ts',

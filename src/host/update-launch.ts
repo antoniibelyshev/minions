@@ -1,4 +1,4 @@
-// Starts the owner's `/update` (docs/design/autonomy.md Decision 30): the gateway calls launchUpdate(), which runs
+// Starts the owner's `/update` (docs/design/autonomy.md Decision 31): the gateway calls launchUpdate(), which runs
 // `minions settings requests run-update <projectId>` as a detached host process (update-pass.ts runOwnerUpdate). The
 // upgrade stops the gateway and its tmux server; the updater leads its own session and survives that.
 //

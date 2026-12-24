@@ -154,12 +154,13 @@ export function markChangeRequest(db: RuntimeDb, id: string, status: string, det
 const PUBLISH_NOTE = 'Recorded only: nothing was pushed. The owner approves it with one tap in Telegram (the host publisher bot), which pushes exactly this commit; never say it was published until the request is `applied`.';
 
 /** The runtime's project.json (beside config.json): the base branch and the sanitized origin URL the host recorded at setup. */
-export function runtimeProjectFacts(configJson: string = runtimePaths().configJson): { baseBranch: string | null; remoteUrl: string | null } {
+export function runtimeProjectFacts(configJson: string = runtimePaths().configJson): { baseBranch: string | null; remoteUrl: string | null; checkout?: boolean } {
   try {
-    const v = JSON.parse(readFileSync(join(dirname(configJson), 'project.json'), 'utf8')) as { baseBranch?: unknown; remoteUrl?: unknown };
+    const v = JSON.parse(readFileSync(join(dirname(configJson), 'project.json'), 'utf8')) as { baseBranch?: unknown; remoteUrl?: unknown; layout?: unknown };
     return {
       baseBranch: typeof v.baseBranch === 'string' && BRANCH_RE.test(v.baseBranch) ? v.baseBranch : null,
       remoteUrl: typeof v.remoteUrl === 'string' && v.remoteUrl ? v.remoteUrl : null,
+      ...(v.layout === 'checkout' ? { checkout: true } : {}),
     };
   } catch { return { baseBranch: null, remoteUrl: null }; }
 }

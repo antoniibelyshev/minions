@@ -218,7 +218,7 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   if (root) readEdit(`${ruleAbs(root)}/manager`);
   // The host publisher's state (docs/design/autonomy.md Decision 17): pending approvals and its bot's offset.
   if (root) readEdit(`${ruleAbs(root)}/publisher`);
-  // The update's progress (Decision 30): update.json names the CLI backup a rollback installs.
+  // The update's progress (Decision 31): update.json names the CLI backup a rollback installs.
   if (root) readEdit(`${ruleAbs(root)}/service`);
   deny.push(`Read(${ruleAbs(h.projectDir)}/credentials.json)`,
     `Edit(${ruleAbs(h.projectDir)}/*.json)`, `Edit(${ruleAbs(h.projectDir)}/*.yaml)`, `Edit(${secretsAbs}/**)`);

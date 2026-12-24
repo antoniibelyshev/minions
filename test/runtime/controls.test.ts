@@ -72,7 +72,7 @@ describe('control mapping', () => {
     };
     const tg = await gen('telegram');
     expect(tg.coord).toContain(controlsTable());
-    // "update" has one path: the owner's own /update (docs/design/autonomy.md Decision 30).
+    // "update" has one path: the owner's own /update (docs/design/autonomy.md Decision 31).
     expect(controlsTable()).toMatch(/"update".* \| \(nothing\) \| answer in one line: send `\/update`/);
     expect(tg.coord).toContain('minions notify enqueue --key <key>');
     expect(tg.coord).toContain('minions notify ack <key> --json');

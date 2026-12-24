@@ -14,7 +14,7 @@
 //   shows it.
 // - `/budget` (Decisions 13 and 15): shows and changes the owner's USD and token caps, handled here and never routed to a coordinator, so a
 //   coordinator cannot raise its own caps. Changes go to the control overlay as the owner's (journaled, live).
-// - `/update` (Decision 30): the paired owner's word starts the detached updater of the host (src/host/update-launch.ts).
+// - `/update` (Decision 31): the paired owner's word starts the detached updater of the host (src/host/update-launch.ts).
 //   Only this path starts it: nothing an agent can write (request, file, outbox item) does.
 // - Goal polls (Decision 20): an owner's vote on a runtime goal poll (`goal:<proposalId>`) is recorded in poll_votes
 //   and applied by adoptGoal, with an ack in the thread; the vote is still forwarded to the session. Sent polls of
@@ -22,6 +22,7 @@
 // - `/observe <text>` (docs/design/multi-project.md part 5): builds the evidence bundle (src/runtime/observation.ts) and
 //   stores it as an `observation` change request, acked in the thread; no model, never routed to a coordinator. A bare
 //   `/observe` files a project observation (the whole project as it is now); `/observe --task <id>` alone, the task's.
+// - `/dashboard [N]`: the narrow `minions status --dashboard` (src/runtime/dashboard.ts) in a fenced block; read-only.
 import { mkdir, readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -29,13 +30,14 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { maskValues } from '../core/redact.js';
-import { BotApi, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
+import { BotApi, MESSAGE_MAX_CHARS, oneLine, type BotMenuCommand } from '../../packages/telegram-channel/src/index.js';
 import { parseAccess, type ChannelNotification } from '../../packages/telegram-channel/src/index.js';
 import { channelBotErrors, ChannelServer, coordinatorEligible, fileLog, LAUNCH_ENV, readChannelToken, type ChannelProc, type ReadLaunch } from '../../packages/telegram-channel/src/index.js';
 import { minionsChannelConfig } from '../telegram/channel-config.js';
 import { HubClient, parseHubCredential, type HubCredential } from '../telegram/hub-client.js';
 import { HUB_CONSUMER, HUB_OWNER, HubTransport } from '../telegram/hub-gateway.js';
 import type { Task } from '../backlog/types.js';
+import { collectDashboard, DASHBOARD_RECENT, renderDashboard } from './dashboard.js';
 import type { RuntimeDb, SessionRow } from './db.js';
 import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
@@ -90,7 +92,7 @@ export interface GatewayDeps {
   computeAnswer?: (key: string, choice: ComputeChoice) => Promise<void>;
   /** One backlog task with its notes (`/observe`'s bundle); null when unknown or unreadable. */
   task?: (id: string) => Promise<Task | null>;
-  /** The backlog's tasks (a bare `/observe`'s project bundle: tasks needing attention, the queue); null when unreadable. */
+  /** The backlog's tasks (`/dashboard`, and a bare `/observe`'s project bundle: tasks needing attention, the queue); null when unreadable. */
   tasks?: () => Promise<Task[] | null>;
   /** Every known secret value (secrets.ts knownSecretValues): outbound text is masked by value. Omitted: no value masking. */
   secretValues?: () => Promise<readonly string[]>;
@@ -101,7 +103,7 @@ const num = (v: string | undefined): number | null => {
   return v !== undefined && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' | 'update' };
+export type InboundResult = { key: string; rule: RouteRule | 'ambiguous-thread' } | { command: 'sessions' | 'budget' | 'observe' | 'dashboard' | 'update' };
 
 /** Routes one owner message (a channel notification) to its session's inbox. */
 export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Promise<InboundResult> {
@@ -121,6 +123,11 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
   if (observe) {
     await d.sender.send({ text: await observeReply(d, observe, n, now), replyTo: num(n.meta.message_id) });
     return { command: 'observe' };
+  }
+  const dashboard = n.meta.poll_id ? null : parseDashboardCommand(text);
+  if (dashboard) {
+    await d.sender.send({ text: await dashboardReply(d, dashboard.recent, now), replyTo: num(n.meta.message_id) });
+    return { command: 'dashboard' };
   }
   const update = n.meta.poll_id ? null : /^\/update(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (update) {
@@ -306,6 +313,7 @@ export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
   { command: 'budget', description: 'spend vs caps; /budget day|task <amount|off> (on a subscription the amount needs a token unit: k/M/B or "tokens")' },
   { command: 'observe', description: 'file what you saw with the evidence (bare: the whole project) into the intake project' },
+  { command: 'dashboard', description: 'tasks in flight and the last finished ones, tokens and time per stage; /dashboard <n> finished tasks' },
   { command: 'update', description: 'update minions: pull, build and upgrade every project on this machine' },
 ];
 
@@ -386,6 +394,45 @@ function budgetSummary(d: GatewayDeps, cfg: MinionsConfig, now: Date): string {
     : tokenCaps ? 'Token caps are enforced; USD caps are not on a Claude subscription (no USD figure; the estimate is the API-rate equivalent).'
       : 'Not enforced: this runtime uses a Claude subscription (no USD figure; the estimate is the API-rate equivalent). Set token caps instead, e.g. /budget day 20M.';
   return [day, task, ...(note ? [note] : [])].join('\n');
+}
+
+// ---------------------------------------------------------------- /dashboard
+
+const DASHBOARD_WIDTH = 40;
+const DASHBOARD_RECENT_MAX = 20;
+export const DASHBOARD_USAGE = `Usage: /dashboard [n] (n: finished tasks shown, default ${DASHBOARD_RECENT}, at most ${DASHBOARD_RECENT_MAX}).`;
+
+/** `/dashboard [N]`; null when the message is not a /dashboard command, `recent` null when N is not a whole number. */
+export function parseDashboardCommand(text: string): { recent: number | null } | null {
+  const m = /^\/dashboard(?:@\w+)?(?:\s+(.*))?$/is.exec(text.trim());
+  if (!m) return null;
+  if (!m[1]) return { recent: DASHBOARD_RECENT };
+  return { recent: /^\d+$/.test(m[1]) ? Math.min(Number(m[1]), DASHBOARD_RECENT_MAX) : null };
+}
+
+/**
+ * The narrow dashboard as one fenced block. Finished tasks are dropped, oldest first, until it fits one message; tasks
+ * in flight never are, so if those alone are too long the sender splits the block into several messages.
+ */
+async function dashboardReply(d: GatewayDeps, recent: number | null, now: Date): Promise<string> {
+  if (recent === null) return DASHBOARD_USAGE;
+  const backlog = await d.tasks?.();
+  if (!backlog) return 'The dashboard is unavailable: the backlog cannot be read.';
+  const values = d.secretValues ? await d.secretValues().catch(() => [] as string[]) : [];
+  const mask = (t: string) => maskValues(t, values).text;
+  // Titles are masked before the renderer cuts them: a cut secret value would no longer match.
+  const tasks = backlog.map((t) => ({ id: t.id, title: mask(t.title), status: t.status }));
+  let found: number | null = null;
+  for (let keep = recent; ; keep--) {
+    // Collected again for each size, so the totals always match the tasks shown.
+    const model = collectDashboard({ db: d.db, tasks, now, recent: keep });
+    found ??= model.recent.length;
+    const dropped = found - model.recent.length;
+    const body = mask(renderDashboard(model, { width: DASHBOARD_WIDTH, now })).replace(/`/g, "'");
+    const text = ['```', body, ...(dropped ? [`(cut: ${dropped} recent tasks not shown)`] : []), '```'].join('\n');
+    // Measured with & < > escaped, as the sender's HTML carries them.
+    if (keep === 0 || text.replace(/[&<>]/g, '&amp;').length <= MESSAGE_MAX_CHARS) return text;
+  }
 }
 
 // ---------------------------------------------------------------- sessions index

@@ -28,7 +28,10 @@ import { briefMaturity, maturityReport, type MaturityReport } from './maturity.j
 import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
+import { runtimeProjectFacts } from './change-requests.js';
+import { claimBase, teamRecord } from './team-base.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
+import { USAGE_LIMIT_EVENT, usageLimitPause, usageLimitText } from './usage-limit.js';
 
 /** Backlog statuses a role may be claimed from. */
 export const ROLE_STATUSES: Record<BuiltinLeaseRole, TaskStatus[]> = {
@@ -65,6 +68,8 @@ export interface SchedulerDeps {
    * integration on). Default: integrator.ts startIntegratorDetached. Tests inject one.
    */
   startIntegrator?: () => void;
+  /** `layout: "checkout"`: claims start from the team base (default: the runtime's project.json). */
+  checkout?: boolean;
   /** The component maturity table of the briefs (default: read from the workspace repository). Tests inject one. */
   maturity?: () => Promise<MaturityReport>;
 }
@@ -299,6 +304,7 @@ export class Scheduler {
   private readonly now: () => Date;
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
+  private readonly checkout: boolean;
   private readonly readMaturity: () => Promise<MaturityReport>;
   /** Read once per scheduler: the dispatcher makes one per pass. */
   private maturity?: Promise<MaturityReport | null>;
@@ -306,6 +312,7 @@ export class Scheduler {
   constructor(deps: SchedulerDeps) {
     this.startIntegratorFn = deps.startIntegrator ?? (() => { startIntegratorDetached({ log: join(runtimePaths().logs, 'integration', 'integrator.log'), cwd: this.layout.repo }); });
     this.runs = deps.runs ?? null;
+    this.checkout = deps.checkout ?? !!runtimeProjectFacts().checkout;
     this.db = deps.db; this.backlog = deps.backlog; this.config = deps.config;
     this.layout = deps.layout ?? workspaceLayout();
     this.handoff = deps.handoff ?? null;
@@ -752,6 +759,8 @@ export class Scheduler {
       }
       throw new MinionsError('POLICY_DENIED', 'Starts are paused (paused_starts).', 'Run `minions resume` to allow new work.');
     }
+    const limit = usageLimitPause(this.db, this.now());
+    if (limit) throw new MinionsError('POLICY_DENIED', `Starts wait: ${usageLimitText(limit, this.now())}.`, 'New stages start by themselves then.');
     // Owner budget used up: refuse new claims (running leases continue and are recorded as usual).
     assertBudgetAllowsStart(this.spendContext(), taskId);
   }
@@ -826,8 +835,9 @@ export class Scheduler {
       }
     }
     const allTasks = await listing();
+    const team = this.checkout ? { branch: cfg.git.baseBranch, sha: await claimBase(this.layout.repo, cfg.git.baseBranch, teamRecord(this.db)) } : null;
     // A QA sweep's lease is on the base branch itself; its worktree is detached at the base head.
-    const sweepBase = sweep ? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch) : null;
+    const sweepBase = sweep ? team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch) : null;
     const { branch, slug } = sweepBase ? { branch: sweepBase.branch, slug: `qa-${taskSlug(task.id, task.title)}` } : this.branchForTask(task);
     const leaseId = newLeaseId();
     // In a coordinator session (MINIONS_SESSION, phase 6) the lease belongs to the session: its key is the holder.
@@ -851,7 +861,10 @@ export class Scheduler {
         throw new MinionsError('CAPACITY', `${label} limit reached (${slots.active}/${slots.max}).`, `Wait for a${role === ENGINEER_ROLE ? 'n' : ''} ${role} to finish.`, cap);
       }
       this.assertHarnessAllowed(def, active);
-      const n = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ?', task.id, role)!.n + 1;
+      // A lease the usage limit ended is no attempt: the retry keeps its number.
+      const n = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ? AND NOT (status = 'released' AND id IN (
+        SELECT json_extract(data_json, '$.leaseId') FROM events WHERE kind = ? AND task_id = ? AND json_extract(data_json, '$.source') = 'worker'))`,
+      task.id, role, USAGE_LIMIT_EVENT, task.id)!.n + 1;
       this.db.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, branch, config_revision, started_at, status, harness)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`, leaseId, task.id, role, n, holder, branch, cfg.configRevision, nowIso(), def.harness);
       this.db.addEvent('claim', task.id, { leaseId, role, attempt: n, fromStatus: task.status, holder, ...(sweep ? { kind: 'qa-sweep' } : {}) });
@@ -874,11 +887,11 @@ export class Scheduler {
       }
       // Worktree kind from the role (D4): review = detached at the exact head (read-only); branch = the task branch.
       if (def.worktree === 'review') {
-        const b = await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch);
+        const b = team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch);
         baseBranch = b.branch; baseSha = b.sha; head = (await headOf(this.layout.repo, branch))!;
         worktree = (await ensureReviewWorktree(this.layout, slug, head)).worktree;
       } else {
-        const wt = await ensureBranchWorktree(this.layout, slug, cfg.git.baseBranch);
+        const wt = await ensureBranchWorktree(this.layout, slug, cfg.git.baseBranch, team?.sha);
         baseBranch = wt.baseBranch; baseSha = wt.baseSha; head = wt.head; worktree = wt.worktree;
       }
       this.db.exec('UPDATE leases SET worktree = ?, base_sha = ?, head_sha = ? WHERE id = ?', worktree, baseSha, head, leaseId);

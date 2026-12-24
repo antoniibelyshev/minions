@@ -20,7 +20,7 @@ import { launchUpdate } from '../host/update-launch.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
-import { listChangeRequests } from './change-requests.js';
+import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -89,9 +89,11 @@ import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type Inte
 import { worktreeVerifier } from './verify-step.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
-import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
+import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus, type KickInputs } from './integration-status.js';
+import { teamDue, teamRecord } from './team-base.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
+import { clearUsageLimit, usageLimitPause, usageLimitText, type UsageLimitPause } from './usage-limit.js';
 
 /** Human output of `minions work next`. */
 export function humanNext(r: NextReport): string {
@@ -298,13 +300,21 @@ function startIntegrator(): number | null {
   return startIntegratorDetached({ log: join(paths.logs, 'integration', 'integrator.log'), cwd: paths.repo });
 }
 
+/** kickInputs, plus whether a checkout project's team base needs the integrator (docs/design/minions-server.md, S3). */
+async function integratorInputs(db: RuntimeDb): Promise<KickInputs> {
+  const cfg = await loadRuntimeConfig();
+  const i = kickInputs(db, cfg);
+  if (!i.enabled || !runtimeProjectFacts().checkout) return i;
+  return { ...i, teamDue: await teamDue(runtimePaths().repo, { branch: cfg.git.baseBranch, shared: teamRecord(db).shared }) };
+}
+
 /**
  * The wrapper's integration backstop (task-82.4): every minute (and at the start, which covers
  * `coordinator restart --recover`), starts the local integrator when queued integrations have no live holder.
  * The config is re-read each check (delivery.merge and base.merge are live settings).
  */
 export function wrapperIntegrationWatch(_cfg: MinionsConfig, log: (line: string) => void): () => void {
-  return startIntegrationWatch({ decide: async () => kickInputs(getDb(), await loadRuntimeConfig()), start: startIntegrator, say: log });
+  return startIntegrationWatch({ decide: () => integratorInputs(getDb()), start: startIntegrator, say: log });
 }
 
 /**
@@ -383,6 +393,8 @@ export interface StatusReport {
   pauseChanges: { intake: PauseChange | null; starts: PauseChange | null };
   /** Active drain request (`minions pause --starts --drain`): leased workers wind down and return partial results. */
   draining: DrainRequest | null;
+  /** The Claude usage limit is in force: nothing starts until `until` (Decision 30); absent otherwise. */
+  usageLimit?: UsageLimitPause & { message: string };
   /** The last drain notice the worker hook delivered (task-3.10): proof the '*' PreToolUse hook fired in a subagent with agent_id/agent_type. */
   lastDrainNotice?: DrainNotice | null;
   configRevision: number;
@@ -466,6 +478,9 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     activeLeases: leases.map((l) => ({ id: l.id, task_id: l.task_id, role: l.role, attempt: l.attempt, branch: l.branch, worktree: l.worktree, head_sha: l.head_sha, started_at: l.started_at })),
     coordinatorLock: d.coordinatorLock() ?? null,
   };
+  const now = new Date();
+  const limit = usageLimitPause(d, now);
+  if (limit) report.usageLimit = { ...limit, message: usageLimitText(limit, now) };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
   report.isolation = isolationStatus(cfg);
   if (deps.channel) report.channel = await deps.channel().catch(() => undefined);
@@ -524,6 +539,7 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     `config revision ${s.configRevision}  mode ${s.mode}`,
     `paused: intake=${s.paused.intake} starts=${s.paused.starts}`,
     ...(s.draining ? [`draining: ${s.draining.reason} since ${s.draining.requestedAt} (${s.activeLeases.length} lease(s) winding down)`] : []),
+    ...(s.usageLimit ? [s.usageLimit.message] : []),
     ...(s.lastDrainNotice ? [`last drain notice: ${s.lastDrainNotice.at} to ${s.lastDrainNotice.agentType} ${s.lastDrainNotice.agentId} (lease ${s.lastDrainNotice.leaseId}, ${s.lastDrainNotice.taskId ?? '-'}, drain event ${s.lastDrainNotice.eventId}, via ${s.lastDrainNotice.via})`] : []),
     ...(s.isolation ? [humanIsolation(s.isolation, o.color)] : []),
     ...(s.channel ? [`channel: configured ${s.channel.configured}, effective ${s.channel.effective} (${s.channel.source === 'launch' ? 'running coordinator' : 'predicted'}: ${s.channel.reason})${s.channel.restartRequired ? '; restart required: `minions upgrade`' : ''}`] : []),
@@ -570,7 +586,7 @@ export interface PauseOptions { intake?: boolean; starts?: boolean; drain?: bool
 /**
  * `minions pause|resume`. Without flags both intake and starts change. `pause --drain` pauses starts
  * (keeping an existing pause and its event) and records a drain request; `resume --drain` only clears
- * the drain; resuming starts always clears it too.
+ * the drain; resuming starts always clears it too, and ends a usage limit pause early.
  */
 export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: 'pause' | 'resume', o: PauseOptions) {
   const value = name === 'pause';
@@ -584,7 +600,7 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     const both = !o.intake && !o.starts;
     const starts = both || o.starts ? value : undefined;
     paused = d.setPaused({ intake: both || o.intake ? value : undefined, starts });
-    if (starts === false) clearDrain(d, paths, 'resume --starts');
+    if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
 }
@@ -916,6 +932,7 @@ export function register(program: Command): void {
         db: d, repo: paths.repo, integrationDir: paths.integration,
         runDir: join(paths.state, 'run', 'integration'), logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
+        ...(runtimeProjectFacts().checkout ? { team: { agentsDir: paths.workspace } } : {}),
         unmetDependencies: async (taskId) => {
           const t = await b.getTask(taskId);
           const out: string[] = [];
@@ -1224,7 +1241,7 @@ export function register(program: Command): void {
         lock: d,
       }, o);
       // --recover backstop (task-82.4): a queued integration whose detached start was lost starts again here.
-      if (o.recover) await kickIntegratorIfNeeded({ decide: async () => kickInputs(d, await getConfig()), start: startIntegrator, say: (l) => process.stderr.write(l + '\n') });
+      if (o.recover) await kickIntegratorIfNeeded({ decide: () => integratorInputs(d), start: startIntegrator, say: (l) => process.stderr.write(l + '\n') });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
 
