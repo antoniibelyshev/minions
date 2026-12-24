@@ -273,6 +273,21 @@ describe('--adopt-base after a rewritten main', () => {
     expect(events(s, 'team-adopt')).toEqual([expect.objectContaining({ to: accepted, minions: old, shared: old })]);
   });
 
+  it('with nothing queued, records the accepted main as the shared point, so the next check does not halt again', async () => {
+    const s = setup();
+    commitFile(s.repo, 'own.txt', 'own\n');
+    await runIntegrator(s.deps);
+    const accepted = amend(s, 'own.txt', 'amended\n');
+    expect((await runIntegrator(s.deps)).exit).toBe('halted');
+    await s.adopt();
+    for (const check of ['adoption', 'next check']) {
+      expect((await runIntegrator(s.deps)).exit, check).toBe('empty');
+      expect([integrationHalt(s.db), teamRecord(s.db).shared, s.main(), s.minions()], check).toEqual([null, accepted, accepted, accepted]);
+    }
+    expect(await s.due()).toBe(false);
+    expect((await s.claim('task-1')).baseSha).toBe(accepted);
+  });
+
   it('replays landed work that was still waiting as one verified commit naming its tasks', async () => {
     const s = await waiting();
     const seen = join(s.root, 'seen');
