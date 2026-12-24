@@ -608,6 +608,13 @@ and start. A sleeping team stays asleep across a reboot. `minions start` in a te
 
 ### `update` from General
 
+> **Changed by task-269** ([autonomy.md Decision 30](autonomy.md#decision-30-update-in-a-projects-chat-owner-request-2026-12-24)).
+> A project's `/update` now starts the update itself: no request, no idle wait, and the pull is part of it. Task 13
+> (task-226) should call the same `runOwnerUpdate()` in src/host/update-pass.ts from the owner's message in General, with the
+> report going to General, instead of recording a request. Task 21 (task-234) must keep `exportRepo` and `fastForwardBase`
+> while `/update` uses them, or replace that pull with `moveMain()`. Task 22 (task-235) is not affected: `/update` does not
+> use `--from-container`. The text below is the design before that change.
+
 The owner asked for this command on 2026-12-23. task-210 builds it for a project's chat: the coordinator records an
 `upgrade` request, and the host service's update pass waits until every project is idle, refreshes the CLI from its install
 source, upgrades all projects, checks their health for 5 minutes, rolls back if one is unhealthy, and reports once.

@@ -17,7 +17,7 @@ vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')
 describe('control mapping', () => {
   it('every control resolves to a registered command and its options', () => {
     const program = buildProgram();
-    for (const c of CONTROLS) {
+    for (const c of CONTROLS.filter((x) => x.argv.length)) {
       const argv = c.argv.map((a) => (a === '<task>' ? 'task-1' : a));
       let cmd: Command = program;
       const rest = [...argv];
@@ -47,8 +47,7 @@ describe('control mapping', () => {
     delete process.env.MINIONS_RUNTIME;
     process.chdir(repo);
     try {
-      // `update` records a request from the runtime only; the terminal form is plain `minions upgrade`.
-      const commands = [...CONTROLS.map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))).map((a) => (a.includes('upgrade') ? ['upgrade'] : a)), ['notify', 'pending'], ['notify', 'ack', 'k']];
+      const commands = [...CONTROLS.filter((c) => c.argv.length).map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))), ['upgrade'], ['notify', 'pending'], ['notify', 'ack', 'k']];
       for (const argv of commands) {
         const { out } = await runInProcess([...argv, '--json']);
         const parsed = JSON.parse(out.trim().split('\n').pop()!) as { ok: boolean; error?: { code: string } };
@@ -73,6 +72,8 @@ describe('control mapping', () => {
     };
     const tg = await gen('telegram');
     expect(tg.coord).toContain(controlsTable());
+    // "update" has one path: the owner's own /update (docs/design/autonomy.md Decision 30).
+    expect(controlsTable()).toMatch(/"update".* \| \(nothing\) \| answer in one line: send `\/update`/);
     expect(tg.coord).toContain('minions notify enqueue --key <key>');
     expect(tg.coord).toContain('minions notify ack <key> --json');
     expect(tg.orch).toContain('minions notify pending --json');

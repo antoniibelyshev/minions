@@ -280,7 +280,7 @@ function suppressSqliteWarning(): void {
   };
 }
 
-function loadSqlite(): typeof import('node:sqlite') {
+export function loadSqlite(): typeof import('node:sqlite') {
   suppressSqliteWarning();
   const mod = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined;
   if (!mod) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'node:sqlite is unavailable in this Node.js build.', 'Use Node.js >= 22.13.');
@@ -292,7 +292,7 @@ const nowIso = () => new Date().toISOString();
 /** busy_timeout for every connection, and the time budget for retrying the WAL switch. */
 const BUSY_TIMEOUT_MS = 5000;
 /** SQLITE_BUSY (primary result code 5, any extended code) as thrown by node:sqlite. */
-const isBusy = (e: unknown): boolean => {
+export const isBusy = (e: unknown): boolean => {
   const code = (e as { errcode?: unknown } | null)?.errcode;
   return typeof code === 'number' && (code & 0xff) === 5;
 };
