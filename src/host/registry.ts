@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { registryPath, repoPaths } from '../core/paths.js';
+import { hostRoot, registryPath, repoPaths } from '../core/paths.js';
 import { takeFileLock } from '../runtime/db.js';
 
 export const RegistryEntrySchema = z.object({
@@ -198,6 +200,21 @@ export const unbindProject = (projectId: string, before: Registry): Promise<void
   return reg;
 });
 
+/**
+ * Whether a command run in `cwd` acts on every project: only outside any Git repository. A repository that git refuses to
+ * read counts as one, so it never widens the command. The minions home always does (the update pass runs `upgrade` there).
+ */
+export async function outsideRepo(cwd: string = process.cwd()): Promise<boolean> {
+  const dir = await realpath(cwd);
+  if (dir === await realpath(hostRoot()).catch(() => null)) return true;
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return false;
+    if (d === dirname(d)) break;
+  }
+  const r = await run('git', ['rev-parse', '--git-dir'], { cwd: dir, allowFailure: true, timeoutMs: 15_000, env: { ...process.env, LC_ALL: 'C' } });
+  return r.code !== 0 && /not a git repository/i.test(r.stderr);
+}
+
 export interface ProjectRef { projectId: string; entry: RegistryEntry; repoPath: string }
 
 /** Finds the registered project for the Git repository containing `cwd`. */
@@ -205,7 +222,7 @@ export async function projectForPath(cwd: string): Promise<ProjectRef> {
   const commonDir = await gitCommonDir(cwd);
   const found = findByCommonDir(await loadRegistry(), commonDir);
   if (!found) {
-    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions init` in this repository first.');
+    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions setup` in this repository first.');
   }
   return { projectId: found[0], entry: found[1], repoPath: await repoRoot(cwd).catch(() => found[1].repoPath) };
 }

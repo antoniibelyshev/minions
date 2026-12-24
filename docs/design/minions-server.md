@@ -1016,6 +1016,12 @@ The coordinator runs the live parts.
 - `--all` is gone from `status` and `doctor`; `PRIMARY_COMMANDS` is unchanged.
 - The update pass runs plain `upgrade` in the minions home; `upgrade --all` still works for a service that predates
   this task.
+- Built as `outsideRepo()` in `src/host/registry.ts`. A `.git` that git refuses to read counts as a repository. The minions
+  home always counts as outside, so the pass also works when the home lies in a repository (dotfiles).
+- `minions down` outside a repository is `sleepAll()` in `src/host/sleep.ts`. It parks every team, also one with a bot of its
+  own, then removes the service and `autostart.json`, and restores the awake marks. An error, or a team woken meanwhile, keeps
+  the service. It needs a terminal for the confirmation.
+- In an unregistered repository `upgrade --all` gives the setup hint too, and `doctor` keeps its warning with that hint.
 
 **15. `minions upgrade --server`: check, back up, copy.** Depends: 4, 5, 6, 12. Size: src 110, tests 220.
 - S7 steps 1 to 4: on a fixture project with landed, open and uncommitted work, every commit arrives in the owner's

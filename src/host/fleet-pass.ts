@@ -1,6 +1,6 @@
 // The host service's cross-project passes (docs/design/multi-project.md part 6).
 //
-// - `fleet-outcomes`: about once an hour, asks every registered project for its status (`status --all`: bounded
+// - `fleet-outcomes`: about once an hour, asks every registered project for its status (status-all.ts: bounded
 //   timeouts, a runtime that is not running is never started) and writes the redacted snapshot into each running
 //   project's runtime config dir, which agents cannot write. The file's own `writtenAt` is the clock, so a service
 //   restart does not collect again; projects due in the same hour share one collection.

@@ -167,7 +167,7 @@ export async function routeInbound(d: GatewayDeps, n: ChannelNotification): Prom
 async function updateReply(d: GatewayDeps, args: string, userId: string | undefined): Promise<string> {
   if (!d.isOwner || !(await d.isOwner(userId).catch(() => false))) return 'Only the paired owner updates minions.';
   if (args.trim()) return 'Nothing started. /update takes no arguments: it updates minions and every project on this machine.';
-  if (!d.startUpdate) return 'Updating is unavailable here. Run `minions upgrade --all` on the host.';
+  if (!d.startUpdate) return 'Updating is unavailable here. Run `minions upgrade` outside a repository on the host.';
   try { return await d.startUpdate(); } catch (e) { return `The update did not start: ${shortReason(e)}`; }
 }
 

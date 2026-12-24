@@ -68,7 +68,7 @@ export function dockerMigrationHint(projectId: string): string {
 
 /**
  * H3: refuses a project of the removed Docker runtime (INCOMPATIBLE_RUNTIME, with the migration steps). Runs where a
- * command needs the project's runtime; listing (`status --all`), `doctor` and `uninstall` read such a project without it.
+ * command needs the project's runtime; the list of projects, `doctor` and `uninstall` read such a project without it.
  */
 export function requireHostProject<P extends Pick<ProjectJson, 'projectId' | 'runtime'>>(project: P): P {
   if (runtimeOf(project) !== 'host') throw new MinionsError('INCOMPATIBLE_RUNTIME', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(project.projectId));

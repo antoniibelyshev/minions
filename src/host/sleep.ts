@@ -12,6 +12,7 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { displayText } from '../core/control-chars.js';
+import { MinionsError } from '../core/errors.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { projectPaths } from '../core/paths.js';
@@ -93,6 +94,34 @@ export async function parkStep(id: string, d: SleepDeps = realSleepDeps()): Prom
     await setSleeping(id, false);
     return { state: 'asleep', wasRunning };
   } finally { release(); }
+}
+
+/**
+ * `minions down` outside a repository: every team asleep (`now`: at once), then `remove` takes the server away. The teams
+ * that were awake keep their mark, so the next server starts them; after an error the present one does.
+ */
+export async function sleepAll<T>(teams: Named[], o: { now: boolean; say(line: string): void; remove(): Promise<T> }, d: SleepDeps = realSleepDeps()): Promise<T> {
+  const marks = async () => { const reg = (await loadRegistry()).projects; return teams.filter((t) => reg[t.projectId]?.autostart); };
+  const awake = await marks();
+  try {
+    for (const t of teams) await (o.now ? setAutostart(t.projectId, false) : setSleeping(t.projectId, true));
+    if (o.now) for (const t of teams) await d.down(t.projectId);
+    for (let left = o.now ? [] : teams, told = ''; ;) {
+      const waits = new Map<Named, string>();
+      for (const t of left) {
+        const r = await parkStep(t.projectId, d);
+        if (r.state === 'waiting') waits.set(t, `${displayText(t.name)} (${r.waits})`);
+      }
+      left = [...waits.keys()];
+      if (!left.length) break;
+      const text = `Falling asleep: ${[...waits.values()].join(', ')}. The server is removed after that; \`minions down --now\` does not wait.`;
+      if (told !== text) o.say(told = text);
+      await new Promise((r) => setTimeout(r, 60_000));
+    }
+    const woken = await marks();
+    if (woken.length) throw new MinionsError('CONFLICT', `The server was not removed: ${woken.map((t) => displayText(t.name)).join(', ')} was woken meanwhile.`, 'Run `minions down` again.');
+    return await o.remove();
+  } finally { for (const t of awake) await setAutostart(t.projectId, true); }
 }
 
 /** Lifts the pause that sleep made, and no other. During an upgrade it stays; the minute pass lifts it later. */

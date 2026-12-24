@@ -66,7 +66,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
       w.cmds.push(line);
       if (cmd === 'npm' && args[0] === 'install') w.build = args.at(-1)!.endsWith('.tgz') ? 'old' : 'new';
       if (cmd === 'tar') w.build = 'old';
-      if (args.includes('--all')) return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done' })) });
+      if (args.at(-1) === 'upgrade') return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done' })) });
       return { code: 0, stdout: '0.1.0', stderr: '' };
     },
     installed: async () => ({ path: root, realPath: root, kind, version: '0.1.0', stamp: { version: '0.1.0', source: w.build, kind: 'source' }, resolved: o.resolved ?? null, running: true }),
@@ -89,7 +89,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     /** The owner's /update asked in `p`, as the detached process runs it. */
     owner: (p = A) => runOwnerUpdate(p.projectId, projects, (l) => w.logs.push(l), deps),
     restartService: () => { current = pass(); },
-    fleetRuns: () => w.cmds.filter((c) => c.endsWith('--json upgrade --all')).length,
+    fleetRuns: () => w.cmds.filter((c) => c.endsWith('--json upgrade')).length,
   });
 }
 

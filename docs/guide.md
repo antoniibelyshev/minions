@@ -150,11 +150,13 @@ All worktrees of a repository map to the same project ID, and only one coordinat
 
 These are the only commands you need day to day. `minions --help` lists exactly these.
 
+Inside a project's repository, `start`, `status`, `upgrade` and `down` (and `doctor`) act on that project. Outside any git repository they act on the whole machine: `status` and `doctor` show every project, `upgrade` upgrades every running one, `start` installs and starts the minions server, and `down` asks, puts every team to sleep and removes the server. In a repository that is not set up, they only tell you to run `minions setup`.
+
 | Command | What it does |
 | - | - |
 | `minions setup [path]` | Install, configure or reconfigure minions for a repository. Safe to rerun. |
 | `minions start` | Start the team (if needed) and attach to the terminal session, the coordinator you talk to in the terminal. With Telegram the gateway's log is in window 1 (`Ctrl-b n`). Use it after a reboot or to resume work. |
-| `minions status` | Queue, workers, pause state and channel. `minions status --dashboard` shows each started task and the last finished ones with the tokens and time per stage, what runs and what waits. `minions doctor` checks the host tools, the runtime and Claude authorization; `minions doctor --all` checks every project registered on this machine (host checks once, then one line per project with its warnings and failures). |
+| `minions status` | Queue, workers, pause state and channel. `minions status --dashboard` shows each started task and the last finished ones with the tokens and time per stage, what runs and what waits. `minions doctor` checks the host tools, the runtime and Claude authorization; outside a repository it checks every project (host checks once, then one line per project with its warnings and failures). |
 | `minions settings` | List every setting with its value, source and how a change takes effect: merge mode, testing, reporting, models, concurrency, permissions, tokens (shown only as provisioned/missing), pause/resume. `minions settings set <key> <value>` changes one. See [Changing settings](#changing-settings). |
 | `minions upgrade` | Move the running team onto the installed minions version without losing work. Running workers commit their progress and hand back; they continue after the upgrade. |
 | `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. A project in the [Telegram group](#one-telegram-group-for-every-project) first finishes its running work; `--now` does not wait. |
@@ -801,7 +803,7 @@ Send `/update` in the Telegram chat of any project. It updates minions and every
 | A git URL | `npm uninstall -g minions`, then `npm install -g <the same URL>` without the old commit. npm does not record a branch name, so this takes the default branch |
 | Anything else | Nothing: the report has the command to run by hand |
 
-2. **Upgrade every running project** with `minions upgrade --all`. It drains the workers itself, so `/update` does not wait for idle projects. Stopped projects are skipped.
+2. **Upgrade every running project** with `minions upgrade` in the minions home. It drains the workers itself, so `/update` does not wait for idle projects. Stopped projects are skipped.
 3. **Check** that every coordinator that ran before is healthy again within 5 minutes. If the build or install fails after the old CLI was backed up, or a coordinator stays unhealthy, the previous CLI is restored and the projects are upgraded back onto it. For a linked checkout only `dist/` is restored; the pulled commits stay.
 4. **Report**: old and new version, the commits brought in (linked checkout; at most 10 are listed), projects, duration, or why it stopped, failed or was rolled back.
 
@@ -811,7 +813,7 @@ Send `/update` in the Telegram chat of any project. It updates minions and every
 
 **If an update is interrupted** (a reboot, a crash), send `/update` again: it finishes or rolls back the interrupted one and reports. If no chat answers because the CLI is gone, install the newest backup by hand: `npm install -g <minions home>/manager/cli-backup/<newest>.tgz`. The log is `<minions home>/service/update.log`.
 
-If you write "update" in plain words, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `minions pull`, `npm run build` in the checkout, then `minions upgrade --all`.
+If you write "update" in plain words, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `minions pull`, `npm run build` in the checkout, then `minions upgrade --all`, or `minions upgrade` outside a repository.
 
 **Upgrade requests.** With the [publisher service](#publishing) installed, a request recorded with `minions settings requests add upgrade` still works: the service applies it once no project has an active worker or a running integration, with the same build, check and rollback, and reports through the publisher bot. Agents can write such a request, so it builds a linked checkout as it is and pulls nothing.
 

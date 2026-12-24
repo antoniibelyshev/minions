@@ -99,7 +99,7 @@ function world() {
     async update() {
       const deps: Partial<UpdateDeps> = {
         handle: async () => async (args, input) => { if (args[1] === 'notify') w.outbox.push(input!); return ok({}); },
-        runner: async (cmd, args, o) => (cmd === 'git' ? run(cmd, args, o) : args.includes('--all') ? ok({ ok: true, projects: [] }) : ok({})),
+        runner: async (cmd, args, o) => (cmd === 'git' ? run(cmd, args, o) : args.at(-1) === 'upgrade' ? ok({ ok: true, projects: [] }) : ok({})),
         installed: async () => ({ path: repo, realPath: repo, kind: 'link', version: '0.1.0', stamp: null, resolved: null, running: true }),
         check: async () => ({ action: 'rebuild' }) as CliCheck,
         apply: async () => { w.built.push(w.head()); },
