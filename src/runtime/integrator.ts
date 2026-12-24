@@ -88,7 +88,7 @@ const inList = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(', ');
 const DETAIL_MAX = 3_000;
 const clip = (s: string) => redact(s).slice(-DETAIL_MAX);
 /** The reason as one line, always kept, then as much of the end of the output as fits in DETAIL_MAX. */
-const clipDetail = (reason: string, tail: string[] = []) => {
+export const clipDetail = (reason: string, tail: string[] = []) => {
   const first = redact(reason).replace(/\s*[\r\n]+\s*/g, ' ').slice(0, DETAIL_MAX / 2);
   return tail.length ? `${first}\n${redact(tail.join('\n')).slice(-(DETAIL_MAX - first.length - 1))}` : first;
 };
