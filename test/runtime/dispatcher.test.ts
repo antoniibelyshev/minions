@@ -449,6 +449,19 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     expect(notified).toEqual([expect.objectContaining({ kind: 'blocked', message: expect.stringMatching(/a setup problem, not a code failure.*verification\.setupCommands/) })]);
   });
 
+  it('transient (a timeout): blocked with the command, the limit and the last output lines, not a setup problem', async () => {
+    const v = verifier(() => ({ state: 'transient', detail: '`npm run test:unit` timed out after 30 min\nold line\n\u2713 a.test.ts\n\n\u2713 b.test.ts\n\u2713 c.test.ts',
+      timeout: { command: 'npm run test:unit', after: '30 min' } }));
+    const { env, disp, notified } = setup(approve, unit, undefined, { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect((await env.backlog.getTask('task-1')).status).toBe('blocked');
+    expect(env.db.repairCycles('task-1')).toBe(0);
+    expect(notified.map((h) => h.kind)).toEqual(['blocked']);
+    expect(notified[0]!.message).toMatch(/the verification of [0-9a-f]{12} timed out after 30 min on `npm run test:unit` \(the last output lines: \u2713 a\.test\.ts \| \u2713 b\.test\.ts \| \u2713 c\.test\.ts\)/);
+    expect(notified[0]!.message).not.toMatch(/setup/);
+  });
+
   it('no verification commands: no verify step; verify:full adds the periodic commands', async () => {
     const v = verifier();
     const { env, disp, launches } = setup(approve, (c) => { c.verification.commands = []; }, undefined, { verify: v.verify });
