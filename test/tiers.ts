@@ -26,7 +26,6 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/host/runtime-processes.test.ts',
   'test/host/settings-live.test.ts',
   'test/host/telegram.test.ts',
-  'test/host/update-pull-git.test.ts',
   'test/host/upgrade-host-cli.test.ts',
   'test/host/upgrade-source.test.ts',
   'test/host/worktrees-dir.test.ts',
