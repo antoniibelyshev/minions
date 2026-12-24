@@ -71,6 +71,13 @@ async function runtimeExec(p: PublisherProject, args: string[], input: string): 
   return (await host.prepared()) && (await host.exec(args, opts)).code === 0;
 }
 
+/** Waits until no update replaces the CLI. The lock is not held: the service's own update waits for the queue (update-pass.ts). */
+export async function updateEnded(): Promise<void> {
+  let release: (() => void) | null;
+  while (!(release = takeUpdateLock())) await new Promise((r) => setTimeout(r, 5000));
+  release();
+}
+
 export function realAutostartDeps(): AutostartDeps {
   return {
     bootId: async () => readBootId(),
@@ -78,9 +85,7 @@ export function realAutostartDeps(): AutostartDeps {
     save: (s) => writeJson(autostartFile(), s, { mode: 0o600 }),
     coordinatorLive: (p) => ownCoordinatorRunning(p.projectId),
     async start(p) {
-      let release: (() => void) | null;
-      while (!(release = takeUpdateLock())) await new Promise((r) => setTimeout(r, 5000));
-      release(); // not held: the service's own update waits for the queue (update-pass.ts)
+      await updateEnded();
       if (!(await loadRegistry()).projects[p.projectId]?.autostart) return { ok: false, detail: 'asleep', asleep: true };
       const bad = await ownerRepoProblem(await loadProjectJson(p.projectId));
       if (bad) return { ok: false, detail: `${bad.message}. ${bad.hint}` };

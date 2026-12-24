@@ -20,6 +20,7 @@ import { orphanStopLines, stopStateDirOrphans } from '../host/helper-orphans.js'
 import { launchUpdate } from '../host/update-launch.js';
 import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
+import { projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
@@ -1621,6 +1622,7 @@ export function register(program: Command): void {
       if (runtimeMode() === 'host') { // the host runtime answers itself (a Docker project is refused there)
         const warning = await invalidConfigWarning(); // on stderr, so --json stdout stays one envelope
         if (warning) process.stderr.write(warning + '\n');
+        if ((await projectForPath(process.cwd()).catch(() => null))?.entry.sleeping) process.stderr.write('falling asleep: the team stops when its workers and jobs have finished\n');
         return delegate(cmd);
       }
       if (o.dashboard) {

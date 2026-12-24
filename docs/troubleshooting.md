@@ -82,6 +82,8 @@ The host service keeps the coordinator of every awake project on the minions ser
 15 minutes. After the third failure it sends one message in General ("shop does not stay up: ...") with the last error,
 and stops trying. Fix the cause (`minions doctor` in that repository), then run `minions start` there; a reboot or an
 update of minions also makes the service try again. `minions down` marks a project asleep, so it is never started for you.
+A team that stays "falling asleep" still has a worker, a job or an integration running: `minions status` in its repository
+lists them, and `minions down --now` there stops the team without waiting.
 Other projects are started once after a reboot. The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
 
 ## Claude authorization expired

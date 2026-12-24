@@ -990,6 +990,11 @@ The coordinator runs the live parts.
 - `sleep` and `wake` work from General and as `minions down` and `start` in a repo. Sleep lets workers and jobs
   finish, survives a server restart and keeps an owner's own pause.
 - A park that waits does not hold up another project's `wake`.
+- Built in `src/host/sleep.ts`; the minute pass `sleep` runs before the team watch. `<project dir>/sleep.json` names the pause
+  that sleep made, as `upgrade.json` does. If a `wake` cannot lift it, or an upgrade is draining, a later pass does.
+- `minions down` stops an idle team itself. A coordinator that is already gone is not waited for: after a reboot nothing would
+  finish its leases, and the recovery on wake takes them over.
+- `sleep` in General works for every project; `minions down` waits only for one with a `topicId` or `layout`.
 
 **13. `update` from General.** Depends: 10, 12, **task-210**. Size: src 25, tests 100.
 - `update` records one `upgrade` request through the existing runtime command, also when every project sleeps; task-210's

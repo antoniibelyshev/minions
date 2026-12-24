@@ -1,5 +1,5 @@
 // The General topic of the owner's group (docs/design/minions-server.md S2, S6): `/here` binds the group once, and
-// `status`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
+// `status`, `sleep`, `wake`, `publish` and `help` are the fleet commands. No model reads General: any other text gets the command list.
 // Only the owner's own messages come here (the hub's gate; hereGroup() applies the same one while no group is bound).
 // Nothing here changes a project's configuration.
 import { basename } from 'node:path';
@@ -7,19 +7,24 @@ import { displayText } from '../core/control-chars.js';
 import { redact } from '../core/output.js';
 import { BotApi, isForwarded, type BotApiOptions, type BotMenuCommand, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults, saveDefaults } from './auth.js';
-import { findProject, type PublisherCore } from './publisher.js';
+import { findProject, type BackgroundQueue, type PublisherCore } from './publisher.js';
 import { loadRegistry } from './registry.js';
+import { realSleepDeps, sleepFromGeneral, wakeFromGeneral } from './sleep.js';
 import { collectStatusAll, humanStatusAll, realStatusAllOps } from './status-all.js';
 import type { GroupMessage, TopicHub } from './topic-hub.js';
 
 export const GENERAL_MENU: BotMenuCommand[] = [
   { command: 'status', description: 'Every project, or one: /status <project>' },
+  { command: 'sleep', description: 'Stop a team once its work has finished: /sleep <project>' },
+  { command: 'wake', description: 'Start a team again: /wake <project>' },
   { command: 'publish', description: 'Publish a project now: /publish <project>' },
   { command: 'help', description: 'The commands' },
 ];
 export const GENERAL_HELP = [
   'Commands in General, with or without the /:',
   'status [project] - what every project, or one, is doing',
+  'sleep <project> - let its workers and jobs finish, start nothing new, then stop the team',
+  'wake <project> - start the team again',
   'publish [project] - ask now about publishing that project; without a name, the list',
   'help - this list',
   '/here - check this group and the bot\'s rights',
@@ -74,11 +79,21 @@ async function status(arg: string): Promise<string> {
   return humanStatusAll(await collectStatusAll({ ...ops, projects: async () => [project] })).split('\n')[0]!; // without the total
 }
 
+async function sleepOrWake(name: string, arg: string, o: { core: PublisherCore; queue: BackgroundQueue }): Promise<string> {
+  if (!arg) return `Name the project: ${name} <project>.`;
+  const project = findProject(await realStatusAllOps().projects(), arg, 'status');
+  if (typeof project === 'string') return project;
+  const d = realSleepDeps();
+  return name === 'sleep' ? sleepFromGeneral(project, d) : wakeFromGeneral(project, d, o.queue, (text) => o.core.notify(text));
+}
+
 /** One message of the owner in General of the bound group. An edit or a message without text is not a command. */
-export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; here: () => Promise<string> }): Promise<void> {
+export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; queue: BackgroundQueue; here: () => Promise<string> }): Promise<void> {
   const text = u.message?.text?.trim();
   if (!text) return;
-  const [, name, arg = ''] = /^\/?(status|publish)(?:@\w+)?(?:\s+(.*))?$/is.exec(text) ?? [];
-  if (name?.toLowerCase() === 'publish') return o.core.publishCommand(arg.trim());
+  const [, word, arg = ''] = /^\/?(status|sleep|wake|publish)(?:@\w+)?(?:\s+(.*))?$/is.exec(text) ?? [];
+  const name = word?.toLowerCase();
+  if (name === 'publish') return o.core.publishCommand(arg.trim());
+  if (name === 'sleep' || name === 'wake') return o.core.notify(await sleepOrWake(name, arg.trim(), o));
   await o.core.notify(redact(name ? await status(arg.trim()) : HERE.test(text) ? await o.here() : GENERAL_HELP));
 }

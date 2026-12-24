@@ -45,6 +45,7 @@ import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
+import { sleepPass } from './sleep.js';
 import { updatePass } from './update-pass.js';
 import { fileTasksPass, fleetPass } from './fleet-pass.js';
 import { HUB_UPDATES, TopicHub, socketPathProblem } from './topic-hub.js';
@@ -767,7 +768,7 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
 }
 
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), fileTasksPass(), fleetPass(), approvalPass(), updatePass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(), startPass, observationPass(), fileTasksPass(), fleetPass(), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
@@ -896,7 +897,7 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
       const next = nextOffset(offset, updates);
       if (next !== offset) { offset = next; await offsetFile.save(offset!); } // saved before handling: a crash never replays a press
       const failed = (u: TelegramUpdate) => (e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`);
-      for (const u of split.general) await handleGeneral(u, { core, here: () => here(api, o.botId, u.message!.chat!.id) }).catch(failed(u));
+      for (const u of split.general) await handleGeneral(u, { core, queue: o.queue, here: () => here(api, o.botId, u.message!.chat!.id) }).catch(failed(u));
       for (const u of split.publisher) {
         const group = hub ? null : hereGroup(u, o.ownerId);
         await (group === null ? core.handleUpdate(u) : here(api, o.botId, group).then((text) => api.sendMessage(group, text))).catch(failed(u));
