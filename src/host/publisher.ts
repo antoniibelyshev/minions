@@ -790,13 +790,16 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
         continue;
       }
       offLogged = null;
-      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat });
+      const ended = new AbortController();
+      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat }).finally(() => ended.abort());
       if (code !== null) return code;
     }
   } finally { release(); }
 }
 
 async function serve(o: {
+  /** Aborts when this call has returned. */
+  ended: AbortSignal;
   token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
   ops: PublisherOps; passes: readonly ProjectPass[]; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
@@ -809,7 +812,9 @@ async function serve(o: {
   });
   const core = new PublisherCore({ bot: api, ownerId: o.ownerId, ops: o.ops, log: o.log });
   const hub = o.group === null ? null : new TopicHub({ group: o.group, ownerId: o.ownerId, log: o.log,
-    tell: (chat, topic, text) => api.callRetry('sendMessage', { chat_id: chat, message_thread_id: topic, text }) });
+    sleep: o.sleep,
+    tell: (chat, topic, text) => api.call('sendMessage', { chat_id: chat, message_thread_id: topic, text }) });
+  o.ended.addEventListener('abort', () => hub?.stop(), { once: true });
   const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
   let offset = await offsetFile.load().catch(() => undefined);
   let nextScan = 0;
