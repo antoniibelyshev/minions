@@ -297,6 +297,10 @@ The unit tier runs in worker threads, without the fsync of atomic writes (`test/
 `test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and the last pruning:
 [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md).
 
+A test file that reports 11-15 min and "Test timed out in 20000ms" on a Mac usually means the machine slept during the
+run: compare the time with `pmset -g log | grep 'Entering Sleep'`. The suite blocks idle sleep while it runs
+(`test/setup/keep-awake.ts`), but not a closed lid, or a run that starts in a short background wake (`DarkWake` in the log).
+
 **When a new test is worth adding.** Add one when it would catch a failure no existing test catches: a new behaviour,
 a fixed bug, or a refusal of a security gate. Otherwise extend the existing test of that behaviour. In a table keep one
 case per rule or branch, and loop over the cases inside one test (name the input in the assertion message). Do not
