@@ -21,6 +21,7 @@ const { exportRepo, importRepo, ownerRepoProblem } = await import('../../src/hos
 const { buildProgram } = await import('../../src/program.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { realAutostartDeps } = await import('../../src/host/autostart.js');
+const { setAutostart } = await import('../../src/host/registry.js');
 const { RuntimeDb } = await import('../../src/runtime/db.js');
 const { enqueueIntegration, runIntegrator } = await import('../../src/runtime/integrator.js');
 const { pending } = await import('../../src/runtime/outbox.js');
@@ -166,6 +167,7 @@ it('an unmerged branch and its worktree stay', async () => {
 it('a missing repository starts nothing, holds claims and landings with one notice, and changes no registry entry; init --attach repairs a move', async () => {
   const s = await setup();
   await s.start();
+  await setAutostart(s.project.projectId, true); // awake: an asleep project is not started at all
   const registry = readFileSync(registryPath(), 'utf8');
   const moved = join(env.root, 'moved');
   renameSync(s.repo, moved);
