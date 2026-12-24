@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { INTEGRATION_TESTS, PROCESS_STATE_TESTS } from './test/tiers.js';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
-const docker = process.env.MINIONS_DOCKER_TESTS === '1';
 
 /**
  * Bounded concurrency (task-81). The container caps tasks at pids.max = 512, and that limit counts threads,
@@ -52,7 +51,7 @@ const shared = {
   define: { __MINIONS_VERSION__: JSON.stringify(pkg.version) },
 } as const;
 const sharedTest = {
-  exclude: ['node_modules/**', 'dist/**', ...(docker ? [] : ['test/docker/**'])],
+  exclude: ['node_modules/**', 'dist/**'],
   // Headroom for the local integration gate (task-81): `npm test` runs on the merged tree while other
   // workers run their own suites, and many tests here do real git and subprocess work that takes ~1 s idle
   // but ran past the 5 s default under that load. A higher default only gives slow-but-correct tests time;

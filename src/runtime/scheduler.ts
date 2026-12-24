@@ -8,7 +8,7 @@ import { isSmall, notReadyReason, sortByPriority } from '../backlog/ready.js';
 import { CURRENT_PHASE, HARNESSES, harnessModels, isHarnessId, isProcessHarness, phaseAllows, type HarnessId, type PhaseRules } from '../config/harnesses.js';
 import { launchFor, type Launch } from '../config/launch.js';
 import { suggestModel, type ModelSuggestion } from '../config/models.js';
-import { baseRoleName, defaultMovedGates, ENGINEER_ROLE, exactWorkerRole, harnessRoleEffort, TESTER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
+import { baseRoleName, defaultMovedGates, ENGINEER_ROLE, exactWorkerRole, harnessRoleEffort, TESTER_ROLE, REVIEWER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
 import type { MinionsConfig, RoleContract } from '../config/schema.js';
 import {
   claimableStatuses, configuredStages, contractOf, derivePosition, finalGateIndex, parseStages, positionForRole, repairTarget,
@@ -24,6 +24,7 @@ import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
 import { assertBudgetAllowsStart, billingOf, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type Billing, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
 import { gateGit } from './git-hardening.js';
+import { briefMaturity, maturityReport, type MaturityReport } from './maturity.js';
 import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
@@ -64,6 +65,8 @@ export interface SchedulerDeps {
    * integration on). Default: integrator.ts startIntegratorDetached. Tests inject one.
    */
   startIntegrator?: () => void;
+  /** The component maturity table of the briefs (default: read from the workspace repository). Tests inject one. */
+  maturity?: () => Promise<MaturityReport>;
 }
 
 /**
@@ -239,6 +242,8 @@ export interface TaskBrief {
   maxTurns: number;
   configRevision: number;
   priorFindings: { leaseId: string; role: string; status: string; findings: unknown[]; nextAction: string }[];
+  /** Engineer and reviewer: how much testing the task's components need (./maturity.ts); absent when the project has none. */
+  testMaturity?: string[];
   /** Present when the previous stage of this task was wound down by a drain (upgrade): continue from its checkpoint. */
   resume?: DrainResume;
   /**
@@ -294,6 +299,9 @@ export class Scheduler {
   private readonly now: () => Date;
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
+  private readonly readMaturity: () => Promise<MaturityReport>;
+  /** Read once per scheduler: the dispatcher makes one per pass. */
+  private maturity?: Promise<MaturityReport | null>;
 
   constructor(deps: SchedulerDeps) {
     this.startIntegratorFn = deps.startIntegrator ?? (() => { startIntegratorDetached({ log: join(runtimePaths().logs, 'integration', 'integrator.log'), cwd: this.layout.repo }); });
@@ -303,6 +311,7 @@ export class Scheduler {
     this.handoff = deps.handoff ?? null;
     this.approvalPublicKeyFile = deps.approvalPublicKeyFile ?? runtimePaths().approvalPublicKey;
     this.now = deps.now ?? (() => new Date());
+    this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now()));
     this.billing = deps.billing ?? billingOf();
     this.phase = deps.phase ?? CURRENT_PHASE;
   }
@@ -887,10 +896,17 @@ export class Scheduler {
       throw e;
     }
 
-    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan });
+    const testMaturity = role === ENGINEER_ROLE || role === REVIEWER_ROLE ? await this.testMaturity(task) : undefined;
+    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan, testMaturity });
   }
 
-  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null }): TaskBrief {
+  /** The brief's test-maturity block. A table that cannot be read leaves it out: it never fails a claim. */
+  private async testMaturity(task: Task): Promise<string[] | undefined> {
+    const report = await (this.maturity ??= this.readMaturity().catch(() => null));
+    return report ? briefMaturity(report, this.config, [task.title, task.description, ...task.acceptanceCriteria.map((c) => c.text)].join('\n')) : undefined;
+  }
+
+  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null; testMaturity?: string[] | undefined }): TaskBrief {
     const cfg = this.config;
     const role = lease.role;
     const def = workerRole(cfg, role);
@@ -941,6 +957,7 @@ export class Scheduler {
       maxTurns: cfg.execution.attemptMaxTurns,
       configRevision: cfg.configRevision,
       priorFindings,
+      ...(x.testMaturity ? { testMaturity: x.testMaturity } : {}),
       ...(resume ? { resume } : {}),
       ...(x.plan && stage ? { stage: { workflow: x.plan.workflow, position: x.plan.position, count: x.plan.stages.length, role: stage.role, ...(stage.model ? { model: stage.model } : {}) } } : {}),
       ...(def.builtin ? {} : { editScope: { edits: typeof def.edits === 'string' ? def.edits : { paths: [...def.edits.paths] }, commits: def.commits } }),
@@ -1422,7 +1439,8 @@ export class Scheduler {
 
   /**
    * What the dispatcher verifies before it starts `role` on the task: a gate stage starts only on a head whose verify
-   * step passed with the current commands. null = nothing to run (not a gate, no commands, or already verified).
+   * step passed with the current commands. null = nothing to run (not a gate, no commands, already verified, or skipped
+   * by verification.preReview `trust-engineer`, which is recorded here once per head).
    */
   async verificationDue(taskId: string, role: string): Promise<{ head: string; commands: string[] } | null> {
     if (workerRole(this.config, role)?.contract !== 'gate') return null;
@@ -1431,7 +1449,31 @@ export class Scheduler {
     if (!commands.length) return null;
     const head = await headOf(this.layout.repo, this.branchForTask(task).branch);
     if (!head || verifiedTree(this.db, taskId, head, commands) !== null) return null;
+    if (this.config.verification.preReview === 'trust-engineer' && this.engineerVerified(taskId, head, commands)) {
+      this.recordTrustedSkip(taskId, head, commands);
+      return null;
+    }
     return { head, commands };
+  }
+
+  /** Whether the engineer's latest result is for exactly `head` and reports every command passed (and no failing check). */
+  private engineerVerified(taskId: string, head: string, commands: string[]): boolean {
+    const last = this.db.leases({ taskId, all: true }).filter((l) => baseRoleName(this.config, l.role) === ENGINEER_ROLE && l.result_json).at(-1);
+    if (last?.result_valid !== 1) return false;
+    const { headSha, checks } = JSON.parse(last.result_json!) as WorkerResult;
+    const passed = new Set(checks.filter((c) => c.outcome === 'pass').map((c) => normalizeCheckCommand(c.command)));
+    return headSha === head && !checks.some((c) => c.outcome === 'fail') && commands.every((c) => passed.has(normalizeCheckCommand(c)));
+  }
+
+  /** Records a skipped verify step once per head. The evidence is `skipped`, never `pass`: the integrator still verifies the merged tree. */
+  private recordTrustedSkip(taskId: string, head: string, commands: string[]): void {
+    if (this.db.evidenceFor(taskId, head, VERIFY_EVIDENCE).at(-1)?.outcome === 'skipped') return;
+    const reason = 'trusted-engineer';
+    this.db.transaction(() => {
+      this.db.addEvidence({ task_id: taskId, head_sha: head, kind: VERIFY_EVIDENCE, config_revision: this.config.configRevision,
+        outcome: 'skipped', details_json: JSON.stringify({ commands, reason }) });
+      this.db.addEvent('verify-skipped', taskId, { head, commands, reason });
+    });
   }
 
   /**

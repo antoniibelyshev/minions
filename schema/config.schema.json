@@ -292,12 +292,53 @@
             "commands"
           ],
           "additionalProperties": false
+        },
+        "preReview": {
+          "type": "string",
+          "enum": [
+            "always",
+            "trust-engineer"
+          ]
         }
       },
       "required": [
         "commands",
         "reviewerRequired"
       ],
+      "additionalProperties": false
+    },
+    "testing": {
+      "type": "object",
+      "properties": {
+        "maturity": {
+          "type": "object",
+          "properties": {
+            "active": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "stable": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/__schema0"
+              }
+            },
+            "windowDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            },
+            "activeTasks": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false
+        }
+      },
       "additionalProperties": false
     },
     "communication": {
@@ -947,6 +988,16 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 720
+        },
+        "reviewEveryDays": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365
+        },
+        "reviewHour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
         }
       },
       "additionalProperties": false

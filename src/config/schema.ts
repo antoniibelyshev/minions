@@ -306,7 +306,24 @@ export const MinionsConfigSchema = z.object({
       commands: z.array(nonEmpty).min(1),
       everyHours: z.number().positive().optional(),
     }).strict().optional(),
+    /**
+     * The verify step before a gate stage: `always` (default) runs it on every head; `trust-engineer` skips it when the
+     * engineer's result reports every command passed on that head. The integrator's merged-tree run is not affected.
+     */
+    preReview: z.enum(['always', 'trust-engineer']).optional(),
   }).strict(),
+  /** Test maturity (docs/design/autonomy.md Decision 29 point 5; src/runtime/maturity.ts): how much testing a component needs. */
+  testing: z.object({
+    maturity: z.object({
+      /** Components (`src/<dir>`, `packages/<name>`, `src root`) that are active or stable whatever their churn; in both lists = active. */
+      active: z.array(nonEmpty).optional(),
+      stable: z.array(nonEmpty).optional(),
+      /** Days of landed tasks counted (default 30). */
+      windowDays: z.number().int().min(1).max(365).optional(),
+      /** Landed tasks in the window from which a component is active (default 3). */
+      activeTasks: z.number().int().min(1).optional(),
+    }).strict().optional(),
+  }).strict().optional(),
   communication: z.object({
     /** "auto": Telegram when a bot token is stored and the runtime supports it, else terminal (src/telegram/channel.ts). */
     channel: z.enum(CHANNELS),
@@ -442,6 +459,10 @@ export const MinionsConfigSchema = z.object({
     overnight: z.string().regex(OVERNIGHT_WINDOW, 'must be HH:MM-HH:MM (00:00 to 23:59)').optional(),
     /** Hours after which a goal blocked for an `other` reason is planned again (default 24). */
     blockedRecheckHours: z.number().int().min(1).max(24 * 30).optional(),
+    /** Days between two weekly reviews (docs/design/autonomy.md Decision 29; default 7, 0 = off). */
+    reviewEveryDays: z.number().int().min(0).max(365).optional(),
+    /** The hour in `timezone` from which a review is due on its day (default 8). */
+    reviewHour: z.number().int().min(0).max(23).optional(),
   }).strict().optional(),
   /**
    * The autopilot dispatcher (docs/design/autonomy.md Decisions 1 and 10; src/runtime/dispatcher.ts), the only way

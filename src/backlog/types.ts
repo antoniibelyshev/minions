@@ -23,6 +23,8 @@ export interface Task {
    * command detached; no worker stage. `null`: the meta block has a `job` entry that is not a valid spec.
    */
   job?: JobSpec | null;
+  /** The landed task whose change caused the bug this task fixes (minions meta block; PROVISIONAL, Decision 29 point 4). */
+  regressionOf?: string;
   /**
    * The task's implementation notes (`backlog note`, appended in order, oldest first), bounded to the most
    * recent NOTES_MAX_CHARS with a truncation marker; null when there are none. Only single-task reads
@@ -40,6 +42,8 @@ export interface CreateTaskInput {
   workflow?: string;
   /** A job task's spec, recorded in the minions meta block (validated by the caller: job-spec.ts parseJobSpec). */
   job?: JobSpec;
+  /** The task that caused the bug, recorded in the minions meta block (validated by the caller). */
+  regressionOf?: string;
 }
 
 /** Mirrors config `intake.scope`; tasks outside it are not ready. */
@@ -52,7 +56,7 @@ export interface BacklogAdapter {
   listReady(limit: number, leasedIds: Set<string>, scope: ScopeFilter, completed?: ReadonlySet<TaskStatus>): Promise<Task[]>;
   getTask(id: string): Promise<Task>;
   createTask(input: CreateTaskInput): Promise<{ task: Task; created: boolean }>; // idempotent by key
-  updateTask(id: string, expectedVersion: string, patch: Partial<Pick<Task, 'status' | 'title' | 'description' | 'priority' | 'labels' | 'branch'>> & { workflow?: string | null }): Promise<Task>; // CONFLICT on version mismatch
+  updateTask(id: string, expectedVersion: string, patch: Partial<Pick<Task, 'status' | 'title' | 'description' | 'priority' | 'labels' | 'branch'>> & { workflow?: string | null; regressionOf?: string }): Promise<Task>; // CONFLICT on version mismatch
   addDependency(id: string, dependsOn: string): Promise<Task>;  // rejects cycles with explanation
   addNote(id: string, text: string): Promise<void>;
   closeTask(id: string, status: 'done' | 'delivered' | 'cancelled'): Promise<Task>;

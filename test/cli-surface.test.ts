@@ -311,4 +311,12 @@ describe('back-compat: every `minions ...` call shipped to agents, hooks and ins
     expect(install).toContainEqual(['setup']);
     check(install, 'install.sh');
   });
+
+  it('install.sh has no Docker checks and stops on Linux with a macOS-only message (host-only-runtime.md F-4)', async () => {
+    const text = await readFile(join(root, 'install.sh'), 'utf8');
+    expect(text).not.toMatch(/docker/i);
+    const linux = /^\s*Linux\) (.*) ;;$/m.exec(text)?.[1] ?? '';
+    expect(linux).toMatch(/^die "minions runs on macOS only for now/);
+    expect(linux).toContain('docs/compatibility.md');
+  });
 });

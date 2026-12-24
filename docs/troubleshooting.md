@@ -4,7 +4,7 @@ Common failures and the exact commands that fix them. Run every command on the h
 project checkout, unless a step says otherwise. Two commands are always the first step:
 
 ```sh
-minions status            # queue, workers (leases), pause/drain state, channel, restart-required
+minions status            # queue, workers (leases), pause/drain state, channel
 minions doctor            # host health checks; --json for details
 ```
 
@@ -13,8 +13,8 @@ Everything below works from the terminal without Claude. See [cli.md](cli.md) fo
 ## Before risky steps: back up the runtime state
 
 The backlog, notes, worker briefs and results, and the runtime database (leases, events, approvals,
-publications, outbox, pause controls) live in the project's `state` volume (host runtime:
-`<project>/host/state`). Back them up before an upgrade or any manual repair:
+publications, outbox, pause controls) live in the project's runtime state dir
+(`<project>/host/state`). Back them up before an upgrade or any manual repair:
 
 ```sh
 minions export --state                       # writes <project>/exports/state-<time>.tar.gz
@@ -25,12 +25,12 @@ minions export --state --dry-run             # what is included and excluded
 The archive is a tarball with a `manifest.json` (format version, creation time, minions version, DB
 schema version, every file's size and sha256) and a consistent snapshot of the runtime database
 (`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, the Claude key
-and the Claude login are not in the state volume, and as a safeguard symlinks, hard-linked files,
+and the Claude login are not in the state dir, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
 worktrees; use `minions pull` for branches) are not included.
 
-Restore into a running runtime (for example a fresh project volume after `minions start --no-attach`):
+Restore into a running runtime (for example a fresh project after `minions start --no-attach`):
 
 ```sh
 minions import --state ~/backups/proj.tar.gz --dry-run   # validate the archive only
@@ -56,36 +56,35 @@ coordinator can start). Then run `minions settings restart`: it restarts the coo
 recovery prompt (`/minions:recover`), which re-dispatches the released tasks. The replaced state is
 moved to `<state>/pre-restore/<time>/` inside the runtime; the newest three copies are kept, older ones
 are removed. The archive copies in the runtime import and export dirs are removed after use.
-Open upgrade requests in the backup were made for the runtime that wrote it (for example a container
-recreate for new apt packages): restored into the other runtime (Docker to host, or back) they are
-marked `rejected` as obsolete; from an older backup that does not record its runtime they are marked
+Open upgrade requests in the backup were made for the runtime that wrote it: from a backup of the
+removed Docker runtime they are marked `rejected` as obsolete; from an older backup that does not record its runtime they are marked
 `expired`. Check with `minions settings requests --all`.
 
-## Docker is not running
+## The runtime does not start
 
-Symptoms: `minions start` fails with `DOCKER_UNAVAILABLE` or "Cannot connect to the Docker daemon";
-`minions doctor` fails its Docker check.
+Symptoms: `minions start` fails, or `minions doctor` fails a host tool or runtime check.
 
 ```sh
-open -a Docker            # macOS Docker Desktop (or: colima start / sudo systemctl start docker)
-minions doctor            # the Docker check must pass
-minions start             # recreates the container if needed (volumes are kept) and attaches
+minions doctor            # names the missing tool (tmux, claude, backlog, git) or the failing runtime check
+minions start             # restarts the runtime's tmux server and attaches
 ```
 
-Your work is not lost: the clone, worktrees, backlog, runtime database and Claude login are in named
-volumes that survive container and Docker restarts. Never run `docker compose down -v` or
-`minions uninstall --delete-data` to "fix" a start: they delete those volumes.
+Your work is not lost: the clone, worktrees, backlog and runtime database live under
+`<project>/host/{workspace,state}` and survive `minions down` and restarts. Never run
+`minions uninstall --delete-data` to "fix" a start: it deletes them. A project created for the removed
+Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
+([design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
 
 ## Claude authorization expired
 
 Symptoms: the coordinator or workers report authentication errors, `minions start` exits with
 `AUTH_REQUIRED`, `minions doctor` fails its Claude auth check.
 
-- `login` method (default): attach and log in again inside the coordinator session.
+- `login` method (default): the runtime uses your Claude Code login on this Mac. Log in again on the
+  host (`claude`, then `/login`), then restart the coordinator.
 
   ```sh
-  minions start             # attaches to the coordinator
-  # then type /login in the coordinator session
+  minions settings restart  # or: minions down && minions start
   ```
 
 - `api-key` / `helper` / `jbcentral`: re-read the key source on the host.
@@ -154,7 +153,7 @@ moves, or a restart is refused because "worker leases are active".
 ```sh
 minions status                        # the active leases and their tasks
 minions work cancel <taskId>          # release that task's active worker leases (no result)
-minions work cancel --all --reason "stuck after Docker restart"
+minions work cancel --all --reason "stuck after a restart"
 minions resume --starts               # if starts were left paused (status shows paused or draining)
 ```
 
@@ -181,24 +180,21 @@ minions doctor                # telegram, telegram.credential, telegram.bot, tel
 - **"another process is polling this bot" (409 Conflict) or the poller check fails.** Each bot can be
   polled by one coordinator only. Use one bot per project (or telegram-hub for all of them), stop the other project's coordinator, or run
   this project in terminal mode (`minions channel set terminal`). If the poller is not the coordinator's
-  own (for example after someone started an extra `claude` inside the container), restart it:
+  own (for example after someone started an extra `claude` with the coordinator's config dir), restart it:
   `minions settings restart` (or `minions down && minions start`). Never start an interactive `claude`
-  in the container: it takes over the bot.
+  with the coordinator's `CLAUDE_CONFIG_DIR`: it takes over the bot.
 
 ## Token problems (Telegram)
 
-Symptoms: `minions status` lists "credential mounts changed or missing" under restart-required, the bot
-does not start.
+Symptoms: `minions doctor` reports the Telegram credential missing or invalid, the bot does not start.
 
 ```sh
 minions auth telegram                   # store a new bot token (BotFather /token or /revoke)
-minions upgrade                         # mount the new token copies and restart the coordinator
-                                        # (host runtime: minions down && minions start)
+minions down && minions start           # restart the coordinator with the new token
 ```
 
-Tokens are stored only on
-the host (Keychain or a 0600 file) and copied into the runtime's read-only secrets mount at start and
-on `minions upgrade`; they never enter the state volume or a state backup.
+Tokens are stored only on the host (a 0600 file) and copied into the runtime's secrets dir at start and
+on `minions upgrade`; they never enter the state dir or a state backup.
 
 ## Publishing: no question in Telegram, or a refused or failed publish
 
@@ -227,10 +223,10 @@ minions resume --starts         # if starts stayed paused after an aborted upgra
 minions resume --drain          # clear a drain request left behind
 ```
 
-The upgrade never removes volumes or re-clones the workspace. A failure before the container is
-recreated leaves the old container running and resumes starts. If the CLI itself must be rebuilt, the
-upgrade prints the exact command (or rerun with `--rebuild-cli` in a minions checkout you reviewed).
-Host runtime: `minions upgrade` regenerates the shims instead of recreating a container, and stops the detached
+The upgrade never removes the runtime workspace or state and never re-clones the repository. A failure
+before the coordinator restart resumes starts. If the CLI itself must be rebuilt, the upgrade prints the
+exact command (or rerun with `--rebuild-cli` in a minions checkout you reviewed). `minions upgrade`
+regenerates the plugin and the shims, and stops the detached
 session supervisor and dispatcher before the coordinator restart, so they come back on the new build; there is no
 need to kill them by hand. Its `helpers` step names a helper that did not exit, with the exact `ps` and `kill`
 commands; `helpers-check` says whether they are back (else the coordinator's watch starts them within a minute;
@@ -241,20 +237,17 @@ then `minions settings restart`.
 ## The verification gate fails under load
 
 The coordinator verifies each merge on the merged tree (`git merge --no-ff
---no-commit`, then the verification commands) while engineers and testers run their own suites in the
-same container. Two kinds of failure come from that load, not from the change:
+--no-commit`, then the verification commands) while engineers and testers run their own suites on the
+same machine. Two kinds of failure come from that load, not from the change:
 
 - **Timeouts.** A test that passes alone fails on its time limit. Raise the test runner's default
   timeout moderately and make tests that assert wall-clock bounds deterministic (inject the clock or
   the budget, wait on events instead of fixed sleeps). Do not add blanket retries: they hide real
   failures.
-- **The process limit.** The container's `pids_limit` (`container.pidsLimit`, default 512) counts
-  threads, not just processes. When it is reached the suite crashes rather than fails: `failed to
-  create new OS thread ... errno=11`, `spawn ... EAGAIN`, `cannot fork()`, a test runner `EPIPE`.
-  Check with `cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max` inside the container. Bound the
-  suite's own concurrency so that the gate and two worker suites fit together, or raise the limit on
-  the host with `minions settings set container.pidsLimit <n>` (applied when the container is
-  recreated).
+- **Thread and process pressure.** Several suites at once can exhaust threads or file descriptors on
+  your Mac: `failed to create new OS thread ... errno=11`, `spawn ... EAGAIN`, `cannot fork()`, a test
+  runner `EPIPE`. The runtime has no process limit of its own. Bound the suite's own concurrency so
+  that the gate and two worker suites fit together, or lower `execution.maxActiveTasks`.
 
 This repository's own `vitest.config.ts` does both: a 20 s default test timeout, at most 2 test
 workers (`MINIONS_TEST_MAX_WORKERS` overrides it), and fewer threads per spawned process
@@ -271,7 +264,7 @@ failing check, a skipped verification command, or no passing test run.
 
 The integration tier is kept small (task-137): on 2026-11-14 it was 61 files (the publisher's push tests against a bare remote, test/host/publish-git.test.ts, joined it), 736 tests and 147 s of summed
 test time, down from 162 files, 3246 tests and 736 s on 2026-10-30. What stays there runs real processes
-end to end: the Docker image and container, the built CLI and its git-URL install, the real Backlog.md CLI,
+end to end: the built CLI and its git-URL install, the real Backlog.md CLI,
 host setup, upgrade and the host runtime's processes, the coordinator lock and permission mode, the
 worker runner and the local integration gate over real git, the sandbox and harness runners, coordinator
 sessions and the supervisor, the hook shell entry points, and the Telegram channel launch. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
@@ -292,6 +285,5 @@ test that takes over 0.5 s on an idle machine needs a reason. Over the size budg
 
 - `minions doctor --json` and `minions status --json` give the full picture for a bug report
   (they never print tokens).
-- Inside the runtime, the hook log is `<state>/logs/hooks.log` (Docker: `/state/logs/hooks.log`; host
-  runtime: `<project>/host/logs/hooks.log`).
-- The Docker attach command is printed by `minions start --no-attach` (`docker compose -p <name> -f <file> exec app minions coordinator`).
+- The hook log is `<project>/host/logs/hooks.log`.
+- The attach command is printed by `minions start --no-attach` (`tmux -L minions-<id> attach -t coordinator`).

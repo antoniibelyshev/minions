@@ -399,7 +399,7 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
   }
 }
 
-/** Evidence kind of the dispatcher's verify step: outcome pass | red | transient, details {tree?, commands, ...}. */
+/** Evidence kind of the dispatcher's verify step: outcome pass | red | transient | skipped, details {tree?, commands, ...}. */
 export const VERIFY_EVIDENCE = 'verify';
 
 /**

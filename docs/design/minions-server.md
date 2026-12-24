@@ -841,6 +841,10 @@ The coordinator runs the live parts.
   at the last landed commit; a leftover ref without a shared point is not trusted.
 - `main` reset below the shared point, and `main` amended at it, both give the rewritten row, never "ahead" or a merge.
 - `moveMain()` moves `main` only under the six conditions, one test each. Nothing calls these functions yet.
+- Built in `src/runtime/team-base.ts`; `ensureTeamRef()` is the create step. The callers (3a, 3b) keep two values in the
+  runtime DB: the shared point, and the last commit a landing or a row 5 merge gave `minions/main`. An adoption clears
+  the second, or a deleted ref would bring the removed commits back.
+- For condition 6, a `core.hooksPath` ending in `/_` (husky 9) stands for its parent, where the tracked hooks are.
 
 **3a. Landing.** Depends: 2. Size: src 105, tests 270.
 - A landing swaps `minions/main` from the value read, and is `done` even when `main` waits; the watch retries `moveMain()`

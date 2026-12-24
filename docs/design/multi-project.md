@@ -240,6 +240,49 @@ coordinator as today. (2) Let the source coordinator file observations itself (`
 runtime)? Recommended: not now; owner-initiated first, then measure the volume. (3) Dedup? Recommended: the `--key`
 only (one task per request); the target coordinator merges duplicates at triage.
 
+## Part 6. Experiments across projects
+
+Status: **built (task-254).** Decision 29 point 7 ([autonomy.md](autonomy.md)): the weekly review of one project reads
+the other projects' numbers and files experiment tasks into their backlogs; the results come back as observations.
+Code: src/host/fleet-pass.ts (both passes), src/runtime/fleet.ts, src/runtime/file-task.ts.
+
+**Fleet snapshot (in).** Each runtime reports its own facts in `minions status --json` (`fleet`): landed, median tokens,
+median wall time, repair rate, holds, integration retries and regressions (absent when the backlog could not be
+read) since its last review mark and over 30 days, and its running experiments, at most 10 in all: `controlExperiments` (unfinished
+`control set --experiment` records: id, task, metric, threshold, tasks landed of n) and `experiments` (tasks labelled
+`experiment`, claimed and not finished). The host service's `fleet-outcomes` pass collects them as `status --all` does
+(15 s per runtime, a stopped one is not started) and writes `fleet-outcomes.json` for every registered project into each
+running project's runtime config dir, next to `goals.md`, where agents cannot write. At most hourly: the file's
+`writtenAt` decides. Titles, names, thresholds and errors are masked like an observation bundle; at most 8 KB per
+project (experiment tasks are dropped first). `minions backlog goals --json` shows it as `fleet` (`writtenAt`,
+`projects`); null when the file is absent or malformed.
+
+**Filing a task (out).** The coordinator records a `file-task` change request, with the description on stdin:
+`minions settings requests file-task --project <name or projectId> --title <text> --key <key> [--label <l>]... [--ac
+<text>]... [--provenance <p>]`. The `file-tasks` pass validates and masks it again and runs `minions backlog create` in
+the target's runtime: status `ready`, provenance `agent-hypothesis` unless given, label `source:<project>`, and
+`report-to: <source projectId>` on the first line of the description. The request becomes `applied` ("filed as task-12
+in shop") or `rejected` with the reason: unknown or ambiguous project, the source itself, the runtime not running, an
+invalid task, the target's intake paused. It never waits. The source coordinator reads the outcome with `minions
+settings requests --all`; the chat gets no message.
+
+- **One task per key.** The target's idempotency key holds the source project and the request's `--key`, so after a
+  rejection or a lost answer the same request can be recorded again without a second task.
+- **No `minions:` labels.** They carry the target owner's decisions (`minions:authorized` starts a task the target
+  holds back with `intake.startReady` false), so a request with one is refused, in the runtime and again on the host.
+- **The intake pause always applies**, also to provenance `observed-result`, which a project's own tasks are exempt for.
+
+**The result (back).** The target coordinator applies the task within its own policy. When it finishes, it runs `minions
+settings requests observe --task <id>` with the verdict and the numbers on stdin (its orchestrate skill says what to
+include). The runtime reads `report-to` from the task, and the observation pass files the bundle into that project
+instead of the intake project, also without a chat message. A worker cannot report such a result.
+
+**Trust.** Until this part, nothing a coordinator recorded reached another project's backlog without the owner. Now a
+coordinator (never a worker) can file a task there that starts without the owner, unless the target holds ready tasks
+for authorization. What bounds it: only the host writes across projects, through the target's own CLI; the target's
+policy, sensitive paths, budgets and intake pause decide what the task may do; `source:` and `report-to` name who asked;
+config is never changed from outside.
+
 ## Size
 
 All parts together add about 1,015 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level

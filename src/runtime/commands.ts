@@ -20,6 +20,7 @@ import { approveOnHost } from '../host/approvals.js';
 import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests } from './change-requests.js';
+import { fleetFacts, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
 import { resolveChannel } from '../telegram/channel.js';
@@ -36,8 +37,8 @@ import {
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
 import {
-  humanRoutine, humanRoutineReport, PLAN_PROMPT, ROUTINE_TRIGGERS, routineLast, routineSettings, runRoutinePass, startRoutineClock,
-  type CoordinatorView, type PlanFacts, type RoutineLast, type RoutineTrigger,
+  humanReview, humanRoutine, humanRoutineReport, reviewStatus, ROUTINE_TRIGGERS, routineLast, routineSettings, runRoutinePass, startRoutineClock,
+  type CoordinatorView, type PlanFacts, type ReviewStatus, type RoutineLast, type RoutineTrigger,
 } from './routine.js';
 import { answerCompute, blockContext, parseComputeKey } from './goal-blocks.js';
 import { humanIdle, idleStatus } from './idle.js';
@@ -53,7 +54,7 @@ import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 import { checkOutboxFiles, fileRoots } from './outbox-files.js';
-import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange } from './control.js';
+import { controlApply, controlSet, controlShow, controlUndo, controlUnset, parseValue, readJournal, withControl, type ControlChange, type ControlDeps } from './control.js';
 import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, TRANSCRIPT_META, withContextReset, writeHandoff, type ContextResetCheck } from './context-reset.js';
 import { handoffPathFor, sessionScope } from './session-scope.js';
 export { withContextReset } from './context-reset.js';
@@ -61,8 +62,10 @@ import { capacityOf, Scheduler, type NextReport, type NextStage, type RoleCapaci
 import { deliveredTaskBranches, exportWorkspace, importWorkspace, setupState, type TaskBranch } from './workspace.js';
 import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './state-backup.js';
 import { cancelWork, formatCancel } from './controls.js';
+import { experimentControl, experimentOptions, humanExperiment, listExperiments, type ExperimentFlags, type ExperimentRecord } from './experiments.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
 import { workspaceLayout } from './worktree.js';
+import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
 import { containerPaths } from '../core/paths.js';
 import { formatWorkProbe, workProbe } from './sandbox/probe.js';
 import { containerProtectedPaths } from './sandbox/rules.js';
@@ -212,16 +215,26 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
-    planSession: async () => {
+    reviewFacts: async () => ({
+      ...reviewStatus(d, routineSettings(cfg), readGoalsState(paths.state).review, new Date()),
+      intakePaused: d.paused().intake, sessionBusy: generalSessionBusy(d),
+    }),
+    planSession: async (prompt) => {
       openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general'), model: cfg.models.coordinator ?? null });
-      enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, PLAN_PROMPT);
-      return `${PLAN_PROMPT} queued for the general session`;
+      enqueueInbox(d, 'general', PLAN_INBOX_SOURCE, prompt);
+      return `${prompt} queued for the general session`;
     },
   };
 }
 
-/** Inbox source of the routine's planning message to the general session. */
+/** Inbox source of the routine's planning and review messages to the general session. */
 const PLAN_INBOX_SOURCE = 'routine';
+
+/** Why the general session cannot take a routine message now, else null. */
+function generalSessionBusy(d: RuntimeDb): string | null {
+  const pending = pendingInbox(d, 'general').length;
+  return pending ? `the general session has ${pending} message(s) waiting` : null;
+}
 
 /**
  * The goals as the runtime sees them: the host's copy next to the config, the coordinator's marks and planning's
@@ -237,10 +250,9 @@ async function planFacts(d: RuntimeDb, cfg: MinionsConfig, paths: ReturnType<typ
   const tasks = first.counts.open ? await b.listTasks() : [];
   // With the backlog: a block whose job task ended lapses.
   const goals = first.counts.open ? runtimeGoals(paths, tasks, d, cfg) : first;
-  const pending = pendingInbox(d, 'general').length;
   return {
     goals, queued: tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length, ideas: tasks.filter((t) => t.status === 'idea').length,
-    intakePaused: d.paused().intake, sessionBusy: pending ? `the general session has ${pending} message(s) waiting` : null,
+    intakePaused: d.paused().intake, sessionBusy: generalSessionBusy(d),
   };
 }
 
@@ -392,6 +404,8 @@ export interface StatusReport {
   contextReset?: Omit<ContextResetCheck, 'steps'>;
   /** The unattended routine (task-68.2): settings, the last pass and the next one (src/runtime/routine.ts). */
   routine?: RoutineLast;
+  /** The weekly review (Decision 29): the last one, when the next is due and the tasks landed since. */
+  review?: Omit<ReviewStatus, 'outcomes'>;
   /** Standing goals (Decision 16): counts and whether planning found nothing worthwhile left. */
   goals?: Pick<GoalsView, 'present' | 'counts' | 'exhausted'> & {
     /** Idle with open goals (Decision 18.3): the current interval and the minutes per reason over the last 7 days. */
@@ -399,10 +413,16 @@ export interface StatusReport {
   };
   /** Task outcome records (Decision 19): the last 10 and the aggregates since the last retrospective. */
   outcomes?: OutcomesStatus;
+  /** What the host's fleet snapshot shows of this project (src/runtime/fleet.ts). */
+  fleet?: FleetFacts;
+  /** Running process experiments (Decision 29); absent when none runs. */
+  experiments?: ExperimentRecord[];
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
   changeRequests?: { open: number; items: { id: string; kind: string; status: string; summary: string; createdAt: string }[] };
   /** The local integrator (local delivery; docs/design/local-auto-integration.md): lock, current run, queue, last result, problems. */
   integration?: IntegrationStatus;
+  /** Worktrees the cleanup left in place at its last checks, each with its size and the reason (Decision 28). */
+  worktrees?: KeptWorktree[];
   /** Sandbox-backed isolation (docs/design/security-gaps.md): off when the sandbox is off or an owner setting runs commands outside it. */
   isolation?: IsolationStatus;
   backlogError?: string;
@@ -456,16 +476,23 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch { /* an older DB without change requests: omit */ }
   try { report.spend = spendReport({ db: d, config: cfg }); } catch { /* status never fails on the tally */ }
   try { report.routine = routineLast(d, cfg); } catch { /* status never fails on the routine */ }
+  try {
+    if (deps.state !== undefined) {
+      const { outcomes: _o, ...review } = reviewStatus(d, routineSettings(cfg), readGoalsState(deps.state).review, new Date());
+      report.review = review;
+    }
+  } catch { /* status never fails on the review */ }
   let retroAt: string | null = null;
   try { if (deps.goals) { const { present, counts, exhausted, retro } = deps.goals(); report.goals = { present, counts, exhausted }; retroAt = retro?.last?.at ?? null; } } catch { /* status never fails on the goals */ }
   // The goals view carries the retro only when given the backlog; the state file has it either way.
   try { if (!retroAt && deps.state !== undefined) retroAt = readGoalsState(deps.state).retro?.at ?? null; } catch { /* status never fails on the goals */ }
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
-  try { report.outcomes = outcomesStatus(d, retroAt); } catch { /* an older DB without task_outcomes: omit */ }
+  try { const running = listExperiments(d).filter((e) => !e.finishedAt); if (running.length) report.experiments = running; } catch { /* an older DB without experiments: omit */ }
   try {
     const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
+  try { report.worktrees = keptWorktrees(d); } catch { /* status never fails on the worktrees */ }
   let tasks: Task[] | null = null;
   try {
     tasks = await (await deps.backlog()).listTasks();
@@ -475,6 +502,8 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   } catch (e) {
     report.backlogError = (e as Error).message;
   }
+  try { report.outcomes = outcomesStatus(d, retroAt, tasks); } catch { /* an older DB without task_outcomes: omit */ }
+  try { if (deps.state !== undefined) report.fleet = fleetFacts(d, deps.state, tasks, new Date()); } catch { /* an older DB without task_outcomes: omit */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }
@@ -504,10 +533,13 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     ...(s.spend ? humanSpend(s.spend).split('\n') : []),
     ...(s.contextReset?.enabled ? [humanContextReset(s.contextReset)] : []),
     ...(s.routine ? [humanRoutine(s.routine)] : []),
+    ...(s.review ? [humanReview(s.review)] : []).filter((l): l is string => l !== null),
     ...(s.goals?.present ? [humanGoals(s.goals)] : []),
     ...(s.goals?.idle ? [humanIdle(s.goals.idle)].filter((l): l is string => l !== null) : []),
     ...(s.outcomes ? [humanOutcomes(s.outcomes)].filter((l): l is string => l !== null) : []),
+    ...(s.experiments ?? []).map((e) => `experiment ${humanExperiment(e)}`),
     ...(s.integration ? humanIntegration(s.integration) : []),
+    ...humanKeptWorktrees(s.worktrees ?? []),
   ];
   if (s.backlogError) out.push(`backlog error: ${s.backlogError}`);
   out.push(s.activeLeases.length ? 'active leases:' : 'active leases: none', ...s.activeLeases.map((l) => `  ${l.id} ${l.task_id} ${l.role} #${l.attempt} ${l.branch ?? ''}`));
@@ -638,43 +670,61 @@ export function register(program: Command): void {
     const owned = c.keys.filter((k) => k.hostOwned).map((k) => k.key);
     if (owned.length) enqueue(getDb(), { key: `control-${c.revision}`, kind: 'status', text: `Coordinator changed ${owned.join(', ')} (control revision ${c.revision}): ${reason}. Undo: minions control undo ${c.revision}` });
   };
+  const withExperiment = (c: Command) => c
+    .option('--experiment <id>', 'make the change a time-boxed process experiment under this id: kept when --threshold is met, rolled back when it is missed (needs --landed, --metric and --threshold)')
+    .option('--landed <n>', 'experiment: evaluate once this many tasks landed after the change')
+    .option('--metric <name>', 'experiment: median_tokens | median_wall_ms | repair_rate | approval_rate | landed_count')
+    .option('--threshold <expr>', 'experiment: what keeps the change, e.g. "median_tokens <= 0.8*baseline and repair_rate <= baseline+0.05"')
+    .option('--baseline-landed <n>', 'experiment: landed tasks before the change that make the baseline (default: --landed)')
+    .option('--project-note <text>', 'experiment: free text kept with the record')
+    .option('--task <taskId>', 'experiment: the experiment task, which gets the result as a note')
+    .option('--end-experiment <id>', 'end this running experiment as aborted, so the change may touch its keys');
+  /** Runs a control change under the experiment rules, reports it and notifies the owner of host-owned keys. */
+  const runControl = async (o: ExperimentFlags & { reason: string }, cmd: Command, change: (d: ControlDeps) => Promise<ControlChange>) => {
+    const opts = experimentOptions(o);
+    const deps = await controlDeps();
+    // An unknown task is refused before anything changes.
+    if (opts.start?.taskId) opts.start.taskId = (await (await getBacklog()).getTask(opts.start.taskId)).id;
+    const c = await experimentControl(getDb(), deps, opts, change);
+    // An experiment sends the owner nothing: the coordinator reports its result.
+    if (!opts.start) noticeHostOwned(c, o.reason);
+    emit(c, { json: globalOpts(cmd).json, human: (x: typeof c) => (x.experiment ? `${x.message}\nexperiment ${humanExperiment(x.experiment)}` : humanChange(x)) });
+  };
   control.command('show').description('The overlay, its revision, and the effective value of every key it sets')
     .action(action(async (_o: unknown, cmd: Command) => {
       const d = await controlDeps();
       emit(controlShow(d), { json: globalOpts(cmd).json, human: (r: ReturnType<typeof controlShow>) => [`control revision ${r.revision}${r.updatedAt ? ` (${r.updatedAt})` : ''}`, ...Object.entries(r.effective).map(([k, v]) => `  ${k} = ${JSON.stringify(v)}`)].join('\n') });
     }));
-  control.command('set <key> <value>').description('Set any config key (dotted path; the value is JSON, or a plain string), e.g. `control set workflows.default \'["engineer","reviewer"]\'`')
+  withExperiment(control.command('set <key> <value>')).description('Set any config key (dotted path; the value is JSON, or a plain string), e.g. `control set workflows.default \'["engineer","reviewer"]\'`')
     .requiredOption('--reason <text>', 'why (journaled)')
-    .action(action(async (key: string, value: string, o: { reason: string }, cmd: Command) => {
-      const c = await controlSet(await controlDeps(), key, parseValue(value), o.reason);
-      noticeHostOwned(c, o.reason);
-      emit(c, { json: globalOpts(cmd).json, human: humanChange });
+    .action(action(async (key: string, value: string, o: ExperimentFlags & { reason: string }, cmd: Command) => {
+      await runControl(o, cmd, (d) => controlSet(d, key, parseValue(value), o.reason));
     }));
-  control.command('unset <key>').description('Remove a key from the overlay (the value falls back to the project and host configuration)')
+  withExperiment(control.command('unset <key>')).description('Remove a key from the overlay (the value falls back to the project and host configuration)')
     .requiredOption('--reason <text>', 'why (journaled)')
-    .action(action(async (key: string, o: { reason: string }, cmd: Command) => {
-      const c = await controlUnset(await controlDeps(), key, o.reason);
-      noticeHostOwned(c, o.reason);
-      emit(c, { json: globalOpts(cmd).json, human: humanChange });
+    .action(action(async (key: string, o: ExperimentFlags & { reason: string }, cmd: Command) => {
+      await runControl(o, cmd, (d) => controlUnset(d, key, o.reason));
     }));
-  control.command('apply').description('Merge a partial config (JSON file or stdin) into the overlay in one change, e.g. a new role plus the workflow that uses it')
+  withExperiment(control.command('apply')).description('Merge a partial config (JSON file or stdin) into the overlay in one change, e.g. a new role plus the workflow that uses it')
     .requiredOption('--file <path>', 'the partial config ("-" = stdin)')
     .requiredOption('--reason <text>', 'why (journaled)')
-    .action(action(async (o: { file: string; reason: string }, cmd: Command) => {
+    .action(action(async (o: ExperimentFlags & { file: string; reason: string }, cmd: Command) => {
       let partial: unknown;
       try { partial = JSON.parse(await readInput(o.file, 'the partial config JSON', 'Pass --file <path>, or --file - with the JSON on stdin.')); } catch { throw new MinionsError('PRECONDITION', 'The file is not valid JSON.'); }
-      const c = await controlApply(await controlDeps(), partial, o.reason);
-      noticeHostOwned(c, o.reason);
-      emit(c, { json: globalOpts(cmd).json, human: humanChange });
+      await runControl(o, cmd, (d) => controlApply(d, partial, o.reason));
     }));
   control.command('undo [revision]').description('Restore the overlay as it was before a revision (default: the last change); the undo is itself a new revision')
     .requiredOption('--reason <text>', 'why (journaled)')
-    .action(action(async (revision: string | undefined, o: { reason: string }, cmd: Command) => {
+    .option('--end-experiment <id>', 'end this running experiment as aborted, so the undo may touch its keys')
+    .action(action(async (revision: string | undefined, o: { reason: string; endExperiment?: string }, cmd: Command) => {
       const rev = revision === undefined ? undefined : Number(revision);
       if (rev !== undefined && !Number.isInteger(rev)) throw new MinionsError('PRECONDITION', `Invalid revision "${revision}".`);
-      const c = await controlUndo(await controlDeps(), o.reason, rev);
-      noticeHostOwned(c, o.reason);
-      emit(c, { json: globalOpts(cmd).json, human: humanChange });
+      await runControl(o, cmd, (d) => controlUndo(d, o.reason, rev));
+    }));
+  control.command('experiments').description('Process experiments, running first, then the finished ones, newest first')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('runtime');
+      emit(listExperiments(getDb()), { json: globalOpts(cmd).json, human: (es: ExperimentRecord[]) => es.map(humanExperiment).join('\n') || 'No experiments.' });
     }));
   control.command('log').description('The control journal, newest first')
     .option('--limit <n>', 'entries', '20')
@@ -917,6 +967,13 @@ export function register(program: Command): void {
           return { openGoals, exhausted: !!goals.exhausted, blocked, queued: openGoals.length ? tasks.filter((t) => QUEUED_STATUSES.has(t.status)).length : 0 };
         },
         terminalTasks: async (tasks) => tasks.filter((t) => t.status in TERMINAL_OUTCOME).map((t) => ({ id: t.id, status: t.status })),
+        experiments: {
+          base: async () => validateConfig(await readJson(paths.configJson), paths.configJson),
+          wake: (message) => {
+            openSession(d, 'general', { configDir: sessionConfigDir(paths, 'general') });
+            enqueueInbox(d, 'general', DISPATCH_HOLDER, `minions dispatcher: ${message}`);
+          },
+        },
         log,
       });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `dispatcher: ${x.exit} (${x.passes} passes)` });

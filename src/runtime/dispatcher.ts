@@ -33,6 +33,12 @@
 //   on change; the first pass of a new dispatcher closes an interval the previous one left open at its last pass.
 // - Outcome records (Decision 19): after each pass the dispatcher records one row per task it first sees in a terminal
 //   status (./outcomes.ts), from deps.terminalTasks; a row is never rewritten.
+// - Worktrees (Decision 28): after each pass one background step of ./worktree-cleanup.ts checks at most one worktree and
+//   removes it when its work landed. None starts while the previous one runs, during a drain, or while an exclusive job
+//   waits for or uses the machine.
+// - Process experiments (Decision 29, ./experiments.ts): after the outcomes are recorded, each pass (also a paused one)
+//   evaluates the experiments whose tasks landed, rolls a missed one back and hands the result over once, as a hold on
+//   the experiment's task or, without a task, through deps.experiments.wake.
 import { readFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
@@ -45,18 +51,20 @@ import { DISPATCH_HOLDER, type Lease, type RuntimeDb, type SupervisorLock } from
 import { DEFAULT_TICK_SECONDS, DISPATCH_EVENT, dispatchSettings, readHolds, writeHolds, type DispatchHold } from './dispatch-state.js';
 import { claimWithBrief, compactClaim, recordSubmitted, type CompactClaim, type HandoffPaths } from './handoff.js';
 import { enqueue } from './outbox.js';
-import { dayCapText, dayCapWarning, taskCapText } from './spend.js';
+import { dayCapText, dayCapWarning, raiseCapText, taskCapText } from './spend.js';
 import { localStamp } from './zoned-time.js';
 import type { NextReport, NextStage, RecordResponse, Scheduler } from './scheduler.js';
 import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
-import { JobRunner, type JobHost, type JobPass } from './jobs.js';
+import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
 import { headOf } from './worktree.js';
+import { cleanWorktreesStep } from './worktree-cleanup.js';
 import type { StopReason } from './runner/supervise.js';
 import { supervisorAlive, systemLockView, type LockProcessView } from './supervisor.js';
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
 import { recordOutcomes } from './outcomes.js';
+import { evaluateExperiments, experimentNote, type ExperimentRecord } from './experiments.js';
 
 export { DISPATCH_HOLDER };
 export * from './dispatch-state.js';
@@ -143,6 +151,8 @@ export interface DispatcherDeps {
   idleFacts?(tasks: readonly Task[]): Promise<Pick<IdleFacts, 'openGoals' | 'exhausted' | 'blocked' | 'queued'>>;
   /** The terminal tasks with their status from the pass's task list, for the outcome records (Decision 19). Omitted: no records. */
   terminalTasks?(tasks: readonly Task[]): Promise<{ id: string; status: string }[]>;
+  /** Process experiments: the config below the control overlay, and a message to the general session. Omitted: never evaluated. */
+  experiments?: { base(): Promise<MinionsConfig>; wake(message: string): void };
   now?(): Date;
   log?(line: string): void;
 }
@@ -171,6 +181,8 @@ export class Dispatcher {
   private readonly recording = new Set<string>();
   /** The one verification running now (a task id, or `periodic`). */
   private verifying: string | null = null;
+  /** Whether a worktree cleanup step runs now. */
+  private cleaning = false;
   private readonly jobs: JobRunner | null;
   /** Whether this dispatcher has evaluated idleness yet (the first evaluation closes a leftover interval). */
   private idleSeen = false;
@@ -288,10 +300,23 @@ export class Dispatcher {
   /** One pass: clear resolved holds, then claim and start every runnable stage within the limits; then the idle metrics. */
   async pass(): Promise<PassReport> {
     // The backlog is listed once per pass (fresh each tick): the scheduler, the idle metrics and the outcomes share it.
-    const { report, tasks } = await this.runPass();
+    const { report, tasks, cfg, sched } = await this.runPass();
     await this.observeIdle(report, tasks);
     await this.observeOutcomes(tasks);
+    await this.observeExperiments(cfg, sched);
+    this.cleanWorktrees(cfg, sched, tasks);
     return report;
+  }
+
+  /** Starts one worktree cleanup step in the background (./worktree-cleanup.ts), tracked like an exit. */
+  private cleanWorktrees(cfg: MinionsConfig, sched: Scheduler, tasks: Task[]): void {
+    if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
+    this.cleaning = true;
+    const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
+    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
+      .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
+      .finally(() => { this.cleaning = false; this.settling.delete(p); });
+    this.settling.add(p);
   }
 
   /** Records task outcomes for tasks that reached a terminal status (./outcomes.ts). Never fails the pass. */
@@ -301,6 +326,24 @@ export class Dispatcher {
       const recorded = recordOutcomes(this.d.db, await this.d.terminalTasks(tasks), this.now());
       if (recorded.length) this.log(`dispatch: outcome recorded for ${recorded.join(', ')}`);
     } catch (e) { this.log(`dispatch: outcome records failed: ${(e as Error).message}`); }
+  }
+
+  /** Evaluates the process experiments that are due (./experiments.ts). Never fails the pass. */
+  private async observeExperiments(cfg: MinionsConfig, sched: Scheduler): Promise<void> {
+    const x = this.d.experiments;
+    if (!x) return;
+    const report = async (e: ExperimentRecord, message: string) => {
+      if (!e.taskId) { x.wake(message); return; }
+      try {
+        // A pass repeated after a crash does not note the result twice.
+        const note = experimentNote(message);
+        if (!(await sched.backlog.getTask(e.taskId)).notes?.includes(note)) await sched.backlog.addNote(e.taskId, note);
+      } catch (err) { this.log(`dispatch: experiment ${e.id}: no note on ${e.taskId}: ${(err as Error).message}`); }
+      await this.hold(cfg, sched, { taskId: e.taskId, kind: 'experiment-finished', message: `${message} Then \`minions work autopilot resume ${e.taskId}\`.`, leaseId: null });
+    };
+    try {
+      await evaluateExperiments({ db: this.d.db, state: this.d.paths.state, base: () => x.base(), now: () => this.now(), log: this.log, report });
+    } catch (e) { this.log(`dispatch: experiments failed: ${(e as Error).message}`); }
   }
 
   /** Records idle-with-open-goals intervals (./idle.ts). Never fails the pass. */
@@ -318,7 +361,7 @@ export class Dispatcher {
     } catch (e) { this.log(`dispatch: idle metrics failed: ${(e as Error).message}`); }
   }
 
-  private async runPass(): Promise<{ report: PassReport; tasks: Task[] }> {
+  private async runPass(): Promise<{ report: PassReport; tasks: Task[]; cfg: MinionsConfig; sched: Scheduler }> {
     const cfg = await this.d.config();
     const report: PassReport = { started: [], verifying: null, held: [], cleared: [], blocked: null };
     await this.reapAdopted(cfg);
@@ -342,7 +385,7 @@ export class Dispatcher {
       // nor while an exclusive job waits for or uses the machine).
       if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
       report.blocked = next.startsBlocked.message;
-      return { report, tasks };
+      return { report, tasks, cfg, sched };
     }
     for (const stage of next.runnable) {
       if (holds[stage.taskId] || busy.has(stage.taskId)) continue;
@@ -383,7 +426,7 @@ export class Dispatcher {
     }
     report.verifying ??= await this.verifyCapped(cfg, sched, next.waiting.filter((w) => w.waitingOn === 'budget'), holds, busy);
     if (this.d.verify && !this.verifying && await this.startPeriodicIfDue(cfg, sched)) report.verifying = 'periodic';
-    return { report, tasks };
+    return { report, tasks, cfg, sched };
   }
 
   /** Verifies the first stage among `stages` (held back by a spend cap, a cap hold included) whose head needs it, if the slot is free. */
@@ -424,14 +467,14 @@ export class Dispatcher {
     if (caps.day.exhausted) {
       const which = [...(caps.day.tokensReached ? [`tokens:${caps.day.capTokens}`] : []), ...(caps.enforced && caps.day.usdReached ? [String(caps.day.capUsd)] : [])].join(':');
       notice(`budget-cap:day:${day}:${which}`, null,
-        `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with /budget day <amount> (or off).`);
+        `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with ${raiseCapText(caps)} (or off).`);
       return cleared;
     }
     const warn = dayCapWarning(caps);
     if (warn) notice(`budget-cap:day-warn:${day}:${warn.key}`, null, warn.text, 'status');
     const capped = [...new Map(next.waiting.filter((w) => w.waitingOn === 'budget').map((w) => [w.taskId, w])).values()];
     for (const w of capped) {
-      const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with /budget task <amount> (or off).`;
+      const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with ${raiseCapText(caps, w.taskId)} (or off).`;
       const key = `budget-cap:task:${w.taskId}:${[...(caps.task.capTokens !== null ? [`tokens:${caps.task.capTokens}`] : []), ...(caps.task.capUsd !== null ? [String(caps.task.capUsd)] : [])].join(':')}`;
       if (notice(key, w.taskId, text) && !readHolds(this.d.db)[w.taskId]) {
         await this.hold(cfg, sched, { taskId: w.taskId, kind: 'budget-cap', leaseId: null,

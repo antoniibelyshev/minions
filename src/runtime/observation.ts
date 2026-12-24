@@ -165,7 +165,7 @@ export function observationSections(i: ObservationInput): ObservationSections {
       try { r = JSON.parse(l.result_json ?? '{}') as typeof r; } catch { /* a torn result */ }
       return `${l.id} ${l.role} #${l.attempt} ${l.status} ${l.started_at}..${l.ended_at ?? 'running'}${typeof r.status === 'string' ? ` ${r.status}` : ''}${typeof r.summary === 'string' ? `: ${clean(r.summary).replace(/\s+/g, ' ').slice(0, 300)}` : ''}`;
     });
-    s.holds = db.all<{ at: string; data_json: string | null }>("SELECT at, data_json FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished' ORDER BY id DESC LIMIT 5", taskId)
+    s.holds = db.all<{ at: string; data_json: string | null }>("SELECT at, data_json FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished') ORDER BY id DESC LIMIT 5", taskId)
       .reverse().map((e) => `${e.at} ${clean(e.data_json ?? '').slice(0, 400)}`);
     s.log = clean(dispatcherLogTail(join(i.state, 'logs', 'dispatcher.log'), taskId).join('\n')).split('\n').filter(Boolean);
   }
@@ -224,7 +224,7 @@ export function projectObservationSections(i: ProjectObservationInput): Observat
   const s: ObservationSections = { head: headLines(i, PROJECT_OBSERVATION_TEXT), task: [], notes: [], outcome: [], leases: [], holds: [], spend: spendLines(i, null, true), log: [] };
   try {
     const retroAt = readGoalsState(i.state).retro?.at ?? null;
-    s.outcomes = [`${retroAt ? `since ${retroAt}` : 'since the start'}: ${outcomeLine(outcomeAggregate(db, retroAt ?? new Date(0).toISOString())) ?? 'none recorded'}`];
+    s.outcomes = [`${retroAt ? `since ${retroAt}` : 'since the start'}: ${outcomeLine(outcomeAggregate(db, retroAt ?? new Date(0).toISOString(), i.tasks)) ?? 'none recorded'}`];
     s.recent = recentOutcomes(db, RECENT_OUTCOMES).map((r) => `${r.taskId} ${r.outcome}: ${shortTokens(r.tokens)} tokens, ${Math.round(r.wallMs / 60_000)} min, ${r.repairCycles} repairs`);
   } catch { s.outcomes = ['(unavailable)']; }
   s.attention = i.tasks === null ? ['(backlog unreadable)'] : i.tasks.filter((t) => ATTENTION_STATUSES.includes(t.status)).slice(0, ATTENTION_MAX).map((t) => {
@@ -260,11 +260,12 @@ export function projectObservationSections(i: ProjectObservationInput): Observat
 /**
  * Stores an `observation` request: the bundle and task in the payload, the owner text as the reason. Never supersedes.
  * `via: 'terminal'`: recorded for the host's `settings requests observe`, which files it itself (the service skips it).
+ * `reportTo`: the project a filed task's result goes to, instead of the intake project (part 6).
  */
-export function recordObservationRequest(db: RuntimeDb, o: { text: string; taskId: string | null; bundle: string; home?: string; via?: 'terminal' }): ChangeRequestView {
+export function recordObservationRequest(db: RuntimeDb, o: { text: string; taskId: string | null; bundle: string; home?: string; via?: 'terminal'; reportTo?: string }): ChangeRequestView {
   const id = newChangeRequestId();
   const reason = scrub(o.text.trim(), o.home).slice(0, REASON_MAX) || null;
-  return requestView(db.addChangeRequest({ id, kind: 'observation', payload: { taskId: o.taskId, bundle: o.bundle, ...(o.via ? { via: o.via } : {}) }, reason }).row);
+  return requestView(db.addChangeRequest({ id, kind: 'observation', payload: { taskId: o.taskId, bundle: o.bundle, ...(o.via ? { via: o.via } : {}), ...(o.reportTo ? { reportTo: o.reportTo } : {}) }, reason }).row);
 }
 
 export interface ObserveInput {
@@ -277,7 +278,7 @@ export interface ObserveInput {
   /** The backlog's tasks (a project observation) and one task with its notes; absent or failing: treated as unreadable. */
   tasks?: () => Promise<Task[] | null>;
   getTask?: (id: string) => Promise<Task | null>;
-  home?: string; projectName?: string | null; via?: 'terminal';
+  home?: string; projectName?: string | null; via?: 'terminal'; reportTo?: string;
 }
 
 /**
@@ -295,5 +296,5 @@ export async function recordObservation(o: ObserveInput): Promise<{ request: Cha
   const taskId = resolveObservationTask({ explicit: o.task, replied: o.replied, text: said });
   const task = taskId && o.getTask ? await o.getTask(taskId).catch(() => null) : null;
   const bundle = renderObservation(observationSections({ db: o.db, state: o.state, config: o.config, text: said, taskId, reply: o.reply, task, now: o.now, home: o.home, projectName: o.projectName }), { home: o.home });
-  return { request: recordObservationRequest(o.db, { text: said, taskId, bundle, home: o.home, via: o.via }), project: false, taskId };
+  return { request: recordObservationRequest(o.db, { text: said, taskId, bundle, home: o.home, via: o.via, reportTo: o.reportTo }), project: false, taskId };
 }

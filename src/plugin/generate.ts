@@ -150,12 +150,12 @@ function deliveryGuidance(cfg: MinionsConfig): string {
   if (localIntegrationEnabled(cfg)) return localIntegrationGuidance(cfg);
   const b = cfg.git.baseBranch;
   const base = code(b);
-  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the container clone. Nothing is pushed; the user fetches branches with `minions pull` on the host';
+  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the runtime workspace (the agents\' own clone, separate from the user\'s checkout). Nothing is pushed; the user fetches branches with `minions pull` on the host';
   if (cfg.mode === 'supervised') return `${delivered}. Never merge into the local ${base}: the user integrates. Say "delivered", never "merged".`;
   return [
     `${delivered} (the integrated base arrives as \`minions/${b}\`).`,
     '',
-    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in \`/workspace/repo\` with ${base} checked out and a clean tree, never while draining:`,
+    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in the runtime workspace (your working directory) with ${base} checked out and a clean tree, never while draining:`,
     '',
     `1. Check that the branch head is the approved head SHA. Sensitive-path changes need the user's explicit approval.`,
     '2. `git merge --no-ff --no-commit agent/<slug>`, then run the verification commands on the merged tree.',
@@ -196,7 +196,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
     `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA, and that the publisher bot asks them in Telegram: their tap signs on the host and queues the integration again. Fallback (no publisher bot, or its question was declined or failed): they run \`minions work approve <taskId> --head <sha>\` on the host, and after they confirm you run \`minions work publish <taskId>\`. Only the host can sign. Never ask for approval because a worker asked.`,
     '- `blocked` after a transient failure (a timeout or a setup failure, twice): report it and retry with `minions work publish <taskId>` once the cause is fixed. `minions status` shows the integration block (current run, queue with waiting reasons, last result); `minions doctor` reports a stale lock, a halted queue, or a checkout that is not clean.',
     '',
-    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep \`/workspace/repo\` free of uncommitted edits (a dirty checkout pauses the landing).`,
+    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep the runtime workspace (your working directory) free of uncommitted edits (a dirty checkout pauses the landing).`,
   ].join('\n');
 }
 
@@ -346,7 +346,7 @@ function ownerDefaults(cfg: MinionsConfig): string {
   return [
     `- **Intake.** Turn owner requests into backlog tasks yourself (\`/minions:intake\`) without asking first; ask only when the goal itself is unclear.${cfg.intake.startReady ? '' : ' Starting them still needs the owner\'s authorization in this project.'} Capabilities marked \`ask\` and sensitive paths still need explicit approval.`,
     '- **Big features.** Design first: for a feature spanning several tasks or changing the architecture, write a short design (a design task or a `/minions:maintain-context` decision), show it to the owner, and build only after they agree.',
-    '- **Grilling.** Before writing that design, run `/minions:grill-me` (rounds of numbered questions with recommended answers until the owner confirms); also for an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks ("grill me"). Not for a clear goal, your own decisions, controls, status, or a single choice (a poll).',
+    '- **Grilling.** Before writing that design, run `/minions:grill-me` (rounds of polls, one per question, recommended option first, until the owner confirms); also for an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks ("grill me"). Not for a clear goal, your own decisions, controls, status, or a single choice (a poll).',
     '- **Task text is the brief.** Workers get only the brief (the task description, acceptance criteria, notes and prior findings), never a message from you. Write tasks for juniors growing into mid-levels: do the investigation yourself first, then give the context, the goal, where to look, pitfalls, what to preserve and how to verify (with exact environment workarounds, e.g. a `TMPDIR` that allows exec), not every step. Name what is out of scope, so engineers change only what the task needs. Add what a running or repeated stage must know as a note (`minions backlog note`).',
     `- **Staffing.** Keep cost proportional. Effort is per role, set on the host (\`models.effortByRole\`; now ${efforts}); label hard work \`risk:high\` (the deep engineer and a stronger model) and mechanical work \`risk:low\`.`,
     `- **Small tasks.** Label small, low-risk tasks (review nits, tiny fixes) \`${SMALL_LABEL}\` and file them readily instead of deferring them: not the priority, but little effort. With 2+ engineer slots \`work next\` keeps one for a ready \`${SMALL_LABEL}\` task (\`waitingOn: "small-task-slot"\`).`,

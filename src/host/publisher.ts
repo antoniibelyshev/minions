@@ -43,6 +43,7 @@ import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { updatePass } from './update-pass.js';
+import { fileTasksPass, fleetPass } from './fleet-pass.js';
 import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
@@ -641,9 +642,16 @@ export const startPass: ProjectPass = autostartPass();
 // Observations (docs/design/multi-project.md part 5): the host files a project's `observation` requests into the intake
 // project's backlog. It writes there only through that runtime's CLI (`backlog create`, the bundle on stdin); the --key
 // makes one task per request. Requests recorded by the terminal form (payload.via "terminal") are filed by that command
-// only, so nothing a coordinator can record in its runtime reaches another project's backlog by itself.
+// only. A result of a task another project filed (payload.reportTo, part 6) goes to that project instead of the intake one,
+// without a message in the chat.
 
 export const NO_INTAKE = 'No intake project is set (minions defaults intake here)';
+export const NO_REPORT_TARGET = 'report-to names no registered project';
+/** Where an observation goes: the project its task reports to, else the intake project; else why there is none. */
+export function observationTarget(projects: PublisherProject[], r: ChangeRequestView): { target?: PublisherProject; refusal: string } {
+  const to = r.payload?.reportTo;
+  return to === undefined ? { target: projects.find((p) => p.intake), refusal: NO_INTAKE } : { target: projects.find((p) => p.projectId === to), refusal: NO_REPORT_TARGET };
+}
 export interface ObservationDeps { projects(): Promise<PublisherProject[]>; handle(p: PublisherProject): Promise<Pick<RuntimeHandle, 'exec'> | null> }
 type Exec = Pick<RuntimeHandle, 'exec'>;
 
@@ -669,7 +677,7 @@ export async function fileObservation(source: PublisherProject, sh: Exec, intake
   const taskId = created.task?.id;
   if (typeof taskId !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
   await markIn(sh, r.id, 'applied', `filed as ${taskId} in ${intake.name}`);
-  await ackIn(sh, r.id, `Filed as ${taskId} in ${intake.name}`).catch(() => undefined);
+  if (r.payload.reportTo === undefined) await ackIn(sh, r.id, `Filed as ${taskId} in ${intake.name}`).catch(() => undefined);
   return taskId;
 }
 
@@ -689,13 +697,14 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
       if (!sh) return; // runtime down: read next pass
       const open = await openObservations(sh);
       if (!open.length) return;
-      const intake = (await o.projects()).find((p) => p.intake);
-      const ih = intake && (intake.projectId === project.projectId ? sh : await o.handle(intake));
+      const projects = await o.projects();
       for (const r of open) {
         try {
-          if (!intake) { await markIn(sh, r.id, 'rejected', NO_INTAKE); await ackIn(sh, r.id, NO_INTAKE).catch(() => undefined); continue; }
-          if (!ih) { ctx.log(`host service: ${project.name}: observation ${r.id} waits: the intake project ${intake.name} is not running`); return; }
-          ctx.log(`host service: ${project.name}: observation ${r.id} filed as ${await fileObservation(project, sh, intake, ih, r)} in ${intake.name}`);
+          const { target, refusal } = observationTarget(projects, r);
+          if (!target) { await markIn(sh, r.id, 'rejected', refusal); if (r.payload.reportTo === undefined) await ackIn(sh, r.id, refusal).catch(() => undefined); continue; }
+          const th = target.projectId === project.projectId ? sh : await o.handle(target);
+          if (!th) { ctx.log(`host service: ${project.name}: observation ${r.id} waits: the ${target.intake ? 'intake ' : ''}project ${target.name} is not running`); continue; }
+          ctx.log(`host service: ${project.name}: observation ${r.id} filed as ${await fileObservation(project, sh, target, th, r)} in ${target.name}`);
         } catch (e) {
           ctx.log(`host service: ${project.name}: observation ${r.id} not filed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
         }
@@ -705,7 +714,7 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
 }
 
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), approvalPass(), updatePass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, startPass, observationPass(), fileTasksPass(), fleetPass(), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {

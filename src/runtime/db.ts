@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -58,9 +58,9 @@ export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'fai
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
 /**
  * `upgrade` and `publish` (`settings requests add upgrade|publish` in the runtime, docs/design/autonomy.md Decision 17)
- * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ * `observation` (`/observe` in the chat, docs/design/multi-project.md part 5) and `file-task` (part 6).
  */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation', 'file-task'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -254,6 +254,15 @@ const MIGRATIONS: Record<number, Migration> = {
   18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
   // Files sent after a notification's text (task-177, `notify enqueue --file`): a JSON array of checked absolute paths.
   19: (sql) => { addColumn(sql, 'outbox', 'files_json', 'TEXT'); },
+  // Process experiments (docs/design/autonomy.md Decision 29, src/runtime/experiments.ts): one row per time-boxed control
+  // change, with the baseline computed at its start. reported_at NULL: running, or its result not handed over yet.
+  20: `
+    CREATE TABLE IF NOT EXISTS experiments (
+      id TEXT PRIMARY KEY, task_id TEXT, changes_json TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL, note TEXT,
+      metric TEXT NOT NULL, threshold TEXT NOT NULL, landed INTEGER NOT NULL, baseline_landed INTEGER NOT NULL,
+      baseline_json TEXT NOT NULL, started_at TEXT NOT NULL, state TEXT NOT NULL, numbers_json TEXT, detail TEXT,
+      finished_at TEXT, reported_at TEXT);
+  `,
 };
 
 let warningFilterInstalled = false;
@@ -685,12 +694,12 @@ export class RuntimeDb {
   }
   /**
    * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
-   * one replaces them. Observations are independent: they never supersede each other.
+   * one replaces them. Observations and file-task requests are independent: they never supersede each other.
    */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' || r.kind === 'file-task' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);
