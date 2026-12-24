@@ -129,6 +129,8 @@ export interface InitOptions {
   /** Required for a new project unless interactive (asked first) or --config. */
   mode?: Mode;
   visibility?: 'shared' | 'private';
+  /** A new project's layout; an installed one keeps its own. */
+  layout?: ProjectJson['layout'];
   yes?: boolean;
   configFile?: string;
   dryRun?: boolean;
@@ -296,7 +298,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     baseBranch: config.git.baseBranch, remoteUrl: discovery.git.remoteUrl, gitIdentity: config.git.identity,
     ...(claudeAuth ? { claudeAuth } : {}),
     runtime,
-    ...(prevProject?.layout ? { layout: prevProject.layout } : {}),
+    ...((prevProject ?? opts).layout ? { layout: 'checkout' as const } : {}),
     ...(prevProject?.telegramOwner ?? defaults.telegram?.owner ? { telegramOwner: prevProject?.telegramOwner ?? defaults.telegram?.owner } : {}),
   };
 
@@ -382,7 +384,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     unavailable,
     externalSetup: [
       'Host runtime (no Docker): tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
-      `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
+      project.layout ? `Agents work in git worktrees of this repository under ${hostRuntimePaths(projectId).workspace}; finished work lands on minions/${project.baseBranch}, and your ${project.baseBranch} follows when that is safe.`
+        : `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
       isKeyAuth(authOf(project))
         ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
         : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',

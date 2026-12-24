@@ -1051,6 +1051,9 @@ change becomes its own task.
 - Both forms work with fakes; each refusal leaves no file behind; a repeated command continues after a failure.
 - `minions setup` in a terminal creates the same kind of project (checkout layout and topic) when a group is bound.
 - A live run from message to first answer in the topic is timed against the 5-minute measure.
+- Built in `src/host/new-project.ts`. `<MINIONS_HOME>/service/new/<name>.json` marks an unfinished creation: with it the same
+  command goes on, without it a folder or project that exists is refused. The topic takes the name of the command; the other
+  commands in General know the project by its folder. A login that is missing on the host is not detected.
 
 **20. Migrate minions.** Depends: 17, 18. Size: no code, about 20 lines of record here. The owner runs the command.
 - No project in the registry lacks `layout: "checkout"` or `topicId`.

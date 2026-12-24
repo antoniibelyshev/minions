@@ -90,7 +90,7 @@ function server(update: Partial<UpdateDeps> = {}) {
   const idle = () => vi.waitFor(() => expect(queue.busy()).toBe(false));
   return {
     told, queue, idle,
-    say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue, here: async () => '' }),
+    say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue, api: {} as never, here: async () => '' }),
     minute: async () => { await runProjectPasses(await realOps().projects(), passes, { publisher: core, log: () => undefined, queue }); },
   };
 }

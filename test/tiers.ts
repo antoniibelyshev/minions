@@ -22,6 +22,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/host/init-fixture.test.ts',
   'test/host/install-git.test.ts',
   'test/host/migrate-server.test.ts',
+  'test/host/new-project.test.ts',
   'test/host/publish-git.test.ts',
   'test/host/pull-git.test.ts',
   'test/host/repo-bootstrap.test.ts',

@@ -6,17 +6,18 @@ import { Argument, type Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
-import { defaultsPath } from '../core/paths.js';
+import { defaultsPath, hostRoot } from '../core/paths.js';
 import { AUTH_SET_METHODS, buildAuth } from './auth-cli.js';
-import { DefaultsSchema, loadDefaults, saveDefaults, summarize, type Defaults } from './auth.js';
+import { DefaultsSchema, expandHome, loadDefaults, projectsDir, saveDefaults, summarize, type Defaults } from './auth.js';
 import { intakeOf, loadRegistry, projectForPath, setIntake } from './registry.js';
+import { isInside, realPathOf } from './runtime.js';
 
-export const DEFAULT_KEYS = ['auth', 'git.name', 'git.email', 'telegram.owner'] as const;
+export const DEFAULT_KEYS = ['auth', 'git.name', 'git.email', 'telegram.owner', 'projects.dir'] as const;
 /** `telegram.group` is only removed here: the owner's `/here` in the group sets it, after its checks (general.ts). */
 const UNSET_KEYS = [...DEFAULT_KEYS, 'telegram.group'] as const;
 export type DefaultKey = (typeof DEFAULT_KEYS)[number];
 
-export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null; group: string | null }; intake: string | null }
+export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null; group: string | null }; projects: { dir: string }; intake: string | null }
 
 /** The intake project as `<name> (<repo path>)`, or null. */
 const intakeName = async () => { const e = intakeOf(await loadRegistry().catch(() => ({ version: 1 as const, projects: {} })))?.[1]; return e ? `${basename(e.repoPath)} (${e.repoPath})` : null; };
@@ -27,6 +28,7 @@ const view = (d: Defaults, intake: string | null = null): DefaultsView => ({
   runtime: d.runtime ?? null,
   git: { name: d.git?.name ?? null, email: d.git?.email ?? null },
   telegram: { owner: d.telegram?.owner ?? null, group: d.telegram?.group ?? null },
+  projects: { dir: projectsDir(d) },
   intake,
 });
 
@@ -44,13 +46,14 @@ export async function runDefaultsSet(key: string, value: string | undefined, dep
       }
     }
   } else {
-    const [section, field] = k.split('.') as ['git' | 'telegram', string];
+    const [section, field] = k.split('.') as ['git' | 'telegram' | 'projects', string];
     const sec: Record<string, string> = { ...(d[section] ?? {}) };
-    if (value === undefined) delete sec[field]; else sec[field] = value.trim();
+    if (value === undefined) delete sec[field]; else sec[field] = k === 'projects.dir' ? expandHome(value.trim()) : value.trim();
     if (Object.keys(sec).length) (d as Record<string, unknown>)[section] = sec; else delete d[section];
   }
   const parsed = DefaultsSchema.safeParse(d);
   if (!parsed.success) throw new MinionsError('INVALID_CONFIG', `${key}: ${parsed.error.issues[0]?.message ?? 'invalid value'}.`);
+  if (value !== undefined && k === 'projects.dir' && isInside(realPathOf(parsed.data.projects!.dir!), realPathOf(hostRoot()))) throw new MinionsError('INVALID_CONFIG', 'projects.dir: must not be inside the minions home.');
   await saveDefaults(parsed.data);
   return view(parsed.data, await intakeName());
 }
@@ -65,6 +68,7 @@ export function formatDefaults(v: DefaultsView): string {
     `  git.email       ${show(v.git.email)}`,
     `  telegram.owner  ${show(v.telegram.owner)}`,
     `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group)`,
+    `  projects.dir    ${v.projects.dir}  (\`new project\` in the group's General)`,
     `  intake          ${show(v.intake)}  (\`minions defaults intake here\`)`,
   ].join('\n');
 }
@@ -84,7 +88,7 @@ export function registerDefaults(program: Command): Command {
       await setIntake((await projectForPath(process.cwd())).projectId);
       emit(view(await loadDefaults(), await intakeName()), { json: globalOpts(cmd).json, human: formatDefaults });
     }));
-  df.command('set').description('Set a default: auth <method>, git.name <name>, git.email <email>, telegram.owner <Telegram user id>')
+  df.command('set').description('Set a default: auth <method>, git.name <name>, git.email <email>, telegram.owner <Telegram user id>, projects.dir <directory>')
     .addArgument(new Argument('<key>', DEFAULT_KEYS.join(' | ')).choices([...DEFAULT_KEYS]))
     .argument('<value>')
     .action(action(async (key: string, value: string, _o: unknown, cmd: Command) => {

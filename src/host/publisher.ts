@@ -897,7 +897,7 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
       const next = nextOffset(offset, updates);
       if (next !== offset) { offset = next; await offsetFile.save(offset!); } // saved before handling: a crash never replays a press
       const failed = (u: TelegramUpdate) => (e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`);
-      for (const u of split.general) await handleGeneral(u, { core, queue: o.queue, here: () => here(api, o.botId, u.message!.chat!.id) }).catch(failed(u));
+      for (const u of split.general) await handleGeneral(u, { core, queue: o.queue, api: bot, here: () => here(api, o.botId, u.message!.chat!.id) }).catch(failed(u));
       for (const u of split.publisher) {
         const group = hub ? null : hereGroup(u, o.ownerId);
         await (group === null ? core.handleUpdate(u) : here(api, o.botId, group).then((text) => api.sendMessage(group, text))).catch(failed(u));
