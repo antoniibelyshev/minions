@@ -615,11 +615,10 @@ and start. A sleeping team stays asleep across a reboot. `minions start` in a te
 ### `update` from General
 
 > **Changed by task-269** ([autonomy.md Decision 31](autonomy.md#decision-31-update-in-a-projects-chat-owner-request-2026-12-24)).
-> A project's `/update` now starts the update itself: no request, no idle wait, and the pull is part of it. Task 13
-> (task-226) should call the same `runOwnerUpdate()` in src/host/update-pass.ts from the owner's message in General, with the
-> report going to General, instead of recording a request. Task 21 (task-234) must keep `exportRepo` and `fastForwardBase`
+> A project's `/update` now starts the update itself: no request, no idle wait, and the pull is part of it. `update` in
+> General (task 13) keeps the request path described below. Task 21 (task-234) must keep `exportRepo` and `fastForwardBase`
 > while `/update` uses them, or replace that pull with `moveMain()`. Task 22 (task-235) is not affected: `/update` does not
-> use `--from-container`. The text below is the design before that change.
+> use `--from-container`.
 
 The owner asked for this command on 2026-12-23. task-210 builds it for a project's chat: the coordinator records an
 `upgrade` request, and the host service's update pass waits until every project is idle, refreshes the CLI from its install
@@ -987,8 +986,8 @@ The coordinator runs the live parts.
   detached one without it. The check runs every pass, so a project that gets its topic later is started.
 - `start --no-attach` of a project with a `topicId` or `layout` exits non-zero when the coordinator sync fails, so the notice
   carries the cause. Other projects keep the warning and exit 0.
-- The queue is `backgroundQueue()` in `src/host/publisher.ts`. Until task 13 moves the update pass into it, that pass waits
-  while the queue is busy, and a start waits while an update holds its lock. The service restarts for a new CLI only when
+- The queue is `backgroundQueue()` in `src/host/publisher.ts`. The update pass runs in it too (task 13), and a start
+  also waits while a project's `/update` holds the update lock. The service restarts for a new CLI only when
   the queue is empty. `updateRegistry()` holds a SQLite lock (`registry.json.lock`), which ends with its process.
 
 **12. Sleep and wake.** Depends: 11. Size: src 120, tests 210.
@@ -1010,6 +1009,8 @@ The coordinator runs the live parts.
 - The pass runs in the server's queue: chat is answered during an update, and a `wake` sent meanwhile runs after it. A
   sleeping project does not block the wait, is not started, and gets the installed CLI on wake.
 - The report says how far the linked checkout is behind `minions/main`.
+- Built in `updateFromGeneral()` and `updateState()` in `src/host/update-pass.ts`. The publisher still asks about the
+  request, as about any other; Not now cancels it while it waits.
 
 **14. Commands inside and outside a repo.** Depends: 12, **task-210**. Size: src 90 (45 added, 45 removed), tests 200.
 - Every cell of the S6 table; an unregistered repository gives the setup hint, never a fleet action.

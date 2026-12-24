@@ -386,6 +386,7 @@ Commands in General, with or without the `/`. Only messages from your account (`
 | `status [project]` | What every project, or one, is doing |
 | `sleep <project>` | Start nothing new, let running workers and jobs finish, then stop the team (`minions down`). There is no time limit; `status` shows "falling asleep" and a message says when it is asleep |
 | `wake <project>` | Start the team again (`minions start`), or cancel a sleep that still waits. A pause of your own stays |
+| `update` | Update minions and every running project ([how it differs from `/update` in a project's chat](#update-from-telegram)). It answers what it waits for; `status` shows that too, and one report follows here |
 | `publish [project]` | Ask now about publishing that project; without a name, the list |
 | `help` | The command list; any other text gets it too (no model reads General) |
 | `/here` | Check the group and the bot's rights again |
@@ -813,7 +814,9 @@ Send `/update` in the Telegram chat of any project. It updates minions and every
 
 **If an update is interrupted** (a reboot, a crash), send `/update` again: it finishes or rolls back the interrupted one and reports. If no chat answers because the CLI is gone, install the newest backup by hand: `npm install -g <minions home>/manager/cli-backup/<newest>.tgz`. The log is `<minions home>/service/update.log`.
 
-If you write "update" in plain words, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `minions pull`, `npm run build` in the checkout, then `minions upgrade --all`, or `minions upgrade` outside a repository.
+**`update` in [General](#one-telegram-group-for-every-project)** takes the same steps with three differences. It records an upgrade request, which the host service applies once no project has a running worker, drain or integration; `sleep <project>` lets a busy team finish, and Not now under the question about the request cancels it while it waits. It pulls nothing: a linked checkout is built as it is, and the report says when your base branch is behind `minions/<base>`. The report arrives in General. With a request open or an update running, `update` only answers its state. Chat is answered during the update, and a `sleep` or `wake` sent meanwhile finishes after it. A sleeping project is neither waited for nor started; it gets the new version on `wake`.
+
+If you write "update" in plain words in a project's chat, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `minions pull`, `npm run build` in the checkout, then `minions upgrade --all`, or `minions upgrade` outside a repository.
 
 **Upgrade requests.** With the [publisher service](#publishing) installed, a request recorded with `minions settings requests add upgrade` still works: the service applies it once no project has an active worker or a running integration, with the same build, check and rollback, and reports through the publisher bot. Agents can write such a request, so it builds a linked checkout as it is and pulls nothing.
 

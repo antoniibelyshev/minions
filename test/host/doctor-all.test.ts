@@ -71,16 +71,13 @@ describe('doctor of every project', () => {
     expect(r.healthy).toBe(false);
   });
 
-  it('is healthy (exit 0) when no project has a fail, warnings included', async () => {
+  it('is healthy (exit 0) when no project has a fail, warnings included, and when no project is registered', async () => {
     const { f } = ops([proj('a', 'alpha'), proj('b', 'beta')], { a: report('a', [{ name: 'image', status: 'warn', detail: 'old' }]), b: report('b', []) });
     const r = await runFleetDoctor(f);
     expect(r.healthy).toBe(true);
     expect(formatFleetDoctor(r).endsWith('No blocking problems found.')).toBe(true);
-  });
-
-  it('says so when no project is registered, with the host checks', async () => {
-    const r = await runFleetDoctor(ops([], {}).f);
-    expect(r).toMatchObject({ healthy: true, host: [{ name: 'node' }, { name: 'features' }, { name: 'package' }], projects: [] });
-    expect(formatFleetDoctor(r)).toContain('No projects registered');
+    const none = await runFleetDoctor(ops([], {}).f);
+    expect(none).toMatchObject({ healthy: true, host: [{ name: 'node' }, { name: 'features' }, { name: 'package' }], projects: [] });
+    expect(formatFleetDoctor(none)).toContain('No projects registered');
   });
 });
