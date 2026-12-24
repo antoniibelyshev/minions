@@ -6,6 +6,9 @@ tested, and every removal listed in a decision record. A removal that changes th
 proposed to the owner first (the [poll](#poll-for-the-owner) at the end); one that changes neither the coordinator can
 file directly. Each removal task writes its own decision record; this document only measures and proposes.
 
+**Re-baselined 2026-12-24:** the owner retired the 20% target on 2026-11-27; the current numbers and the measure that
+replaces it are in [Re-baseline (2026-12-24)](#re-baseline-2026-12-24). The text below keeps the original goal as history.
+
 **Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
 ([autonomy.md](autonomy.md) Decision 24).
 
@@ -69,6 +72,46 @@ MINIONS_STATE_DIR="$TMPDIR/state" node "$TMPDIR/walk.mjs" dist/cli.js
 ```sh
 node -e 'const s=require("./schema/config.schema.json");const l=[];const w=(n,p)=>{if(n&&n.properties){for(const[k,v]of Object.entries(n.properties))w(v,p?p+"."+k:k)}else l.push(p)};w(s,"");console.log(Object.keys(s.properties).length,"sections",l.length,"keys")'
 ```
+
+## Re-baseline (2026-12-24)
+
+Measured on `main` at `5c6f7768` (the merge of F-4, task-144.10) with the commands above, after `npm ci` and
+`npm run build`.
+
+| Measure | 2026-11-14 | 2026-12-24 | Change | Command |
+|---|---|---|---|---|
+| Non-test TypeScript lines under `src/` | 40,848 (153 files) | **41,701** (160 files) | +853 (+2.1%) | 1 |
+| of which comment lines | 7,457 (18%) | 7,619 (18%) | +162 | 2 |
+| Top-level CLI commands, `help` included | 33: 8 primary, 16 advanced, 9 internal | **29**: 8 primary, 12 advanced, 9 internal | -4 | 3 |
+| Command paths | 139, of which 116 leaves | **139**, of which 119 leaves | 0 (+3 leaves) | 4 |
+| Aliases | 1 | 0 | -1 | 5 |
+| Settings keys | 124 (28 sections) | **110** (26 sections) | -14 | 6 |
+| Test files under `test/` | 201: 138 unit, 63 integration | 218: 166 unit, 52 integration | +17 | 7 |
+| Unit tests | 2,303 (2,300 passed, 3 skipped) | 2,495 (2,494 passed, 1 skipped) | +192 | 8 |
+
+The line count is not like for like: task-183 moved most of `src/telegram` to `packages/telegram-channel`, which
+command 1 does not count (2,811 lines under its `src/` today).
+
+The host-only packages, from [host-only-runtime.md](host-only-runtime.md#removals), "Removals" (command 1 at the head
+of each branch against its base; other work landed between them, so one row's end is not the next row's start):
+
+| Package | Lines before -> after | Net | Surface |
+|---|---|---|---|
+| F-1 (task-144.7) | 41,432 -> 40,254 | -1,178 | `runtime` and `tools` commands, `init --runtime`, `setup --runtime` |
+| F-2 (task-144.8) | 40,318 -> 40,175 | -143 | none (help texts only) |
+| F-3 (task-144.9) | 40,641 -> 39,832 | -809 | 9 settings keys (113 -> 104) |
+| F-4 (task-144.10) | 39,832 -> 39,831 | -1 | `auth set --no-rewrite-loopback`; outside `src/`: `docker/`, `scripts/e2e.sh` |
+| Total | | **-2,131** | 2 top-level commands, 9 settings keys |
+
+**Measure from 2026-12-24.** Three numbers are compared at each quarter boundary, with commands 1, 3 and 6:
+
+- non-test lines under `src/`: no net growth over the quarter;
+- top-level commands and settings keys: neither count rises.
+
+Every removal is still listed in a decision record. The quarter boundaries are 1 January, 1 April, 1 July and
+1 October. The first check is on **2027-04-01**, against the numbers above (41,701 lines, 29 commands, 110 keys), so the
+last days of 2026 count toward the first quarter; the next are on 2027-07-01, 2027-10-01 and 2028-01-01, each against
+the numbers recorded at the boundary before it.
 
 ## How the candidates were found
 
@@ -171,6 +214,12 @@ removed by Decision 8; `telegram-decisions.md` (240) is superseded by `telegram-
 for a removed command today; it changes with each CLI package, not before (out of scope here).
 
 ## Gap to the goal
+
+**The 20% target was retired by the owner on 2026-11-27** (poll on task-144); the measure is now the one in
+[Re-baseline (2026-12-24)](#re-baseline-2026-12-24). Features landed faster than removals: the host-only packages alone
+took out 2,131 lines, yet `src/` is 853 lines above the 2026-11-14 baseline. The one large lever left in the inventory,
+package E (drop the Codex process harness, ~2,600 lines), was not approved. The analysis from 2026-11-14 follows, as
+history.
 
 Packages 1 to 4 (dead code, dead keys, duplicate commands, one request kind) save about 1,130 lines (2.8%): they remove
 what is unused or twice, but they do not reach 20%. The rest has to come from features: package 5 or 6 adds 6% to 7%
