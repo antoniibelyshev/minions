@@ -8,6 +8,8 @@
 //   `until` is in the future; nothing has to clear it, so a restart changes nothing.
 // - `until` is the stated reset plus a minute, or a bounded backoff when the notice has no usable reset time. A reset time
 //   that has just passed is not usable: the notice was late, and tomorrow's same hour would be wrong.
+// - A notice is read against the time it was written, not the time it is found (a worker log read after a dispatcher
+//   restart): one whose pause would be over by now records the stop and pauses nothing.
 // - The owner gets one message per pause. A retry that hits the limit again at once, without a new reset time, continues
 //   the same episode and sends none.
 import type { RuntimeDb } from './db.js';
@@ -132,30 +134,37 @@ export function usageLimitText(p: UsageLimitPause, now: Date): string {
   return `usage limit, resumes at ${time}${date === localStamp(now, p.timezone).slice(0, 10) ? '' : ` on ${date}`} (${p.timezone})`;
 }
 
-/** Records that the limit stopped a worker or session: the event, the pause and, for a new pause, the owner's message. */
-export function noteUsageLimit(db: RuntimeDb, text: string, by: { source: 'worker'; taskId: string; leaseId: string; role: string } | { source: 'session'; taskId: string | null; key: string }, now: Date): UsageLimitPause {
+/**
+ * Records that the limit stopped a worker or session: the event, the pause and, for a new pause, the owner's message.
+ * `written` is when the notice was printed; a pause that is over by `now` is returned but not recorded.
+ */
+export function noteUsageLimit(db: RuntimeDb, text: string, by: { source: 'worker'; taskId: string; leaseId: string; role: string } | { source: 'session'; taskId: string | null; key: string }, now: Date, written: Date = now): UsageLimitPause {
   return db.transaction(() => {
     const prev = read(db);
-    const reset = resetTime(text, now);
+    const reset = resetTime(text, written);
     const stated = reset ? new Date(reset.getTime() + RESET_MARGIN_MS) : null;
     const timezone = stated ? noticeZone(text) : Intl.DateTimeFormat().resolvedOptions().timeZone;
     let pause: UsageLimitPause;
     if (prev && Date.parse(prev.until) > now.getTime()) {
       // Already paused: the other processes the same limit stops change nothing, unless they know a (later) reset.
-      const better = stated && (!prev.known || stated.getTime() > Date.parse(prev.until));
+      const better = stated && stated > now && (!prev.known || stated.getTime() > Date.parse(prev.until));
       pause = better ? { ...prev, text, until: stated.toISOString(), known: true, timezone } : prev;
     } else {
-      const again = prev && now.getTime() - Date.parse(prev.until) <= SAME_EPISODE_MS ? prev : null;
+      const sincePrev = prev ? written.getTime() - Date.parse(prev.until) : Infinity;
+      const again = sincePrev <= SAME_EPISODE_MS ? prev : null;
       const tries = (again?.tries ?? 0) + 1;
-      const until = stated ?? new Date(now.getTime() + Math.min(BACKOFF_BASE_MS * 2 ** (tries - 1), BACKOFF_MAX_MS));
-      pause = { text, since: again?.since ?? now.toISOString(), until: until.toISOString(), known: !!stated, tries, timezone };
-      if (stated || !again) {
+      const until = stated ?? new Date(written.getTime() + Math.min(BACKOFF_BASE_MS * 2 ** (tries - 1), BACKOFF_MAX_MS));
+      pause = { text, since: again?.since ?? written.toISOString(), until: until.toISOString(), known: !!stated, tries, timezone };
+      // Found late: its own wait is over, or it was written before a pause that has ended since.
+      const over = until <= now || (!stated && sincePrev < 0);
+      if (over) pause = prev ?? pause;
+      else if (stated || !again) {
         const how = stated ? '' : ' The reset time could not be read, so minions tries again then, and after that at least once an hour.';
         enqueue(db, { key: `usage-limit:${pause.until}`, kind: 'status', taskId: null,
           text: `Claude usage limit reached ("${text}"). Work is paused: ${usageLimitText(pause, now)}.${how} It continues by itself; you don't need to do anything.` }, () => now);
       }
     }
-    if (pause !== prev) db.setMeta(USAGE_LIMIT_META, JSON.stringify(pause));
+    if (pause !== prev && Date.parse(pause.until) > now.getTime()) db.setMeta(USAGE_LIMIT_META, JSON.stringify(pause));
     const { taskId, ...data } = by;
     db.addEvent(USAGE_LIMIT_EVENT, taskId, { ...data, text, until: pause.until }, now.toISOString());
     return pause;

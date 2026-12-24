@@ -1,6 +1,6 @@
 // The Claude plan's usage limit (docs/design/autonomy.md Decision 30): the notice, its reset time, the one pause and the
 // dispatcher's side of it. The real processes (fake claude) are in usage-limit-e2e.test.ts.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStatus, humanStatus, pauseControl } from '../../src/runtime/commands.js';
@@ -103,6 +103,23 @@ describe('the pause', () => {
     expect(pending(db, { includeWaiting: true })).toHaveLength(2);
   });
 
+  it('a notice found late counts from when it was written: over by now, it pauses nothing and undoes no pause', () => {
+    const { db } = makeDbEnv();
+    const unreadable = "You've hit your weekly limit";
+    const sent = () => pending(db, { includeWaiting: true }).length;
+    const found = at('2026-12-23T17:30:00Z');
+    noteUsageLimit(db, NOTICE, session(), found, T1754);
+    noteUsageLimit(db, unreadable, session(), found, T1754); // its 15 minutes are over too
+    expect([usageLimitPause(db, found), sent()]).toEqual([null, 0]);
+    // Still inside its backoff: only the rest of it.
+    expect(noteUsageLimit(db, unreadable, session(), at('2026-12-23T17:00:00Z'), T1754).until).toBe('2026-12-23T17:09:00.000Z');
+    // A pause in force is not replaced by one that is over; one that ended since covers the notices written before its end.
+    noteUsageLimit(db, "You've hit your limit · resets 5:55pm (Europe/Oslo)", session(), at('2026-12-23T17:05:00Z'), T1754);
+    expect(usageLimitPause(db, at('2026-12-23T17:05:00Z'))?.until).toBe('2026-12-23T17:09:00.000Z');
+    noteUsageLimit(db, unreadable, session(), at('2026-12-23T17:10:00Z'), at('2026-12-23T17:08:00Z'));
+    expect([usageLimitPause(db, at('2026-12-23T17:10:00Z')), sent()]).toEqual([null, 1]);
+  });
+
   it('minions status shows it with the resume time, and `minions resume` ends it early', async () => {
     const env = makeDbEnv();
     vi.useFakeTimers({ now: T1754, toFake: ['Date'] });
@@ -127,7 +144,12 @@ describe('the dispatcher', () => {
     const clock = { now: T1754 };
     const launches: LaunchInput[] = [];
     const notified: DispatchHold[] = [];
-    const writeLog = (leaseId: string, text: string) => { mkdirSync(dispatchRunDir(paths.state), { recursive: true }); writeFileSync(join(dispatchRunDir(paths.state), `${leaseId}.log`), text); };
+    const writeLog = (leaseId: string, text: string) => {
+      const file = join(dispatchRunDir(paths.state), `${leaseId}.log`);
+      mkdirSync(dispatchRunDir(paths.state), { recursive: true });
+      writeFileSync(file, text);
+      utimesSync(file, clock.now, clock.now);
+    };
     const make = () => new Dispatcher({
       db: env.db, paths, config: async () => structuredClone(env.config), now: () => clock.now,
       scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths, now: () => clock.now }),
@@ -186,7 +208,22 @@ describe('the dispatcher', () => {
     s.env.backlog.add({ id: 'task-1' });
     const c = await claimWithBrief(s.env.sched, s.paths, 'task-1', undefined, { holder: DISPATCH_HOLDER });
     s.writeLog(c.leaseId, limited.log!);
+    s.clock.now = at('2026-12-23T16:58:00Z');
     expect((await s.make().recover()).released).toEqual([c.leaseId]);
-    expect((await s.drive(s.make())).blocked).toMatch(/usage limit/);
+    expect((await s.drive(s.make())).blocked).toMatch(/usage limit, resumes at 18:01/);
+  });
+
+  it.each(['2026-12-23T18:30:00Z', '2026-12-24T09:00:00Z'])('recovered after the reset (%s): no pause, message or hold; the stage runs again at once', async (when) => {
+    const s = setup([]);
+    s.env.backlog.add({ id: 'task-1' });
+    const c = await claimWithBrief(s.env.sched, s.paths, 'task-1', undefined, { holder: DISPATCH_HOLDER });
+    s.writeLog(c.leaseId, limited.log!);
+    s.clock.now = at(when);
+    const d = s.make();
+    expect((await d.recover()).released).toEqual([c.leaseId]);
+    expect(usageLimitPause(s.env.db, s.clock.now)).toBeNull();
+    await s.drive(d);
+    expect(s.launches.map((l) => [l.stage.role, l.claim.attempt])).toEqual([['engineer', 1], ['reviewer', 1]]);
+    expect([readHolds(s.env.db), pending(s.env.db, { includeWaiting: true }).filter((n) => /usage limit/i.test(n.text))]).toEqual([{}, []]);
   });
 });

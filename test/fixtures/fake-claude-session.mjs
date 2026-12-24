@@ -10,7 +10,7 @@
 // turns {how, text?, after?} for the session (MINIONS_SESSION) or worker (worktree dir) whose id starts with <name>; each
 // turn takes the first one, and with none left the fake works as usual. how: error (an error result; a worker then exits
 // 1), error-exit (a session exits 1 too), message (the text as a normal assistant message and a success result), crash
-// (exit 3, no result). after: a file the turn waits for. Every turn is logged as {ev:'turn', id, how: 'ok' or as above}.
+// (exit 3, no result), queued (no output: the next turn answers this message too). after: a file the turn waits for. Every turn is logged as {ev:'turn', id, how: 'ok' or as above}.
 // With --agent it is a one-shot worker: the prompt is all of stdin.
 // FAKE_IGNORE_SIGINT=1: SIGINT is logged and ignored (SIGTERM still ends it).
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -40,6 +40,7 @@ async function turn() {
   while (t?.after && !existsSync(t.after)) await new Promise((r) => setTimeout(r, 20));
   log({ ev: 'turn', id: who, how: t?.how ?? 'ok' });
   if (t?.how === 'crash') process.exit(3);
+  if (t?.how === 'queued') return;
   const failed = !!t && t.how !== 'message';
   out({ type: 'assistant', session_id: id, message: { ...(failed ? { model: '<synthetic>' } : {}), content: [{ type: 'text', text: t?.text ?? 'ok' }] } });
   out({ type: 'result', subtype: 'success', session_id: id, ...(t ? { is_error: failed, result: t.text } : {}) });

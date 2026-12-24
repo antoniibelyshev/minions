@@ -89,12 +89,14 @@ export interface SupervisorTiming {
   drainGraceMs: number;
   /** Orphan stop: SIGTERM -> SIGKILL. */
   reapGraceMs: number;
+  /** No output this long after a turn ended: the session is idle, so every message it was given is answered. */
+  quietMs: number;
   /** Task session pass: closes task and thread sessions (phase 7). */
   openMs: number;
 }
 export const DEFAULT_SUPERVISOR_TIMING: SupervisorTiming = {
   tickMs: 2_000, pollMs: 1_000, configMs: 15_000, timeoutMs: 24 * 3_600_000, interruptGraceMs: 5_000, killGraceMs: 15_000,
-  drainGraceMs: 10 * 60_000, reapGraceMs: 5_000, openMs: 30_000,
+  drainGraceMs: 10 * 60_000, reapGraceMs: 5_000, quietMs: 10_000, openMs: 30_000,
 };
 
 // ---------------------------------------------------------------- lock
@@ -370,6 +372,10 @@ interface Live {
   idleSince: number;
   /** Handed-over messages whose turn has not ended yet, oldest first (requeued when the usage limit ends it). */
   unanswered: number[];
+  /** Its last event ended a turn, or came after one without starting the next (claude at work on a queued message). */
+  betweenTurns: boolean;
+  /** When its last event came (ms, real time). */
+  lastEventAt: number;
   turn: TurnWatch;
   /** The usage limit ended its last turn: an exit now is no crash. */
   limited: boolean;
@@ -418,6 +424,8 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     enqueueInbox(db, key, source, text, { now: now() });
   };
   const deliver = (l: Live, sources?: readonly string[]) => {
+    // Claude may answer several messages in one turn: once it is idle, none of them waits for an answer.
+    if (l.betweenTurns && Date.now() - l.lastEventAt >= t.quietMs) l.unanswered = [];
     if (usageLimitPause(db, now())) return;
     for (const m of pendingInbox(db, l.key, sources ? { sources } : {})) {
       const s = l.stdin;
@@ -425,6 +433,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
       s.write(userMessageLine(m.text));
       if (!l.busy) l.turn = new TurnWatch();
       l.busy = true;
+      l.betweenTurns = false;
       l.limited = false;
       markInboxDelivered(db, m.id, now());
       if (m.source !== DRAIN_SOURCE) l.unanswered.push(m.id);
@@ -475,12 +484,15 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     if (!row) return;
     if (typeof ev.session_id === 'string' && SESSION_ID.test(ev.session_id) && ev.session_id !== row.claude_session_id) updateSession(db, l.key, { claude_session_id: ev.session_id });
     l.turn.event(ev);
+    l.lastEventAt = Date.now();
+    if (ev.type === 'result') l.betweenTurns = true;
+    else if (ev.type === 'assistant' || ev.type === 'user' || (ev.type === 'system' && ev.subtype === 'init')) l.betweenTurns = false;
     if (ev.type === 'result') {
       l.busy = false;
       l.idleSince = now().getTime();
       const limit = l.turn.limit();
       if (limit) { hitLimit(l, limit); return; }
-      // One message per turn. Claude may answer several in one: the rest stays here and may be delivered twice, never lost.
+      // One message per turn. Claude may answer several in one: the rest stays here until it is idle (deliver).
       l.unanswered.shift();
     }
     if (ev.type === 'result' && row.resumes > 0) updateSession(db, l.key, { resumes: 0, failure: null });
@@ -552,7 +564,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
         }
       } catch (e) { log(`minions supervisor: ${key}: recovery failed: ${(e as Error).message}`); }
     }
-    const l: Live = { key, taskId: parseSessionKey(key).taskId, stdin: null, ending: null, stopNow: false, busy: false, idleSince: now().getTime(), unanswered: [], turn: new TurnWatch(), limited: false, record, done: Promise.resolve() };
+    const l: Live = { key, taskId: parseSessionKey(key).taskId, stdin: null, ending: null, stopNow: false, busy: false, idleSince: now().getTime(), unanswered: [], betweenTurns: false, lastEventAt: 0, turn: new TurnWatch(), limited: false, record, done: Promise.resolve() };
     live.set(key, l);
     updateSession(db, key, { last_wake_at: at });
     db.addEvent('session-start', l.taskId, { key, resume: resume ?? null });

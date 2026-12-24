@@ -41,7 +41,7 @@
 //   the experiment's task or, without a task, through deps.experiments.wake.
 // - Usage limit (Decision 30, ./usage-limit.ts): a worker the Claude plan's limit stopped (its output log ends with the
 //   notice) is released without a hold; the scheduler starts nothing until the limit resets, then the stage runs again.
-import { readFile, rm, readdir } from 'node:fs/promises';
+import { readFile, rm, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { MinionsConfig } from '../config/schema.js';
 import type { Task } from '../backlog/types.js';
@@ -268,7 +268,7 @@ export class Dispatcher {
     const cfg = await this.d.config();
     const sched = await this.d.scheduler(cfg);
     let outcome: 'recorded' | 'released';
-    const limited = await this.noteLimit(l);
+    const limited = await this.noteLimit(l, true);
     try {
       const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0, ...await this.masking() });
       outcome = 'recorded';
@@ -281,12 +281,18 @@ export class Dispatcher {
     return outcome;
   }
 
-  /** Records the pause when the Claude usage limit ended this worker's run (its output log says so). */
-  private async noteLimit(l: Pick<Lease, 'id' | 'task_id' | 'role'>): Promise<boolean> {
-    const text = limitInLog(await readFile(join(dispatchRunDir(this.d.paths.state), `${l.id}.log`), 'utf8').catch(() => ''));
+  /**
+   * Records the pause when the Claude usage limit ended this worker's run (its output log says so). `late`: the worker
+   * may have ended long ago, so the notice is as old as the log's last write.
+   */
+  private async noteLimit(l: Pick<Lease, 'id' | 'task_id' | 'role'>, late = false): Promise<boolean> {
+    const file = join(dispatchRunDir(this.d.paths.state), `${l.id}.log`);
+    const text = limitInLog(await readFile(file, 'utf8').catch(() => ''));
     if (!text) return false;
-    const p = noteUsageLimit(this.d.db, text, { source: 'worker', taskId: l.task_id, leaseId: l.id, role: l.role }, this.now());
-    this.log(`dispatch: ${l.task_id} ${l.role} (${l.id}) hit the usage limit; no new stage starts before ${p.until}`);
+    const now = this.now();
+    const written = late ? await stat(file).then((s) => (s.mtime < now ? s.mtime : now), () => now) : now;
+    const p = noteUsageLimit(this.d.db, text, { source: 'worker', taskId: l.task_id, leaseId: l.id, role: l.role }, now, written);
+    this.log(`dispatch: ${l.task_id} ${l.role} (${l.id}) hit the usage limit; ${Date.parse(p.until) > now.getTime() ? `no new stage starts before ${p.until}` : 'it has reset since'}`);
     return true;
   }
 
