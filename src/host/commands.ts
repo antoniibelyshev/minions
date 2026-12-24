@@ -21,7 +21,7 @@ import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
-import { projectForPath, setAutostart } from './registry.js';
+import { projectForPath, setAutostart, topicIdOf } from './registry.js';
 import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
@@ -156,6 +156,10 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const sync = await host.exec(['minions', 'coordinator', 'sync', '--json', ...(!attach && channel.wantsTelegram ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
   let coordinator: unknown = null;
   try { coordinator = (JSON.parse(sync.stdout) as { data?: unknown }).data ?? null; } catch { say(json, `warning: coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`); }
+  // The server's team watch reads the cause from the exit; other projects keep the exit code until they migrate.
+  if (!attach && (sync.code !== 0 || !coordinator) && (project.layout || await topicIdOf(project.projectId) !== undefined)) {
+    throw new MinionsError('INTERNAL', `The coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`, 'Run `minions doctor` in this repository.');
+  }
   const dirWarning = (coordinator as { warning?: string } | null)?.warning;
   if (dirWarning) say(json, `warning: ${dirWarning}`);
   if (!attach) {

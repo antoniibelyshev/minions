@@ -139,6 +139,7 @@ describe('team watch (a project on the minions server)', () => {
     const pass = autostartPass({
       coordinatorLive: async () => t.live, now: () => t.minute * MIN,
       start: async () => { t.starts.push(t.minute); t.live = t.up; return t.up ? { ok: true, detail: 'started' } : { ok: false, detail: 'no claude on PATH' }; },
+      startsDetached: async () => true,
       bootId: async () => { throw new Error('the once-per-boot pass must not run'); }, ...over,
     });
     const minutes = async (n: number) => {
@@ -190,6 +191,19 @@ describe('team watch (a project on the minions server)', () => {
     t.sendFails = false;
     await t.minutes(10);
     expect(t.told).toHaveLength(1);
+  });
+
+  it('skips a project without Telegram with one log line: no start, no notice; it is started once it has a topic', async () => {
+    let telegram = false;
+    const t = team({ startsDetached: async () => telegram });
+    t.up = true;
+    t.project = { ...A, project: { layout: 'checkout' } as PublisherProject['project'] };
+    await t.minutes(60);
+    expect([t.starts, t.told]).toEqual([[], []]);
+    expect(t.logs).toEqual([expect.stringMatching(/shop: not started: it has no Telegram/)]);
+    telegram = true;
+    await t.minutes(5);
+    expect(t.starts).toEqual([60]);
   });
 
   it('a project put to sleep while its start waits in the queue is not started', async () => {
