@@ -93,6 +93,17 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
   });
 }
 
+it('waits while a start is in the server\'s queue, so the start never meets a half-replaced CLI', async () => {
+  const w = world('link');
+  let busy = true;
+  const tick = () => runProjectPasses(w.projects, [updatePass(w.deps)], { publisher: null, log: () => undefined, queue: { add: () => undefined, busy: () => busy } });
+  await tick();
+  expect([w.checkouts, w.first().status]).toEqual([[], 'proposed']);
+  busy = false;
+  await tick();
+  expect(w.checkouts).toEqual([w.root]);
+});
+
 describe('refresh by install kind', () => {
   it('link: builds the checkout in place even when dirty and diverged, upgrades every project, reports once', async () => {
     const w = world('link');

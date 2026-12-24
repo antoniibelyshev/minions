@@ -300,6 +300,21 @@ export const isBusy = (e: unknown): boolean => {
 };
 const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
+/**
+ * Takes the exclusive lock kept in `file`: a SQLite transaction, which the system ends with its process, so a holder that
+ * died never keeps it (a pid file could name a reused pid). Null: held elsewhere. Returns the release.
+ */
+export function takeFileLock(file: string, waitMs = 0): (() => void) | null {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new (loadSqlite().DatabaseSync)(file);
+  try { db.exec(`PRAGMA busy_timeout = ${waitMs}`); db.exec('BEGIN EXCLUSIVE'); } catch (e) {
+    db.close();
+    if (isBusy(e)) return null;
+    throw e;
+  }
+  return () => db.close();
+}
+
 /** Whether a process with this pid exists (EPERM: exists, owned by someone else). */
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;

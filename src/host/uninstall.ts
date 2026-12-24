@@ -11,7 +11,7 @@ import { removeApprovalKeys } from './approvals.js';
 import type { Runner } from '../core/exec.js';
 import { FLEET_FILE } from '../runtime/fleet.js';
 import { loadManifest } from './install.js';
-import { loadRegistry, projectForPath, saveRegistry } from './registry.js';
+import { projectForPath, updateRegistry } from './registry.js';
 import { readJsonIfExists } from '../core/fsutil.js';
 import { ProjectJsonSchema } from './project.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
@@ -93,8 +93,11 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
     await rm(paths.logsDir, { recursive: true, force: true });
     await rm(join(paths.dir, 'assistant-plugin'), { recursive: true, force: true }); // left by the removed setup assistant
     await pruneEmptyDirs(paths.dir, dirname(paths.dir));
-    const reg = await loadRegistry();
-    if (reg.projects[projectId]) { delete reg.projects[projectId]; await saveRegistry(reg); }
+    await updateRegistry((reg) => {
+      if (!reg.projects[projectId]) return undefined;
+      delete reg.projects[projectId];
+      return reg;
+    });
   } else {
     removed.push(...toRemove);
   }

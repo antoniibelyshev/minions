@@ -22,7 +22,7 @@ import {
 } from './credentials.js';
 import { run, type Runner } from '../core/exec.js';
 import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, loadProjectJson, projectConfigPath, resolveEffective, runtimeProjectInfo, sharedConfigView, type ProjectJson } from './project.js';
-import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, saveRegistry, sharedProjectId, type Identity, type Registry } from './registry.js';
+import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, sharedProjectId, updateRegistry, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { askMode, modeRequired, runWizard, type WizardIO } from './wizard.js';
 import { HOST_RUNTIME_SHORT, runtimeOf, type RuntimeKind } from './runtime.js';
@@ -444,14 +444,15 @@ async function apply(prep: Prepared): Promise<ApplyResult> {
         if (h) newManifest.set(w.path, h);
       }
     }
-    const reg = bindProject(prep.registry, plan.projectId, { gitCommonDir: plan.gitCommonDir, repoPath: plan.repoPath, visibility: plan.visibility });
-    if (JSON.stringify(reg) !== JSON.stringify(prep.registry)) {
+    await updateRegistry(async (now) => { // read again: another command may have changed it since prepare()
+      const reg = bindProject(now, plan.projectId, { gitCommonDir: plan.gitCommonDir, repoPath: plan.repoPath, visibility: plan.visibility });
+      if (JSON.stringify(reg) === JSON.stringify(now)) return undefined;
       const regPath = registryPath();
       const prev = await readFile(regPath).catch(() => undefined);
       journal.steps.push({ kind: 'registry', path: regPath, ...(prev ? { backup: prev.toString('base64') } : {}) });
       await saveJournal();
-      await saveRegistry(reg);
-    }
+      return reg;
+    });
     const manifest: Manifest = {
       version: 1, packageVersion: VERSION,
       files: [...newManifest].sort(([a], [b]) => a.localeCompare(b)).map(([path, h]) => ({ path, sha256: h, owner: 'minions' as const })),
