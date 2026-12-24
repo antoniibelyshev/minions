@@ -154,7 +154,7 @@ The owner's wording; this is a proposal with the measured figures.
 > Measured on this repository, where minions builds itself: of 139 tasks started between 29 October and 24 December
 > 2026, 98% landed on `main`, 81% were approved by the first review, and 60% landed without a repair cycle (mean 0.66
 > repair cycles per landed task). A landed task cost a median of 2.2M worker tokens (n=116, cache reads included) and
-> a mean of about 0.7M coordinator tokens since the headless-session redesign of mid-November 2026 (n=74 to 88),
-> down about 37% from 1.2M per landed task before it (n=20). USD figures are not quoted: the project runs on a subscription and the
-> records do not carry a reliable price split. The full report, its definitions and its limits are in
+> a mean of about 0.74M coordinator tokens since the headless-session redesign of mid-November 2026 (n=74 to 88),
+> down about 37% from a mean of 1.17M before it (n=20). USD figures are not quoted: the project runs on a
+> subscription and the records do not carry a reliable price split. The full report, its definitions and its limits are in
 > `docs/process/reports/2026-12-24-cost-and-reliability.md`; `minions work spend --report` reproduces it.
