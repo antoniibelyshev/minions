@@ -11,6 +11,7 @@ vi.mock('../../src/plugin/generate.js', async () => {
   return { generatePlugin: async (_cfg: unknown, outDir: string) => { await mkdir(outDir, { recursive: true }); await writeFile(join(outDir, 'coordinator.md'), 'x\n'); return []; } };
 });
 
+const { EXIT_CODES } = await import('../../src/core/errors.js');
 const { hostRuntimePaths, projectPaths, registryPath } = await import('../../src/core/paths.js');
 const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
@@ -138,8 +139,14 @@ it('start and doctor refuse an unusable repository with the reason and the hint'
   const s = await setup();
   git(s.repo, 'branch', '-m', 'main', 'trunk');
   const bad = (await ownerRepoProblem(s.project))!;
+  vi.stubEnv('MINIONS_RUNTIME', undefined); // the owner's terminal
   vi.spyOn(process, 'cwd').mockReturnValue(s.repo);
-  await expect(buildProgram().parseAsync(['node', 'minions', 'start', '--no-attach'])).rejects.toMatchObject({ code: 'PRECONDITION', message: `Not started: ${bad.message}.`, hint: bad.hint });
+  vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw new Error(`exit ${code}`); }) as never);
+  let err = '';
+  vi.spyOn(process.stderr, 'write').mockImplementation(((t: string) => { err += t; return true; }) as never);
+  await expect(buildProgram().parseAsync(['node', 'minions', 'start', '--no-attach'])).rejects.toThrow(`exit ${EXIT_CODES.PRECONDITION}`);
+  expect(err).toContain(`Not started: ${bad.message}.`);
+  expect(err).toContain(bad.hint);
   expect(existsSync(s.hp.repo)).toBe(false);
   const { checks } = await runDoctor({ cwd: s.repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }), helperProcesses: async () => [] });
   expect(checks.find((c) => c.name === 'repository')).toEqual({ name: 'repository', status: 'fail', detail: bad.message, hint: bad.hint });
