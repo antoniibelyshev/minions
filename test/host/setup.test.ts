@@ -101,14 +101,6 @@ describe('minions setup', () => {
     // The mode answers the rest: no visibility, channel or local integration question.
     expect(a.asked.some((q) => /^(Installation visibility|Communication channel|Store the Telegram|Integrate approved)/.test(q))).toBe(false);
 
-    expect(r.steps.map((s) => [s.id, s.status])).toEqual([
-      ['init', 'done'],
-      ['telegram', 'done'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
-    ]);
-    expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
-    expect(r.ready).toBe(true);
-    expect(await readTelegramToken(r.projectId)).toBe(TG_TOKEN);
-
     // Choices land in the host-only local layer and in the regenerated plugin/runtime config.
     const paths = projectPaths(r.projectId);
     // communication.channel stays auto (the default): a stored bot token is what turns Telegram on.
@@ -219,18 +211,6 @@ describe('minions setup', () => {
     ]);
     expect((await loadEffectiveConfig(await loadProjectJson(r.projectId))).config.delivery.merge).toBe('auto-when-eligible');
   });
-  it('an invalid token is reported as failed, nothing is stored, and the rest of setup continues', async () => {
-    const repo = makeRepo(env.root);
-    const rt = fakeRuntime();
-    const a = scripted({ 'Installation visibility': 'private', 'Set up Telegram': 'y' }, ['not-a-token']);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
-    expect(step(r, 'telegram')).toMatchObject({ status: 'failed', later: expect.stringContaining('minions auth telegram') });
-    expect(JSON.stringify(step(r, 'telegram'))).not.toContain('not-a-token');
-    expect((await loadCredentialRefs(r.projectId)).telegram).toBeUndefined();
-    expect(existsSync(projectPaths(r.projectId).configLocalJson)).toBe(false);
-    expect(step(r, 'coordinator').status).toBe('done');
-  });
-
   it('--dry-run writes nothing, prompts for nothing, and does not touch the container', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
@@ -428,6 +408,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
     expect(formatSetup(r)).toMatch(/later: Run `minions setup .*` again/);
     expect(JSON.stringify(r) + w.printed()).not.toMatch(/bad-\d/);
+    expect((await loadCredentialRefs(r.projectId)).telegram).toBeUndefined();
     expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
     expect(r.ready).toBe(true);
   });

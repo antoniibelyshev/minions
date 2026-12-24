@@ -157,7 +157,7 @@ These are the only commands you need day to day. `minions --help` lists exactly 
 | `minions status` | Queue, workers, pause state and channel. `minions status --dashboard` shows each started task and the last finished ones with the tokens and time per stage, what runs and what waits. `minions doctor` checks the host tools, the runtime and Claude authorization; `minions doctor --all` checks every project registered on this machine (host checks once, then one line per project with its warnings and failures). |
 | `minions settings` | List every setting with its value, source and how a change takes effect: merge mode, testing, reporting, models, concurrency, permissions, tokens (shown only as provisioned/missing), pause/resume. `minions settings set <key> <value>` changes one. See [Changing settings](#changing-settings). |
 | `minions upgrade` | Move the running team onto the installed minions version without losing work. Running workers commit their progress and hand back; they continue after the upgrade. |
-| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. |
+| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. A project in the [Telegram group](#one-telegram-group-for-every-project) first finishes its running work; `--now` does not wait. |
 | `minions uninstall` | Remove minions from the project, keeping task data unless you ask otherwise. |
 
 Everything else (pausing intake, credentials, channels, the agent runtime, and the commands the coordinator and workers use internally) is listed by `minions help --all` and in [docs/cli.md](cli.md). Most of it you can also do by asking the coordinator.
@@ -382,6 +382,8 @@ Commands in General, with or without the `/`. Only messages from your account (`
 | Command | What it does |
 | - | - |
 | `status [project]` | What every project, or one, is doing |
+| `sleep <project>` | Start nothing new, let running workers and jobs finish, then stop the team (`minions down`). There is no time limit; `status` shows "falling asleep" and a message says when it is asleep |
+| `wake <project>` | Start the team again (`minions start`), or cancel a sleep that still waits. A pause of your own stays |
 | `publish [project]` | Ask now about publishing that project; without a name, the list |
 | `help` | The command list; any other text gets it too (no model reads General) |
 | `/here` | Check the group and the bot's rights again |

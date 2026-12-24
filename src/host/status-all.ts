@@ -30,6 +30,8 @@ export interface StatusAllProject {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; error?: string;
   /** The loaded project.json (real ops), reused by status() so it is read once per project. */
   project?: ProjectJson;
+  /** Not awake; `asleep` only for a project on the minions server (a topic or `layout`). */
+  sleep?: 'falling asleep' | 'asleep';
 }
 
 /** Per-project answer limit and parallelism of `status --all`. */
@@ -53,6 +55,7 @@ export interface StatusAllRow {
   /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
   queue?: number;
   activeWorkers?: number;
+  sleep?: StatusAllProject['sleep'];
   error?: string;
 }
 
@@ -71,7 +74,7 @@ function figures(f: unknown): Pick<SpendFigures, 'tokens' | 'estimatedUsd'> {
 
 /** One row from the runtime's status run (null run: not running). */
 export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRow {
-  const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime };
+  const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime, ...(p.sleep ? { sleep: p.sleep } : {}) };
   const down = (error: string): StatusAllRow => ({ ...base, reachable: false, outcomes: null, spend: null, error: shortError(error) });
   if (p.error) return down(p.error);
   if (!r) return down('not running (the host runtime has not been started)');
@@ -158,7 +161,8 @@ export function realStatusAllOps(): StatusAllOps {
           continue;
         }
         const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
-        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(docker ? { error: DOCKER_MIGRATE } : {}) });
+        const sleep = e.sleeping ? 'falling asleep' : !e.autostart && (e.topicId || pj.layout) ? 'asleep' : undefined;
+        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(sleep ? { sleep } : {}), ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;
     },
@@ -180,7 +184,7 @@ const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (
 export function humanStatusAll(r: StatusAllReport): string {
   if (!r.projects.length) return 'No projects registered on this machine (`minions init` in a repository registers one).';
   const lines = r.projects.map((p) => {
-    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})`;
+    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})${p.sleep ? `: ${p.sleep}` : ''}`;
     if (!p.reachable) return `${head}: ${p.error ?? 'not running'}`;
     const parts = [
       `outcomes since the last retrospective: ${(p.outcomes && outcomeLine(p.outcomes.sinceRetro)) ?? 'none'}`,

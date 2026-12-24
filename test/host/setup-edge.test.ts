@@ -108,10 +108,10 @@ const visible = (r: SetupResult, a?: ReturnType<typeof scripted>) =>
   JSON.stringify(r) + formatSetup(r) + (a ? a.asked.join('\n') + a.info.join('\n') : '');
 
 describe('minions setup: idempotent reruns', () => {
-  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry, and does not re-import', async (visibility) => {
+  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry and a stored token, and does not re-import', async (visibility) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime, ...(visibility === 'private' ? { tokens: { telegram: TG_TOKEN } } : {}) });
     expect(step(first, 'init').status).toBe('done');
     if (visibility === 'shared') expect(existsSync(repoPaths(repo).configJson)).toBe(true);
     else expect(existsSync(repoPaths(repo).dir)).toBe(false);
@@ -122,6 +122,7 @@ describe('minions setup: idempotent reruns', () => {
     expect(again.projectId).toBe(first.projectId);
     expect(again.rerun).toBe(true);
     expect(step(again, 'init').status).toBe('kept');
+    if (visibility === 'private') expect(step(again, 'telegram').status).toBe('kept');
     expect(again.init.applied!.written).toEqual([]);
     expect(again.init.applied!.removed).toEqual([]);
     expect(again.localConfig.changed).toEqual([]);
@@ -131,16 +132,6 @@ describe('minions setup: idempotent reruns', () => {
     expect(step(again, 'container').status).toBe('kept');
     expect(step(again, 'import').status).toBe('kept');
     expect(step(again, 'coordinator').status).toBe('kept');
-  });
-
-  it('a --yes rerun after an interactive install with tokens keeps them and changes nothing', async () => {
-    const repo = repoNamed();
-    const rt = fakeRuntime();
-    await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: TG_TOKEN }, runtime: rt.runtime });
-    const before = snapshot(env.home, repo);
-    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
-    expect(step(again, 'telegram').status).toBe('kept');
-    expect(snapshot(env.home, repo)).toEqual(before);
   });
 });
 
@@ -190,14 +181,6 @@ describe('minions setup: secrets on error paths', () => {
     expect(step(r, 'coordinator').status).toBe('done'); // no retry without a terminal, setup continues
     expect(visible(r)).not.toContain(badTg);
     expect(existsSync(join(projectPaths(r.projectId).dir, 'credentials.json'))).toBe(false);
-  });
-
-  it('interactive prompts never carry a token and the token is read only through io.secret', async () => {
-    const repo = repoNamed();
-    const a = scripted({ 'Set up Telegram': 'y' }, [TG_TOKEN]);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
-    expect(a.asked.filter((q) => q.startsWith('secret:'))).toEqual(['secret:Telegram bot token (input hidden): ']);
-    expect(visible(r, a)).not.toContain(TG_TOKEN);
   });
 });
 

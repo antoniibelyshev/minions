@@ -278,11 +278,11 @@ describe('one kill per launch', () => {
     expect(readdirSync(dir)).toEqual(['channel.lock']); // no guard or temp file left behind
   });
 
-  it('two servers taking over the same stale lock (dead holder) at once: exactly one wins', async () => {
+  it('two servers taking over the same stale lock (dead holder) at once: exactly one wins and keeps the kill count', async () => {
     const path = join(dir, 'channel.lock');
     const proc = { alive: (pid: number) => pid !== 600, startTime: () => 's' };
-    const race = racers(path, { version: 1, pid: 600, start: 's', launchId: 'launch-a', kills: 0 }, proc);
-    const ran = await forRounds(25, 100, async (i) => { expect((await race()).filter((g) => g.ok).length, `round ${i}`).toBe(1); });
+    const race = racers(path, { version: 1, pid: 600, start: 's', launchId: 'launch-a', kills: 1 }, proc);
+    const ran = await forRounds(25, 100, async (i) => { expect((await race()).filter((g) => g.ok), `round ${i}`).toEqual([expect.objectContaining({ lock: expect.objectContaining({ kills: 1 }) })]); });
     expect(ran).toBeGreaterThanOrEqual(25);
   });
 

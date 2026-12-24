@@ -21,7 +21,9 @@ import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
-import { projectForPath, setAutostart, topicIdOf } from './registry.js';
+import { loadRegistry, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
+import { serviceHost, serviceState } from './publisher-service.js';
+import { endSleep, parkStep } from './sleep.js';
 import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
 import { fastForwardBase } from './pull.js';
 import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
@@ -175,6 +177,26 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   let refreshWarning = '';
   const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => { refreshWarning = line; } });
   try { process.exitCode = await host.execInherit(['minions', 'coordinator']); } finally { stopRefresh(); if (refreshWarning) say(json, refreshWarning); }
+}
+
+/** `minions down` of a project on the minions server: the server finishes a park that waits; without one this command does. */
+async function sleepHere(json: boolean, projectId: string): Promise<void> {
+  await setSleeping(projectId, true);
+  for (let told = ''; ;) {
+    const r = await parkStep(projectId);
+    if (r.state !== 'waiting') {
+      emit({ projectId, runtime: 'host', stopped: r.state === 'asleep', wasRunning: r.state === 'asleep' && r.wasRunning, dryRun: false },
+        { json, human: () => (r.state === 'asleep' ? 'Asleep: the team is stopped; workspace and state kept.' : 'Not stopped: the project was woken or stopped meanwhile.') });
+      return;
+    }
+    const text = `Falling asleep: waits for ${r.waits}. \`minions down --now\` does not wait.`;
+    if ((await serviceState(serviceHost())).active === 'running') {
+      emit({ projectId, runtime: 'host', stopped: false, sleeping: true, waits: r.waits, dryRun: false }, { json, human: () => `${text} The minions server stops the team then.` });
+      return;
+    }
+    if (told !== text) say(json, told = text);
+    await new Promise((done) => setTimeout(done, 60_000));
+  }
 }
 
 const hostRepoPresent = async (host: HostRuntime) =>
@@ -361,9 +383,10 @@ export function register(program: Command): void {
     .action(action(async (o: { attach: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
-      const { projectId } = await projectForPath(process.cwd());
+      const { projectId, entry } = await projectForPath(process.cwd());
       await loadHostProject(projectId);
       await setAutostart(projectId, true); // the host service starts it again after a reboot (multi-project.md part 4)
+      await endSleep(projectId, !!entry.sleeping).catch((e: unknown) => say(json, `warning: starts may still be paused by the sleep: ${(e as Error).message}`));
       return startHost(json, o);
     }));
 
@@ -399,7 +422,7 @@ export function register(program: Command): void {
     const hostRt = new HostRuntime(project);
     const hostTarget = hostUpgradeTarget(project, hostRt);
     // A team running at upgrade time comes back after a reboot (multi-project.md part 4, open question 2).
-    if (!dryRun && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
+    if (!dryRun && !(await loadRegistry()).projects[project.projectId]?.sleeping && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
     // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
     const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
     const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
@@ -456,13 +479,15 @@ export function register(program: Command): void {
   }
 
   program.command('down')
-    .description('Stop the host runtime: its tmux server (workspace and state kept)')
+    .description('Stop the team: the host runtime\'s tmux server (workspace and state kept); on the minions server its workers and jobs finish first')
+    .option('--now', 'do not wait for running workers and jobs')
     .option('--dry-run', 'show what would be stopped')
-    .action(action(async (_o: unknown, cmd: Command) => {
+    .action(action(async (o: { now?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      const { projectId } = await projectForPath(process.cwd());
+      const { projectId, entry } = await projectForPath(process.cwd());
       const project = await loadHostProject(projectId);
+      if (!o.now && !dryRun && (project.layout || entry.topicId !== undefined)) return sleepHere(json, projectId);
       if (!dryRun) await setAutostart(projectId, false); // stopped on purpose: not started again after a reboot
       const host = new HostRuntime(project);
       const was = dryRun ? false : await host.down();

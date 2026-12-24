@@ -1,0 +1,227 @@
+// Sleep and wake (docs/design/minions-server.md S5) through the real commands: `minions down` and `start` in a repo and
+// General's `sleep` and `wake`, with the real registry, marker files and pause control. Only processes are faked: git's
+// repository lookup, tmux, and the runtime's CLI, which answers from a real runtime database.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Command } from 'commander';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const fake = vi.hoisted(() => ({ run: null as unknown as (cmd: string, args: string[], cwd?: string) => Promise<string | null> }));
+vi.mock('../../src/core/exec.js', async (original) => (await import('./fs-git.js')).withFsGit({
+  ...await original<typeof import('../../src/core/exec.js')>(),
+  run: async (cmd, args, o = {}) => {
+    const out = await fake.run(cmd, args, o.cwd);
+    return { code: out === null ? 1 : 0, stdout: out ?? '', stderr: '' };
+  },
+}));
+vi.mock('../../src/host/transfer.js', async (original) => ({ ...await original<typeof import('../../src/host/transfer.js')>(), importRepo: async () => ({ warnings: [] }) }));
+vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] }));
+import { hostRuntimePaths } from '../../src/core/paths.js';
+import { handleGeneral } from '../../src/host/general.js';
+import { backgroundQueue, realOps, runProjectPasses, type PublisherCore } from '../../src/host/publisher.js';
+import { loadRegistry, updateRegistry } from '../../src/host/registry.js';
+import { sleepPass } from '../../src/host/sleep.js';
+import { humanStatusAll, collectStatusAll } from '../../src/host/status-all.js';
+import { buildProgram } from '../../src/program.js';
+import { pauseControl } from '../../src/runtime/commands.js';
+import { openDb, type RuntimeDb } from '../../src/runtime/db.js';
+import { initFromTemplate, withHome } from './fixtures.js';
+
+interface Team { id: string; name: string; repo: string; db: RuntimeDb; live: boolean; dispatcher: boolean; workers: number; jobs: string[]; stops: number }
+let home: ReturnType<typeof withHome>;
+let teams: Record<'shop' | 'blog', Team>;
+let service: ReturnType<typeof server>;
+
+async function team(name: string, topicId: number | undefined): Promise<Team> {
+  const { repo, projectId: id } = await initFromTemplate(home.root, { name });
+  await updateRegistry((r) => { Object.assign(r.projects[id]!, { autostart: true, ...(topicId ? { topicId } : {}) }); return r; });
+  const paths = hostRuntimePaths(id); // a runtime that was started before
+  mkdirSync(paths.bin, { recursive: true });
+  writeFileSync(paths.minionsShim, '');
+  return { id, name, repo, db: openDb(join(home.root, `${name}.db`)), live: true, dispatcher: true, workers: 0, jobs: [], stops: 0 };
+}
+
+/** The runtime's CLI. */
+function runtime(t: Team, args: string[]): unknown {
+  const pause = (name: 'pause' | 'resume') => pauseControl(t.db, { drainFlag: join(home.root, `${t.name}.drain`) }, name, { starts: true });
+  switch (args[0]) {
+    case 'status': return { paused: t.db.paused(), pauseChanges: t.db.pauseChanges(), draining: null, activeLeases: Array.from({ length: t.workers }, (_, i) => ({ id: `l${i}` })) };
+    case 'pause': case 'resume': return pause(args[0]);
+    case 'work': return args[1] === 'autopilot' ? { dispatcher: t.dispatcher ? 'live' : 'stale' } : { jobs: t.jobs.map((state) => ({ state })) };
+    case 'coordinator':
+      if (args[1] === 'sync') t.live = t.dispatcher = true;
+      if (args[1] === 'stop-helpers') t.dispatcher = false;
+      return {};
+    default: return {};
+  }
+}
+
+/** Runs a host command in the team's repo; what it printed. */
+async function cli(t: Team, ...args: string[]): Promise<string> {
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(t.repo);
+  const program = buildProgram();
+  const capture = (c: Command) => { c.exitOverride(); c.commands.forEach(capture); };
+  capture(program);
+  let out = '';
+  const sink = ((text: string | Uint8Array) => { out += String(text); return true; }) as typeof process.stdout.write;
+  const spies = [vi.spyOn(process.stdout, 'write').mockImplementation(sink), vi.spyOn(process.stderr, 'write').mockImplementation(sink)];
+  try { await program.parseAsync(['node', 'minions', ...args]); } catch (e) { throw new Error(`${(e as Error).message}: ${out}`); } finally { for (const s of [cwd, ...spies]) s.mockRestore(); }
+  return out;
+}
+
+/** The host service: one more of these is a restart. `told` is what arrives in General. */
+function server() {
+  const told: string[] = [];
+  const core = { notify: async (text: string) => { told.push(text); } } as unknown as PublisherCore;
+  const queue = backgroundQueue((l) => told.push(l));
+  const pass = sleepPass();
+  const idle = () => vi.waitFor(() => expect(queue.busy()).toBe(false));
+  return {
+    told, queue, idle,
+    say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue, here: async () => '' }),
+    minute: async () => { await runProjectPasses(await realOps().projects(), [pass], { publisher: core, log: () => undefined, queue }); },
+  };
+}
+const entry = async (t: Team) => (await loadRegistry()).projects[t.id]!;
+
+beforeEach(async () => {
+  home = withHome();
+  fake.run = async () => '';
+  teams = { shop: await team('shop', 11), blog: await team('blog', 12) };
+  fake.run = async (cmd, args, cwd) => {
+    const all = Object.values(teams);
+    if (cmd === 'tmux' && args[0] === '-L') {
+      const t = all.find((x) => hostRuntimePaths(x.id).tmuxSocket === args[1])!;
+      if (args[2] === 'kill-server') { t.live = false; t.stops++; }
+      return t.live ? '' : null;
+    }
+    const t = all.find((x) => hostRuntimePaths(x.id).minionsShim === cmd);
+    if (t) return JSON.stringify({ ok: true, data: runtime(t, args) });
+    if (cmd === process.execPath) await cli(all.find((x) => x.repo === cwd)!, ...args.slice(args.indexOf('--json'))); // the service's `minions start`
+    return '';
+  };
+  service = server();
+});
+afterEach(() => { for (const t of Object.values(teams)) t.db.close(); vi.restoreAllMocks(); home.cleanup(); });
+
+describe('sleep and wake', () => {
+  it('sleep lets workers and jobs finish, also across a restart of the service; wake starts the team with starts resumed', async () => {
+    const { shop } = teams;
+    Object.assign(shop, { workers: 2, jobs: ['running', 'queued'] });
+    await service.say('/sleep shop');
+    expect(service.told).toEqual([expect.stringContaining('shop is falling asleep: it waits for 2 workers, 1 job.')]);
+    expect(shop.db.paused()).toEqual({ intake: false, starts: true });
+    await service.minute();
+    expect(humanStatusAll(await collectStatusAll())).toContain('shop (host): falling asleep');
+
+    service = server(); // a restart: only the registry and the marker file are left
+    shop.workers = 0;
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, (await entry(shop)).sleeping]).toEqual([0, true]); // the job still runs
+    shop.jobs = ['queued'];
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, shop.live, service.told]).toEqual([1, false, ['shop is asleep.']]);
+    expect(await entry(shop)).not.toHaveProperty('autostart');
+    expect(await entry(shop)).not.toHaveProperty('sleeping');
+
+    await service.say('wake shop');
+    await service.idle();
+    expect(service.told.slice(1)).toEqual(['Waking shop.', 'shop is awake.']);
+    expect([shop.live, shop.db.paused().starts, (await entry(shop)).autostart]).toEqual([true, false, true]);
+  });
+
+  it.each([['before the sleep', true], ['while asleep', false]])('keeps a pause the owner made %s', async (_, before) => {
+    const { shop } = teams;
+    if (before) shop.db.setPaused({ starts: true });
+    await cli(shop, 'down');
+    if (!before) shop.db.setPaused({ starts: true });
+    await cli(shop, 'start', '--no-attach');
+    expect([shop.live, shop.db.paused().starts]).toEqual([true, true]);
+  });
+
+  it('a park that waits does not hold up another project\'s wake, and a wake cancels the park', async () => {
+    const { shop, blog } = teams;
+    await cli(blog, 'down');
+    shop.workers = 1;
+    await service.say('sleep shop');
+    await service.minute();
+    await service.say('wake blog');
+    await service.idle();
+    expect(blog.live).toBe(true);
+    expect(await entry(shop)).toMatchObject({ sleeping: true });
+
+    // The last worker ends and the stop is queued; the owner wakes the team before its turn.
+    let open!: () => void;
+    service.queue.add(() => new Promise((r) => { open = r; }));
+    shop.workers = 0;
+    await service.minute();
+    await service.say('wake shop');
+    open();
+    await service.idle();
+    expect([shop.stops, shop.live, shop.db.paused().starts]).toEqual([0, true, false]);
+  });
+
+  it.each([['worker', { workers: 1 }], ['job', { jobs: ['running'] }]])('without a coordinator, a park still waits for a %s of the live dispatcher', async (what, work) => {
+    const { shop } = teams;
+    Object.assign(shop, { live: false, ...work });
+    await service.say('sleep shop');
+    expect(service.told).toEqual([expect.stringContaining(`it waits for 1 ${what}.`)]);
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, shop.dispatcher, shop.db.paused().starts, (await entry(shop)).sleeping]).toEqual([0, true, true, true]);
+    Object.assign(shop, { workers: 0, jobs: [] });
+    await service.minute();
+    await service.idle();
+    expect([shop.stops, shop.dispatcher, service.told.at(-1)]).toEqual([1, false, 'shop is asleep.']);
+  });
+
+  it('with coordinator and dispatcher gone, as after a reboot, a leftover lease is not waited for', async () => {
+    const { shop } = teams;
+    Object.assign(shop, { live: false, dispatcher: false, workers: 1 });
+    expect(await cli(shop, 'down')).toContain('Asleep: the team is stopped');
+    expect([shop.stops, shop.db.paused().starts, await entry(shop)]).toEqual([1, false, expect.not.objectContaining({ sleeping: true })]);
+  });
+
+  it('a pause that a wake could not lift is lifted by the next pass', async () => {
+    const { shop } = teams;
+    shop.workers = 1;
+    await service.say('sleep shop');
+    await updateRegistry((r) => { delete r.projects[shop.id]!.sleeping; r.projects[shop.id]!.autostart = true; return r; });
+    await service.minute();
+    expect(shop.db.paused().starts).toBe(false);
+  });
+});
+
+describe('minions down in a repo', () => {
+  it('stops an idle team at once; with work and no service it waits itself, and --now does not wait', async () => {
+    const { shop, blog } = teams;
+    expect(await cli(shop, 'down')).toContain('Asleep: the team is stopped');
+    expect([shop.stops, await entry(shop)]).toEqual([1, expect.not.objectContaining({ sleeping: true })]);
+
+    blog.workers = 1;
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const down = cli(blog, 'down');
+      await vi.waitFor(async () => expect(vi.getTimerCount()).toBeGreaterThan(0));
+      expect(blog.stops).toBe(0);
+      blog.workers = 0;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await down).toMatch(/Falling asleep: waits for 1 worker\.[^]*Asleep: the team is stopped/);
+    } finally { vi.useRealTimers(); }
+    expect(blog.stops).toBe(1);
+
+    Object.assign(shop, { live: true, workers: 1 });
+    await cli(shop, 'down', '--now');
+    expect(shop.stops).toBe(2);
+  });
+
+  it('a project with a bot of its own stops at once, as before, without touching its pause', async () => {
+    const { shop } = teams;
+    await updateRegistry((r) => { delete r.projects[shop.id]!.topicId; return r; });
+    shop.workers = 1;
+    expect(await cli(shop, 'down')).toContain('Stopped the host runtime');
+    expect([shop.stops, shop.db.paused().starts]).toEqual([1, false]);
+  });
+});

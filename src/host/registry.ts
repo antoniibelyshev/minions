@@ -13,6 +13,8 @@ export const RegistryEntrySchema = z.object({
   visibility: z.enum(['shared', 'private']),
   /** The desired state: true (awake, set by `minions start`) is kept running by the host service (autostart.ts); `minions down` clears it. */
   autostart: z.boolean().optional(),
+  /** Falling asleep: the team is stopped once its workers and jobs have finished (sleep.ts). */
+  sleeping: z.boolean().optional(),
   /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
   intake: z.boolean().optional(),
   /** The project's topic in the owner's Telegram group (absent: the project has a bot of its own). */
@@ -55,11 +57,20 @@ export async function updateRegistry(change: (reg: Registry) => Registry | undef
   } finally { release(); }
 }
 
-/** Sets or clears a project's autostart mark (no write when unchanged or unregistered). */
+/** Sets or clears a project's autostart mark and ends a park in progress (no write when unchanged or unregistered). */
 export const setAutostart = (projectId: string, on: boolean): Promise<void> => updateRegistry((reg) => {
   const e = reg.projects[projectId];
-  if (!e || !!e.autostart === on) return undefined;
+  if (!e || (!!e.autostart === on && !e.sleeping)) return undefined;
   if (on) e.autostart = true; else delete e.autostart;
+  delete e.sleeping;
+  return reg;
+});
+
+/** Starts a park (the project is no longer awake) or marks it finished. */
+export const setSleeping = (projectId: string, on: boolean): Promise<void> => updateRegistry((reg) => {
+  const e = reg.projects[projectId];
+  if (!e || !!e.sleeping === on) return undefined;
+  if (on) { e.sleeping = true; delete e.autostart; } else delete e.sleeping;
   return reg;
 });
 
