@@ -31,6 +31,13 @@ let active = false;
 export const fakeGitActive = () => active;
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+/** `real` for a work tree path, resolved once per repository: every git call compares its cwd with all of them. */
+const realPaths = new Map<string, string>();
+const realTree = (wt: Worktree) => {
+  let r = realPaths.get(wt.path);
+  if (r === undefined) realPaths.set(wt.path, r = real(wt.path));
+  return r;
+};
 const within = (dir: string, p: string) => p === dir || p.startsWith(dir + sep);
 
 let counter = 0;
@@ -65,7 +72,7 @@ function locate(cwd: string): { repo: Repo; wt: Worktree } | null {
   let best: { repo: Repo; wt: Worktree } | null = null;
   for (const repo of repos) {
     for (const wt of repo.worktrees) {
-      if (within(real(wt.path), c) && (!best || real(wt.path).length > real(best.wt.path).length)) best = { repo, wt };
+      if (within(realTree(wt), c) && (!best || realTree(wt).length > realTree(best.wt).length)) best = { repo, wt };
     }
   }
   return best;
