@@ -1562,7 +1562,8 @@ export class Scheduler {
    * The integrator's onSettled hook (`work integrate`): moves the task for a terminal integration row.
    * landed -> done; conflict | red | refused -> changes-requested with a counted repair cycle (the limit sends it to
    * awaiting-human for a replan) and an integrator finding in the next brief; awaiting-approval -> awaiting-human
-   * (base.merge denied: delivered, the user integrates); transient -> blocked (retry with `work publish`).
+   * (base.merge denied: delivered, the user integrates); transient -> blocked (retry with `work publish`); replayed ->
+   * verified and reviewed again at the branch's new head.
    * A row for a head that is no longer the task's publication head is ignored.
    */
   async settleIntegration(row: IntegrationRow): Promise<{ taskId: string; status: TaskStatus | null; message: string }> {
@@ -1611,6 +1612,22 @@ export class Scheduler {
         message = `integration ${row.phase} for ${short}; task → ${status} (repair cycle ${cycles}${replan ? `, the limit ${cfg.execution.maxRepairCyclesBeforeReplan}: replan before more repairs` : ''}): ${(row.detail ?? '').split('\n')[0]}`;
         this.integrationNotice({ key: `integration-${row.phase}:${taskId}:${row.id}`, kind: replan ? 'blocker' : 'other', taskId,
           text: `${taskId}: integration ${row.phase} (${(row.detail ?? '').split('\n')[0]!.slice(0, 300)}); ${base} is unchanged, task → ${status}${replan ? ' (repair limit reached: replan)' : ' for a repair'}.` });
+        break;
+      }
+      case 'replayed': {
+        // The branch has a new head: the stages after the producer (and the verify step) run again on it. No repair cycle.
+        const st = this.db.taskStage(taskId);
+        const stages = st ? parseStages(st.stages_json) : null;
+        const gate = stages ? Math.max(0, finalGateIndex(cfg, stages)) : 0;
+        const pos = stages ? Math.min(gate, repairTarget(cfg, stages, gate) + 1) : 0;
+        this.db.transaction(() => {
+          this.db.setPublicationState(taskId, 'failed', { errorCode: row.phase, error: row.detail });
+          evidence();
+          if (st && stages) this.db.setTaskStage(taskId, st.workflow, stages, pos);
+        });
+        status = stages?.[pos] ? stageStatusOf(cfg, stages[pos]!) : 'reviewing';
+        await this.setStatus(taskId, status);
+        message = `${row.detail}; task → ${status} for a new review`;
         break;
       }
       case 'awaiting-approval': {

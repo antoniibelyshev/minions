@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { integrationCandidate } from '../../src/runtime/integration.js';
-import { enqueueIntegration, integrationHalt, integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
+import { adoptIntegrationBase, enqueueIntegration, integrationHalt, integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { saveTeam, teamDue, teamRecord } from '../../src/runtime/team-base.js';
@@ -30,10 +30,10 @@ function setup(commands = ['true']) {
   const main = () => ref('refs/heads/main');
   const minions = () => ref('refs/remotes/minions/main');
   const has = (tip: string, sha: string) => gitSync(repo, 'rev-list', tip).split('\n').includes(sha);
-  /** An approved task branch from the first commit, queued. */
-  const queue = (task: string, file = `${task}.txt`, content = 'x\n') => {
+  /** An approved task branch from `from` (the first commit), queued. */
+  const queue = (task: string, file = `${task}.txt`, content = 'x\n', from = init) => {
     const wt = join(tmp('minions-team-wt-'), 'wt');
-    gitSync(repo, 'worktree', 'add', '-q', '-b', `agent/${task}`, wt, init);
+    gitSync(repo, 'worktree', 'add', '-q', '-b', `agent/${task}`, wt, from);
     const head = commitFile(wt, file, content);
     gitSync(repo, 'worktree', 'remove', '--force', wt);
     enqueueIntegration(db, { taskId: task, branch: `agent/${task}`, head });
@@ -41,13 +41,14 @@ function setup(commands = ['true']) {
   };
   const row = (task: string) => integrationRows(db, task).at(-1)!;
   const notices = (kind: string) => pending(db, { includeWaiting: true }).filter((n) => n.key.startsWith(`team-${kind}:`)).map((n) => n.text);
-  const due = () => teamDue(repo, { branch: 'main', shared: teamRecord(db).shared });
+  const due = () => teamDue(repo, { ...teamRecord(db), branch: 'main' });
   /** The owner has an uncommitted change, so main waits. */
   const dirty = () => writeFileSync(join(repo, 'README.md'), 'mine\n');
   const backlog = new FakeBacklog();
   const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout: { root: agents, repo, worktrees: join(agents, 'worktrees'), review: join(agents, 'review') } });
   const claim = (id: string) => { backlog.add({ id }); return sched.claim(id, 'engineer'); };
-  return { root, repo, init, db, deps, main, minions, has, queue, row, notices, due, dirty, claim };
+  const adopt = () => adoptIntegrationBase(db, repo, 'main', undefined, true);
+  return { root, repo, init, db, deps, main, minions, has, queue, row, notices, due, dirty, claim, adopt, backlog, sched };
 }
 
 describe('landing on minions/main', () => {
@@ -190,5 +191,162 @@ describe('held, halted and recovered', () => {
     expect((await runIntegrator(s.deps)).recovered).toMatchObject([{ taskId: 'task-1', outcome: 'landed' }]);
     expect(s.row('task-1').phase).toBe('landed');
     expect(teamRecord(s.db)).toMatchObject({ shared: own, landed: c.candidate, swap: null });
+  });
+});
+
+describe('--adopt-base after a rewritten main', () => {
+  const amend = (s: ReturnType<typeof setup>, file: string, content: string) => {
+    writeFileSync(join(s.repo, file), content);
+    gitSync(s.repo, 'add', file);
+    gitSync(s.repo, 'commit', '-q', '--amend', '-m', 'amended');
+    return s.main();
+  };
+  /** task-1 and task-2 landed on top of the owner's commit `own` and wait; then the owner amends `own`. */
+  async function waiting(file = 'own.txt', commands?: string[]) {
+    const s = setup(commands);
+    await runIntegrator(s.deps);
+    const own = commitFile(s.repo, 'own.txt', 'own\n');
+    s.dirty();
+    s.queue('task-1');
+    s.queue('task-2');
+    await runIntegrator(s.deps);
+    const old = s.minions();
+    gitSync(s.repo, 'checkout', '-q', '--', 'README.md');
+    const accepted = amend(s, file, 'amended\n');
+    expect((await runIntegrator(s.deps)).exit).toBe('halted');
+    return { ...s, own, old, accepted };
+  }
+  const events = (s: ReturnType<typeof setup>, kind: string) => s.db.all<{ data_json: string }>('SELECT data_json FROM events WHERE kind = ?', kind).map((e) => JSON.parse(e.data_json) as unknown);
+
+  it.each(['reset', 'amend'])('after a %s, the removed commits come back in neither ref with one more landing; the old SHA is recorded', async (how) => {
+    const s = setup();
+    const head = s.queue('task-1');
+    await runIntegrator(s.deps);
+    const old = s.main();
+    if (how === 'reset') gitSync(s.repo, 'reset', '-q', '--hard', s.init); else amend(s, 'task-1.txt', 'mine\n');
+    const accepted = s.main();
+    expect((await runIntegrator(s.deps)).exit).toBe('halted');
+    expect(integrationHalt(s.db)?.reason).toContain(`removed: ${old.slice(0, 7)}`);
+    expect(await s.adopt()).toMatchObject({ base: accepted, pending: true });
+    expect(await s.due()).toBe(true);
+    s.queue('task-2');
+    expect((await runIntegrator(s.deps)).exit).toBe('empty');
+    expect(s.row('task-2')).toMatchObject({ phase: 'landed', base_sha: accepted });
+    expect(s.main()).toBe(s.minions());
+    expect(s.has(s.main(), old)).toBe(false);
+    if (how === 'reset') expect(s.has(s.main(), head)).toBe(false);
+    expect(integrationHalt(s.db)).toBeNull();
+    expect(events(s, 'team-adopt')).toEqual([expect.objectContaining({ to: accepted, minions: old, shared: old })]);
+  });
+
+  it('replays landed work that was still waiting as one verified commit naming its tasks', async () => {
+    const s = await waiting();
+    const seen = join(s.root, 'seen');
+    (await s.deps.config()).verification.commands = [`git rev-parse HEAD >> '${seen}'`];
+    await s.adopt();
+    expect((await runIntegrator(s.deps)).exit).toBe('empty');
+    expect(gitSync(s.repo, 'rev-list', '--parents', '-n', '1', s.main()).split(' ')).toEqual([s.minions(), s.accepted]);
+    expect(readFileSync(seen, 'utf8').trim()).toBe(s.main());
+    expect(gitSync(s.repo, 'log', '-1', '--format=%b', s.main())).toBe('Minions-Task: task-1\nMinions-Task: task-2');
+    expect(['own.txt', 'task-1.txt', 'task-2.txt'].map((f) => readFileSync(join(s.repo, f), 'utf8'))).toEqual(['amended\n', 'x\n', 'x\n']);
+  });
+
+  it.each(['conflicts', 'verification failed'])('waiting work whose replay fails (%s) gives one notice with its tasks and the old SHA', async (why) => {
+    const s = await waiting(why === 'conflicts' ? 'task-1.txt' : 'own.txt');
+    if (why !== 'conflicts') (await s.deps.config()).verification.commands = ['false'];
+    await s.adopt();
+    await runIntegrator(s.deps);
+    await runIntegrator(s.deps);
+    expect(s.notices('adopt')).toEqual([expect.stringMatching(new RegExp(`${why}.*task-1, task-2\\..*${s.old}`))]);
+    expect([s.main(), s.minions()]).toEqual([s.accepted, s.accepted]);
+    expect(integrationHalt(s.db)).toBeNull();
+  });
+
+  it('a main rewritten again after the acceptance moves nothing; accepting it still replays the waiting work', async () => {
+    const s = await waiting();
+    await s.adopt();
+    const again = amend(s, 'own.txt', 'again\n');
+    expect((await runIntegrator(s.deps)).exit).toBe('halted');
+    expect(s.minions()).toBe(s.old);
+    expect((await runIntegrator(s.deps)).exit).toBe('halted');
+    await s.adopt();
+    await runIntegrator(s.deps);
+    expect(gitSync(s.repo, 'rev-parse', 'main^')).toBe(again);
+    expect(existsSync(join(s.repo, 'task-2.txt'))).toBe(true);
+  });
+
+  it('a crash before or after any record of the adoption is continued by a repeat', async () => {
+    for (let n = 1, pending = true; pending; n++) {
+      const s = await waiting();
+      await s.adopt();
+      let writes = 0;
+      const setMeta = s.db.setMeta.bind(s.db);
+      // Odd: the process dies before the write (the git step before it happened); even: right after it.
+      s.db.setMeta = (k, v) => {
+        const die = k === 'team_base' && ++writes === Math.ceil(n / 2);
+        if (die && n % 2) throw new Error('crash');
+        setMeta(k, v);
+        if (die) throw new Error('crash');
+      };
+      await expect(runIntegrator(s.deps)).rejects.toThrow('crash');
+      s.db.setMeta = setMeta;
+      pending = !!teamRecord(s.db).adopt;
+      if (pending) expect(await s.due()).toBe(true);
+      await runIntegrator(s.deps);
+      expect([gitSync(s.repo, 'rev-parse', 'main^'), s.minions(), integrationHalt(s.db), teamRecord(s.db).adopt], `crash ${n}`).toEqual([s.accepted, s.main(), null, null]);
+      expect(existsSync(join(s.repo, 'task-2.txt'))).toBe(true);
+      if (!pending) expect(n).toBe(11); // five records, each crashed before and after
+    }
+  }, 180_000);
+
+  /** A claimed task branch on the owner's commit `own`, approved and queued; then the owner amends `own` (no halt). */
+  async function openBranch(file: string) {
+    const s = setup();
+    await runIntegrator(s.deps);
+    const own = commitFile(s.repo, 'own.txt', 'own\n');
+    s.deps.onSettled = async (row) => { await s.sched.settleIntegration(row); };
+    const { worktree, branch, leaseId } = await s.claim('task-1');
+    const approve = async () => {
+      const head = gitSync(worktree, 'rev-parse', 'HEAD');
+      const t = await s.backlog.getTask('task-1');
+      await s.backlog.updateTask('task-1', t.version, { status: 'merging' });
+      s.db.upsertPublication({ task_id: 'task-1', branch, head_sha: head, mode: 'local', config_revision: 1 });
+      enqueueIntegration(s.db, { taskId: 'task-1', branch, head });
+      return head;
+    };
+    commitFile(worktree, file, 'task\n');
+    await s.sched.release(leaseId, 'test');
+    const head = await approve();
+    amend(s, 'own.txt', 'amended\n');
+    return { ...s, own, worktree, approve, head, status: async () => (await s.backlog.getTask('task-1')).status };
+  }
+
+  it.each([false, true])('an open branch from a removed commit is replayed, reviewed again, and lands without it (crash after the move: %s)', async (crash) => {
+    const s = await openBranch('a.txt');
+    const addEvent = s.db.addEvent.bind(s.db);
+    if (crash) s.db.addEvent = (kind, ...a) => { if (kind === 'integration-replayed') { s.db.addEvent = addEvent; throw new Error('crash'); } return addEvent(kind, ...a); };
+    await runIntegrator(s.deps);
+    expect([s.row('task-1').phase, await s.status(), s.db.taskStage('task-1')?.position]).toEqual(['replayed', 'reviewing', 1]);
+    const review = await s.sched.claim('task-1', 'reviewer');
+    expect(review.expectedHead).toBe(gitSync(s.worktree, 'rev-parse', 'HEAD'));
+    expect(gitSync(s.repo, 'diff', '--name-only', 'main', review.expectedHead)).toBe('a.txt');
+    expect(gitSync(s.worktree, 'status', '--porcelain')).toBe('');
+    await s.sched.release(review.leaseId, 'test');
+    await s.approve();
+    await runIntegrator(s.deps);
+    expect([s.row('task-1').phase, await s.status(), s.has(s.main(), s.own), s.has(s.main(), s.head)]).toEqual(['landed', 'done', false, false]);
+  });
+
+  it('a conflicting replay goes to the repair cycle, and the repaired branch does not bring the commit back', async () => {
+    const s = await openBranch('own.txt');
+    await runIntegrator(s.deps);
+    expect([s.row('task-1').phase, await s.status(), gitSync(s.worktree, 'rev-parse', 'HEAD')]).toEqual(['conflict', 'changes-requested', s.head]);
+    gitSync(s.worktree, 'merge', '-q', '-X', 'ours', '-m', 'repair', 'main');
+    await s.approve();
+    await runIntegrator(s.deps);
+    expect(s.row('task-1').phase).toBe('replayed');
+    await s.approve();
+    await runIntegrator(s.deps);
+    expect([s.row('task-1').phase, s.has(s.main(), s.own), readFileSync(join(s.repo, 'own.txt'), 'utf8')]).toEqual(['landed', false, 'task\n']);
   });
 });

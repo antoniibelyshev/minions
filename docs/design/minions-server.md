@@ -864,6 +864,11 @@ The coordinator runs the live parts.
   tasks and the old SHA.
 - An open branch that started from a removed commit is replayed, reviewed again, and does not bring the commit back.
 - A crash between any two steps of the adoption is continued by a repeat. Works with git 2.39.
+- Built in `integrator.ts` (`adopt()`, `removedBase()`), `integration.ts` (`replayOnto()`) and `team-base.ts`
+  (`moveBranch()`). The adoption in progress is `team_base.adopt`; its old SHAs stay in the `team-adopt` event. The
+  integrator is started for it by the minute check. `removedBase()` looks for every base and landing the runtime DB
+  recorded, not only the branch's last `base_sha`: a repaired branch can contain both a removed and a current base.
+  A replayed branch ends its integration as `replayed` and starts again at the stage after the producer.
 
 **4. Checkout layout.** Depends: 3a, 3b. Size: src 85, tests 220.
 - With the layout set, `start` creates `workspace/repo` as a detached worktree, and claims create worktrees of the

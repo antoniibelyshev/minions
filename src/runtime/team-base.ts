@@ -10,8 +10,8 @@ import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { gateGit } from './git-hardening.js';
 import type { RuntimeDb } from './db.js';
-import { land, type LandResult } from './integration.js';
-import { isolatedMergeTree, withIsolatedRepo } from './isolated-git.js';
+import { checkoutGit, land, type LandResult } from './integration.js';
+import { isolatedMergeTree, withEmptyHome, withIsolatedRepo } from './isolated-git.js';
 import { parseWorktreeList } from './worktree.js';
 import { HOST_GIT } from '../host/discovery.js';
 import { inTheWayList, untrackedInTheWay } from '../host/pull.js';
@@ -33,6 +33,11 @@ export interface TeamRecord {
   notified?: 'waiting' | 'conflict' | null;
   /** Written right before a swap, so that a crash after it still records the shared point read before it. */
   swap?: { to: string; shared: string | null } | null;
+  /**
+   * An accepted rewrite (`--adopt-base`) in progress: `to` is the accepted commit (null: it was rewritten again, accept
+   * anew), `minions` and `shared` are the old values, `moved` tells that minions/<branch> is at `to`.
+   */
+  adopt?: { to: string | null; moved: boolean; minions?: string | null; shared?: string | null } | null;
 }
 export const teamRecord = (db: RuntimeDb): TeamRecord => ({ shared: null, landed: null, ...JSON.parse(db.getMeta(TEAM_META) ?? '{}') as Partial<TeamRecord> });
 export const saveTeam = (db: RuntimeDb, patch: Partial<TeamRecord>): void => db.setMeta(TEAM_META, JSON.stringify({ ...teamRecord(db), ...patch }));
@@ -114,7 +119,8 @@ export async function claimBase(repo: string, branch: string, rec: TeamRecord): 
 }
 
 /** Whether the integrator has something to do besides its queue: create, move, merge or record a ref. */
-export async function teamDue(repo: string, o: TeamState): Promise<boolean> {
+export async function teamDue(repo: string, o: TeamState & Pick<TeamRecord, 'adopt'>): Promise<boolean> {
+  if (o.adopt?.to) return true;
   const { main, minions } = await readRefs(repo, o.branch);
   return !minions || o.shared !== minions || !(await isAncestor(repo, minions, main));
 }
@@ -144,6 +150,16 @@ export async function finishSwap(repo: string, db: RuntimeDb, branch: string): P
   if (!swap) return;
   const at = await commitOf(repo, teamRef(branch));
   saveTeam(db, { swap: null, ...(at && await isAncestor(repo, swap.to, at) ? { shared: swap.shared, landed: swap.to } : {}) });
+}
+
+/** Moves a task branch, and its agents' worktree when it has one, from `from` to its replay `to`. Returns why it could not. */
+export async function moveBranch(repo: string, o: { branch: string; from: string; to: string; agentsDir: string }): Promise<string | null> {
+  const wt = parseWorktreeList((await gateGit(repo, ['worktree', 'list', '--porcelain'])).stdout).find((w) => w.branch === o.branch && existsSync(w.path));
+  if (wt && inside(real(wt.path), real(o.agentsDir)) === null) return `${o.branch} is checked out at ${wt.path}`;
+  // --keep refuses to overwrite uncommitted changes.
+  const r = wt ? await withEmptyHome((home) => checkoutGit(wt.path, ['reset', '--keep', '--quiet', o.to], home))
+    : await gateGit(repo, ['update-ref', '-m', 'minions: replay', `refs/heads/${o.branch}`, o.to, o.from], true);
+  return r.code === 0 ? null : `${o.branch} was not moved to its replay: ${r.stderr.trim().slice(0, 300)}`;
 }
 
 type Condition = 1 | 2 | 3 | 4 | 5 | 6;

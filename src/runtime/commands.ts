@@ -304,7 +304,9 @@ async function integratorInputs(db: RuntimeDb): Promise<KickInputs> {
   const cfg = await loadRuntimeConfig();
   const i = kickInputs(db, cfg);
   if (!i.enabled || !runtimeProjectFacts().checkout) return i;
-  return { ...i, teamDue: await teamDue(runtimePaths().repo, { branch: cfg.git.baseBranch, shared: teamRecord(db).shared }) };
+  const rec = teamRecord(db);
+  // An accepted rewrite is what ends the halt.
+  return { ...i, halted: i.halted && !rec.adopt?.to, teamDue: await teamDue(runtimePaths().repo, { ...rec, branch: cfg.git.baseBranch }) };
 }
 
 /**
@@ -921,8 +923,8 @@ export function register(program: Command): void {
       const paths = runtimePaths();
       const { config: cfg, db: d, backlog: b } = await context();
       if (o.adoptBase) {
-        const r = await adoptIntegrationBase(d, paths.repo, cfg.git.baseBranch);
-        emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `integration base: ${x.base}${x.clearedHalt ? ` (halt cleared: ${x.clearedHalt.reason})` : ''}` });
+        const r = await adoptIntegrationBase(d, paths.repo, cfg.git.baseBranch, undefined, runtimeProjectFacts().checkout);
+        emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => x.pending ? `accepted ${x.base}: the integrator finishes the adoption within a minute` : `integration base: ${x.base}${x.clearedHalt ? ` (halt cleared: ${x.clearedHalt.reason})` : ''}` });
         return;
       }
       const stop = new AbortController();
