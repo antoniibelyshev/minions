@@ -26,7 +26,8 @@ describe('test tiers', () => {
     // 66 since 2026-12-24: team-landing.test.ts (task-215) needs real git, and usage-limit-e2e.test.ts landed beside it.
     // 67: checkout-layout.test.ts (task-217) needs real git worktrees, hooks and a remote.
     // 68: coordinator-ready-tmux.test.ts (task-261), which the owner asked to run in a real tmux session.
-    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(68);
+    // 69: gate-sandbox.test.ts (task-219) runs the verification gate under the real macOS Seatbelt.
+    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(69);
   });
 
   it('the unit tier stays within its size budget (task-249)', () => {

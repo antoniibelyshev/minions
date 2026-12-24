@@ -51,6 +51,7 @@ import { MinionsError } from '../core/errors.js';
 import { redact } from '../core/output.js';
 import { FULL_SHA, withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb, SupervisorLock } from './db.js';
+import { GATE_RUN_DIRS, gateRefusal, type Gate } from './gate-sandbox.js';
 import { allowlistedGit, gateGit } from './git-hardening.js';
 import { enqueue } from './outbox.js';
 import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION_TRAILER_TASK, land, replayOnto, revertOfRevertCheck } from './integration.js';
@@ -246,6 +247,8 @@ export interface VerifyInput {
   onSpawn?: (pid: number) => void | Promise<void>;
   /** Rerun a failed verification command once before it counts as red (Decision 2; default true). */
   rerunFailed?: boolean;
+  /** Checkout project: every command runs under this profile, or none runs (gate-sandbox.ts). */
+  gate?: Gate;
 }
 
 /** The allowlisted env of a verification command (see the header). */
@@ -316,11 +319,11 @@ type CommandOutcome = { state: 'passed' } | { state: 'failed'; code: number | nu
 
 const TAIL_LINES = 30;
 
-async function runOne(cmd: string, i: VerifyInput, log: WriteStream, tail: string[]): Promise<CommandOutcome> {
+async function runOne(cmd: string, i: VerifyInput & { box: string[] }, log: WriteStream, tail: string[]): Promise<CommandOutcome> {
   log.write(`\n$ ${cmd}\n`);
   const t = i.timing ?? {};
   const out = await supervise(
-    { argv: ['sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: verifyEnv(i.env ?? process.env, i.runDir), stdin: null },
+    { argv: [...i.box, 'sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: verifyEnv(i.env ?? process.env, i.runDir), stdin: null },
     { timeoutMs: i.timeoutMs, pollMs: t.pollMs ?? 2_000, killGraceMs: t.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
     {
       onSpawn: async (pid) => { await i.onSpawn?.(pid); },
@@ -343,7 +346,8 @@ const commandNotFound = (cmd: string, setup: string[]) =>
     : 'verification.setupCommands is empty, so dependencies are not installed in the integration worktree (for example set it to `npm ci`)'}`;
 
 /** Runs the gate on `candidate` (see the header). Never throws. */
-export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
+export async function runVerification(input: VerifyInput): Promise<VerifyResult> {
+  const i = { ...input, box: [] as string[] };
   let log: WriteStream | null = null;
   try {
     await mkdir(join(i.logPath, '..'), { recursive: true });
@@ -355,9 +359,14 @@ export async function runVerification(i: VerifyInput): Promise<VerifyResult> {
     // The setup marker describes the worktree it was made in: a recreated worktree (node_modules gone) runs setup again.
     const hashFile = join(i.runDir, 'setup-hash');
     if (prep.recreated) await rm(hashFile, { force: true });
-    for (const sub of ['home', 'minions-home', 'tmp']) {
+    for (const sub of GATE_RUN_DIRS) {
       await rm(join(i.runDir, sub), { recursive: true, force: true });
       await mkdir(join(i.runDir, sub), { recursive: true });
+    }
+    if (i.gate) {
+      const g = await i.gate(i);
+      if ('problem' in g) return { state: 'transient', detail: gateRefusal(g.problem) };
+      i.box = g.argv;
     }
     const tail: string[] = [];
     const minutes = `${Math.round(i.timeoutMs / 60_000 * 10) / 10} min`;
@@ -472,8 +481,8 @@ export interface IntegratorDeps {
   repo: string;
   /** The persistent integration worktree (/workspace/integration). */
   integrationDir: string;
-  /** Set for `layout: "checkout"`: land on minions/<base>; `agentsDir` holds the agents' worktrees (team-base.ts). */
-  team?: { agentsDir: string };
+  /** Set for `layout: "checkout"`: land on minions/<base>; `agentsDir` holds the agents' worktrees (team-base.ts). Without a working `gate` nothing lands. */
+  team?: { agentsDir: string; gate: Gate };
   /** <state>/run/integration. */
   runDir: string;
   /** <state>/logs/integration. */
@@ -612,7 +621,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       if (integrationHalt(d.db) && !(d.team && teamRecord(d.db).adopt?.to)) { report.exit = 'halted'; break; }
       if (d.db.drain()) { report.exit = 'draining'; break; }
       if (d.db.paused().starts) { report.exit = 'paused'; break; }
-      const team = d.team ? await checkTeam(d.team.agentsDir) : undefined;
+      const team = d.team ? await checkTeam(d.team) : undefined;
       if (team === null) continue;
       if (typeof team === 'string') { report.exit = team; break; }
       const queue = integrationQueue(d.db);
@@ -653,7 +662,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       repo: d.repo, dir: d.integrationDir, runDir: d.runDir, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
       setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
       ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
-      shouldStop: stopRequested,
+      shouldStop: stopRequested, ...(d.team ? { gate: d.team.gate } : {}),
       onSpawn: async (pid) => spawned({ verify_pid: pid, verify_start: (await procIdentity(pid, proc))?.startTime ?? null, verify_boot: host?.bootId ?? null }),
     });
   }
@@ -662,7 +671,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
    * Checkout project: acts on the row of the team base's table (docs/design/minions-server.md). Returns the base to
    * land on, null to read again after a ref moved, or the exit reason while landings are held.
    */
-  async function checkTeam(agentsDir: string): Promise<TeamBase | IntegratorExit | null> {
+  async function checkTeam({ agentsDir, gate }: NonNullable<IntegratorDeps['team']>): Promise<TeamBase | IntegratorExit | null> {
     const cfg = await d.config();
     const branch = cfg.git.baseBranch;
     // First: an unreadable minions/<branch> must not look like a swap that did not happen.
@@ -670,6 +679,16 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     if (bad) {
       if (teamRecord(d.db).notified !== 'repo') notice({ key: `team-repo:${now().toISOString()}`, kind: 'blocker', text: `New tasks and landings wait: ${bad.message}. ${bad.hint}` });
       saveTeam(d.db, { notified: 'repo' });
+      return 'held';
+    }
+    const g = await gate({ repo: d.repo, dir: d.integrationDir, runDir: d.runDir });
+    if ('problem' in g) {
+      log(`minions integrator: ${gateRefusal(g.problem)}`);
+      // Started from a sandboxed shell: the wrapper's minute check starts it again outside.
+      if (!g.nested && teamRecord(d.db).notified !== 'gate') {
+        notice({ key: `team-gate:${now().toISOString()}`, kind: 'blocker', text: `Landings wait: ${gateRefusal(g.problem)}. Run \`minions doctor\` on the host.` });
+        saveTeam(d.db, { notified: 'gate' });
+      }
       return 'held';
     }
     await finishSwap(d.repo, d.db, branch);

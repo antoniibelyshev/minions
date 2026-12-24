@@ -10,7 +10,7 @@ import { provisionPublisherToken } from '../../src/host/credentials.js';
 import { callbackData, fileStateStore, runPublisher, type PublisherOps } from '../../src/host/publisher.js';
 import { readHeartbeat } from '../../src/host/publisher-service.js';
 import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
-import { HUB_UPDATES, QUEUE_MAX, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
+import { HUB_UPDATES, Pacer, QUEUE_MAX, SENDS_PER_MINUTE, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { withHome } from './fixtures.js';
 
@@ -44,7 +44,7 @@ function telegram(waiting: TelegramUpdate[]) {
   const unused = async () => { throw new Error('not called'); };
   const ops: PublisherOps = { projects: async () => [], requests: async () => [], mark: unused, prepare: unused, mode: unused, publish: unused };
   /** Runs the service until nothing waits, or until its first failure; each of `steps` runs during one poll. */
-  const serve = async (steps: (() => Promise<void> | void)[] = []) => {
+  const serve = async (o: { sendsHang?: boolean; steps?: (() => Promise<void> | void)[] } = {}) => {
     const ac = new AbortController();
     const logs: string[] = [];
     const fetch = (async (url: string, init: { body: string }) => {
@@ -55,10 +55,13 @@ function telegram(waiting: TelegramUpdate[]) {
         t.polls.push(body);
         t.waiting = t.waiting.filter((u) => u.update_id >= ((body.offset as number | undefined) ?? 0));
         result = t.waiting;
-        const step = steps.shift();
+        const step = o.steps?.shift();
         if (step) await step();
         else if (!t.waiting.length) ac.abort();
-      } else if (method !== 'setMyCommands') t.calls.push({ method, body });
+      } else if (method !== 'setMyCommands') {
+        t.calls.push({ method, body });
+        if (o.sendsHang) return new Promise(() => undefined);
+      }
       return new Response(JSON.stringify({ ok: true, result }));
     }) as unknown as typeof globalThis.fetch;
     await runPublisher({ fetch, ops, passes: [], signal: ac.signal, log: (l) => logs.push(l), cliChanged: () => false, sleep: async () => { ac.abort(); } });
@@ -184,15 +187,137 @@ describe('topic hub: delivery', () => {
     expect(await queued(SHOP)).toEqual([b.update_id]);
   });
 
-  it('a full queue drops the oldest and tells the topic once', async () => {
+  const fillQueue = () => {
     const updates = Array.from({ length: QUEUE_MAX }, () => inTopic(11));
     mkdirSync(dirname(queueFile(SHOP)), { recursive: true });
     writeFileSync(queueFile(SHOP), JSON.stringify({ version: 1, updates }));
+    return updates;
+  };
+
+  it('a full queue drops the oldest and tells the topic once', async () => {
+    const updates = fillQueue();
     const told: unknown[] = [];
     await hub(told).accept([inTopic(11), inTopic(11)]);
     expect((await queued(SHOP))[0]).toBe(updates[2]!.update_id);
     expect(await queued(SHOP)).toHaveLength(QUEUE_MAX);
     expect(told).toEqual([[GROUP, 11, expect.stringMatching(/oldest are dropped/)]]);
+  });
+
+  it('the service polls on while Telegram does not answer the overflow notice', async () => {
+    fillQueue();
+    const t = telegram([inTopic(11)]);
+    await t.serve({ sendsHang: true });
+    expect(t.waiting).toEqual([]);
+    expect(t.calls).toMatchObject([{ method: 'sendMessage', body: { chat_id: GROUP, message_thread_id: 11 } }]);
+  });
+
+  it('an overflow notice refused with retry_after is sent again after the wait', async () => {
+    fillQueue();
+    const c = clock();
+    const at: number[] = [];
+    const h = hub([], { ...c, tell: async () => { at.push(c.now()); if (at.length === 1) throw refused(9); } });
+    await h.accept([inTopic(11)]);
+    await settled();
+    expect(at).toEqual([0, 9000]);
+  });
+});
+
+/** Time passes only while the queue sleeps, or by hand; `onSleep` runs in the middle of a wait. */
+function clock() {
+  const c = { t: 0, onSleep: () => undefined as void, now: () => c.t, sleep: async (ms: number) => { c.onSleep(); c.t += ms; } };
+  return c;
+}
+const refused = (secs: number) => Object.assign(new Error('Too Many Requests'), { details: { retryAfterMs: secs * 1000 } });
+const settled = () => new Promise((r) => { setImmediate(r); });
+
+describe('topic hub: the paced send queue', () => {
+  /** A queue whose sends note their name and start time. */
+  function paced() {
+    const c = clock();
+    const pacer = new Pacer(c.now, c.sleep);
+    const sent: [string, number][] = [];
+    const send = (project: string, name: string, o: { gone?: AbortSignal; answer?: () => Promise<unknown> } = {}) =>
+      pacer.enqueue(project, async () => { sent.push([name, c.t]); return o.answer?.(); }, o.gone);
+    const many = (project: string, name: string, n: number) => Promise.all(Array.from({ length: n }, (_, i) => send(project, `${name}${i + 1}`)));
+    return { c, pacer, sent, send, many, names: () => sent.map(([n]) => n) };
+  }
+
+  it('starts 20 sends in any 60 s: the 20th at once, the 21st when the first leaves the window', async () => {
+    const { c, sent, many } = paced();
+    await many(SHOP, 'a', SENDS_PER_MINUTE - 1);
+    c.t = 30_000;
+    await many(SHOP, 'b', 22);
+    const times = sent.map(([, t]) => t);
+    expect(times.slice(0, 20)).toEqual([...Array(19).fill(0), 30_000]);
+    expect(times.slice(20)).toEqual([...Array(19).fill(60_000), 90_000, 120_000]);
+  });
+
+  it('retry_after pauses every project, and the refused send goes again before its project\'s next one', async () => {
+    const { c, sent, send } = paced();
+    let refusals = 1;
+    let b1: Promise<unknown> | undefined;
+    c.onSleep = () => { b1 ??= send(BLOG, 'b1'); }; // asked for during the pause
+    const a1 = send(SHOP, 'a1', { answer: async () => { if (refusals-- > 0) throw refused(7); return 'id 1'; } });
+    const a2 = send(SHOP, 'a2');
+    expect(await a1).toBe('id 1');
+    await Promise.all([a2, b1]);
+    expect(sent).toEqual([['a1', 0], ['a1', 7000], ['b1', 7000], ['a2', 7000]]);
+  });
+
+  it('any other failure goes to the caller and the project\'s next send follows', async () => {
+    const { send, names } = paced();
+    const a1 = send(SHOP, 'a1', { answer: async () => { throw new Error('chat not found'); } });
+    const a2 = send(SHOP, 'a2');
+    await expect(a1).rejects.toThrow('chat not found');
+    await a2;
+    expect(names()).toEqual(['a1', 'a2']);
+  });
+
+  it('projects take turns: one with many waiting sends does not hold up another', async () => {
+    const { c, send, many, names } = paced();
+    let b: Promise<unknown> | undefined;
+    c.onSleep = () => { b ??= Promise.all([send(BLOG, 'b1'), send(BLOG, 'b2')]); }; // the window is full, 20 of a's still wait
+    await many(SHOP, 'a', 40);
+    await b;
+    expect(names().slice(20, 25)).toEqual(['a21', 'b1', 'a22', 'b2', 'a23']);
+  });
+
+  it('a slow upload holds up only its own project', async () => {
+    const { send, names } = paced();
+    let done!: (v: unknown) => void;
+    const upload = send(SHOP, 'upload', { answer: () => new Promise((r) => { done = r; }) });
+    const after = send(SHOP, 'after');
+    await send(BLOG, 'b1');
+    await send(BLOG, 'b2');
+    expect(names()).toEqual(['upload', 'b1', 'b2']);
+    done('id');
+    await Promise.all([upload, after]);
+    expect(names()).toEqual(['upload', 'b1', 'b2', 'after']);
+  });
+
+  it('never sends for a caller that has gone: while waiting, or before the retry of a refused send', async () => {
+    const { c, send, names } = paced();
+    const [waiting, refusedOne] = [new AbortController(), new AbortController()];
+    c.onSleep = () => { waiting.abort(); refusedOne.abort(); };
+    const gone = [
+      send(SHOP, 'refused', { gone: refusedOne.signal, answer: async () => { throw refused(5); } }),
+      send(SHOP, 'waiting', { gone: waiting.signal }),
+      send(BLOG, 'gone before', { gone: AbortSignal.abort() }),
+    ].map((p) => expect(p).rejects.toThrow(/the caller has gone/));
+    const live = send(SHOP, 'live');
+    await Promise.all([...gone, live]);
+    expect(names()).toEqual(['refused', 'live']);
+  });
+
+  it('stop() rejects what waits and what comes later', async () => {
+    const { pacer, send, names } = paced();
+    pacer.hold(1000);
+    const waiting = expect(send(SHOP, 'a1')).rejects.toThrow(/stopping/);
+    pacer.stop();
+    await waiting;
+    await expect(send(SHOP, 'a2')).rejects.toThrow(/stopping/);
+    await settled();
+    expect(names()).toEqual([]);
   });
 });
 
@@ -226,14 +351,14 @@ describe('topic hub: the project sockets', () => {
     writeFileSync(socketFile(SHOP), ''); // left by a crash
     const seen: unknown[] = [];
     const look = () => { seen.push([SHOP, BLOG, OLD].map(isSocket)); };
-    await telegram([]).serve([async () => {
+    await telegram([]).serve({ steps: [async () => {
       look();
       seen.push([dirname(socketFile(SHOP)), socketFile(SHOP), socketFile(BLOG)].map((p) => statSync(p).mode & 0o777));
       const reg = await loadRegistry();
       delete reg.projects[SHOP]!.topicId;
       reg.projects[OLD]!.topicId = 33;
       await saveRegistry(reg);
-    }, look]);
+    }, look] });
     expect(seen).toEqual([[true, true, false], [0o700, 0o600, 0o600], [false, true, true]]);
     expect([SHOP, BLOG, OLD].map((p) => existsSync(socketFile(p)))).toEqual([false, false, false]);
   });

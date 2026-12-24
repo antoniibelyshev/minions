@@ -31,7 +31,7 @@ export interface TeamRecord {
   /** `setup`: the setup command failure or timeout; `unverified`: any other reason without a verdict (a command timeout, a git error). Neither: it ran and failed. */
   failedMerge?: { main: string; minions: string; setup?: string; unverified?: string } | null;
   /** The notice of the current waiting period or conflict was queued. */
-  notified?: 'waiting' | 'conflict' | 'repo' | null;
+  notified?: 'waiting' | 'conflict' | 'repo' | 'gate' | null;
   /** Written right before a swap, so that a crash after it still records the shared point read before it. */
   swap?: { to: string; shared: string | null } | null;
   /**

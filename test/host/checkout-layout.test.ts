@@ -62,7 +62,7 @@ async function setup() {
   const layout = workspaceLayout(hp.workspace);
   const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout });
   const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), logDir: join(env.root, 'logs'),
-    team: { agentsDir: hp.workspace }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
+    team: { agentsDir: hp.workspace, gate: async () => ({ argv: [] }) }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
   /** A worker's git, with the environment the dispatcher gives it. */
   const agentGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8',
     env: workerEnv(hostRuntimeEnv(project), join(env.root, 'claude'), { method: 'login', envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'x', source: 'test' }, { leaseId: 'l', role: 'engineer', tmp: env.root }) }).trim();
@@ -150,6 +150,8 @@ it('start and doctor refuse an unusable repository with the reason and the hint'
   expect(existsSync(s.hp.repo)).toBe(false);
   const { checks } = await runDoctor({ cwd: s.repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }), helperProcesses: async () => [] });
   expect(checks.find((c) => c.name === 'repository')).toEqual({ name: 'repository', status: 'fail', detail: bad.message, hint: bad.hint });
+  // The runner is also what applies the gate's profile.
+  expect(checks.find((c) => c.name === 'verification.sandbox')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/cannot be applied: unavailable; nothing is verified or landed/) });
 });
 
 it('an unmerged branch and its worktree stay', async () => {
