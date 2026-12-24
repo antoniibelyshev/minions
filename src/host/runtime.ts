@@ -46,7 +46,7 @@ export const PASS_ENV = new Set([
   '__CF_USER_TEXT_ENCODING', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
   'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CLAUDE_CONFIG_DIR',
 ]);
-const passEnv = (k: string) => PASS_ENV.has(k) || k.startsWith('LC_');
+export const passEnv = (k: string) => PASS_ENV.has(k) || k.startsWith('LC_');
 
 /**
  * Unset by the shim, which also runs from environments minions did not build (a user's shell). The

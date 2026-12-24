@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
 import { callbackData, publishPass, PublisherCore, runProjectPasses, type PublisherOps, type PublisherProject, type PublisherState } from '../../src/host/publisher.js';
-import { busyReason, gitInstallSpec, updateFile, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
+import { busyReason, gitInstallSpec, runOwnerUpdate, takeUpdateLock, updateFile, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck, InstalledCli } from '../../src/host/upgrade-source.js';
 import { OWNER_APPROVED } from '../../src/runtime/change-requests.js';
 import { withHome } from './fixtures.js';
@@ -36,7 +36,9 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     projects[1] = { ...B, repoPath };
   }
   const w = {
-    build: 'old', clock: Date.parse('2026-12-23T10:00:00Z'), cmds: [] as string[], logs: [] as string[], sent: [] as string[], outbox: [] as string[],
+    build: 'old', clock: Date.parse('2026-12-23T10:00:00Z'), cmds: [] as string[], logs: [] as string[], sent: [] as string[], outbox: [] as string[], outboxOf: [] as string[],
+    /** Answers a git call of the pull (null: the default below). */
+    git: (_args: string): RunResult | null => null,
     requests: { [A.projectId]: o.requests ?? [req('cr_0000000a', '2026-12-23T09:00:00Z')], [B.projectId]: [] as Req[] } as Record<string, Req[]>,
     /** A project's status; tests replace it to be busy or unhealthy (by the installed build). */
     status: (_p: PublisherProject): unknown => healthy(),
@@ -44,18 +46,21 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     applyError: '', checkouts: [] as string[], backups: [] as { only?: string[] }[], fail: (_cmd: string) => false, sendFails: false, bot: true, dirty: '',
   };
   const deps: UpdateDeps = {
+    exportAgents: async () => true,
     handle: async (p) => async (args, input) => {
       const verb = args.slice(1, 4).join(' ');
       if (verb === 'status --json') return ok(w.status(p));
       if (verb === 'settings requests --json') return ok({ requests: w.requests[p.projectId]!.filter((r) => ['proposed', 'confirmed', 'failed'].includes(r.status)) });
       if (verb === 'settings requests mark') { const r = w.requests[p.projectId]!.find((x) => x.id === args[4])!; r.status = args[6]!; r.detail = args[8]!; return ok(r); }
-      if (args[1] === 'notify') { w.outbox.push(input!); return ok({}); }
+      if (args[1] === 'notify') { w.outbox.push(input!); w.outboxOf.push(p.name); return ok({}); }
       throw new Error(`unexpected ${args.join(' ')}`);
     },
     running: async () => true,
     runner: async (cmd, args) => {
       const line = `${cmd === process.execPath ? 'node' : cmd} ${args.filter((a) => !a.startsWith('-c') && !a.startsWith('core.')).join(' ')}`;
       if (w.fail(line)) return { code: 1, stdout: '', stderr: 'boom' };
+      const git = cmd === 'git' ? w.git(args.slice(args.indexOf('--no-pager') + 1).join(' ')) : null;
+      if (git) return git;
       if (cmd === 'git' && args.includes('status')) return { code: 0, stdout: w.dirty, stderr: '' };
       if (cmd === 'git' && args.includes('rev-list')) return { code: 0, stdout: w.dirty ? '2\t1\n' : '0\t0\n', stderr: '' };
       w.cmds.push(line);
@@ -80,6 +85,9 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
   return Object.assign(w, {
     root, deps, first: () => w.requests[A.projectId]![0]!,
     tick: () => runProjectPasses(projects, [current], { publisher: w.bot ? publisher : null, log: (l) => w.logs.push(l) }),
+    projects,
+    /** The owner's /update asked in `p`, as the detached process runs it. */
+    owner: (p = A) => runOwnerUpdate(p.projectId, projects, (l) => w.logs.push(l), deps),
     restartService: () => { current = pass(); },
     fleetRuns: () => w.cmds.filter((c) => c.endsWith('--json upgrade --all')).length,
   });
@@ -291,5 +299,100 @@ describe('progress and report', () => {
     await off.tick();
     expect(off.outbox).toHaveLength(1);
     expect(off.sent).toEqual([]);
+  });
+});
+
+describe("the owner's /update (runOwnerUpdate)", () => {
+  const out = (stdout = '', code = 0): RunResult => ({ code, stdout, stderr: '' });
+  /** git of a linked checkout on `main` at `old`; `fork`: origin/main and minions/main each have a commit the other lacks. */
+  const checkout = (w: ReturnType<typeof world>, o: { fork?: boolean; branch?: string; lock?: boolean } = {}) => {
+    const git: string[] = [];
+    let head = 'old';
+    const has: Record<string, string[]> = { old: ['old'], up: ['old', 'up'], agents: o.fork ? ['old', 'agents'] : ['old', 'up', 'agents'] };
+    w.projects[0] = { ...A, repoPath: w.root };
+    w.git = (line) => {
+      git.push(line);
+      if (line.startsWith('symbolic-ref')) return out(o.branch ?? 'main');
+      if (line.startsWith('for-each-ref')) return out('refs/remotes/origin/main origin');
+      if (line.startsWith('rev-parse --verify')) return out(line.includes('origin/') ? 'up' : line.includes('minions/') ? 'agents' : /\^\{commit\}/.test(line) && !/HEAD|heads/.test(line) ? line.split(' ').at(-1)!.split('^')[0]! : head);
+      if (line.startsWith('merge-base')) { const [a, b] = line.split(' ').slice(-2) as [string, string]; return out('', has[b === 'HEAD' ? head : b]!.includes(a) ? 0 : 1); }
+      if (line.startsWith('merge --ff-only')) { head = line.split(' ').at(-1)!; return out(); }
+      if (line.startsWith('rev-list --count')) return out('12');
+      if (line.startsWith('log ')) return out('abc1234 Fix the thing\ndef5678 Add the other');
+      if (line.startsWith('diff --quiet')) return out('', o.lock ? 1 : 0);
+      if (line.startsWith('diff --name-only') || line.startsWith('fetch')) return out();
+      return null;
+    };
+    return { git, head: () => head };
+  };
+
+  it('pulls upstream and agents in one fast-forward, builds, upgrades busy projects too, and reports once in the chat that asked', async () => {
+    const w = world('link', { requests: [] });
+    const c = checkout(w, { lock: true });
+    w.status = () => ({ ...healthy(), activeLeases: [{ id: 'l1' }], draining: { reason: 'x' } });
+    await w.owner();
+    expect(c.head()).toBe('agents');
+    expect(c.git.filter((l) => l.startsWith('merge --ff-only'))).toHaveLength(1);
+    expect(w.cmds).toContain('npm ci --no-audit --no-fund'); // the pull changed package-lock.json
+    expect(w.fleetRuns()).toBe(1);
+    expect(w.sent).toEqual([]);
+    expect(w.outboxOf).toEqual(['shop']);
+    expect(w.outbox[0]).toMatch(/^Minions updated\.\nVersion: 0\.1\.0 \(source old\) -> 0\.1\.0 \(source new\)\nProjects upgraded: shop, blog\nCommits brought in \(12\):\n- abc1234 Fix the thing\n- def5678 Add the other\n\.\.\. and 2 more\n[^]*Took 1 min\.$/);
+    expect(JSON.parse(readFileSync(updateFile(), 'utf8'))).toMatchObject({ current: null });
+  });
+
+  it('a pull that is not clean stops before the build with the command to run', async () => {
+    for (const [o, why] of [[{ fork: true }, /origin\/main and minions\/main have diverged; nothing was changed\. Run: cd .* git merge origin\/main && git merge minions\/main, then send \/update again/],
+      [{ branch: 'wip' }, /is on wip, not main\. Run: cd .* git switch main/]] as const) {
+      const w = world('link', { requests: [] });
+      const c = checkout(w, o);
+      await w.owner();
+      expect(w.outbox).toHaveLength(1);
+      expect(w.outbox[0]).toMatch(why);
+      expect(w.outbox[0]).toContain('The installed CLI was not replaced');
+      expect(c.head()).toBe('old');
+      expect([w.build, w.fleetRuns(), w.backups.length]).toEqual(['old', 0, 0]);
+    }
+  });
+
+  it('an unhealthy coordinator rolls back and the report says so', async () => {
+    const w = world('link', { requests: [] });
+    checkout(w);
+    w.status = (p) => (w.build === 'new' && p === B ? { ...healthy(), coordinatorLaunch: { state: 'not-running' } } : healthy());
+    await w.owner();
+    expect(w.build).toBe('old');
+    expect(w.fleetRuns()).toBe(2);
+    expect(w.outbox).toHaveLength(1);
+    expect(w.outbox[0]).toMatch(/blog is not healthy[^]*Rolled back to 0\.1\.0 \(source old\)/);
+  });
+
+  it('while one runs, another answers with its state and the service pass does nothing', async () => {
+    const w = world('packed');
+    let during: Promise<unknown> | undefined;
+    const apply = w.deps.apply;
+    w.deps.apply = async (c, x) => { during = Promise.all([w.owner(B), w.tick()]); await during; await apply(c, x); };
+    await w.owner();
+    expect(w.outboxOf).toEqual(['blog', 'shop']);
+    expect(w.outbox[0]).toMatch(/^An update is already running: getting and building the new version \(started 2026-12-23 10:00 UTC\)/);
+    expect(w.fleetRuns()).toBe(1);
+    expect(w.first().status).toBe('proposed');
+    const release = takeUpdateLock();
+    expect(release).not.toBeNull(); // released at the end
+    release!();
+  });
+
+  it('the next /update finishes an interrupted one: a CLI that was being replaced is rolled back, and it reports to the new asker', async () => {
+    const w = world('packed', { requests: [] });
+    const save = w.deps.apply;
+    let left = '';
+    w.deps.apply = async (c, x) => { await save(c, x); left = readFileSync(updateFile(), 'utf8'); };
+    await w.owner();
+    writeFileSync(updateFile(), left); // as an updater that died during the install left it
+    w.build = 'broken';
+    w.outbox.length = w.outboxOf.length = 0;
+    await w.owner(B);
+    expect(w.build).toBe('old');
+    expect(w.outboxOf).toEqual(['blog']);
+    expect(w.outbox[0]).toMatch(/the updater stopped while the CLI was being replaced\nRolled back[^]*was interrupted\. Send \/update again/);
   });
 });

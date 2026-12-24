@@ -6,7 +6,7 @@ import { RuntimeDb } from '../../src/runtime/db.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { recordLeaseUsage } from '../../src/runtime/spend.js';
 import { settlePeriodic } from '../../src/runtime/verify-step.js';
-import { humanOutcomes, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
+import { humanOutcomes, namesBaseConflict, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { humanGoalsList } from '../../src/backlog/commands.js';
 import { goalsView, readGoalsState, writeGoalsState } from '../../src/runtime/goals.js';
@@ -135,12 +135,73 @@ describe('aggregates since the last retrospective', () => {
     expect(a).toEqual({
       since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
-      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, interventionRate: 0.33, periodicFailures: 0,
+      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
     });
     expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
     expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
   });
+
+  it('conflict repairs: the tokens of the leases between a conflict and the next integration', () => {
+    const d = db();
+    const spend = (role: string, start: number, tokens: number) => recordLeaseUsage(d, lease(d, 'task-1', role, 1, start, start + 5), { tokens, model: 'opus', source: 'record' });
+    spend('engineer', 0, 900_000);
+    integration(d, 'task-1', 'conflict', 20);
+    spend('engineer', 21, 200_000);
+    spend('reviewer', 30, 50_000);
+    integration(d, 'task-1', 'conflict', 50);
+    spend('engineer', 51, 100_000);
+    integration(d, 'task-1', 'red', 70);
+    spend('engineer', 71, 800_000);
+    integration(d, 'task-1', 'landed', 90);
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    const a = outcomeAggregate(d, iso(0));
+    expect(a.conflictRepairs).toEqual({ count: 2, medianTokens: 175_000, maxTokens: 250_000 });
+    expect(outcomeLine(a)).toContain('2 conflict repairs (median 175k tokens)');
+  });
+
+  it('splits retries by cause and counts reviewer conflicts, for rows recorded before the split existed too', () => {
+    const d = db();
+    const run = (taskId: string, phase: string, head: string, end: number) => d.exec(
+      'INSERT INTO integrations (task_id, branch, head_sha, phase, queued_at, ended_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, 'b', head, phase, iso(end - 1), iso(end), phase);
+    const review = (taskId: string, verdict: string, findings: unknown[], valid = 1) => d.exec('UPDATE leases SET result_json = ?, result_valid = ? WHERE id = ?',
+      JSON.stringify({ verdict, findings }), valid, lease(d, taskId, 'reviewer', 1, 1, 2));
+    // Approved by the owner, then a conflict, then red, then a new head after a wait for approval: 4 retries.
+    [['awaiting-approval', 'h1'], ['conflict', 'h1'], ['red', 'h2'], ['awaiting-approval', 'h3'], ['landed', 'h4']].forEach(([p, h], i) => run('task-1', p!, h!, 10 * (i + 1)));
+    review('task-1', 'request-changes', ['The branch conflicts with main in docs/cli.md.', 'Merging main conflicts in docs/guide.md.']); // one result, one count
+    review('task-1', 'request-changes', [{ text: 'It conflicts with the current base 8747be9c in three files.', severity: 'major' }]);
+    review('task-1', 'request-changes', ['A test is missing.']);
+    review('task-1', 'approve', ['The branch conflicts with main in docs/cli.md.']);
+    review('task-1', 'request-changes', ['The branch conflicts with main in docs/cli.md.'], 0);
+    run('task-2', 'conflict', 'h', 20); // cancelled after its only run: nothing was retried
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    lease(d, 'task-2', 'engineer', 1, 0, 5);
+    recordOutcomes(d, [{ id: 'task-2', status: 'cancelled' }], at(100));
+    const a = outcomeAggregate(d, iso(0));
+    expect(a).toMatchObject({ integrationRetries: 4, retryCauses: { conflict: 1, approvalRequeue: 1 }, reviewerConflicts: 2 });
+    expect(a).not.toHaveProperty('preReviewConflicts');
+  });
+
+  it.each([
+    ["the branch conflicts with the brief's base and omits the experiments", true],
+    ['The base moved to 210d751d (task-255): the branch conflicts with it in four files', true],
+    ["The head cannot land: the brief's base 299918b3 (task-256) conflicts with it in two docs files", true],
+    ['The branch is based on 47f01b52 and conflicts with main (908e96d7) in src/host/status-all.ts', true],
+    ['Merge conflict with `main`.', true],
+    ['Merge main and resolve the conflict in docs/cli.md', true],
+    ['The conflicts with main must be resolved first.', true],
+    ['docs/cli.md:12 still has <<<<<<< HEAD', true],
+    ['A conflict marker is left in docs/cli.md', true],
+    ['No conflict with main.', false],
+    ['The head does not conflict with main', false],
+    ['The conflict with main was resolved by dropping a test', false],
+    ['No conflict markers are left', false],
+    ['The text conflicts with the main design goal', false],
+    ['The override conflicts with the base class', false],
+    ['The option conflicts with main.ts', false],
+    ['In main, the two flags conflict with each other', false],
+    ['Two tests conflict over a port. Rebuild after main moves.', false],
+  ])('reviewer conflict rule: %j -> %s', (text, hit) => { expect(namesBaseConflict(text)).toBe(hit); });
 
   it('formats short durations in seconds and tokens below 1M in k', () => {
     const base = outcomeAggregate(db(), iso(0));
@@ -168,7 +229,7 @@ describe('aggregates since the last retrospective', () => {
     const goals = { ...goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []) };
     const s = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog, goals: () => goals });
     expect(s.outcomes?.recent).toHaveLength(4);
-    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
+    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0 });
     expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
   });
 

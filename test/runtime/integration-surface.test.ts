@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { integrationDoctorChecks } from '../../src/host/doctor.js';
 import { collectIntegrationStatus, integratorKickDecision, startIntegrationWatch, type KickInputs } from '../../src/runtime/integration-status.js';
+import { enqueueIntegration } from '../../src/runtime/integrator.js';
 import { makeUnitEnv } from './fixtures.js';
 
 describe('status integration block', () => {
@@ -56,6 +57,17 @@ describe('status integration block', () => {
       expect(detail).toMatch(new RegExp(`${head}: infra/x+\\.\\.\\.$`));
       expect(await detailOf(reason(['infra/a\nb', 'CLAUDE.md']))).toBe(reason(['infra/a b', 'CLAUDE.md']));
     });
+  });
+
+  it('a stopped landing with a dirty checkout is a crashed merge, but in a checkout project the owner\'s own edits', async () => {
+    const { db, config } = makeUnitEnv((c) => { c.delivery = { merge: 'auto-when-eligible' }; });
+    enqueueIntegration(db, { taskId: 'task-1', branch: 'agent/task-1', head });
+    db.exec("UPDATE integrations SET phase = 'landing'");
+    const dirty = async () => ({ path: '/repo', state: 'dirty' as const, paths: ['README.md'] });
+    const problems = async (checkoutProject?: boolean) =>
+      (await collectIntegrationStatus({ db, config, repo: '/repo', inspect: dirty, ...(checkoutProject ? { checkoutProject } : {}) }))!.problems;
+    expect(await problems()).toEqual([expect.objectContaining({ name: 'integration.checkout', status: 'fail', hint: expect.stringContaining('git checkout --force main') })]);
+    expect(await problems(true)).toEqual([]);
   });
 
   it('doctor: a halted queue warns with --adopt-base; a healthy block is one ok line; no block, no checks', () => {
