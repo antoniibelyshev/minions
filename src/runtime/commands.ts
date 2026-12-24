@@ -89,6 +89,7 @@ import { formatSessionsIndex, handoverSession, runGateway, sessionsIndex, setSes
 import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarget, type ReplyContext } from './router.js';
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
+import { seatbeltGate } from './gate-sandbox.js';
 import { worktreeVerifier } from './verify-step.js';
 import { checkMerge } from './integration.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
@@ -979,7 +980,7 @@ export function register(program: Command): void {
         db: d, repo: paths.repo, integrationDir: paths.integration,
         runDir: join(paths.state, 'run', 'integration'), logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
-        ...(runtimeProjectFacts().checkout ? { team: { agentsDir: paths.workspace } } : {}),
+        ...(runtimeProjectFacts().checkout ? { team: { agentsDir: paths.workspace, gate: seatbeltGate() } } : {}),
         unmetDependencies: async (taskId) => {
           const t = await b.getTask(taskId);
           const out: string[] = [];
@@ -1028,7 +1029,8 @@ export function register(program: Command): void {
         workerAlive: async (rec) => rec.pid !== null && (rec.procStart ? isAlive({ pid: rec.pid, startTime: rec.procStart }) : pidAlive(rec.pid)),
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
-        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify') }),
+        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify'),
+          ...(runtimeProjectFacts().checkout ? { gate: seatbeltGate() } : {}) }),
         mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).

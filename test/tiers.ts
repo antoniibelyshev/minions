@@ -41,6 +41,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/coordinator-ready-tmux.test.ts',
   'test/runtime/db-open-fresh-race.test.ts',
   'test/runtime/drain-hook-gate.test.ts',
+  'test/runtime/gate-sandbox.test.ts',
   'test/runtime/handoff.test.ts',
   'test/runtime/harness-cli-hardening-qa.test.ts',
   'test/runtime/harness-cli.test.ts',

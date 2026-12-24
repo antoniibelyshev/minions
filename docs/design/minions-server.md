@@ -913,6 +913,13 @@ The coordinator runs the live parts.
 - Verification commands of a checkout project run under the Seatbelt profile; a test command cannot write the owner's
   `.git` or read the working tree (macOS integration test).
 - If the profile cannot be applied, nothing is verified or landed and `doctor` fails.
+- Built in `gate-sandbox.ts`, applied by `runVerification()` to setup and verification commands; `checkTeam()` holds
+  landings, with one notice, while the profile cannot be applied. Narrower than S3's text: of the run directory only
+  `home`, `minions-home` and `tmp` are writable, and the log is written by minions, not by the command. The worktree's
+  `.git` file is read only. Unix sockets outside those directories, `open`, Apple events and launchd jobs
+  (`job-creation`) are denied, because they reach programs outside the profile. All worktrees of the owner count as the
+  working tree. The network is open: Seatbelt cannot filter by host name.
+- For task 18: any Seatbelt profile also blocks `ps` (setuid) and a nested `sandbox-exec`.
 
 **7. Topic hub: inbound.** Depends: 1, 5 (the `service` deny lands before the queue files). Size: src 130, tests 240.
 - One poller; updates split by topic, votes by poll id; every row of the routing table has a test with a fake Bot API.

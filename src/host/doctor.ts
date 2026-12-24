@@ -28,6 +28,9 @@ import { publishingChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
 import { harnessView } from '../runtime/sandbox/probe.js';
+import { hostHardeningFromEnv } from '../runtime/coordinator.js';
+import { gateRefusal, seatbeltGate } from '../runtime/gate-sandbox.js';
+import { runtimePaths } from '../runtime/paths.js';
 import { ISOLATION_FIX, isolationStatus } from '../runtime/isolation.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
 import { HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
@@ -240,6 +243,11 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
     const guarded = /^(\/Volumes\/|.*\/(Desktop|Documents|Downloads|Library\/Mobile Documents)\/)/.test(project.repoPath);
     add('repository', bad ? 'fail' : guarded ? 'warn' : 'ok', bad?.message ?? (guarded ? `${project.repoPath}: macOS privacy rules can block the host service there` : `${project.repoPath} is usable`),
       bad?.hint ?? (guarded ? 'Move the repository to another folder, then run `minions init --attach` there.' : undefined));
+    const env = host.env();
+    const g = await seatbeltGate({ hardening: () => hostHardeningFromEnv(env, runtimePaths(env)), exec: runner })({ repo: project.repoPath, dir: join(host.paths.workspace, 'integration'), runDir: join(host.paths.state, 'run', 'integration') });
+    const no = 'problem' in g ? gateRefusal(g.problem) : null;
+    add('verification.sandbox', no ? 'fail' : 'ok', no ? `${no}; nothing is verified or landed` : 'verification commands run under a Seatbelt profile',
+      no ? 'It needs macOS with /usr/bin/sandbox-exec and a usable repository; run doctor from a normal terminal, not from a sandboxed one.' : undefined);
   } else await worktreesDirCheck(host.paths.repo, add);
   // Supervisor/dispatcher processes of this project that are not the lock holders (e.g. after a state restore).
   // ps in UTC and the C locale, as the locks record start times (process-facts.ts parsePsLine); local time would

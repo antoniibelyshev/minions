@@ -6,11 +6,12 @@ import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { integrationCandidate } from '../../src/runtime/integration.js';
-import { adoptIntegrationBase, enqueueIntegration, integrationHalt, integrationRows, runIntegrator, type IntegratorDeps } from '../../src/runtime/integrator.js';
+import { adoptIntegrationBase, enqueueIntegration, integrationHalt, integrationRows, runIntegrator, VERIFY_EVIDENCE, type IntegratorDeps } from '../../src/runtime/integrator.js';
 import { maturityReport } from '../../src/runtime/maturity.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { saveTeam, teamDue, teamRecord } from '../../src/runtime/team-base.js';
+import { worktreeVerifier } from '../../src/runtime/verify-step.js';
 import { defaults } from '../helpers.js';
 import { commitFile, FakeBacklog, gitSync, initRepo, result, tmp } from './fixtures.js';
 
@@ -24,7 +25,7 @@ function setup(commands = ['true']) {
   cfg.verification.setupCommands = [];
   const agents = join(root, 'agents');
   const deps: IntegratorDeps = {
-    db, repo, integrationDir: join(agents, 'integration'), runDir: join(root, 'run'), logDir: join(root, 'logs'), team: { agentsDir: agents },
+    db, repo, integrationDir: join(agents, 'integration'), runDir: join(root, 'run'), logDir: join(root, 'logs'), team: { agentsDir: agents, gate: async () => ({ argv: [] }) },
     config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
   };
   const ref = (name: string) => gitSync(repo, 'rev-parse', name);
@@ -50,7 +51,7 @@ function setup(commands = ['true']) {
   const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout: { root: agents, repo, worktrees: join(agents, 'worktrees'), review: join(agents, 'review') } });
   const claim = (id: string) => { backlog.add({ id }); return sched.claim(id, 'engineer'); };
   const adopt = () => adoptIntegrationBase(db, repo, 'main', undefined, true);
-  return { root, repo, init, db, deps, main, minions, has, queue, row, notices, due, dirty, claim, adopt, backlog, sched };
+  return { root, repo, init, db, deps, ref, main, minions, has, queue, row, notices, due, dirty, claim, adopt, backlog, sched };
 }
 
 describe('landing on minions/main', () => {
@@ -63,6 +64,25 @@ describe('landing on minions/main', () => {
     expect([s.main(), s.minions(), teamRecord(s.db).shared, teamRecord(s.db).landed]).toEqual([C, C, C, C]);
     expect(existsSync(join(s.repo, 'task-1.txt'))).toBe(true);
     expect(await s.due()).toBe(false);
+  });
+
+  it('without a working sandbox profile runs no command and lands nothing, verified before or not, with one notice; lands once it works', async () => {
+    const mark = join(tmp('minions-gate-'), 'ran');
+    const command = `echo x >> '${mark}'`;
+    const s = setup([command]);
+    const head = s.queue('task-1');
+    s.db.addEvidence({ task_id: 'task-1', head_sha: head, kind: VERIFY_EVIDENCE, config_revision: 1, outcome: 'pass', details_json: JSON.stringify({ tree: s.ref(`${head}^{tree}`), commands: [command] }) });
+    const team = (over: object) => ({ ...s.deps, team: { ...s.deps.team!, gate: async () => ({ problem: 'no sandbox-exec', ...over }) } });
+    expect(await runIntegrator(team({ nested: true }))).toMatchObject({ exit: 'held', settled: [] });
+    expect(s.notices('gate')).toEqual([]); // a sandboxed shell started it: not the owner's problem
+    for (let i = 0; i < 2; i++) expect(await runIntegrator(team({}))).toMatchObject({ exit: 'held', settled: [] });
+    expect(s.notices('gate')).toEqual([expect.stringContaining('cannot be applied: no sandbox-exec')]);
+    expect([s.main(), s.row('task-1').phase, s.row('task-1').attempt]).toEqual([s.init, 'queued', 0]);
+    const verify = worktreeVerifier({ repo: s.repo, dir: join(s.root, 'agents', 'verify'), runDir: join(s.root, 'run-v'), logDir: join(s.root, 'logs'), gate: team({}).team.gate });
+    expect(await verify({ key: 'k', head, commands: [command], setupCommands: [command], timeoutMs: 5_000, shouldStop: () => false }))
+      .toEqual({ state: 'transient', detail: expect.stringContaining('cannot be applied: no sandbox-exec') });
+    expect(existsSync(mark)).toBe(false);
+    expect((await runIntegrator(s.deps)).settled).toMatchObject([{ taskId: 'task-1', phase: 'landed' }]);
   });
 
   it('lands while main waits, with one notice per waiting period; the watch moves main later and claims use the landed work', async () => {
