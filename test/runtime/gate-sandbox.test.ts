@@ -1,0 +1,60 @@
+// The verification gate under the real Seatbelt (integration tier, macOS only): what a verification command of a checkout
+// project can reach. Each probe also runs without the gate, which shows that it would work. Skipped where Seatbelt
+// cannot be applied (another system, or a test run that is sandboxed itself).
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it } from 'vitest';
+import { seatbeltGate } from '../../src/runtime/gate-sandbox.js';
+import { worktreeVerifier } from '../../src/runtime/verify-step.js';
+import { gitSync, initRepo, tmp } from './fixtures.js';
+
+const READY = process.platform === 'darwin' && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+
+async function probe(gated: boolean) {
+  const root = tmp('minions gate é-');
+  const repo = join(root, 'Owner', 'repo');
+  mkdirSync(repo, { recursive: true });
+  const head = initRepo(repo);
+  const second = join(root, 'second');
+  gitSync(repo, 'worktree', 'add', '-q', '-b', 'mine', second);
+  const home = join(root, 'home');
+  mkdirSync(join(home, '.ssh'), { recursive: true });
+  writeFileSync(join(home, '.ssh', 'id'), 'key');
+  const minions = join(root, 'minions');
+  const projectDir = join(minions, 'projects', 'p');
+  const [workspace, state] = [join(projectDir, 'host', 'workspace'), join(projectDir, 'host', 'state')];
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'minions.db'), 'db');
+  const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions });
+  const config = join(repo, '.git', 'config');
+  // Every probe but the first and the last must fail under the gate.
+  const probes: Record<string, string> = {
+    readHistory: 'git show HEAD:README.md && git log -1',
+    readTree: `cat '${repo}/README.md'`, listTree: `ls '${repo}'`, readSecond: `cat '${second}/README.md'`,
+    linkTree: `ln '${repo}/README.md' "$TMPDIR/link" && cat "$TMPDIR/link"`, writeTree: `echo x > '${repo}/new.txt'`,
+    otherCase: `cat '${repo.replace('/Owner/', '/OWNER/')}/README.md'`,
+    writeConfig: `echo '# x' >> '${config}'`, linkConfig: `ln '${config}' "$TMPDIR/config" && echo '# x' >> "$TMPDIR/config"`,
+    gitConfig: 'git config a.b c', hook: `mkdir -p '${repo}/.git/hooks' && echo x > '${repo}/.git/hooks/pre-commit'`,
+    commit: 'git -c user.name=a -c user.email=a@b.c commit -q --allow-empty -m x', moveMain: 'git update-ref refs/heads/other HEAD',
+    gitFile: 'echo "# x" >> .git', secret: `cat '${home}/.ssh/id'`, database: `cat '${state}/minions.db'`, outside: `echo x > '${root}/out.txt'`,
+    ownFiles: `echo x > own.txt && echo x > "$HOME/f" && echo x > /dev/null && '${process.execPath}' -e 'require("fs").realpathSync("own.txt")' && git init -q "$TMPDIR/r"`,
+  };
+  const script = Object.entries(probes).map(([k, c]) => `( ${c} ) >/dev/null 2>&1; echo "@@${k}=$?"`).join('\n');
+  const before = readFileSync(config, 'utf8');
+  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), logDir: join(root, 'logs'), ...(gated ? { gate: seatbeltGate({ hardening }) } : {}) });
+  const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false });
+  expect(v).toEqual({ state: 'passed' });
+  const log = readFileSync(join(root, 'logs', `k-${head.slice(0, 12)}.log`), 'utf8');
+  const worked = [...log.matchAll(/^@@(\w+)=0$/gm)].map((m) => m[1]);
+  return { worked, all: Object.keys(probes), unchanged: readFileSync(config, 'utf8') === before && !existsSync(join(repo, 'new.txt')) };
+}
+
+it.skipIf(!READY)('a command cannot write the owner\'s .git or read the working tree, but can use git history and its own files', async () => {
+  const gated = await probe(true);
+  expect(gated.worked).toEqual(['readHistory', 'ownFiles']);
+  expect(gated.unchanged).toBe(true);
+  const open = await probe(false);
+  expect(open.worked).toEqual(open.all);
+});

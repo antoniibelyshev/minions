@@ -295,6 +295,14 @@ check with `minions status`). If the state
 is damaged after an upgrade, restore the backup you took before it (`minions import --state <file>`),
 then `minions settings restart`.
 
+## Landings wait: the sandbox profile cannot be applied
+
+Only in a project with `layout: "checkout"`. Its verification commands run under `/usr/bin/sandbox-exec`; when that
+fails, the task's verify step ends as blocked, landings wait, and `minions doctor` shows `verification.sandbox` as
+failed with the reason. Run `doctor` from a normal terminal (a sandboxed one cannot apply a second profile). A
+repository with a separate git directory (`git init --separate-git-dir`) is refused. Queued landings continue by
+themselves within a minute once the check passes; a blocked task has to be set back.
+
 ## The verification gate fails under load
 
 The coordinator verifies each merge on the merged tree (`git merge --no-ff

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { BacklogAdapter } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import type { RuntimeDb } from './db.js';
+import type { Gate } from './gate-sandbox.js';
 import { runVerification, type VerifyResult } from './integrator.js';
 import { enqueue } from './outbox.js';
 
@@ -14,10 +15,10 @@ export interface VerifyRun { key: string; head: string; commands: string[]; setu
 export type Verifier = (r: VerifyRun) => Promise<VerifyResult>;
 
 /** The production verifier: runVerification in `dir` (never the integrator's worktree), logs under `logDir`. */
-export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; logDir: string; env?: NodeJS.ProcessEnv }): Verifier => (r) =>
+export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; logDir: string; env?: NodeJS.ProcessEnv; gate?: Gate }): Verifier => (r) =>
   runVerification({
     repo: o.repo, dir: o.dir, runDir: o.runDir, candidate: r.head, setupCommands: r.setupCommands, commands: r.commands, timeoutMs: r.timeoutMs,
-    logPath: join(o.logDir, `${r.key.replace(/[^A-Za-z0-9._-]/g, '_')}-${r.head.slice(0, 12)}.log`), shouldStop: r.shouldStop, ...(o.env ? { env: o.env } : {}),
+    logPath: join(o.logDir, `${r.key.replace(/[^A-Za-z0-9._-]/g, '_')}-${r.head.slice(0, 12)}.log`), shouldStop: r.shouldStop, ...(o.env ? { env: o.env } : {}), ...(o.gate ? { gate: o.gate } : {}),
   });
 
 // ---------------------------------------------------------------- periodic
