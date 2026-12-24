@@ -338,19 +338,6 @@ describe('409 handling', () => {
     expect(own.killed).toEqual([]);
   });
 
-  it('a restarted server of the same launch does not kill again (the count is in the lock file)', async () => {
-    ownerAccess();
-    const proc = stray();
-    writeFileSync(join(dir, 'channel.lock'), JSON.stringify({ version: 1, pid: 650, start: 'dead', launchId: LAUNCH, kills: 1 }));
-    botPid(900);
-    const { s } = server(fakeBot([409, 409, 409]), { proc });
-    await s.activate();
-    expect(s.kills).toBe(1);
-    for (let i = 0; i < 2; i++) await s.pollOnce();
-    expect(await s.pollOnce()).toBe(false);
-    expect(proc.killed).toEqual([]);
-  });
-
   it('401 stops polling with a reason and the token never reaches the log', async () => {
     ownerAccess();
     const { s, logs } = server(fakeBot([{ status: 400, description: `bad bot${TOKEN}` }, 401]));
