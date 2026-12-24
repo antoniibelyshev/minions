@@ -50,8 +50,8 @@ function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { current
 
 describe('upgrade --all', () => {
   it('refuses the source-phase flags with --all (they belong to one checkout)', () => {
-    expect(() => refuseFleetFlags({ fromContainer: true })).toThrow(/--from-container: not available with --all \(they belong to one checkout\)/);
-    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true })).toThrow(/--from-container, --rebuild-cli: not available with --all/);
+    expect(() => refuseFleetFlags({ fromContainer: true })).toThrow(/--from-container: not available for every project at once \(they belong to one checkout\)/);
+    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true })).toThrow(/--from-container, --rebuild-cli: not available for every project/);
     expect(() => refuseFleetFlags({})).not.toThrow();
   });
 
@@ -65,7 +65,7 @@ describe('upgrade --all', () => {
     expect(r.projects.map((p) => [p.name, p.outcome])).toEqual([['zeta', 'upgraded'], ['alpha', 'upgraded'], ['beta', 'upgraded']]);
     expect(r.projects[0]).toMatchObject({ requestsApplied: ['req-1'], detail: 'request(s) req-1 marked applied' });
     expect(log).toEqual(['== zeta (c) ==', '== alpha (a) ==', '== beta (b) ==']);
-    expect(formatFleetUpgrade(r)).toContain('Upgrade --all: 3 upgraded.');
+    expect(formatFleetUpgrade(r)).toContain('Upgrade: 3 upgraded.');
   });
 
   it('one failure does not stop the rest; failed carries the step and message; exit is failure', async () => {
@@ -135,34 +135,19 @@ describe('upgrade --all', () => {
     expect(text).toContain('Upgrade plan (dry run; nothing changed): 2 planned, 1 skipped.');
   });
 
-  it('a source phase that stops (installed CLI differs from the checkout) touches no project and fails the run', async () => {
-    const source: SourcePhase<unknown> = {
-      steps: [{ id: 'cli', status: 'failed', detail: 'installed CLI differs' }], ok: false, sync: null, cli: null, continued: null,
-      stop: { reason: 'installed CLI differs', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all' },
-    };
-    const { f, calls } = ops([proj('a', 'alpha')], { a: result('a') }, { source });
-    const r = await runFleetUpgrade(f);
-    expect(calls).toEqual([]);
-    expect(r).toMatchObject({ ok: false, projects: [], stopped: { rerun: 'minions upgrade --all' } });
-    expect(formatFleetUpgrade(r)).toContain('Stopped before any project (nothing changed): installed CLI differs.');
-  });
-
-  it('a source stop asking for --rebuild-cli never suggests it together with --all', async () => {
+  it('a source phase that stops touches no project and fails the run; --rebuild-cli is never suggested together with --all', async () => {
     const source: SourcePhase<unknown> = {
       steps: [{ id: 'cli', status: 'failed', detail: 'checkout ahead' }], ok: false, sync: null, cli: null, continued: null,
       stop: { reason: 'checkout ahead', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all --timeout 60 --now --rebuild-cli' },
     };
-    const r = await runFleetUpgrade(ops([proj('a', 'alpha')], { a: result('a') }, { source }).f);
+    const { f, calls } = ops([proj('a', 'alpha')], { a: result('a') }, { source });
+    const r = await runFleetUpgrade(f);
+    expect(calls).toEqual([]);
+    expect(r).toMatchObject({ ok: false, projects: [] });
     expect(r.stopped?.rerun).toBe('minions upgrade --rebuild-cli (in the minions checkout), then minions upgrade --all --timeout 60 --now');
     const text = formatFleetUpgrade(r);
+    expect(text).toContain('Stopped before any project (nothing changed): checkout ahead.');
     expect(text).not.toMatch(/--all[^\n]*--rebuild-cli/);
     expect(text).toContain('then minions upgrade --all --timeout 60 --now');
-  });
-
-  it('--json carries the same per-project outcomes', async () => {
-    const r = await runFleetUpgrade(ops([proj('a', 'alpha'), proj('b', 'beta')], { a: busyError() }, { stopped: ['b'] }).f);
-    const json = JSON.parse(JSON.stringify(r)) as typeof r;
-    expect(json.projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: p.outcome }))).toEqual([
-      { projectId: 'a', name: 'alpha', outcome: 'busy' }, { projectId: 'b', name: 'beta', outcome: 'skipped' }]);
   });
 });

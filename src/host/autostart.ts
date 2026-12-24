@@ -18,7 +18,7 @@
 // - One notice per boot per project (dedup key `autostart:<boot id>`), through the runtime's outbox when it is up, else
 //   the service log. A pending upgrade is mentioned, never applied. No retry: the wrapper owns restarts once running.
 // - Homes without autostart entries: nothing is read or written.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { run } from '../core/exec.js';
@@ -30,7 +30,7 @@ import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
 import { hostChannel } from './channel-cli.js';
 import { loadCredentialRefs } from './credentials.js';
-import { loadRegistry, topicIdOf } from './registry.js';
+import { loadRegistry, outsideRepo, topicIdOf } from './registry.js';
 import { loadEffectiveConfig, loadProjectJson } from './project.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
@@ -75,7 +75,7 @@ async function runtimeExec(p: PublisherProject, args: string[], input: string): 
   return (await host.prepared()) && (await host.exec(args, opts)).code === 0;
 }
 
-/** Waits until no update replaces the CLI. The lock is not held: the service's own update waits for the queue (update-pass.ts). */
+/** Waits until no update replaces the CLI. The lock is not held: the service's own update runs in the same queue (update-pass.ts). */
 export async function updateEnded(): Promise<void> {
   let release: (() => void) | null;
   while (!(release = takeUpdateLock())) await new Promise((r) => setTimeout(r, 5000));
@@ -93,6 +93,8 @@ export function realAutostartDeps(): AutostartDeps {
       if (!(await loadRegistry()).projects[p.projectId]?.autostart) return { ok: false, detail: 'asleep', asleep: true };
       const bad = await ownerRepoProblem(await loadProjectJson(p.projectId));
       if (bad) return { ok: false, detail: `${bad.message}. ${bad.hint}` };
+      // Outside a repository `minions start` installs the server and succeeds: it must not pass for this team's start.
+      if (!existsSync(p.repoPath) || await outsideRepo(p.repoPath)) return { ok: false, detail: `repo not found at ${p.repoPath}. Mount its volume or put it back. After a move, run \`minions init --attach\` in the new place.` };
       const [bin, ...args] = cli();
       const r = await run(bin!, [...args, '--json', 'start', '--no-attach'], { cwd: p.repoPath, allowFailure: true, timeoutMs: 30 * 60_000 });
       if (r.code === 0) return { ok: true, detail: 'started' };

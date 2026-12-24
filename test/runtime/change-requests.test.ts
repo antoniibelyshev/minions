@@ -4,7 +4,6 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Command } from 'commander';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // `status` probes the coordinator's tmux session; the unit tier runs no subprocess, so the probe answers "no session".
@@ -12,10 +11,10 @@ vi.mock('../../src/core/exec.js', async (orig) => ({
   ...(await orig<typeof import('../../src/core/exec.js')>()),
   run: async () => ({ code: 1, stdout: '', stderr: 'no server running' }),
 }));
-import { buildProgram } from '../../src/program.js';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { isChangeRequestId, quotedReason, REASON_MAX, upgradePayloadOf } from '../../src/runtime/change-requests.js';
 import { openUpgradeRequests } from '../../src/host/upgrade.js';
+import { runCli } from '../backlog/harness.js';
 import { defaults } from '../helpers.js';
 
 let state: string;
@@ -39,23 +38,9 @@ afterAll(() => {
   for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
 });
 
-async function cli(args: string[]): Promise<{ out: string; code: number; env: { ok: boolean; data?: any; error?: { code: string; message: string; hint?: string } } }> {
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => { cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } }); cmd.commands.forEach(capture); };
-  capture(program);
-  const w = process.stdout.write.bind(process.stdout), we = process.stderr.write.bind(process.stderr), exit = process.exit.bind(process);
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink; process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  const before = process.exitCode;
-  let code = 0;
-  try { await program.parseAsync(['node', 'minions', ...args, '--json']); code = process.exitCode === before ? 0 : Number(process.exitCode); }
-  catch (e) { code = (e as { exitCode?: number }).exitCode ?? 1; }
-  finally { process.stdout.write = w; process.stderr.write = we; process.exit = exit; process.exitCode = before; }
-  let env;
-  try { env = JSON.parse(out.trim().split('\n').at(-1)!); } catch { env = { ok: false, error: { code: 'PARSE', message: out } }; }
-  return { out, code, env };
+async function cli(args: string[]) {
+  const { code, body } = await runCli(args);
+  return { code, env: body as { ok: boolean; data?: any; error?: { code: string; message: string; hint?: string } } };
 }
 
 const openState = () => new RuntimeDb(join(state, 'minions.db'));

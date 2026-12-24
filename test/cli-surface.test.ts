@@ -148,10 +148,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
-  it('`upgrade --server` stays hidden until it can switch a project', async () => {
-    for (const args of [['upgrade', '--help'], ['help', 'upgrade', '--json']]) expect((await run(args)).out).not.toContain('--server');
-  });
-
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
     // Runtime-only commands run on the host fail closed inside their action with INCOMPATIBLE_RUNTIME.
     for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'run', 'lease-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {

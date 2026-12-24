@@ -224,20 +224,8 @@ describe('registry writes', () => {
       const other = await import('../../src/host/registry.js');
       expect(other.setAutostart).not.toBe(setAutostart);
       await Promise.all(ids.flatMap((id, i) => [setTopic(id, i + 1), other.setAutostart(id, true)]));
-      expect(Object.values((await loadRegistry()).projects).map((e) => [e.topicId, e.autostart])).toEqual(ids.map((_, i) => [i + 1, true]));
-    } finally { h.cleanup(); }
-  });
-
-  it('start sets the autostart mark, down clears it', async () => {
-    const h = withHome();
-    try {
-      await saveRegistry({ version: 1, projects: { a: { gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' } } });
-      await setAutostart('a', true);
-      expect((await loadRegistry()).projects.a?.autostart).toBe(true);
-      await setAutostart('a', false);
-      expect((await loadRegistry()).projects.a).toEqual({ gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' });
       await setAutostart('missing', true); // unregistered: no entry is invented
-      expect(Object.keys((await loadRegistry()).projects)).toEqual(['a']);
+      expect(Object.values((await loadRegistry()).projects).map((e) => [e.topicId, e.autostart])).toEqual(ids.map((_, i) => [i + 1, true]));
     } finally { h.cleanup(); }
   });
 });

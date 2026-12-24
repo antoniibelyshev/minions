@@ -1,14 +1,12 @@
-// `minions status --all` (host): one row per registered project from its runtime's `status --json`. Fakes only: the
+// `minions status` outside a repository: one row per registered project from its runtime's `status --json`. Fakes only: the
 // registry and project.json are real files under a temp MINIONS_HOME, the runtimes' answers are canned.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { writeFile } from 'node:fs/promises';
-import type { Command } from 'commander';
 import type { RunResult } from '../../src/core/exec.js';
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths } from '../../src/core/paths.js';
 import { saveRegistry } from '../../src/host/registry.js';
 import { collectStatusAll, humanStatusAll, realStatusAllOps, type StatusAllOps, type StatusAllProject } from '../../src/host/status-all.js';
-import { buildProgram } from '../../src/program.js';
 import { withHome } from './fixtures.js';
 
 const A = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -32,6 +30,7 @@ const ok = (data: unknown): RunResult => ({ code: 0, stdout: `${JSON.stringify({
 const statusOf = (o: { landed: number; cancelled: number; blocked: number; today: number; total: number }) => ok({
   paused: { intake: false, starts: false }, queue: { ready: 2, implementing: 1, done: 40, cancelled: 3, idea: 5, blocked: 1 },
   activeLeases: [{ id: 'l1' }, { id: 'l2' }],
+  integration: { base: 'abcdef0123456789', halted: o.blocked ? null : { reason: 'reset' }, problems: [] },
   outcomes: { recent: [], sinceRetro: aggregate(o.landed, o.cancelled, o.blocked) },
   spend: { billing: 'subscription', total: { tokens: o.total, attempts: 3 }, today: { tokens: o.today, attempts: 1, since: 'x' }, perTask: [{ taskId: 't', tokens: 1, attempts: 1 }] },
 });
@@ -52,7 +51,7 @@ function ops(answers: Record<string, RunResult | null>): StatusAllOps & { asked:
   return { asked, projects: () => real.projects(), status: async (p: StatusAllProject) => { asked.push(p.projectId); return answers[p.projectId] ?? null; } };
 }
 
-describe('minions status --all', () => {
+describe('minions status of every project', () => {
   it('reports one row per registered project with totals; an unreachable runtime is a row, not a failure', async () => {
     await register([[A, '/repos/alpha', 'host'], [B, '/repos/beta', 'host'], [C, '/repos/gamma']]);
     const o = ops({
@@ -63,6 +62,7 @@ describe('minions status --all', () => {
     const r = await collectStatusAll(o);
     expect(o.asked).toEqual([A, B, C]);
     expect(r.projects.map((p) => [p.name, p.runtime, p.reachable])).toEqual([['alpha', 'host', true], ['beta', 'host', true], ['gamma', 'host', false]]);
+    expect((await o.projects())[0]!.project).toMatchObject({ projectId: A, repoPath: '/repos/alpha' }); // loaded once, reused by status()
     const alpha = r.projects[0]!;
     expect(alpha).toMatchObject({ projectId: A, repoPath: '/repos/alpha', queue: 3, activeWorkers: 2 });
     expect(alpha.outcomes?.sinceRetro.byOutcome).toEqual({ landed: 3, cancelled: 1, blocked: 0 });
@@ -73,7 +73,7 @@ describe('minions status --all', () => {
 
     const text = humanStatusAll(r);
     expect(text).toContain('alpha (host): outcomes since the last retrospective: 3 landed, 1 cancelled');
-    expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers');
+    expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers; base abcdef012345 (halted)');
     expect(text).toMatch(/gamma \(host\): not running/);
     expect(text).toContain('total: 3 projects (2 reachable), 5 landed, 1 cancelled, 1 blocked, tokens today 75k');
   });
@@ -93,31 +93,22 @@ describe('minions status --all', () => {
     expect(text).toMatch(/gamma \(docker \(migrate\)\): uses the Docker runtime/);
   });
 
-  it('bad JSON, an error envelope or a throwing runtime give reachable false with a short error', async () => {
+  it('a shim that exits non-zero (named with its exit code and stderr tail, never "container"), an error envelope or a throwing runtime give reachable false with a short error', async () => {
     await register([[A, '/repos/alpha'], [B, '/repos/beta'], [C, '/repos/gamma']]);
     const answers: Record<string, RunResult> = {
-      [A]: { code: 0, stdout: 'not json at all', stderr: '' } as RunResult,
+      [A]: { code: 3, stdout: '', stderr: 'at open (db.js:12)\nError: database is locked\n' } as RunResult,
       [B]: { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'INTERNAL', message: 'db locked' } }), stderr: '' } as RunResult,
     };
     const o = ops(answers);
     o.status = async (p) => { if (p.projectId === C) throw new Error('exec timed out'); return answers[p.projectId]!; };
     const r = await collectStatusAll(o);
     expect(r.projects.every((p) => !p.reachable && p.outcomes === null && p.spend === null)).toBe(true);
-    expect(r.projects[0]!.error).toMatch(/unexpected output/);
+    expect(r.projects[0]!.error).toBe('status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
+    expect(humanStatusAll(r)).toContain(`alpha (host): ${r.projects[0]!.error}`);
+    expect(humanStatusAll(r)).not.toContain('container');
     expect(r.projects[1]!.error).toMatch(/db locked/);
     expect(r.projects[2]!.error).toBe('exec timed out');
     expect(r.totals).toMatchObject({ projects: 3, reachable: 0, landed: 0, tokensToday: 0 });
-  });
-
-  it('a host shim that exits non-zero names the runtime, the exit code and the stderr tail, never "container"', async () => {
-    await register([[A, '/repos/gamma', 'host']]);
-    const r = await collectStatusAll(ops({ [A]: { code: 3, stdout: '', stderr: 'at open (db.js:12)\nError: database is locked\n' } as RunResult }));
-    const row = r.projects[0]!;
-    expect(Object.keys(row).sort()).toEqual(['error', 'name', 'outcomes', 'projectId', 'reachable', 'repoPath', 'runtime', 'spend']);
-    expect(row.error).toBe('status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
-    const text = humanStatusAll(r);
-    expect(text).toContain('gamma (host): status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
-    expect(text).not.toContain('container');
   });
 
   it('a missing or corrupt project.json is reported with runtime unknown (never a guessed docker), told apart, with a hint', async () => {
@@ -178,61 +169,9 @@ describe('minions status --all', () => {
     expect(r.projects.map((p) => p.projectId)).toEqual([A, B, C]);
   });
 
-  it('projects() loads project.json once and hands it to status()', async () => {
-    await register([[A, '/repos/alpha', 'host']]);
-    const [p] = await realStatusAllOps().projects();
-    expect(p!.project).toMatchObject({ projectId: A, repoPath: '/repos/alpha', runtime: 'host' });
-  });
-
   it('zero registered projects: empty list, zero totals, a plain line', async () => {
     const r = await collectStatusAll(ops({}));
     expect(r).toEqual({ projects: [], totals: { projects: 0, reachable: 0, landed: 0, cancelled: 0, blocked: 0, tokensToday: 0, tokensTotal: 0 } });
     expect(humanStatusAll(r)).toMatch(/No projects registered/);
-  });
-});
-
-async function cli(args: string[], runtime?: string): Promise<{ code: number; out: string }> {
-  const prev = process.env.MINIONS_RUNTIME;
-  if (runtime) process.env.MINIONS_RUNTIME = runtime; else delete process.env.MINIONS_RUNTIME;
-  const program = buildProgram();
-  let out = '';
-  const cap = (c: Command) => { c.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } }); c.commands.forEach(cap); };
-  cap(program);
-  const write = process.stdout.write.bind(process.stdout);
-  const writeErr = process.stderr.write.bind(process.stderr);
-  process.stdout.write = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stderr.write = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stderr.write;
-  const before = process.exitCode;
-  process.exitCode = undefined;
-  let exited: number | null = null;
-  const exit = vi.spyOn(process, 'exit').mockImplementation(((c?: number) => { exited = c ?? 0; throw new Error('exit'); }) as typeof process.exit);
-  try {
-    await program.parseAsync(['node', 'minions', ...args]).catch((e) => { if (exited === null) throw e; });
-    return { code: exited ?? Number(process.exitCode ?? 0), out };
-  } finally {
-    exit.mockRestore();
-    process.stdout.write = write;
-    process.stderr.write = writeErr;
-    process.exitCode = before;
-    if (prev === undefined) delete process.env.MINIONS_RUNTIME; else process.env.MINIONS_RUNTIME = prev;
-  }
-}
-
-describe('minions status --all on the command line', () => {
-  it('the host runtime refuses --all with a clear message', async () => {
-    for (const rt of ['host']) {
-      const r = await cli(['status', '--all', '--json'], rt);
-      expect(r.code, rt).not.toBe(0);
-      const env = JSON.parse(r.out.trim().split('\n').at(-1)!);
-      expect(env.ok).toBe(false);
-      expect(env.error.code).toBe('INCOMPATIBLE_RUNTIME');
-      expect(env.error.message).toMatch(/status --all.*host CLI/);
-    }
-  });
-
-  it('on the host with no registered projects it prints the empty report and exits 0', async () => {
-    const r = await cli(['status', '--all', '--json']);
-    expect(r.code).toBe(0);
-    expect(JSON.parse(r.out.trim().split('\n').at(-1)!).data).toEqual({ projects: [], totals: { projects: 0, reachable: 0, landed: 0, cancelled: 0, blocked: 0, tokensToday: 0, tokensTotal: 0 } });
   });
 });

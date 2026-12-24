@@ -193,7 +193,7 @@ it.each(REFUSALS)('refuses before any write: %s', async (_name, message, change)
   expect(s.seen).toEqual([]);
 });
 
-it('`minions upgrade --server` in the repository runs these checks and takes no other upgrade option', async () => {
+it('`minions upgrade --server` in the repository runs these checks, takes no other upgrade option and stays out of the help', async () => {
   const s = await setup();
   sandboxOff(s);
   vi.spyOn(process, 'cwd').mockReturnValue(s.repo);
@@ -204,11 +204,16 @@ it('`minions upgrade --server` in the repository runs these checks and takes no 
     const program = buildProgram();
     const capture = (c: Command) => { c.exitOverride(); c.commands.forEach(capture); };
     capture(program);
-    await program.parseAsync(['node', 'minions', '--json', 'upgrade', ...args]).catch(() => undefined);
+    await program.parseAsync(['node', 'minions', '--json', ...args]).catch(() => undefined);
     write.mockRestore();
     return out;
   };
-  expect(await cli('--server', '--dry-run')).toContain('sandbox is off');
-  expect(await cli('--server', '--all')).toContain('--server goes with no other option');
+  expect(await cli('upgrade', '--server', '--dry-run')).toContain('sandbox is off');
+  expect(await cli('upgrade', '--server', '--all')).toContain('--server goes with no other option');
+  for (const args of [['upgrade', '--help'], ['help', 'upgrade']]) {
+    const help = await cli(...args);
+    expect(help).toContain('--rebuild-cli');
+    expect(help).not.toContain('--server');
+  }
   expect(existsSync(projectPaths(s.id).exportsDir) ? readdirSync(projectPaths(s.id).exportsDir) : []).toEqual([]);
 });
