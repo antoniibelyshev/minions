@@ -163,7 +163,11 @@ export const DefaultsSchema = z.object({
   /** Author of agent commits; wins over the repository's git config at init. */
   git: z.object({ name: z.string().min(1).optional(), email: z.string().min(1).optional() }).strict().optional(),
   /** Telegram user id that a new project's bot allowlists on its first start (no pairing). */
-  telegram: z.object({ owner: z.string().regex(/^\d{1,20}$/, 'must be a numeric Telegram user id').optional() }).strict().optional(),
+  telegram: z.object({
+    owner: z.string().regex(/^\d{1,20}$/, 'must be a numeric Telegram user id').optional(),
+    /** The forum group the host service serves (topic-hub.ts); absent: no group is bound. */
+    group: z.string().regex(/^-\d{1,20}$/, 'must be a numeric Telegram group id').optional(),
+  }).strict().optional(),
 }).strict();
 export type Defaults = z.infer<typeof DefaultsSchema>;
 export const loadDefaults = async (): Promise<Defaults> => (await readJsonIfExists(defaultsPath(), DefaultsSchema)) ?? {};
