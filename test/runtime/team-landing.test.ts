@@ -211,6 +211,26 @@ describe('held, halted and recovered', () => {
     expect(s.main()).toBe(s.init);
   });
 
+  it.each([
+    ['renamed', ['branch', '-m', 'main', 'trunk']],
+    ['missing', ['update-ref', '-d', 'refs/heads/main']],
+  ])('a %s main holds landings with one notice, is never created, and landings resume once it is back', async (_, remove) => {
+    const s = setup();
+    await runIntegrator(s.deps);
+    s.queue('task-1');
+    gitSync(s.repo, ...remove);
+    for (let i = 0; i < 2; i++) expect(await runIntegrator(s.deps)).toMatchObject({ exit: 'held', settled: [] });
+    expect(s.notices('repo')).toEqual([expect.stringMatching(/has no branch main\. Restore it, or change git\.baseBranch/)]);
+    expect(pending(s.db, { includeWaiting: true })).toHaveLength(1);
+    expect(teamRecord(s.db).notified).toBe('repo');
+    expect(gitSync(s.repo, 'for-each-ref', 'refs/heads/main')).toBe('');
+    expect(s.row('task-1')).toMatchObject({ phase: 'queued', attempt: 0 });
+
+    gitSync(s.repo, 'update-ref', 'refs/heads/main', s.init);
+    expect(await runIntegrator(s.deps)).toMatchObject({ exit: 'empty', settled: [{ taskId: 'task-1', phase: 'landed' }] });
+    expect(teamRecord(s.db).notified).toBeNull();
+  });
+
   it('a crash after the swap is recovered as landed, with the shared point read before it', async () => {
     const s = setup();
     await runIntegrator(s.deps);
