@@ -128,9 +128,9 @@ After covers 2026-11-16T23:13Z to 2026-12-24T21:21Z. Not controlled for: models,
 - **Reliability is high and measured.** Of 139 started tasks, 98% landed, 1% were cancelled, none stayed blocked;
   81% were approved by the first review that reached a verdict and 60% landed without a repair cycle (mean 0.66
   repair cycles per landed task, p90 2). The owner was asked 16 questions over 139 tasks; the other 159 interventions
-  were dispatcher holds that the coordinator answered.
+  were dispatcher holds, most of them answered by the coordinator.
 - **Cost per landed task, workers:** median 2.2M tokens (n=116, dispatcher totals with cache reads). The USD column
-  ($11.10 median) prices every token at the input rate and is an upper bound, not an estimate to quote.
+  ($11.10 median) prices every token at the input rate, which is far too high, so it is not an estimate to quote.
 - **Cost per landed task, coordinator:** median 236k tokens in the task's own sessions (n=113) plus a 465k share of
   the shared sessions (n=136): about 0.7M per landed task over the whole range, about 0.58M (241k + 339k) since the
   redesign.
