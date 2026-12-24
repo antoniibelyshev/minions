@@ -301,8 +301,8 @@ export async function prepareIntegrationWorktree(repo: string, dir: string, cand
     if (!problem) return { ok: true, recreated: false };
     // Missing or broken: recreate it once.
     await rm(dir, { recursive: true, force: true });
-    await allowlistedGit(repo, ['worktree', 'prune'], true, { home });
-    // prune drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
+    // No `worktree prune`: in a checkout project it would drop the owner's worktrees on an unmounted volume; `add --force`
+    // reuses a missing path. git drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
     const missing = await ensureGitWorktreesDir(repo).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
     if (missing) return { ok: false, message: missing };
     const add = await allowlistedGit(repo, [...ADD_CONFIG, 'worktree', 'add', '--detach', '--no-checkout', '--force', dir, candidate], true, { home });

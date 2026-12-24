@@ -1,7 +1,7 @@
 // `layout: "checkout"` (docs/design/minions-server.md, S3) on real temporary repositories: the agents' worktrees hang off
 // the owner's repository, whose config and hooks stay out of play; unsafe repositories; publishing from minions/main.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -17,6 +17,8 @@ const { loadProjectJson } = await import('../../src/host/project.js');
 const { realOps } = await import('../../src/host/publisher.js');
 const { HostRuntime, hostRuntimeEnv, prepareHostRuntime } = await import('../../src/host/runtime.js');
 const { exportRepo, importRepo, ownerRepoProblem } = await import('../../src/host/transfer.js');
+const { buildProgram } = await import('../../src/program.js');
+const { runDoctor } = await import('../../src/host/doctor.js');
 const { realAutostartDeps } = await import('../../src/host/autostart.js');
 const { RuntimeDb } = await import('../../src/runtime/db.js');
 const { enqueueIntegration, runIntegrator } = await import('../../src/runtime/integrator.js');
@@ -35,7 +37,7 @@ beforeEach(() => {
   vi.stubEnv('MINIONS_RUNTIME', 'host');
   vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null');
 });
-afterEach(() => { vi.unstubAllEnvs(); env.cleanup(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); env.cleanup(); });
 
 const HOOKS = ['pre-commit', 'commit-msg', 'post-commit', 'post-checkout', 'post-merge', 'reference-transaction', 'pre-push'];
 
@@ -109,6 +111,38 @@ it('start, claim, commit and landing use worktrees of the owner\'s repository; i
 
   expect(readFileSync(join(s.repo, '.git', 'config')).equals(config)).toBe(true);
   expect(existsSync(s.mark)).toBe(false);
+});
+
+it('a landing keeps the record of an owner\'s worktree that is missing at the moment (an unmounted volume)', async () => {
+  const s = await setup();
+  await s.start();
+  const volume = join(env.root, 'volume');
+  git(s.repo, 'worktree', 'add', '-q', '--detach', volume);
+  writeFileSync(join(volume, 'staged.txt'), 'mine\n');
+  git(volume, 'add', 'staged.txt');
+  renameSync(volume, `${volume}-away`);
+
+  await s.work('task-1');
+  expect((await s.integrate()).settled).toMatchObject([{ taskId: 'task-1', phase: 'landed' }]);
+  await s.clean();
+  // The integration worktree is missing too: it is made again under its old record.
+  rmSync(join(s.hp.workspace, 'integration'), { recursive: true });
+  await s.work('task-2');
+  expect((await s.integrate()).settled).toMatchObject([{ taskId: 'task-2', phase: 'landed' }]);
+
+  renameSync(`${volume}-away`, volume);
+  expect(git(volume, 'status', '--porcelain')).toBe('A  staged.txt');
+});
+
+it('start and doctor refuse an unusable repository with the reason and the hint', async () => {
+  const s = await setup();
+  git(s.repo, 'branch', '-m', 'main', 'trunk');
+  const bad = (await ownerRepoProblem(s.project))!;
+  vi.spyOn(process, 'cwd').mockReturnValue(s.repo);
+  await expect(buildProgram().parseAsync(['node', 'minions', 'start', '--no-attach'])).rejects.toMatchObject({ code: 'PRECONDITION', message: `Not started: ${bad.message}.`, hint: bad.hint });
+  expect(existsSync(s.hp.repo)).toBe(false);
+  const { checks } = await runDoctor({ cwd: s.repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }), helperProcesses: async () => [] });
+  expect(checks.find((c) => c.name === 'repository')).toEqual({ name: 'repository', status: 'fail', detail: bad.message, hint: bad.hint });
 });
 
 it('an unmerged branch and its worktree stay', async () => {
