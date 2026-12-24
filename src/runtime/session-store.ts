@@ -62,6 +62,11 @@ export function pendingInbox(db: RuntimeDb, key: string, o: { sources?: readonly
 export const keysWithPendingInbox = (db: RuntimeDb): string[] =>
   db.all<{ session_key: string }>('SELECT DISTINCT session_key FROM session_inbox WHERE delivered_at IS NULL ORDER BY session_key').map((r) => r.session_key);
 
+/** Puts handed-over messages back: the usage limit ended the turn that should have answered them. */
+export function requeueInbox(db: RuntimeDb, ids: readonly number[]): void {
+  for (const id of ids) db.exec('UPDATE session_inbox SET delivered_at = NULL WHERE id = ?', id);
+}
+
 /** Marks a message handed over; false when it already was. */
 export const markInboxDelivered = (db: RuntimeDb, id: number, now: Date = new Date()): boolean =>
   db.exec('UPDATE session_inbox SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL', now.toISOString(), id).changes > 0;

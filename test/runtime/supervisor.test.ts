@@ -219,6 +219,23 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     await sup.stop();
   });
 
+  it('messages answered together are answered: a usage limit on a later one requeues only that one', async () => {
+    const turns = tmp('minions-turns-');
+    const s = setup({ FAKE_LIMIT_DIR: turns });
+    writeFileSync(join(turns, 'general.json'), JSON.stringify([{ how: 'queued' }, { how: 'message', text: 'both done' }, { how: 'message', text: "You've hit your weekly limit" }]));
+    s.open('general');
+    enqueueInbox(s.db, 'general', 'router', 'first');
+    enqueueInbox(s.db, 'general', 'router', 'second');
+    const sup = start(s, { timing: { ...FAST, quietMs: 100 } });
+    const turnsDone = () => events(s.log).filter((e) => e.ev === 'turn').length;
+    await until('one answer for both', () => turnsDone() === 2);
+    await settle();
+    enqueueInbox(s.db, 'general', 'router', 'third');
+    await until('the limit', () => sup.lines.some((l) => /hit the usage limit/.test(l)));
+    expect(pendingInbox(s.db, 'general').map((m) => m.text)).toEqual(['third']);
+    await sup.stop();
+  });
+
   it(`after ${MAX_SESSION_RESUMES} resumes without a completed turn the session is failed and the owner gets an outbox blocker`, async () => {
     const s = setup({ FAKE_MODE: 'crash-on-start' });
     const key = uniq('limit');

@@ -91,6 +91,7 @@ import { humanIsolation, isolationStatus, type IsolationStatus } from './isolati
 import { collectIntegrationStatus, humanIntegration, kickInputs, kickIntegratorIfNeeded, startIntegrationWatch, type IntegrationStatus } from './integration-status.js';
 import { verifyAnyApproval } from '../core/approval.js';
 import { recoverTaskSession, taskSessionPass, type TaskSessionDeps } from './task-sessions.js';
+import { clearUsageLimit, usageLimitPause, usageLimitText, type UsageLimitPause } from './usage-limit.js';
 
 /** Human output of `minions work next`. */
 export function humanNext(r: NextReport): string {
@@ -382,6 +383,8 @@ export interface StatusReport {
   pauseChanges: { intake: PauseChange | null; starts: PauseChange | null };
   /** Active drain request (`minions pause --starts --drain`): leased workers wind down and return partial results. */
   draining: DrainRequest | null;
+  /** The Claude usage limit is in force: nothing starts until `until` (Decision 30); absent otherwise. */
+  usageLimit?: UsageLimitPause & { message: string };
   /** The last drain notice the worker hook delivered (task-3.10): proof the '*' PreToolUse hook fired in a subagent with agent_id/agent_type. */
   lastDrainNotice?: DrainNotice | null;
   configRevision: number;
@@ -465,6 +468,9 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
     activeLeases: leases.map((l) => ({ id: l.id, task_id: l.task_id, role: l.role, attempt: l.attempt, branch: l.branch, worktree: l.worktree, head_sha: l.head_sha, started_at: l.started_at })),
     coordinatorLock: d.coordinatorLock() ?? null,
   };
+  const now = new Date();
+  const limit = usageLimitPause(d, now);
+  if (limit) report.usageLimit = { ...limit, message: usageLimitText(limit, now) };
   try { report.lastDrainNotice = d.lastDrainNotice(); } catch { /* status never fails on it */ }
   report.isolation = isolationStatus(cfg);
   if (deps.channel) report.channel = await deps.channel().catch(() => undefined);
@@ -523,6 +529,7 @@ export function humanStatus(s: StatusReport, o: { color?: boolean } = {}): strin
     `config revision ${s.configRevision}  mode ${s.mode}`,
     `paused: intake=${s.paused.intake} starts=${s.paused.starts}`,
     ...(s.draining ? [`draining: ${s.draining.reason} since ${s.draining.requestedAt} (${s.activeLeases.length} lease(s) winding down)`] : []),
+    ...(s.usageLimit ? [s.usageLimit.message] : []),
     ...(s.lastDrainNotice ? [`last drain notice: ${s.lastDrainNotice.at} to ${s.lastDrainNotice.agentType} ${s.lastDrainNotice.agentId} (lease ${s.lastDrainNotice.leaseId}, ${s.lastDrainNotice.taskId ?? '-'}, drain event ${s.lastDrainNotice.eventId}, via ${s.lastDrainNotice.via})`] : []),
     ...(s.isolation ? [humanIsolation(s.isolation, o.color)] : []),
     ...(s.channel ? [`channel: configured ${s.channel.configured}, effective ${s.channel.effective} (${s.channel.source === 'launch' ? 'running coordinator' : 'predicted'}: ${s.channel.reason})${s.channel.restartRequired ? '; restart required: `minions upgrade`' : ''}`] : []),
@@ -569,7 +576,7 @@ export interface PauseOptions { intake?: boolean; starts?: boolean; drain?: bool
 /**
  * `minions pause|resume`. Without flags both intake and starts change. `pause --drain` pauses starts
  * (keeping an existing pause and its event) and records a drain request; `resume --drain` only clears
- * the drain; resuming starts always clears it too.
+ * the drain; resuming starts always clears it too, and ends a usage limit pause early.
  */
 export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: 'pause' | 'resume', o: PauseOptions) {
   const value = name === 'pause';
@@ -583,7 +590,7 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     const both = !o.intake && !o.starts;
     const starts = both || o.starts ? value : undefined;
     paused = d.setPaused({ intake: both || o.intake ? value : undefined, starts });
-    if (starts === false) clearDrain(d, paths, 'resume --starts');
+    if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
 }
