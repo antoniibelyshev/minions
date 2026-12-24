@@ -443,7 +443,7 @@ Baseline (smaller-minions.md), measured at the head of the branch against a buil
 - Command 5: 0 aliases (unchanged). Command 6: 104 settings keys, 25 sections (unchanged).
 - Command 8: unit tier 157 files passed; 2,411 tests passed, 1 skipped (`npm run test:unit`).
 
-Final numbers, measured again after merging `main` at `3567672f` into the branch:
-- Command 1: 40,178 (`main`) -> **40,177** non-test lines under `src/` (154 files).
-- Command 5: 0 aliases. Command 6: **103** settings keys, 25 sections.
-- Command 8: unit tier 159 files passed; 2,369 tests passed, 1 skipped (`npm run test:unit`).
+Final numbers, measured again after merging `main` at `c80577c0` into the branch:
+- Command 1: 41,702 (`main`) -> **41,701** non-test lines under `src/` (160 files).
+- Command 5: 0 aliases. Command 6: **110** settings keys, 26 sections.
+- Command 8: unit tier 166 files passed; 2,494 tests passed, 1 skipped (`npm run test:unit`).
