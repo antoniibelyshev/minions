@@ -20,7 +20,8 @@
 //   for the task and full head this process stored when it asked.
 //
 // Commands to the bot (owner only): /publish <project> (ask now for the agents' current base), /publish (list the
-// projects), /help. The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
+// projects), /help. While a forum group is bound the same poll also feeds the projects' topics (topic-hub.ts).
+// The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
 import { randomBytes } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
@@ -45,6 +46,7 @@ import { exportRepo, parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { updatePass } from './update-pass.js';
 import { fileTasksPass, fleetPass } from './fleet-pass.js';
+import { HUB_UPDATES, TopicHub } from './topic-hub.js';
 import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
@@ -777,7 +779,7 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
       if (cliChanged()) { log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
       let credError: string | null = null;
       const cred = await readPublisherToken().catch((e: unknown) => { credError = redact((e as Error).message); return null; });
-      const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner;
+      const { owner, group } = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram ?? {};
       if (!cred || !owner) {
         const why = credError ?? (!cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)');
         // One line per start (and per change of reason), never one per minute.
@@ -788,14 +790,14 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
         continue;
       }
       offLogged = null;
-      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: Number(owner), log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat });
+      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat });
       if (code !== null) return code;
     }
   } finally { release(); }
 }
 
 async function serve(o: {
-  token: string; botId: string; ownerId: number; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
+  token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
   ops: PublisherOps; passes: readonly ProjectPass[]; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
   const api = new BotApi({
@@ -806,6 +808,8 @@ async function serve(o: {
     },
   });
   const core = new PublisherCore({ bot: api, ownerId: o.ownerId, ops: o.ops, log: o.log });
+  const hub = o.group === null ? null : new TopicHub({ group: o.group, ownerId: o.ownerId, log: o.log,
+    tell: (chat, topic, text) => api.callRetry('sendMessage', { chat_id: chat, message_thread_id: topic, text }) });
   const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
   let offset = await offsetFile.load().catch(() => undefined);
   let nextScan = 0;
@@ -819,12 +823,15 @@ async function serve(o: {
       if (Date.now() >= nextScan) {
         await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log });
         nextScan = Date.now() + POLL_REQUESTS_MS;
-        await o.beat('running', `bot ${o.botId}`, o.botId, await authFacts(core, o.ops));
+        await o.beat('running', `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`, o.botId, await authFacts(core, o.ops));
       }
-      const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: ['message', 'callback_query'], signal: o.signal });
+      const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: hub ? HUB_UPDATES : ['message', 'callback_query'], signal: o.signal });
+      // The projects' updates are on disk before the offset moves; when that fails, Telegram sends them again.
+      const split = hub ? await hub.accept(updates) : { publisher: updates, general: [] };
       const next = nextOffset(offset, updates);
       if (next !== offset) { offset = next; await offsetFile.save(offset!); } // saved before handling: a crash never replays a press
-      for (const u of updates) await core.handleUpdate(u).catch((e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`));
+      for (const u of split.general) o.log(`topic hub: update ${u.update_id}: General has no commands yet`);
+      for (const u of split.publisher) await core.handleUpdate(u).catch((e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`));
       failures = 0;
     } catch (e) {
       const err = e as MinionsError;
