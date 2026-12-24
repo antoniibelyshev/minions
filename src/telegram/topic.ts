@@ -10,7 +10,11 @@ import { topicIdOf } from '../host/registry.js';
 import { NOT_OWN_REPLY, socketFile } from '../host/topic-hub.js';
 import type { GatewaySender } from '../runtime/gateway.js';
 
-export interface ProjectTopic extends ChannelGroups { socket: string }
+export interface ProjectTopic extends ChannelGroups {
+  socket: string;
+  /** The topic's id in the registry now: the server replaces it when it recreates a deleted topic. */
+  currentThread: () => Promise<number | undefined>;
+}
 
 /** The project's topic, or null when it has a bot of its own. */
 export async function projectTopic(projectId: string): Promise<ProjectTopic | null> {
@@ -18,7 +22,7 @@ export async function projectTopic(projectId: string): Promise<ProjectTopic | nu
   if (threadId === undefined) return null;
   const { owner, group } = (await loadDefaults()).telegram ?? {};
   if (!owner || !group) throw new MinionsError('PRECONDITION', `The project has a Telegram topic, but \`minions defaults\` has no telegram.${owner ? 'group' : 'owner'}.`);
-  return { socket: socketFile(projectId), chatId: Number(group), threadId, ownerId: Number(owner) };
+  return { socket: socketFile(projectId), chatId: Number(group), threadId, ownerId: Number(owner), currentThread: () => topicIdOf(projectId) };
 }
 
 /** `minions telegram status` for a project with a topic: there is no pairing. Null for a project with its own bot. */

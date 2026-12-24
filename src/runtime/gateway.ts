@@ -562,7 +562,7 @@ export async function runGateway(o: RunGatewayOptions): Promise<void> {
   // The server sends for every project in turn, at most 20 messages a minute: a send may wait.
   const api = new BotApi({ token, errors: channelBotErrors(config.hints), ...(topic ? { fetch: socketFetch(topic.socket), threadId: topic.threadId ?? undefined, timeoutMs: UPLOAD_TIMEOUT_MS } : {}) });
   const server = new ChannelServer({
-    config, api, botId, proc: o.proc, log,
+    config, api, botId, proc: o.proc, log, currentThread: topic?.currentThread,
     eligible: coordinatorEligible({
       launchId: o.env[LAUNCH_ENV], readLaunch: o.readLaunch, proc: o.proc,
       owner: (self, launch) => { const p = o.proc.parentOf(self); return p === null ? 'unknown' : p === launch ? 'coordinator' : 'other'; },

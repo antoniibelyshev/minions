@@ -7,7 +7,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { saveDefaults } from '../../src/host/auth.js';
 import { hostChannelFacts } from '../../src/host/channel-cli.js';
 import { materializeSecrets, provisionTelegramToken, telegramCredentialStatus } from '../../src/host/credentials.js';
-import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
+import { loadRegistry, saveRegistry, setTopic } from '../../src/host/registry.js';
 import { TopicHub, NOT_OWN_REPLY } from '../../src/host/topic-hub.js';
 import { channelToken, launchFingerprint } from '../../src/runtime/coordinator.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
@@ -102,6 +102,40 @@ describe('the gateway in a topic', () => {
       expect(readFileSync(join(channel, 'channel.lock'), 'utf8')).toContain('L1'); // what `status` reads the poller state from
       expect(existsSync(join(channel, 'access.json'))).toBe(false);
       expect(logs.join('\n')).not.toMatch(/failed/);
+    } finally {
+      stop.abort();
+      await running;
+      await hub.close();
+      hub.stop();
+    }
+  });
+
+  it('hears the owner in a recreated topic without a restart, and no longer in the old one', async () => {
+    const telegram = (async () => new Response(JSON.stringify({ ok: true, result: { message_id: 50 } }))) as unknown as typeof fetch;
+    const hub = new TopicHub({ group: GROUP, ownerId: OWNER, log: () => undefined, tell: async () => undefined, token: TOKEN, fetch: telegram });
+    await hub.listen();
+    const state = join(home.root, 'state');
+    mkdirSync(state);
+    const topic = (await projectTopic(ID))!;
+    let held = Promise.resolve();
+    const stop = new AbortController();
+    const running = runGateway({
+      topic: { ...topic, currentThread: () => held.then(topic.currentThread) }, env: { [LAUNCH_ENV]: 'L1' }, telegramStateDir: join(home.root, 'channel'), logFile: join(state, 'gateway.log'), tickSeconds: 0.01, signal: stop.signal,
+      db, state, config: async () => defaults(), controlBase: async () => defaults(), knownTasks: async () => [], tasks: async () => [], task: async () => null,
+      fileRoots: { allowed: [state], denied: [] }, billing: 'subscription',
+      readLaunch: async () => ({ pid: 42, launchId: 'L1' }), proc: { alive: () => true, cmdline: () => null, parentOf: () => 42, startTime: () => 's', kill: () => undefined },
+    });
+    const heard = () => db.all<{ text: string }>('SELECT text FROM session_inbox ORDER BY id').map((r) => r.text);
+    try {
+      await hub.accept([say(21, { text: 'first' })]);
+      await vi.waitFor(() => expect(heard()).toEqual(['first']));
+      let release!: () => void;
+      held = new Promise((res) => { release = res; }); // the old topic's message is gated only after the change
+      await hub.accept([say(22, { text: 'from the old topic' })]);
+      await setTopic(ID, 44); // as the hub's recreateTopic does
+      release();
+      await hub.accept([say(23, { text: 'in the new topic', message_thread_id: 44 })]);
+      await vi.waitFor(() => expect(heard()).toEqual(['first', 'in the new topic']));
     } finally {
       stop.abort();
       await running;
