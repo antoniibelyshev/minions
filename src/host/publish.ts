@@ -9,8 +9,8 @@
 // - publishCommit pushes exactly that commit: `git push origin <sha>:refs/heads/<base>` (direct; no force, so the
 //   remote refuses anything but a fast-forward even if origin moved after the check) or a `minions/publish-<sha>`
 //   branch plus `gh pr create` (pull-request). Direct mode then fast-forwards the owner's checkout only when it is on
-//   the base branch and has no tracked changes (src/host/pull.ts fastForwardBase); nothing else in the working tree
-//   is touched.
+//   the base branch and has no tracked changes (src/host/pull.ts fastForwardBase; a checkout project: moveMain, as
+//   after a landing); nothing else in the working tree is touched.
 // - git runs with HOST_GIT (hooks off, fsmonitor off): the commits are agent-authored, and a hooks path inside the work
 //   tree would run their scripts outside any sandbox with the owner's credentials. No terminal prompts
 //   (GIT_TERMINAL_PROMPT=0): an unattended push that needs a password fails and says so.
@@ -20,6 +20,7 @@ import { redact } from '../core/output.js';
 import { HOST_GIT } from './discovery.js';
 import type { Runner } from '../core/exec.js';
 import { fastForwardBase, type FfResult } from './pull.js';
+import { moveMain } from '../runtime/team-base.js';
 import { secretLikePaths } from './transfer.js';
 
 /** POSIX shell quoting (git runs GIT_SSH_COMMAND through a shell). */
@@ -210,12 +211,21 @@ export interface PublishOptions extends PlanOptions {
   mode: PublishMode;
   /** The plan the owner approved (planPublish right before; refused plans are rejected here too). */
   plan: PublishPlan;
+  /** Checkout project: the agents' worktrees; the owner's branch moves with moveMain(), as after a landing. */
+  agentsDir?: string;
   /** Pull-request title and body. */
   title?: string;
   body?: string;
 }
 
 export const prBranch = (sha: string) => `minions/publish-${sha.slice(0, 12)}`;
+
+async function moveOwnerBase(o: PublishOptions, agentsDir: string): Promise<FfResult> {
+  const m = await moveMain(o.repo, { branch: o.base, to: o.sha, agentsDir });
+  if (m.state === 'waiting') return { action: 'skipped', reason: m.reason, base: o.base, from: null, to: o.sha, applied: false };
+  const applied = m.state === 'moved';
+  return { action: applied ? 'fast-forward' : 'up-to-date', reason: applied ? `${o.base} ${short(m.from)} -> ${short(m.to)}` : `${o.base} already contains ${short(m.to)}`, base: o.base, from: m.from, to: m.to, applied };
+}
 
 /** Pushes the approved commit. Throws PRECONDITION with the git or gh error when the push or the PR fails. */
 export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
@@ -233,7 +243,7 @@ export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
   }
   if (o.mode === 'direct') {
     await git(['update-ref', `refs/remotes/${PUBLISH_REMOTE}/${o.base}`, o.sha]);
-    const checkout = await fastForwardBase(o.repo, o.base, runner, { to: o.sha, target: short(o.sha) }).catch((e: unknown): FfResult =>
+    const checkout = o.agentsDir ? await moveOwnerBase(o, o.agentsDir) : await fastForwardBase(o.repo, o.base, runner, { to: o.sha, target: short(o.sha) }).catch((e: unknown): FfResult =>
       ({ action: 'skipped', reason: `could not check the checkout: ${(e as Error).message}`, base: o.base, from: null, to: o.sha, applied: false }));
     return { mode: 'direct', base: o.base, sha: o.sha, ref, prUrl: null, checkout };
   }

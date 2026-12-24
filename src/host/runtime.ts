@@ -3,7 +3,8 @@
 // - The selection lives only in host-side files (project.json, <MINIONS_HOME>/defaults.json). The
 //   strict MinionsConfig schema has no such field, so a repository's .minions/config.json cannot
 //   downgrade isolation.
-// - Agents never work in the user's checkout: they get their own clone and state under
+// - Agents never work in the user's checkout: they get worktrees of its repository (`layout: "checkout"`,
+//   docs/design/minions-server.md) or, without a layout, their own clone and state under
 //   <project>/host/{workspace,state}, seeded from a Git bundle of the base branch.
 // - Every runtime process (coordinator, hooks, helpers, git credential helper) gets the same environment
 //   from the `minions` shim in <project>/host/bin, which pins MINIONS_RUNTIME=host and the paths.
@@ -88,11 +89,21 @@ export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
     MINIONS_TMUX_SOCKET: hp.tmuxSocket,
     MINIONS_AUTH_METHOD: auth.method,
     GIT_TERMINAL_PROMPT: '0',
+    ...(project.layout ? gitConfigVars({
+      'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hp.gitHooks,
+      'core.fsmonitor': 'false', 'commit.gpgSign': 'false', 'gc.auto': '0', 'maintenance.auto': 'false',
+    }) : {}),
     // Tool caches live in the agent state, so sandboxed commands never write ~/.npm or ~/.cache (cache poisoning).
     ...cacheVars(hp.cache),
     ...(isKeyAuth(auth) ? { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: String(KEY_HELPER_TTL_MS) } : {}),
   };
 }
+
+/** Git settings in the environment: they override the repository's config, which is the owner's in a checkout project and never written. */
+const gitConfigVars = (config: Record<string, string>): Record<string, string> => Object.fromEntries([
+  ['GIT_CONFIG_COUNT', String(Object.keys(config).length)],
+  ...Object.entries(config).flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]]),
+]) as Record<string, string>;
 
 /** Cache locations of common toolchains, all under <state>/cache. */
 export const cacheVars = (cache: string): Record<string, string> => ({
@@ -182,6 +193,7 @@ export async function prepareHostRuntime(project: ProjectJson, opts: { target?: 
   assertShimTargetSafe(project.projectId, target); // before any write: a refused target leaves the shim as it was
   const hp = hostRuntimePaths(project.projectId);
   for (const d of [hp.root, hp.bin, hp.workspace, hp.state, hp.cache, hp.logs, hp.transfer, hp.import, hp.exports]) { await ensureRealDir(d, 0o700); await chmod(d, 0o700); }
+  if (project.layout) await ensureRealDir(hp.gitHooks, 0o500);
   await ensureDir(projectPaths(project.projectId).secretsDir, 0o700);
   const moved = await moveKeychainTokensToFileStore(opts.runner ?? run);
   await atomicWrite(hp.minionsShim, minionsShim(project, target), { mode: 0o755 });

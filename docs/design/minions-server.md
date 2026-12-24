@@ -890,6 +890,11 @@ The coordinator runs the live parts.
   runs.
 - `repoState()` covers the unsafe states not covered by tasks 2, 3a and 3b; a missing repository changes no registry entry.
 - Landed branches and their worktrees are removed. Publishing works from `minions/main` and calls `moveMain()`.
+- Built in `transfer.ts` (`importRepo()` adds the worktree, `exportRepo()` refuses, `ownerRepoProblem()` is the host's
+  check), `team-base.ts` (`repoState()`), `worktree-cleanup.ts` (landed branches, refresh of `repo`) and `runtime.ts` (git
+  settings in the environment). `repoState()` runs at start, in `doctor`, before each claim and in every integrator check;
+  the unsafe states of refs and the working tree stay in `teamBase()` and `moveMain()`. An unusable repository holds claims
+  and landings with one notice.
 
 **5. Sandbox rules.** Depends: 1, 4. Size: src 45, tests 130.
 - `hostSettings` and `withLeaseFences` produce the table's rules for a checkout project.

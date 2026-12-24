@@ -105,6 +105,15 @@ describe('runtime selection is host-controlled', () => {
     await expect(runInit({ mode: 'independent', path: repo, yes: true })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
+  it('only a checkout project gets git settings in its environment: identity, no hooks, no signing', async () => {
+    const { id } = await hostProject();
+    const project = await loadProjectJson(id);
+    expect(Object.keys(hostRuntimeEnv(project)).filter((k) => k.startsWith('GIT_CONFIG_'))).toEqual([]);
+    const e = hostRuntimeEnv({ ...project, layout: 'checkout' });
+    const config = Object.fromEntries(Array.from({ length: Number(e.GIT_CONFIG_COUNT) }, (_, i) => [e[`GIT_CONFIG_KEY_${i}`], e[`GIT_CONFIG_VALUE_${i}`]]));
+    expect(config).toMatchObject({ 'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hostRuntimePaths(id).gitHooks, 'commit.gpgSign': 'false', 'gc.auto': '0' });
+  });
+
   it('init needs no Docker, records the runtime in project.json, and warns', async () => {
     const { r, id } = await hostProject();
     expect(r.plan.runtime).toBe('host');

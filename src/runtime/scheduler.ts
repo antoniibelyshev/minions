@@ -319,7 +319,7 @@ export class Scheduler {
   private readonly now: () => Date;
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
-  private readonly checkout: boolean;
+  readonly checkout: boolean;
   private readonly readMaturity: () => Promise<MaturityReport>;
   /** Read once per scheduler: the dispatcher makes one per pass. */
   private maturity?: Promise<MaturityReport | null>;

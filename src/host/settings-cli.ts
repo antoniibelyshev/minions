@@ -29,7 +29,7 @@ import {
   runtimeProjectFacts, TASK_ID_PATTERN, upgradeNext, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
-import { git, headOf } from '../runtime/worktree.js';
+import { git, revParse } from '../runtime/worktree.js';
 import { fileObservation, observationTarget, markIn, NO_INTAKE, applyFromTerminal, realObservationDeps, realOps, runPublisher, type ObservationDeps, type TerminalApply } from './publisher.js';
 import { parseEnvelope } from './transfer.js';
 import { runOwnerUpdate } from './update-pass.js';
@@ -379,13 +379,14 @@ export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = fals
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
   const repo = runtimePaths().repo;
   const base = facts.baseBranch;
+  const ref = `${facts.checkout ? 'refs/remotes/minions' : 'refs/heads'}/${base}`;
   let sha = o.sha?.trim().toLowerCase();
   if (!sha) {
-    sha = (await headOf(repo, base)) ?? undefined;
+    sha = (await revParse(repo, ref)) ?? undefined;
     if (!sha) throw new MinionsError('PRECONDITION', `The workspace has no ${base} branch to publish.`);
   } else {
     if (!FULL_SHA.test(sha)) throw new MinionsError('PRECONDITION', `--sha must be a full 40-character commit SHA (got "${displayText(sha).slice(0, 60)}").`);
-    if ((await git(repo, ['merge-base', '--is-ancestor', sha, `refs/heads/${base}`], true)).code !== 0) {
+    if ((await git(repo, ['merge-base', '--is-ancestor', sha, ref], true)).code !== 0) {
       throw new MinionsError('PRECONDITION', `${sha.slice(0, 12)} is not on ${base}: only commits of the base branch are published.`, `Omit --sha to publish the ${base} head.`);
     }
   }

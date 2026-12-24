@@ -57,7 +57,7 @@ import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION
 import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } from './runner/record.js';
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
-import { ensureTeamRef, finishSwap, moveBranch, moveMain, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase, type TeamRecord } from './team-base.js';
+import { ensureTeamRef, finishSwap, moveBranch, moveMain, repoState, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase, type TeamRecord } from './team-base.js';
 import { ensureGitWorktreesDir } from './worktree.js';
 
 export const INTEGRATION_LOCK_META = 'integration_lock';
@@ -301,8 +301,8 @@ export async function prepareIntegrationWorktree(repo: string, dir: string, cand
     if (!problem) return { ok: true, recreated: false };
     // Missing or broken: recreate it once.
     await rm(dir, { recursive: true, force: true });
-    await allowlistedGit(repo, ['worktree', 'prune'], true, { home });
-    // prune drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
+    // No `worktree prune`: in a checkout project it would drop the owner's worktrees on an unmounted volume; `add --force`
+    // reuses a missing path. git drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
     const missing = await ensureGitWorktreesDir(repo).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
     if (missing) return { ok: false, message: missing };
     const add = await allowlistedGit(repo, [...ADD_CONFIG, 'worktree', 'add', '--detach', '--no-checkout', '--force', dir, candidate], true, { home });
@@ -665,6 +665,13 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   async function checkTeam(agentsDir: string): Promise<TeamBase | IntegratorExit | null> {
     const cfg = await d.config();
     const branch = cfg.git.baseBranch;
+    // First: an unreadable minions/<branch> must not look like a swap that did not happen.
+    const bad = await repoState(d.repo, branch);
+    if (bad) {
+      if (teamRecord(d.db).notified !== 'repo') notice({ key: `team-repo:${now().toISOString()}`, kind: 'blocker', text: `New tasks and landings wait: ${bad.message}. ${bad.hint}` });
+      saveTeam(d.db, { notified: 'repo' });
+      return 'held';
+    }
     await finishSwap(d.repo, d.db, branch);
     const made = await ensureTeamRef(d.repo, { ...teamRecord(d.db), branch });
     if (made) { d.db.addEvent('team-ref', null, { ...made }); saveTeam(d.db, { shared: made.shared }); }

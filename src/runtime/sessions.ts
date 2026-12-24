@@ -100,8 +100,8 @@ export const SESSION_ENV_ALLOW = [
   'MINIONS_LOG_DIR', 'MINIONS_TMUX_SOCKET', 'MINIONS_AUTH_METHOD', 'MINIONS_HOME', 'MINIONS_PROJECT_ID', 'MINIONS_PROJECT_DIR',
   'MINIONS_CONTAINER_ROOT', 'MINIONS_CODEX_VERSION', 'MINIONS_BIN', 'MINIONS_BACKLOG_BIN',
 ] as const;
-/** Prefixes a session may inherit: locale, and claudeAuth.env settings such as ANTHROPIC_BASE_URL (credentials stay dropped). */
-export const SESSION_ENV_ALLOW_PREFIXES = ['LC_', 'ANTHROPIC_', 'CLAUDE_CODE_'] as const;
+/** Prefixes a session may inherit: locale, claudeAuth.env settings such as ANTHROPIC_BASE_URL (credentials stay dropped), and the shim's git settings (a checkout project). */
+export const SESSION_ENV_ALLOW_PREFIXES = ['LC_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'] as const;
 /** Never inherited, whatever the allowlist says. */
 const SESSION_ENV_DENY_PREFIXES = ['TELEGRAM_'];
 

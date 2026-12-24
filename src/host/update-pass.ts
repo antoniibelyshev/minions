@@ -138,7 +138,7 @@ const realDeps = (): UpdateDeps => ({
   async exportAgents(p, repo) {
     const host = await hostOf(p);
     if (!host || !(await host.prepared())) return false;
-    await exportRepo(host.project, { repoPath: repo, target: host.transferTarget() });
+    if (!host.project.layout) await exportRepo(host.project, { repoPath: repo, target: host.transferTarget() });
     return true;
   },
   now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

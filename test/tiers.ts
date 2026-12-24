@@ -13,6 +13,7 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/host/auth.test.ts',
   'test/host/bot-guard.test.ts',
   'test/host/channel.test.ts',
+  'test/host/checkout-layout.test.ts',
   'test/host/cli-backup.test.ts',
   'test/host/hardening.test.ts',
   'test/host/host-hardening-29-json.test.ts',
