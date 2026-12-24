@@ -5,12 +5,13 @@ import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { registryPath, repoPaths } from '../core/paths.js';
+import { takeFileLock } from '../runtime/db.js';
 
 export const RegistryEntrySchema = z.object({
   gitCommonDir: z.string().min(1),
   repoPath: z.string().min(1),
   visibility: z.enum(['shared', 'private']),
-  /** Started by `minions start`, cleared by `minions down`: the host service starts it again after a reboot. */
+  /** The desired state: true (awake, set by `minions start`) is kept running by the host service (autostart.ts); `minions down` clears it. */
   autostart: z.boolean().optional(),
   /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
   intake: z.boolean().optional(),
@@ -36,33 +37,48 @@ export async function saveRegistry(reg: Registry): Promise<void> {
   await writeJson(registryPath(), reg, { mode: 0o600 });
 }
 
-/** Sets or clears a project's autostart mark (no write when unchanged or unregistered). */
-export async function setAutostart(projectId: string, on: boolean): Promise<void> {
-  const reg = await loadRegistry();
-  const e = reg.projects[projectId];
-  if (!e || !!e.autostart === on) return;
-  if (on) e.autostart = true; else delete e.autostart;
-  await saveRegistry(reg);
+const LOCK_WAIT_MS = 10_000;
+
+/**
+ * Every change of the registry: loads it, applies `change` and saves the result under a lock, so the server and a
+ * terminal command that write at once both keep their change. `change` returns the registry to save; undefined: no write.
+ */
+export async function updateRegistry(change: (reg: Registry) => Registry | undefined | Promise<Registry | undefined>): Promise<void> {
+  let release: (() => void) | null;
+  for (const end = Date.now() + LOCK_WAIT_MS; !(release = takeFileLock(`${registryPath()}.lock`));) {
+    if (Date.now() > end) throw new MinionsError('CONFLICT', 'Another change of the project registry is in progress.', 'Retry in a few seconds.');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  try {
+    const next = await change(await loadRegistry());
+    if (next) await saveRegistry(next);
+  } finally { release(); }
 }
 
+/** Sets or clears a project's autostart mark (no write when unchanged or unregistered). */
+export const setAutostart = (projectId: string, on: boolean): Promise<void> => updateRegistry((reg) => {
+  const e = reg.projects[projectId];
+  if (!e || !!e.autostart === on) return undefined;
+  if (on) e.autostart = true; else delete e.autostart;
+  return reg;
+});
+
 /** Stores a project's topic (nothing when it is no longer registered). */
-export async function setTopic(projectId: string, topicId: number): Promise<void> {
-  const reg = await loadRegistry();
-  if (!reg.projects[projectId]) return;
+export const setTopic = (projectId: string, topicId: number): Promise<void> => updateRegistry((reg) => {
+  if (!reg.projects[projectId]) return undefined;
   reg.projects[projectId].topicId = topicId;
-  await saveRegistry(reg);
-}
+  return reg;
+});
 
 /** The intake project's id and entry, if one is marked. */
 export const intakeOf = (reg: Registry): [string, RegistryEntry] | undefined => Object.entries(reg.projects).find(([, e]) => e.intake);
 
 /** Marks `projectId` as the intake project and clears the mark from every other entry. */
-export async function setIntake(projectId: string): Promise<void> {
-  const reg = await loadRegistry();
+export const setIntake = (projectId: string): Promise<void> => updateRegistry((reg) => {
   if (!reg.projects[projectId]) throw new MinionsError('NOT_FOUND', `Project ${projectId} is not registered.`, 'Run `minions init` in this repository first.');
   for (const [id, e] of Object.entries(reg.projects)) { if (id === projectId) e.intake = true; else delete e.intake; }
-  await saveRegistry(reg);
-}
+  return reg;
+});
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const r = await run('git', args, { cwd, allowFailure: true, timeoutMs: 15_000 });

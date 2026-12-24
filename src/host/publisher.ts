@@ -142,7 +142,7 @@ export const fileStateStore: StateStore = {
 // ---------------------------------------------------------------- per-project operations
 
 /** `project`: the project.json loaded by this pass's projects() (realOps reads it from here; a new pass reloads it). */
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean; project?: ProjectJson }
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean; topicId?: number; project?: ProjectJson }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -628,7 +628,7 @@ export function realOps(): PublisherOps {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}), project: pj });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}), ...(entry.topicId ? { topicId: entry.topicId } : {}), project: pj });
       }
       return out;
     },
@@ -662,6 +662,22 @@ export interface PassContext {
   publisher: PublisherCore | null; log: (line: string) => void;
   /** Every project of this tick (set by runProjectPasses). */
   projects?: PublisherProject[];
+  /** Where slow work goes; absent: it runs inside the pass. */
+  queue?: BackgroundQueue;
+}
+
+/** The server's slow work (docs/design/minions-server.md S1): one job at a time, next to the poll loop, so chat is answered meanwhile. */
+export interface BackgroundQueue { add(job: () => Promise<void>): void; busy(): boolean }
+export function backgroundQueue(log: (line: string) => void): BackgroundQueue {
+  let tail = Promise.resolve();
+  let open = 0;
+  return {
+    busy: () => open > 0,
+    add(job) {
+      open++;
+      tail = tail.then(job).catch((e: unknown) => log(`host service: background work failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`)).finally(() => { open--; });
+    },
+  };
 }
 
 /** One per-project step of the host service's minute pass (docs/design/multi-project.md "The host service"). */
@@ -673,7 +689,7 @@ export const publishPass: ProjectPass = {
   run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project); },
 };
 
-/** Autostart: once per boot, starts the projects marked by `minions start` again (src/host/autostart.ts). */
+/** Team watch: keeps the projects marked by `minions start` running (src/host/autostart.ts). */
 export const startPass: ProjectPass = autostartPass();
 
 // Observations (docs/design/multi-project.md part 5): the host files a project's `observation` requests into the intake
@@ -787,8 +803,8 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
 /**
  * `minions settings requests serve`: the host service's process (the publisher service). Every POLL_REQUESTS_MS it runs
  * the per-project passes for every registered project. Publishing is off while no token or no owner id is set (one log
- * line, then a re-check each pass); exits when another publisher holds the lock (the supervisor retries), and with
- * PUBLISHER_RESTART_EXIT_CODE after a CLI reinstall. Returns the exit code.
+ * line, then a re-check each pass). Starts run in a background queue next to the loop. Exits when another publisher holds the lock (the supervisor retries), and with
+ * PUBLISHER_RESTART_EXIT_CODE after a CLI reinstall, once that queue is empty. Returns the exit code.
  */
 export async function runPublisher(o: RunPublisherOptions = {}): Promise<number> {
   const log = o.log ?? ((l: string) => process.stdout.write(`${new Date().toISOString()} ${l}\n`));
@@ -796,7 +812,9 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
   await ensureDir(publisherPaths().dir, 0o700);
   const release = takePublisherLock();
   if (!release) { log('publisher: another publisher process holds the lock; exiting'); return 1; }
-  const cliChanged = o.cliChanged ?? cliChangeWatcher();
+  const queue = backgroundQueue(log);
+  const changed = o.cliChanged ?? cliChangeWatcher();
+  const cliChanged = () => !queue.busy() && changed(); // an exit would cut a start short
   const startedAt = new Date().toISOString();
   const beat = async (state: Heartbeat['state'], detail: string, botId: string | null, projects: Heartbeat['projects'] = {}) =>
     writeHeartbeat({ version: 1, pid: process.pid, startedAt, at: new Date().toISOString(), state, detail, botId, sshAuthSock: !!process.env.SSH_AUTH_SOCK, projects }).catch(() => undefined);
@@ -814,14 +832,14 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
         const why = credError ?? (!cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)');
         // One line per start (and per change of reason), never one per minute.
         if (offLogged !== why) { log(`host service: publishing is off: ${why}`); offLogged = why; }
-        try { await runProjectPasses(await ops.projects(), passes, { publisher: null, log }); } catch (e) { log(`host service: ${redact((e as Error)?.message ?? String(e))}`); }
+        try { await runProjectPasses(await ops.projects(), passes, { publisher: null, log, queue }); } catch (e) { log(`host service: ${redact((e as Error)?.message ?? String(e))}`); }
         await beat('waiting', why, cred?.botId ?? null);
         await sleep(POLL_REQUESTS_MS, o.signal);
         continue;
       }
       offLogged = null;
       const ended = new AbortController();
-      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, cliChanged, beat }).finally(() => ended.abort());
+      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, queue, cliChanged, beat }).finally(() => ended.abort());
       if (code !== null) return code;
     }
   } finally { release(); }
@@ -831,7 +849,7 @@ async function serve(o: {
   /** Aborts when this call has returned. */
   ended: AbortSignal;
   token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
-  ops: PublisherOps; passes: readonly ProjectPass[]; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
+  ops: PublisherOps; passes: readonly ProjectPass[]; queue: BackgroundQueue; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
   const problem = o.group === null ? null : socketPathProblem();
   if (problem) { o.log(`publisher: not started: ${problem}`); await o.beat('error', problem, o.botId); return 1; }
@@ -868,7 +886,7 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
     try {
       await hub?.listen();
       if (Date.now() >= nextScan) {
-        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log });
+        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log, queue: o.queue });
         nextScan = Date.now() + POLL_REQUESTS_MS;
         await o.beat('running', `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`, o.botId, await authFacts(core, o.ops));
       }

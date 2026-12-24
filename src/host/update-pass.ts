@@ -19,7 +19,7 @@
 //   service that stopped in the middle continues from the recorded phase; so does the next `/update`.
 // - Requests are claims: `--sync` ones (they would build the agents' commits unreviewed) are never applied here, approved
 //   or not: they stay open for the owner's `minions upgrade --from-container`. The publisher's poll does not gate the others.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,7 +32,7 @@ import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
 import { isChangeRequestId, ownerApproved, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import type { StatusReport } from '../runtime/commands.js';
-import { isBusy, loadSqlite } from '../runtime/db.js';
+import { takeFileLock } from '../runtime/db.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT, sanitizeRemoteUrl } from './discovery.js';
 import { loadProjectJson } from './project.js';
@@ -80,21 +80,8 @@ type State = z.infer<typeof StateSchema>;
 export const updateFile = () => join(hostRoot(), 'service', 'update.json');
 const loadState = async (): Promise<State> => (await readJsonIfExists(updateFile(), StateSchema)) ?? { version: 1, gitSpec: null, current: null };
 
-/**
- * The machine-wide update lock: an exclusive SQLite transaction, which the system ends with its process, so an updater
- * that died never holds it (a pid file could name a reused pid). Null: another update runs. Returns the release.
- */
-export function takeUpdateLock(waitMs = 0): (() => void) | null {
-  const dir = join(hostRoot(), 'service');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const db = new (loadSqlite().DatabaseSync)(join(dir, 'update.lock'));
-  try { db.exec(`PRAGMA busy_timeout = ${waitMs}`); db.exec('BEGIN EXCLUSIVE'); } catch (e) {
-    db.close();
-    if (isBusy(e)) return null;
-    throw e;
-  }
-  return () => db.close();
-}
+/** The machine-wide update lock. Null: another update runs. Returns the release. */
+export const takeUpdateLock = (waitMs = 0): (() => void) | null => takeFileLock(join(hostRoot(), 'service', 'update.lock'), waitMs);
 
 const PHASE: Record<Update['phase'], string> = {
   refresh: 'getting and building the new version', upgrade: 'upgrading the projects', rollback: 'restoring the previous version', report: 'sending its report',
@@ -188,8 +175,8 @@ export function updatePass(deps: Partial<UpdateDeps> = {}): ProjectPass {
         waiting = '';
         found = next;
       }
-      const release = takeUpdateLock();
-      if (!release) return; // the owner's /update is running
+      const release = ctx.queue?.busy() ? null : takeUpdateLock(); // a start in the queue never meets a half-replaced CLI
+      if (!release) return; // the owner's /update is running, or a start: the next pass tries again
       try {
         const st = await loadState();
         if (!st.current) {

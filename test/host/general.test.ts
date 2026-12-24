@@ -8,7 +8,7 @@ import { registryPath } from '../../src/core/paths.js';
 import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
 import { provisionPublisherToken } from '../../src/host/credentials.js';
 import { runDefaultsSet } from '../../src/host/defaults-cli.js';
-import { fileStateStore, publishPass, runPublisher, type PublisherOps } from '../../src/host/publisher.js';
+import { fileStateStore, publishPass, runPublisher, type ProjectPass, type PublisherOps } from '../../src/host/publisher.js';
 import { saveRegistry } from '../../src/host/registry.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { withHome } from './fixtures.js';
@@ -41,7 +41,7 @@ const press = (call: Call, chat: number, button = 0) => {
 };
 
 /** The service against a Telegram whose group is `chat` and whose bot is `me`; `requests` are the shop's publish requests. */
-function service(over: { chat?: Fields; me?: Fields; members?: number; requests?: ChangeRequestView[] } = {}) {
+function service(over: { chat?: Fields; me?: Fields; members?: number; requests?: ChangeRequestView[]; passes?: ProjectPass[]; cliChanged?: () => boolean } = {}) {
   const calls: Call[] = [];
   const published: string[] = [];
   const plan = { base: 'main', sha: SHA, remote: 'origin', remoteUrl: 'git@example.com:o/shop.git', from: null, commits: 2, subjects: [], files: 1, hits: [], refusal: null };
@@ -72,12 +72,30 @@ function service(over: { chat?: Fields; me?: Fields; members?: number; requests?
       else calls.push({ method, body });
       return new Response(JSON.stringify({ ok: true, result }));
     }) as unknown as typeof globalThis.fetch;
-    await runPublisher({ fetch, ops, passes: [publishPass], signal: ac.signal, log: (l) => logs.push(l), cliChanged: () => false, sleep: async () => { ac.abort(); } });
+    await runPublisher({ fetch, ops, passes: over.passes ?? [publishPass], signal: ac.signal, log: (l) => logs.push(l), cliChanged: over.cliChanged ?? (() => false), sleep: async () => { ac.abort(); } });
     return Object.assign(calls.slice(from).filter((c) => c.method !== 'setMyCommands'), { logs });
   };
   return { calls, published, run };
 }
 const texts = (calls: Call[]) => calls.filter((c) => c.method === 'sendMessage').map((c) => c.body.text as string);
+
+it('answers chat while a start runs in the background queue, and does not restart for a new CLI until it ends', async () => {
+  await bind();
+  let end!: () => void;
+  let ended = false;
+  const order: string[] = [];
+  const passes: ProjectPass[] = [{ name: 'starts', run: async (_p, ctx) => {
+    ctx.queue!.add(async () => { order.push('first'); await new Promise<void>((r) => { end = r; }); ended = true; });
+    ctx.queue!.add(async () => { order.push(`second, first ended: ${ended}`); });
+  } }];
+  const answered: boolean[] = [];
+  const s = service({ passes, cliChanged: () => order.length > 0 });
+  const sent = await s.run([message('help')], () => { answered.push(ended); end(); return []; }, () => []);
+  expect(texts(sent)).toEqual([expect.stringMatching(/^Commands in General/)]);
+  expect(answered).toEqual([false]); // the answer went out before the start ended
+  expect(order).toEqual(['first', 'second, first ended: true']);
+  expect(sent.logs).toContainEqual(expect.stringContaining('exiting for a restart on the new version'));
+});
 
 describe('/here', () => {
   it('binds the group once, answers with the projects, and serves it at once', async () => {

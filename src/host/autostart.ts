@@ -1,5 +1,12 @@
-// The host service's start pass (docs/design/multi-project.md "Part 4. Teams that come back after a reboot"): once per
-// boot, every registry entry marked `autostart` (set by `minions start`, cleared by `minions down`) is started again with
+// The host service's team watch. A project on the minions server (docs/design/minions-server.md S1: it has a topic or
+// `layout`) that is awake (registry `autostart`) is kept running: when its coordinator is gone, `minions start
+// --no-attach` runs after 1 minute, then 5, then 15. After the third failure the server posts one notice in General and
+// stops until the coordinator is seen live again (a wake), the project was asleep, or the service restarts (a reboot, a
+// CLI change). A coordinator that dies within STABLE_MS of a start counts as a failure too. Only the wrapper is watched
+// (its tmux session ends with it); the wrapper restarts its own helpers.
+//
+// Every other project keeps the start pass (docs/design/multi-project.md "Part 4. Teams that come back after a reboot"),
+// until the migration: once per boot, every registry entry marked `autostart` (set by `minions start`, cleared by `minions down`) is started again with
 // the existing `minions start --no-attach`, one project at a time in registry order (the pass list runs them in turn).
 //
 // - Once per boot: <MINIONS_HOME>/service/autostart.json holds the boot id and the projects already handled on it. A
@@ -21,11 +28,12 @@ import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownCoordinatorRunning } from './bot-guard.js';
 import { loadCredentialRefs } from './credentials.js';
-import { topicIdOf } from './registry.js';
+import { loadRegistry, topicIdOf } from './registry.js';
 import { loadProjectJson } from './project.js';
-import type { ProjectPass, PublisherProject } from './publisher.js';
+import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import { ownerRepoProblem } from './transfer.js';
+import { takeUpdateLock } from './update-pass.js';
 
 export const autostartFile = () => join(hostRoot(), 'service', 'autostart.json');
 const StateSchema = z.object({ version: z.literal(1), bootId: z.string(), handled: z.array(z.string()) });
@@ -36,8 +44,8 @@ export interface AutostartDeps {
   load(): Promise<AutostartState | null>;
   save(s: AutostartState): Promise<void>;
   coordinatorLive(p: PublisherProject): Promise<boolean>;
-  /** `minions start --no-attach` in the project's repo. */
-  start(p: PublisherProject): Promise<{ ok: boolean; detail: string }>;
+  /** `minions start --no-attach` in the project's repo, once no update replaces the CLI; `asleep`: put to sleep meanwhile, not started. */
+  start(p: PublisherProject): Promise<{ ok: boolean; detail: string; asleep?: boolean }>;
   upgradePending(p: PublisherProject): Promise<boolean>;
   /** Whether the project has a Telegram bot token stored (the notice only then asks to attach once for Telegram). */
   telegramToken(p: PublisherProject): Promise<boolean>;
@@ -70,6 +78,10 @@ export function realAutostartDeps(): AutostartDeps {
     save: (s) => writeJson(autostartFile(), s, { mode: 0o600 }),
     coordinatorLive: (p) => ownCoordinatorRunning(p.projectId),
     async start(p) {
+      let release: (() => void) | null;
+      while (!(release = takeUpdateLock())) await new Promise((r) => setTimeout(r, 5000));
+      release(); // not held: the service's own update waits for the queue (update-pass.ts)
+      if (!(await loadRegistry()).projects[p.projectId]?.autostart) return { ok: false, detail: 'asleep', asleep: true };
       const bad = await ownerRepoProblem(await loadProjectJson(p.projectId));
       if (bad) return { ok: false, detail: `${bad.message}. ${bad.hint}` };
       const [bin, ...args] = cli();
@@ -86,15 +98,65 @@ export function realAutostartDeps(): AutostartDeps {
   };
 }
 
+/** The waits before the first, second and third start of a coordinator that is gone. */
+const WAITS_MS = [60_000, 5 * 60_000, 15 * 60_000];
+/** Live this long after a start: the next stop is a new one. */
+const STABLE_MS = 15 * 60_000;
+interface Watch { starts: number; next: number; detail: string; liveSince?: number; queued?: boolean; told?: boolean }
+
 /** The start pass; `deps` replaces the real host (tests). */
 export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
   let real: AutostartDeps | undefined;
   const d = (): AutostartDeps => ({ ...(real ??= realAutostartDeps()), ...deps });
   let noBootLogged = false;
+  const watched = new Map<string, Watch>();
+
+  async function watch(project: PublisherProject, ctx: PassContext): Promise<void> {
+    const o = d();
+    const id = project.projectId;
+    const now = o.now();
+    let w = watched.get(id);
+    if (await o.coordinatorLive(project).catch(() => false)) {
+      if (w && (w.told || now - (w.liveSince ??= now) >= STABLE_MS)) watched.delete(id);
+      return;
+    }
+    if (!w) watched.set(id, w = { starts: 0, next: now + WAITS_MS[0]!, detail: '' });
+    if (w.liveSince !== undefined) { // it came up and stopped again
+      w.next = now + (WAITS_MS[w.starts] ?? 0);
+      delete w.liveSince;
+    }
+    if (w.told || w.queued || now < w.next) return;
+    if (w.starts >= WAITS_MS.length) {
+      const text = `${project.name} does not stay up: ${WAITS_MS.length} starts failed, the last one: ${redact(w.detail).slice(0, 300)}. I stopped trying. Run \`minions start\` in ${project.repoPath}.`;
+      ctx.log(`host service: ${text}`);
+      await ctx.publisher?.notify(text); // when it cannot be sent, the next pass tries again
+      w.told = true;
+      return;
+    }
+    const cur = w;
+    cur.queued = true;
+    const job = async () => {
+      try {
+        if (watched.get(id) !== cur || await o.coordinatorLive(project).catch(() => false)) return;
+        ctx.log(`host service: ${project.name}: its coordinator is not running; start ${cur.starts + 1} of ${WAITS_MS.length} (minions start --no-attach)`);
+        const r = await o.start(project).catch((e: unknown) => ({ ok: false, detail: (e as Error)?.message ?? String(e), asleep: false }));
+        if (r.asleep) return;
+        cur.starts++;
+        cur.detail = r.ok ? 'its coordinator did not stay up' : r.detail;
+        if (!r.ok) ctx.log(`host service: ${project.name}: the start failed: ${redact(r.detail).slice(0, 300)}`);
+      } finally {
+        cur.queued = false;
+        cur.next = o.now() + (WAITS_MS[cur.starts] ?? 0);
+      }
+    };
+    if (ctx.queue) ctx.queue.add(job); else await job();
+  }
+
   return {
     name: 'autostart',
     async run(project, ctx) {
-      if (!project.autostart) return;
+      if (!project.autostart) { watched.delete(project.projectId); return; }
+      if (project.topicId !== undefined || project.project?.layout) return watch(project, ctx);
       const o = d();
       const boot = await o.bootId().catch(() => null);
       if (!boot) {
@@ -111,16 +173,20 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
         if (!(await o.notify(project, `autostart:${boot}`, text).catch(() => false))) ctx.log(`host service: ${project.name}: the notice stays in this log (the runtime is not up)`);
       };
       if (await o.coordinatorLive(project).catch(() => false)) return; // running: nothing to do
-      ctx.log(`host service: ${project.name}: starting after the restart (minions start --no-attach)`);
-      const r = await o.start(project).catch((e: unknown) => ({ ok: false, detail: (e as Error)?.message ?? String(e) }));
-      if (!r.ok) {
-        await notice(`did not come back after the restart: ${redact(r.detail).slice(0, 300)}. Run \`minions start\` in ${project.repoPath}.`);
-        return;
-      }
-      const pending = await o.upgradePending(project).catch(() => false);
-      const telegram = await o.telegramToken(project).catch(() => false);
-      await notice((telegram ? `is back after the restart; attach once for Telegram: minions start in ${project.repoPath}.` : 'is back after the restart.')
-        + (pending ? ' An upgrade is pending (not applied automatically): run `minions upgrade` there.' : ''));
+      const job = async () => {
+        ctx.log(`host service: ${project.name}: starting after the restart (minions start --no-attach)`);
+        const r = await o.start(project).catch((e: unknown) => ({ ok: false, detail: (e as Error)?.message ?? String(e), asleep: false }));
+        if (r.asleep) return;
+        if (!r.ok) {
+          await notice(`did not come back after the restart: ${redact(r.detail).slice(0, 300)}. Run \`minions start\` in ${project.repoPath}.`);
+          return;
+        }
+        const pending = await o.upgradePending(project).catch(() => false);
+        const telegram = await o.telegramToken(project).catch(() => false);
+        await notice((telegram ? `is back after the restart; attach once for Telegram: minions start in ${project.repoPath}.` : 'is back after the restart.')
+          + (pending ? ' An upgrade is pending (not applied automatically): run `minions upgrade` there.' : ''));
+      };
+      if (ctx.queue) ctx.queue.add(job); else await job();
     },
   };
 }

@@ -978,6 +978,13 @@ The coordinator runs the live parts.
   started.
 - Starts run in the background queue; chat is answered meanwhile.
 - Two processes writing the registry at once lose no change.
+- Built in `src/host/autostart.ts`. Only a project with a `topicId` or `layout` is watched; the others keep the start pass
+  once per boot until they migrate. The first start comes 1 minute after the coordinator was found gone, so the watch does
+  not race a restart by `upgrade`. A coordinator that stops within 15 minutes of a start counts as a failure. The counters
+  are in memory: any restart of the service tries again.
+- The queue is `backgroundQueue()` in `src/host/publisher.ts`. Until task 13 moves the update pass into it, that pass waits
+  while the queue is busy, and a start waits while an update holds its lock. The service restarts for a new CLI only when
+  the queue is empty. `updateRegistry()` holds a SQLite lock (`registry.json.lock`), which ends with its process.
 
 **12. Sleep and wake.** Depends: 11. Size: src 120, tests 210.
 - `sleep` and `wake` work from General and as `minions down` and `start` in a repo. Sleep lets workers and jobs

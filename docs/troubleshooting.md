@@ -75,6 +75,15 @@ Your work is not lost: the clone, worktrees, backlog and runtime database live u
 Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
 ([design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
 
+## A team does not stay up
+
+The host service keeps the coordinator of every awake project on the minions server (it has a Telegram topic or
+`layout: "checkout"`) running. When the coordinator is gone, the service runs `minions start --no-attach` after 1, 5 and
+15 minutes. After the third failure it sends one message in General ("shop does not stay up: ...") with the last error,
+and stops trying. Fix the cause (`minions doctor` in that repository), then run `minions start` there; a reboot or an
+update of minions also makes the service try again. `minions down` marks a project asleep, so it is never started for you.
+Other projects are started once after a reboot. The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
+
 ## Claude authorization expired
 
 Symptoms: the coordinator or workers report authentication errors, `minions start` exits with
