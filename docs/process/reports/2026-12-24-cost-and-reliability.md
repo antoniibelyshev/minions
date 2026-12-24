@@ -126,23 +126,23 @@ After covers 2026-11-16T23:13Z to 2026-12-24T21:21Z. Not controlled for: models,
 ## What the numbers say
 
 - **Reliability is high and measured.** Of 139 started tasks, 98% landed, 1% were cancelled, none stayed blocked;
-  81% were approved by the first review that reached a verdict and 60% landed without a repair cycle (mean 0.66
-  repair cycles per landed task, p90 2). The owner was asked 16 questions over 139 tasks; the other 159 interventions
-  were dispatcher holds, most of them answered by the coordinator.
+  81% were approved by the first review that reached a verdict (n=134) and 60% of the landed tasks needed no repair
+  cycle (n=136; mean 0.66 repair cycles per landed task, p90 2). The owner was asked 16 questions over 139 tasks; the
+  other 159 interventions were dispatcher holds, most of them answered by the coordinator.
 - **Cost per landed task, workers:** median 2.2M tokens (n=116, dispatcher totals with cache reads). The USD column
   ($11.10 median) prices every token at the input rate, which is far too high, so it is not an estimate to quote.
 - **Cost per landed task, coordinator:** median 236k tokens in the task's own sessions (mean 385k, n=113) plus a
-  465k share of the shared sessions (a mean, n=136). Mean to mean: about 0.85M per landed task over the whole range,
-  about 0.74M (396k + 339k) since the redesign. The share is a mean, so it is only added to the mean, never to the
-  median.
+  465k share of the shared sessions (a mean, n=136). Mean to mean: about 0.79M per landed task over the whole range
+  (n=136; the 23 landed tasks without a measured session of their own count as 0), about 0.74M (396k + 339k) since
+  the redesign. The share is a mean, so it is only added to the mean, never to the median.
 - **Before/after the redesign:** the records do not support a fair worker-side comparison. Before 2026-11-14 the
   worker totals are task-notification totals (no cache reads, n=13); after they are dispatcher totals (n=74). The
   coordinator side can be compared on tokens only, mean per landed task: 1.17M before (all of it a share of shared
   sessions; there were no task sessions; n=20 landed, 2026-10-29 to 2026-11-14) against about 0.74M after (339k
   share, n=88, plus the 396k mean of the task's own sessions, n=74): about 37% lower. The design doc's "Measured
-  baseline" (8.6M coordinator tokens per delivered task, n=18, 27 to 28 October, from transcripts) predates the DB
-  range and includes one blocked session that held two thirds of that spend, so it is a looser comparison: about
-  91% lower.
+  baseline" (8.6M coordinator tokens per delivered task, n=18, 27 to 28 October, from `minions work spend --json`)
+  predates the DB range and includes one blocked session that held two thirds of that spend, so it is a looser
+  comparison: about 91% lower.
 - **The public "about 40% less USD per delivered task" cannot be confirmed from the records**: the coordinator model
   has no price and the worker totals have no component split. The README should quote tokens and reliability rates,
   not USD.
@@ -152,9 +152,10 @@ After covers 2026-11-16T23:13Z to 2026-12-24T21:21Z. Not controlled for: models,
 The owner's wording; this is a proposal with the measured figures.
 
 > Measured on this repository, where minions builds itself: of 139 tasks started between 29 October and 24 December
-> 2026, 98% landed on `main`, 81% were approved by the first review, and 60% landed without a repair cycle (mean 0.66
-> repair cycles per landed task). A landed task cost a median of 2.2M worker tokens (n=116, cache reads included) and
-> a mean of about 0.74M coordinator tokens since the headless-session redesign of mid-November 2026 (n=74 to 88),
-> down about 37% from a mean of 1.17M before it (n=20). USD figures are not quoted: the project runs on a
-> subscription and the records do not carry a reliable price split. The full report, its definitions and its limits are in
-> `docs/process/reports/2026-12-24-cost-and-reliability.md`; `minions work spend --report` reproduces it.
+> 2026, 98% landed (finished as done or delivered). The first review that reached a verdict approved 81% of the
+> reviewed tasks (n=134), and 60% of the landed tasks needed no repair cycle (n=136, mean 0.66 cycles). A landed task
+> cost a median of 2.2M worker tokens (n=116, cache reads included) and a mean of about 0.74M coordinator tokens since
+> the headless-session redesign of mid-November 2026 (n=74 to 88), down about 37% from a mean of 1.17M before it
+> (n=20). USD figures are not quoted: the project runs on a subscription and the records do not carry a reliable price
+> split. The definitions and limits are in `docs/process/reports/2026-12-24-cost-and-reliability.md`;
+> `minions work spend --report` prints the current figures.
