@@ -135,11 +135,29 @@ describe('aggregates since the last retrospective', () => {
     expect(a).toEqual({
       since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
-      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, interventionRate: 0.33, periodicFailures: 0,
+      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
     });
     expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
     expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
+  });
+
+  it('conflict repairs: the tokens of the leases between a conflict and the next integration', () => {
+    const d = db();
+    const spend = (role: string, start: number, tokens: number) => recordLeaseUsage(d, lease(d, 'task-1', role, 1, start, start + 5), { tokens, model: 'opus', source: 'record' });
+    spend('engineer', 0, 900_000);
+    integration(d, 'task-1', 'conflict', 20);
+    spend('engineer', 21, 200_000);
+    spend('reviewer', 30, 50_000);
+    integration(d, 'task-1', 'conflict', 50);
+    spend('engineer', 51, 100_000);
+    integration(d, 'task-1', 'red', 70);
+    spend('engineer', 71, 800_000);
+    integration(d, 'task-1', 'landed', 90);
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    const a = outcomeAggregate(d, iso(0));
+    expect(a.conflictRepairs).toEqual({ count: 2, medianTokens: 175_000, maxTokens: 250_000 });
+    expect(outcomeLine(a)).toContain('2 conflict repairs (median 175k tokens)');
   });
 
   it('formats short durations in seconds and tokens below 1M in k', () => {

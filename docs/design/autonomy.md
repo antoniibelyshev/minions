@@ -825,8 +825,9 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
 - **Cheap pass.** The dispatcher gets the backlog's terminal tasks (deps.terminalTasks) and one query picks those without
   a row that have at least one lease or event; a task done before the runtime saw it (an imported backlog) is skipped.
 - **Read side.** Aggregates are computed on read over rows recorded since a time: count by outcome, median and max of
-  tokens and wall time, repair cycles and repair rate (share of tasks with one), holds, questions and the intervention
-  rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
+  tokens and wall time, repair cycles and repair rate (share of tasks with one), conflict repairs (count, median and max
+  tokens; [merge stage](local-auto-integration.md#merge-stage)), holds, questions and the intervention rate (share with
+  a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
 - **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
