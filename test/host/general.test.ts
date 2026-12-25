@@ -40,18 +40,23 @@ const press = (call: Call, chat: number, button = 0) => {
   return { update_id: uid++, callback_query: { id: `cb${uid}`, data, from: { id: OWNER }, message: { message_id: 1, chat: { id: chat } } } } as TelegramUpdate;
 };
 
+/** The shop's project operations; `requests` are its publish requests, `published` notes each pushed commit. */
+function fakeOps(published: string[], requests: ChangeRequestView[] = []): PublisherOps {
+  const plan = { base: 'main', sha: SHA, remote: 'origin', remoteUrl: 'git@example.com:o/shop.git', from: null, commits: 2, subjects: [], files: 1, hits: [], refusal: null };
+  return {
+    projects: async () => [{ projectId: SHOP, name: 'shop', repoPath: '/r/shop', baseBranch: 'main' }],
+    requests: async () => requests,
+    mark: async (_p, id, status) => { for (const r of requests) if (r.id === id) r.status = status; },
+    prepare: async () => ({ plan, tasks: [] }), mode: async () => 'direct',
+    publish: async (_p, pl) => { published.push(pl.sha); return { mode: 'direct', base: 'main', sha: pl.sha, ref: 'refs/heads/main', prUrl: null, checkout: null }; },
+  };
+}
+
 /** The service against a Telegram whose group is `chat` and whose bot is `me`; `requests` are the shop's publish requests. */
 function service(over: { chat?: Fields; me?: Fields; members?: number; requests?: ChangeRequestView[]; passes?: ProjectPass[]; cliChanged?: () => boolean } = {}) {
   const calls: Call[] = [];
   const published: string[] = [];
-  const plan = { base: 'main', sha: SHA, remote: 'origin', remoteUrl: 'git@example.com:o/shop.git', from: null, commits: 2, subjects: [], files: 1, hits: [], refusal: null };
-  const ops: PublisherOps = {
-    projects: async () => [{ projectId: SHOP, name: 'shop', repoPath: '/r/shop', baseBranch: 'main' }],
-    requests: async () => over.requests ?? [],
-    mark: async (_p, id, status) => { for (const r of over.requests ?? []) if (r.id === id) r.status = status; },
-    prepare: async () => ({ plan, tasks: [] }), mode: async () => 'direct',
-    publish: async (_p, pl) => { published.push(pl.sha); return { mode: 'direct', base: 'main', sha: pl.sha, ref: 'refs/heads/main', prUrl: null, checkout: null }; },
-  };
+  const ops = fakeOps(published, over.requests);
   /** Runs until every batch is handled; a batch may be made from the calls so far. */
   const run = async (...batches: (TelegramUpdate[] | (() => TelegramUpdate[]))[]) => {
     const from = calls.length;
@@ -200,14 +205,7 @@ describe('on telegram-hub', () => {
   function onHub(over: { requests?: ChangeRequestView[]; refuse?: (path: string) => number | undefined } = {}) {
     const calls: { at: string; body: any }[] = [];
     const published: string[] = [];
-    const plan = { base: 'main', sha: SHA, remote: 'origin', remoteUrl: 'git@example.com:o/shop.git', from: null, commits: 2, subjects: [], files: 1, hits: [], refusal: null };
-    const ops: PublisherOps = {
-      projects: async () => [{ projectId: SHOP, name: 'shop', repoPath: '/r/shop', baseBranch: 'main' }],
-      requests: async () => over.requests ?? [],
-      mark: async (_p, id, status) => { for (const r of over.requests ?? []) if (r.id === id) r.status = status; },
-      prepare: async () => ({ plan, tasks: [] }), mode: async () => 'direct',
-      publish: async (_p, pl) => { published.push(pl.sha); return { mode: 'direct', base: 'main', sha: pl.sha, ref: 'refs/heads/main', prUrl: null, checkout: null }; },
-    };
+    const ops = fakeOps(published, over.requests);
     let n = 0;
     const run = async (...batches: (() => Ev[])[]) => {
       const ac = new AbortController();

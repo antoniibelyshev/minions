@@ -27,6 +27,7 @@ const ROLES = {
   checker: { description: 'Checks the docs build.', promptText: 'Check.', contract: 'verifier' },
   auditor: { description: 'Audits the head.', promptText: 'Audit.', contract: 'gate' },
   'deploy-engineer': { description: 'Deploys an approved head.', promptText: 'Deploy.', contract: 'producer', requires: ['deploy.execute'], capabilities: { 'deploy.execute': 'allow' } },
+  scribe: { description: 'Edits anything but must not commit.', promptText: 'Scribe.', contract: 'producer', edits: 'any', commits: false },
   fetcher: { description: 'Needs the network.', promptText: 'Fetch.', contract: 'producer', requires: ['network.use'], capabilities: { 'network.use': 'ask' } },
 };
 const WORKFLOWS = {
@@ -35,6 +36,7 @@ const WORKFLOWS = {
   audit: ['engineer', 'auditor'],
   analysis: ['analyst', 'engineer', 'reviewer'],
   checked: ['engineer', 'checker', 'reviewer'],
+  scribe: ['scribe', 'engineer', 'reviewer'],
   fetch: ['fetcher', 'engineer', 'reviewer'],
 };
 const withRoles = (c: MinionsConfig) => {
@@ -43,22 +45,14 @@ const withRoles = (c: MinionsConfig) => {
 };
 const env = () => makeDefaultEnv(withRoles);
 
-/** Claims `role`, commits `files` (when given) and records a result; returns the brief and the record response. */
-async function stage(e: Env, id: string, role: string, files: string[] = [], over: Record<string, unknown> = {}) {
-  const brief = await e.sched.claim(id, role);
-  let head = brief.expectedHead;
-  for (const f of files) head = commitFile(brief.worktree, f, `${role} ${Math.random()}`);
-  const r = await e.sched.record(brief.leaseId, result({ branch: brief.branch, headSha: head, modifiedPaths: files, ...over }));
-  return { brief, head, r };
-}
 /** Commits `file` (creating its parent directories); returns the new head. */
 const mkdirCommit = (dir: string, file: string) => {
   mkdirSync(dirname(join(dir, file)), { recursive: true });
   return commitFile(dir, file, `x ${Math.random()}`);
 };
 
-/** Like stage(), creating parent directories of the files. */
-async function stageIn(e: Env, id: string, role: string, files: string[] = [], over: Record<string, unknown> = {}) {
+/** Claims `role`, commits `files` (when given) and records a result; returns the brief and the record response. */
+async function stage(e: Env, id: string, role: string, files: string[] = [], over: Record<string, unknown> = {}) {
   const brief = await e.sched.claim(id, role);
   let head = brief.expectedHead;
   for (const f of files) head = mkdirCommit(brief.worktree, f);
@@ -72,9 +66,12 @@ describe('config: the test roles and workflows are valid, reserved names', () =>
     expect(() => validateConfig({ ...defaults('independent'), roles: ROLES, workflows: WORKFLOWS })).not.toThrow();
   });
 
-  it('reserves the runtime evidence kinds "check" and "ci-gate" as role names (33.3 review nit)', () => {
-    expect(roleNameProblem('check')).toMatch(/reserved/);
-    expect(roleNameProblem('ci-gate')).toMatch(/reserved/);
+  it('reserves the runtime evidence kinds "check" and "ci-gate" as role names, also in a full config (33.3 review nit)', async () => {
+    const { defaults } = await import('../helpers.js');
+    for (const name of ['check', 'ci-gate']) {
+      expect(roleNameProblem(name)).toMatch(/reserved/);
+      expect(() => validateConfig({ ...defaults('independent'), roles: { [name]: { description: 'x', promptText: 'x', contract: 'verifier' } } }), name).toThrow(/reserved/);
+    }
     expect(roleNameProblem('checker')).toBeNull();
   });
 });
@@ -183,7 +180,7 @@ describe('worktree kind from the role (D4)', () => {
   it('a producer result with a verdict is rejected at record (rules by contract, not role name)', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'research' });
-    const r = await stageIn(e, 'task-1', 'researcher', ['docs/research/notes.md'], { verdict: 'approve' });
+    const r = await stage(e, 'task-1', 'researcher', ['docs/research/notes.md'], { verdict: 'approve' });
     expect(r.r).toMatchObject({ valid: false });
     expect(r.r.errors!.join()).toMatch(/only reviewer \(gate\) results carry a verdict/);
   });
@@ -264,7 +261,7 @@ describe('edit scope enforced at record (D3)', () => {
   it('built-in engineer and tester stay unrestricted', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
-    const eng = await stageIn(e, 'task-1', 'engineer', ['src/a.ts', 'docs/b.md', 'README.md']);
+    const eng = await stage(e, 'task-1', 'engineer', ['src/a.ts', 'docs/b.md', 'README.md']);
     expect(eng.r).toMatchObject({ valid: true });
   });
 });
@@ -283,7 +280,7 @@ describe('requires checked at claim (D8)', () => {
     expect(e.db.events('task-1', 'stage-refused')).toHaveLength(1);
   });
 
-  it('ask: refused with awaiting-human guidance', async () => {
+  it('ask: refused with awaiting-human guidance, each time, with no lease and no status change', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'fetch' });
     const x = await err(e.sched.claim('task-1', 'fetcher'));
@@ -291,7 +288,10 @@ describe('requires checked at claim (D8)', () => {
     expect(x.message).toMatch(/requires network\.use, which needs human approval \("ask"\)/);
     expect(x.hint).toMatch(/--status awaiting-human/);
     expect(x.details).toMatchObject({ capability: 'network.use', effect: 'ask', awaitingHuman: true });
-    expect(e.db.activeLeases()).toHaveLength(0);
+    expect((await err(e.sched.claim('task-1', 'fetcher'))).code).toBe('POLICY_DENIED');
+    expect(e.db.leases({ taskId: 'task-1', all: true })).toHaveLength(0);
+    expect(e.backlog.status('task-1')).toBe('ready');
+    expect(e.db.events('task-1', 'stage-refused')).toHaveLength(2);
   });
 
   it('allow: the stage is claimable', async () => {
@@ -315,11 +315,11 @@ describe('end-to-end: researcher → writer → reviewer', () => {
     expect(e.backlog.status('task-1')).toBe('ready');
     gitSync(bad.worktree, 'reset', '-q', '--hard', bad.expectedHead);
 
-    const research = await stageIn(e, 'task-1', 'researcher', ['docs/research/notes.md']);
+    const research = await stage(e, 'task-1', 'researcher', ['docs/research/notes.md']);
     expect(research.r).toMatchObject({ valid: true, from: 'implementing', to: 'implementing' });
     expect(e.db.taskStage('task-1')!.position).toBe(1);
 
-    const writer = await stageIn(e, 'task-1', 'writer', ['docs/guide.md']);
+    const writer = await stage(e, 'task-1', 'writer', ['docs/guide.md']);
     expect(writer.brief.stage).toMatchObject({ position: 1, role: 'writer' });
     expect(writer.brief.expectedHead).toBe(research.head);
     expect(writer.brief.editScope).toEqual({ edits: { paths: ['docs/**'] }, commits: true });
@@ -338,12 +338,12 @@ describe('end-to-end: researcher → writer → reviewer', () => {
   it('a reviewer request-changes repairs to the nearest committing producer (the writer)', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'research' });
-    await stageIn(e, 'task-1', 'researcher', ['docs/research/notes.md']);
-    await stageIn(e, 'task-1', 'writer', ['docs/guide.md']);
+    await stage(e, 'task-1', 'researcher', ['docs/research/notes.md']);
+    await stage(e, 'task-1', 'writer', ['docs/guide.md']);
     const rv = await stage(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
     expect(rv.r).toMatchObject({ to: 'changes-requested', repairCycles: 1 });
     expect(e.db.taskStage('task-1')!.position).toBe(1);
-    const again = await stageIn(e, 'task-1', 'writer', ['docs/guide2.md']);
+    const again = await stage(e, 'task-1', 'writer', ['docs/guide2.md']);
     expect(again.brief.stage).toMatchObject({ position: 1, role: 'writer' });
     expect(again.r).toMatchObject({ valid: true, from: 'implementing', to: 'reviewing' });
   });
@@ -351,7 +351,7 @@ describe('end-to-end: researcher → writer → reviewer', () => {
   it('a released later producer keeps its stage claimable', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'research' });
-    await stageIn(e, 'task-1', 'researcher', ['docs/research/notes.md']);
+    await stage(e, 'task-1', 'researcher', ['docs/research/notes.md']);
     const w = await e.sched.claim('task-1', 'writer');
     expect((await e.sched.release(w.leaseId, 'retry')).status).toBe('implementing');
     expect((await e.sched.claim('task-1', 'writer')).stage).toMatchObject({ position: 1 });
@@ -417,3 +417,108 @@ describe('workflow assigned between stages: evidence-at-head reset (33.3 review 
   });
 });
 
+describe('pre-claim status restore for project roles', () => {
+  it('releasing a project producer claimed from ready restores ready', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    const b = await e.sched.claim('task-1', 'researcher');
+    expect(e.backlog.status('task-1')).toBe('implementing');
+    expect((await e.sched.release(b.leaseId, 'retry')).status).toBe('ready');
+    expect((await e.sched.claim('task-1', 'researcher')).stage).toMatchObject({ position: 0 });
+  });
+
+  it('releasing a project producer claimed as a repair target restores changes-requested', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    await stage(e, 'task-1', 'researcher', ['docs/research/a.md']);
+    await stage(e, 'task-1', 'writer', ['docs/a.md']);
+    const rv = await stage(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
+    expect(rv.r).toMatchObject({ to: 'changes-requested' });
+    const w = await e.sched.claim('task-1', 'writer');
+    expect(e.backlog.status('task-1')).toBe('implementing');
+    expect((await e.sched.release(w.leaseId, 'retry')).status).toBe('changes-requested');
+    expect((await e.sched.claim('task-1', 'writer')).stage).toMatchObject({ position: 1, role: 'writer' });
+  });
+
+  it('a project producer partial returns to the pre-claim status; a project verifier partial stays in testing', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    const p = await stage(e, 'task-1', 'researcher', [], { status: 'partial', modifiedPaths: [] });
+    expect(p.r).toMatchObject({ valid: true, to: 'ready' });
+
+    e.backlog.add({ id: 'task-2', workflow: 'checked' });
+    await stage(e, 'task-2', 'engineer', ['a.txt']);
+    expect(e.backlog.status('task-2')).toBe('testing');
+    const c = await stage(e, 'task-2', 'checker', [], { status: 'partial', modifiedPaths: [] });
+    expect(c.r).toMatchObject({ valid: true, to: 'testing' });
+    // release of a verifier claimed from its own stage status leaves the status alone
+    const c2 = await e.sched.claim('task-2', 'checker');
+    expect((await e.sched.release(c2.leaseId, 'retry')).status).toBe('testing');
+  });
+
+  it('an unvalidated project producer (second invalid result) restores the pre-claim status', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    const b = await e.sched.claim('task-1', 'researcher');
+    const head = mkdirCommit(b.worktree, 'src/x.ts');
+    expect((await e.sched.record(b.leaseId, result({ branch: b.branch, headSha: head }))).correctionAllowed).toBe(true);
+    const r2 = await e.sched.record(b.leaseId, result({ branch: b.branch, headSha: head }), { correction: true });
+    expect(r2).toMatchObject({ unvalidated: true });
+    expect(e.backlog.status('task-1')).toBe('ready');
+  });
+});
+
+describe('edit scope: history rewrites and the net diff', () => {
+  it('a path-limited producer that rewrites away an earlier stage\'s commit is refused (the removed paths are in the diff)', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    const r = await stage(e, 'task-1', 'researcher', ['docs/research/a.md']);
+    expect(r.r.valid).toBe(true);
+    const w = await e.sched.claim('task-1', 'writer');
+    // writer (docs/**) resets the branch to before the researcher's work and adds src/ via a rewrite
+    gitSync(w.worktree, 'reset', '-q', '--hard', r.brief.expectedHead);
+    const head = mkdirCommit(w.worktree, 'src/evil.ts');
+    const rec = await e.sched.record(w.leaseId, result({ branch: w.branch, headSha: head }));
+    expect(rec.valid).toBe(false);
+    expect(rec.errors!.join()).toMatch(/src\/evil\.ts/);
+  });
+
+  it('a glob boundary: docs/research/** does not cover docs/researchers/x.md', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'research' });
+    const r = await stage(e, 'task-1', 'researcher', ['docs/researchers/x.md']);
+    expect(r.r.valid).toBe(false);
+    expect(r.r.errors!.join()).toMatch(/docs\/researchers\/x\.md outside that scope/);
+  });
+
+  // Regression (QA, task-33.4): editScopeErrors checks commits before the edits "any" shortcut, so a
+  // commits: false role cannot move the head even with edits "any".
+  it('a role with commits: false must not move the head even when edits is "any"', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'scribe' });
+    const b = await e.sched.claim('task-1', 'scribe');
+    expect(b.editScope).toEqual({ edits: 'any', commits: false });
+    expect(b.publication['git.commit']).toBe('deny');
+    const head = commitFile(b.worktree, 'notes.md', 'x');
+    const r = await e.sched.record(b.leaseId, result({ branch: b.branch, headSha: head }));
+    expect(r.valid).toBe(false);
+    expect(r.errors!.join()).toMatch(/does not commit/);
+  });
+});
+
+describe('workflow-reset with evidence for every stage', () => {
+  it('falls back to the final gate when each stage of the new workflow has complete evidence at the head', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', workflow: 'checked' });
+    const eng = await stage(e, 'task-1', 'engineer', ['a.txt']);
+    await stage(e, 'task-1', 'checker', [], { modifiedPaths: [] });
+    expect(e.backlog.status('task-1')).toBe('reviewing');
+    // the reviewer asks for nothing yet; switch to the default workflow (engineer, tester when qa, reviewer)
+    const t = e.backlog.tasks.get('task-1')!;
+    await e.backlog.updateTask('task-1', t.version, { workflow: 'default' as never });
+    const rv = await e.sched.claim('task-1', 'reviewer');
+    expect(rv.stage).toMatchObject({ workflow: 'default', role: 'reviewer' });
+    expect(rv.expectedHead).toBe(eng.head);
+    expect(e.db.events('task-1', 'workflow-reset')).toEqual([expect.objectContaining({ data: expect.objectContaining({ from: 'checked', to: 'default', role: 'reviewer' }) })]);
+  });
+});
