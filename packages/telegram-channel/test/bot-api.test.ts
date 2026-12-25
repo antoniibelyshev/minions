@@ -3,9 +3,13 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BotApi, FileTooLargeError, isParseEntitiesError, MESSAGE_MAX_CHARS, nextOffset, OffsetFile, splitMessage } from '../src/bot-api.js';
 import { ChannelError } from '../src/util/errors.js';
+
+let dir = '';
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'tg-api-')); });
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const ERRORS = {
@@ -16,14 +20,16 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 function api(answers: (() => Response | Promise<Response>)[]) {
   const urls: string[] = [];
+  const bodies: Record<string, unknown>[] = [];
   const slept: number[] = [];
-  const f = (async (url: string | URL | Request) => {
+  const f = (async (url: string | URL | Request, init?: RequestInit) => {
     urls.push(String(url));
+    if (typeof init?.body === 'string') bodies.push(JSON.parse(init.body) as Record<string, unknown>);
     const next = answers.shift();
     if (!next) throw new Error('no more answers');
     return next();
   }) as typeof fetch;
-  return { urls, slept, api: new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async (ms) => { slept.push(ms); } }) };
+  return { urls, bodies, slept, api: new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async (ms) => { slept.push(ms); } }) };
 }
 
 const fails = async (p: Promise<unknown>) => { try { await p; } catch (e) { return e as ChannelError; } throw new Error('did not throw'); };
@@ -69,23 +75,18 @@ describe('BotApi error mapping', () => {
   });
 
   it('sends the token only in the URL path and a reply as reply_parameters', async () => {
-    let body: Record<string, unknown> = {};
-    const f = (async (_u: string | URL | Request, init?: RequestInit) => { body = JSON.parse(String(init?.body)); return json(200, { ok: true, result: { message_id: 9 } }); }) as typeof fetch;
-    const a = new BotApi({ token: TOKEN, fetch: f, errors: ERRORS });
-    await a.sendMessage(42, 'hello', { replyTo: 5 });
-    expect(JSON.stringify(body)).not.toContain(TOKEN);
-    expect(body).toMatchObject({ chat_id: 42, text: 'hello', reply_parameters: { message_id: 5 } });
+    const r = api([() => json(200, { ok: true, result: { message_id: 9 } })]);
+    await r.api.sendMessage(42, 'hello', { replyTo: 5 });
+    expect(JSON.stringify(r.bodies)).not.toContain(TOKEN);
+    expect(r.bodies[0]).toMatchObject({ chat_id: 42, text: 'hello', reply_parameters: { message_id: 5 } });
   });
 });
 
 describe('BotApi file downloads', () => {
-  let dir = '';
-  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
   /** A body that streams `chunks` without a Content-Length header. */
   const stream = (chunks: Uint8Array[]) => new Response(new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(x); c.close(); } }), { status: 200 });
 
   it('getFile calls the Bot API; downloadFile fetches the file URL and writes the bytes 0600', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
     const r = api([() => json(200, { ok: true, result: { file_id: 'F', file_size: 5, file_path: 'photos/file_1.jpg' } }), () => stream([new TextEncoder().encode('he'), new TextEncoder().encode('llo')])]);
     expect(await r.api.getFile('F')).toEqual({ file_id: 'F', file_size: 5, file_path: 'photos/file_1.jpg' });
     const dest = join(dir, '7-photo.jpg');
@@ -97,7 +98,6 @@ describe('BotApi file downloads', () => {
   });
 
   it('refuses a file over the cap by Content-Length and aborts one that streams past it, leaving no file', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
     const dest = join(dir, 'x');
     const big = await fails(api([() => new Response('0123456789', { status: 200, headers: { 'content-length': '10' } })]).api.downloadFile('documents/a', dest, 5));
     expect(big).toBeInstanceOf(FileTooLargeError);
@@ -109,7 +109,6 @@ describe('BotApi file downloads', () => {
   });
 
   it('never puts the token in a download error (fetch failure, HTTP status); 401 is AUTH_REQUIRED', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-dl-'));
     const net = await fails(api([() => { throw new Error(`request to https://api.telegram.org/file/bot${TOKEN}/photos/f.jpg failed`); }]).api.downloadFile('photos/f.jpg', join(dir, 'f'), 100));
     expect(net.code).toBe('NETWORK_RETRYABLE');
     expect(net.message).toContain('could not download the Telegram file');
@@ -123,11 +122,8 @@ describe('BotApi file downloads', () => {
 });
 
 describe('OffsetFile', () => {
-  let dir = '';
-  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   it('persists the offset per bot with 0600 and ignores a file of another bot', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-offset-'));
     const path = join(dir, 'state', 'offset.json');
     const o = new OffsetFile(path, '123456789');
     expect(await o.load()).toBeUndefined();
@@ -142,7 +138,6 @@ describe('OffsetFile', () => {
   });
 
   it('rejects a malformed offset file with INVALID_CONFIG listing every field (the texts of the former zod schema)', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-offset-'));
     const path = join(dir, 'offset.json');
     const o = new OffsetFile(path, '123456789');
     writeFileSync(path, JSON.stringify({ version: 2, botId: 1, offset: 1.5, extra: true }));
@@ -203,26 +198,20 @@ describe('splitMessage (task-175)', () => {
 });
 
 describe('BotApi.sendMessage limit', () => {
+  const sent = () => json(200, { ok: true, result: { message_id: 1 } });
+
   it('sends the text as given up to Telegram\'s 4096 and cuts hard beyond, with no note', async () => {
-    const bodies: string[] = [];
-    const f = (async (_url: string | URL | Request, init?: RequestInit) => { bodies.push(JSON.parse(String(init!.body)).text); return json(200, { ok: true, result: { message_id: 1 } }); }) as typeof fetch;
-    const b = new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async () => undefined });
-    await b.sendMessage(1, 'a'.repeat(4096));
-    await b.sendMessage(1, 'b'.repeat(5000));
-    expect(bodies).toEqual(['a'.repeat(4096), 'b'.repeat(4096)]);
+    const r = api([sent, sent]);
+    await r.api.sendMessage(1, 'a'.repeat(4096));
+    await r.api.sendMessage(1, 'b'.repeat(5000));
+    expect(r.bodies.map((b) => b.text)).toEqual(['a'.repeat(4096), 'b'.repeat(4096)]);
   });
 
   it('sets parse_mode HTML only when asked; a "can\'t parse entities" 400 is recognised by its description', async () => {
-    const bodies: Record<string, unknown>[] = [];
-    const f = (async (_url: string | URL | Request, init?: RequestInit) => {
-      const body = JSON.parse(String(init!.body)) as Record<string, unknown>;
-      bodies.push(body);
-      return body.parse_mode ? json(400, { ok: false, description: "Bad Request: can't parse entities: Can't find end tag corresponding to start tag \"b\"" }) : json(200, { ok: true, result: { message_id: 1 } });
-    }) as typeof fetch;
-    const b = new BotApi({ token: TOKEN, fetch: f, errors: ERRORS, sleep: async () => undefined });
-    expect(await b.sendMessage(1, 'plain')).toBe(1);
-    const e = await fails(b.sendMessage(1, '<b>x', { html: true }));
-    expect(bodies.map((x) => x.parse_mode)).toEqual([undefined, 'HTML']);
+    const r = api([sent, () => json(400, { ok: false, description: "Bad Request: can't parse entities: Can't find end tag corresponding to start tag \"b\"" })]);
+    expect(await r.api.sendMessage(1, 'plain')).toBe(1);
+    const e = await fails(r.api.sendMessage(1, '<b>x', { html: true }));
+    expect(r.bodies.map((x) => x.parse_mode)).toEqual([undefined, 'HTML']);
     expect(e.code).toBe('NETWORK_RETRYABLE');
     expect(isParseEntitiesError(e)).toBe(true);
     expect(isParseEntitiesError(new ChannelError('NETWORK_RETRYABLE', 'Telegram Bot API sendMessage returned 400: Bad Request: chat not found'))).toBe(false);
@@ -231,8 +220,6 @@ describe('BotApi.sendMessage limit', () => {
 });
 
 describe('BotApi file uploads (task-177)', () => {
-  let dir = '';
-  afterEach(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
   /** A fake fetch keeping every request's URL, headers and multipart fields (the file as its name, type and text). */
   function uploads(answers: (() => Response)[]) {
@@ -252,7 +239,6 @@ describe('BotApi file uploads (task-177)', () => {
   }
 
   it('sendPhoto and sendDocument post multipart/form-data with chat_id, reply_parameters and the file read at send time', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-upload-'));
     writeFileSync(join(dir, 'shot.png'), 'first');
     const u = uploads([() => json(200, { ok: true, result: { message_id: 9 } }), () => json(200, { ok: true, result: { message_id: 10 } })]);
     writeFileSync(join(dir, 'shot.png'), 'PNGDATA');
@@ -268,7 +254,6 @@ describe('BotApi file uploads (task-177)', () => {
   });
 
   it('maps errors like a JSON call, waits out one 429, never leaks the token, and names a missing file', async () => {
-    dir = mkdtempSync(join(tmpdir(), 'tg-upload-'));
     const p = join(dir, 'a.txt');
     writeFileSync(p, 'x');
     expect((await fails(uploads([() => json(401, { ok: false })]).api.sendDocument(1, p))).code).toBe('AUTH_REQUIRED');

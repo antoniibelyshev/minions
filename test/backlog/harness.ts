@@ -135,10 +135,11 @@ export async function runCli(args: string[]): Promise<{ out: string; code: numbe
   const exit = process.exit.bind(process);
   process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
   const before = process.exitCode;
+  process.exitCode = 0; // an earlier run's code must not hide the same code now
   let code = 0;
   try {
     await program.parseAsync(['node', 'minions', ...args, '--json']);
-    code = process.exitCode === before ? 0 : Number(process.exitCode);
+    code = Number(process.exitCode);
   } catch (err) {
     code = (err as { exitCode?: number }).exitCode ?? 1;
   } finally {
