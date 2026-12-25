@@ -7,7 +7,6 @@
 // - The server's key is stored like the publisher's bot token: host only, never copied into a project.
 // - `chat` is always HUB_CHAT and a message id is the hub's id of the message, so an id of a bot used before is never edited.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomUUID } from 'node:crypto';
 import type { InlineKeyboard, TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { MinionsError } from '../core/errors.js';
 import type { HubButton, HubClient, HubEvent } from '../telegram/hub-client.js';
@@ -25,9 +24,12 @@ export class HubBot implements PublisherBot {
   private readonly current = new AsyncLocalStorage<{ answer: string | null; said: boolean }>();
   constructor(private readonly hub: Pick<HubClient, 'send' | 'edit'>) {}
 
-  /** Returns the hub's id. A queued message counts as sent: the hub delivers it when Telegram is back. */
+  /**
+   * Returns the hub's id. A queued message counts as sent: the hub delivers it when Telegram is back. No idempotency key:
+   * a send is never retried, and a question asked again has new buttons, so the hub must not answer with the old message.
+   */
   async sendMessage(_chat: number, text: string, o: { keyboard?: InlineKeyboard } = {}): Promise<number> {
-    const r = await this.hub.send(text, { format: 'plain', wait: 25, idempotency_key: randomUUID(), ...(o.keyboard ? { buttons: buttons(o.keyboard) } : {}) });
+    const r = await this.hub.send(text, { format: 'plain', wait: 25, ...(o.keyboard ? { buttons: buttons(o.keyboard) } : {}) });
     if (r.status === 'failed' || r.status === 'deleted') throw new MinionsError('PRECONDITION', `telegram-hub could not send it: ${r.error ?? r.status}`);
     this.markSaid();
     return r.id;

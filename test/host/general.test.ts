@@ -283,6 +283,7 @@ describe('on telegram-hub', () => {
     const h = onHub({ requests });
     await h.run(() => []);
     expect(h.sent()).toEqual([expect.objectContaining({ buttons: [expect.any(Array)] })]);
+    expect(h.sent()[0]).not.toHaveProperty('idempotency_key'); // a question asked again is a new message with new buttons
     expect(h.edits()).toEqual([]); // its message ids mean nothing here
     expect((await fileStateStore.load()).prompts).toHaveLength(1);
   });
