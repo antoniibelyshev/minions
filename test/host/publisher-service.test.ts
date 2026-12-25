@@ -73,6 +73,27 @@ describe('publisher service unit', () => {
     expect(existsSync(publisherPaths().serviceJson)).toBe(false);
   });
 
+  it('a PATH without tmux, claude, git or node: a first install warns, a working service file is kept (also at another path)', async () => {
+    const dir = (name: string, tools: string[]) => {
+      mkdirSync(join(home.root, name), { recursive: true });
+      for (const t of tools) writeFileSync(join(home.root, name, t), '', { mode: 0o755 });
+      return join(home.root, name);
+    };
+    const { host, calls } = fakeHost('linux');
+    const on = (PATH: string, xdg = 'x'): ServiceHost => ({ ...host, nodeDir: dir('node', ['node']), env: { ...host.env, PATH, SSH_AUTH_SOCK: '/agent', XDG_CONFIG_HOME: join(home.root, xdg) } });
+    const [good, bad] = [dir('good', ['tmux', 'claude', 'git']), dir('bad', ['git'])];
+    const lacks = expect.stringMatching(/tmux, claude not found on the PATH of this shell \(.*bad\)/);
+    expect(await installPublisherService(on(bad))).toMatchObject({ action: 'installed', warnings: [lacks] });
+    const { path } = await installPublisherService(on(good));
+    const file = readFileSync(path!, 'utf8');
+    calls.length = 0;
+    for (const xdg of ['x', 'y']) expect(await installPublisherService(on(bad, xdg))).toMatchObject({ action: 'unchanged', path, warnings: [lacks] });
+    expect(calls.filter((c) => /restart|disable|reload/.test(c))).toEqual([]);
+    await installPublisherService(on(bad), { restart: true }); // a new token: restarted on the file it had
+    expect(calls.filter((c) => c.includes(' restart '))).toHaveLength(1);
+    expect(readFileSync(path!, 'utf8')).toBe(file);
+  });
+
   it('systemd: enables and restarts the user unit, and warns about linger and a missing ssh-agent', async () => {
     const { host, calls } = fakeHost('linux', (cmd) => (cmd === 'loginctl' ? { stdout: 'no\n' } : {}));
     const r = await installPublisherService(host);

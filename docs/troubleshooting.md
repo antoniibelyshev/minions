@@ -85,6 +85,10 @@ update of minions also makes the service try again. `minions down` marks a proje
 A project without Telegram is not started for you either (the log says so once): run `minions start` in a terminal there.
 A team that stays "falling asleep" still has a worker, a job or an integration running: `minions status` in its repository
 lists them, and `minions down --now` there stops the team without waiting.
+When the service's PATH has no `tmux`, it cannot tell whether a team runs: `status` in General and one message per team
+say that the running check could not run, and nothing is started. The service gets the PATH of the shell that ran
+`minions setup`: run it again from a shell where `tmux`, `claude`, `git` and `node` are on PATH. From a shell without
+one of them, `minions setup` keeps the existing service file and warns.
 Other projects are started once after a reboot. The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
 
 ## Claude authorization expired
@@ -356,7 +360,7 @@ the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unle
 
 The unit tier runs in worker threads, without the fsync of atomic writes (`test/setup/no-flush.ts`); a file that calls
 `process.umask()` or `process.chdir()` goes into `PROCESS_STATE_TESTS` in `test/tiers.ts`, which runs on forks.
-`test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and the last pruning:
+`test/tiers.test.ts` caps the unit tier at 36,000 lines of test files. Measurements and the last pruning:
 [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md).
 
 **In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests

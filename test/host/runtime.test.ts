@@ -204,6 +204,10 @@ describe('host runtime processes', () => {
     expect(await h.down()).toBe(true);
     const sock = hostRuntimePaths(id).tmuxSocket;
     expect(calls).toEqual([['tmux', '-L', sock, 'has-session', '-t', 'coordinator'], ['tmux', '-L', sock, 'kill-server']]);
+    // 127 is also what `run` gives for ENOENT: the check did not run, which is not "no session".
+    const state = async (code: number) => new HostRuntime(await loadProjectJson(id), async () => ({ code, stdout: '', stderr: '' })).runState();
+    expect([await state(0), await state(1)]).toEqual([{ state: 'running' }, { state: 'stopped' }]);
+    expect(await state(127)).toEqual({ state: 'unknown', reason: expect.stringContaining('tmux was not found on PATH') });
   });
 
   it('host tools report versions and install hints', async () => {
