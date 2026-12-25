@@ -24,14 +24,15 @@
 // projects), /help. While a forum group is bound the same poll also feeds the projects' topics (topic-hub.ts).
 // The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
 import { randomBytes } from 'node:crypto';
-import { basename } from 'node:path';
+import { stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { hostRuntimePaths, publisherPaths } from '../core/paths.js';
+import { hostRuntimePaths, projectPaths, publisherPaths } from '../core/paths.js';
 import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type BotApiOptions, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
@@ -39,7 +40,7 @@ import { publisherOnHub, readPublisherToken } from './credentials.js';
 import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
 import { HUB_CHAT, HUB_SERVER_CONSUMER, HubBot, hubUpdate } from './server-hub.js';
 import { HOST_GIT } from './discovery.js';
-import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, projectConfigPath, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
 import { INTEGRATION_TRAILER_TASK } from '../runtime/integration.js';
@@ -56,6 +57,8 @@ import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingAppr
 
 /** How often the open publish requests of every project are read (between long polls). */
 export const POLL_REQUESTS_MS = 60_000;
+/** How often the heartbeat's push facts are read again when no config file changed. */
+const AUTH_FACTS_MS = 10 * 60_000;
 /** Long-poll seconds per getUpdates call. */
 export const LONG_POLL_SECS = 25;
 /** A prompt nobody answered is dropped (its buttons answer "expired") after this long. */
@@ -882,6 +885,7 @@ async function serve(o: {
 
 async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub | null, bot: BotApi): Promise<number | null> {
   const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: o.group ?? undefined, ops: o.ops, log: o.log });
+  const facts = authFacts(core);
   const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
   let offset = await offsetFile.load().catch(() => undefined);
   let nextScan = 0;
@@ -898,9 +902,10 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
     try {
       await hub?.listen();
       if (Date.now() >= nextScan) {
-        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log, queue: o.queue });
+        const projects = await o.ops.projects();
+        await runProjectPasses(projects, o.passes, { publisher: core, log: o.log, queue: o.queue });
         nextScan = Date.now() + POLL_REQUESTS_MS;
-        await o.beat('running', `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`, o.botId, await authFacts(core, o.ops));
+        await o.beat('running', `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`, o.botId, await facts(projects));
       }
       const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: hub ? HUB_UPDATES : ['message', 'callback_query'], signal: o.signal });
       // The projects' updates are on disk before the offset moves; when that fails, Telegram sends them again.
@@ -930,6 +935,7 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
   const hub = new HubClient({ ...parseHubCredential(o.token)!, consumer: HUB_SERVER_CONSUMER, fetch: o.fetch as typeof fetch | undefined });
   const bot = new HubBot(hub);
   const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: HUB_CHAT, ops: o.ops, log: o.log });
+  const facts = authFacts(core);
   await core.moveQuestions();
   let nextScan = 0;
   let failures = 0;
@@ -942,9 +948,10 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
     try {
       // Also while the hub is down: the teams are started and watched from here.
       if (Date.now() >= nextScan) {
-        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log, queue: o.queue });
+        const projects = await o.ops.projects();
+        await runProjectPasses(projects, o.passes, { publisher: core, log: o.log, queue: o.queue });
         nextScan = Date.now() + POLL_REQUESTS_MS;
-        await o.beat('running', 'telegram-hub', o.botId, await authFacts(core, o.ops));
+        await o.beat('running', 'telegram-hub', o.botId, await facts(projects));
       }
       if (!menu) { await hub.setCommands(GENERAL_MENU); menu = true; }
       for (const e of await hub.events(LONG_POLL_SECS, o.signal)) {
@@ -966,16 +973,29 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
   }
 }
 
-/** Per project: how a push would authenticate in this process, and the last problem (the heartbeat for doctor). */
-async function authFacts(core: PublisherCore, ops: PublisherOps): Promise<Heartbeat['projects']> {
-  const out: Heartbeat['projects'] = {};
-  for (const p of await ops.projects().catch(() => [])) {
-    const project = await loadProjectJson(p.projectId).catch(() => null);
-    if (!project) continue;
-    const deployKey = await publishSettings(project).then((s) => s.deployKey, () => null);
-    out[p.projectId] = { auth: pushAuthFacts(await remoteUrlOf(project.repoPath).catch(() => null), publishEnv({}), deployKey), lastError: core.lastErrors.get(p.projectId) ?? null };
-  }
-  return out;
+/**
+ * Per project: how a push would authenticate in this process, and the last problem (the heartbeat for doctor). The first
+ * is read again when the project's config or git config changed, and every AUTH_FACTS_MS.
+ */
+function authFacts(core: PublisherCore): (projects: PublisherProject[]) => Promise<Heartbeat['projects']> {
+  const cache = new Map<string, { auth: ReturnType<typeof pushAuthFacts>; seen: string; until: number }>();
+  return async (projects) => {
+    const out: Heartbeat['projects'] = {};
+    for (const p of projects) {
+      const project = p.project ?? await loadProjectJson(p.projectId).catch(() => null);
+      if (!project) continue;
+      const files = [projectConfigPath(project), projectPaths(p.projectId).configLocalJson, join(project.gitCommonDir, 'config')];
+      const seen = (await Promise.all(files.map((f) => stat(f).then((s) => s.mtimeMs, () => 0)))).join();
+      let facts = cache.get(p.projectId);
+      if (!facts || facts.seen !== seen || Date.now() >= facts.until) {
+        const deployKey = await publishSettings(project).then((s) => s.deployKey, () => null);
+        facts = { auth: pushAuthFacts(await remoteUrlOf(project.repoPath).catch(() => null), publishEnv({}), deployKey), seen, until: Date.now() + AUTH_FACTS_MS };
+        cache.set(p.projectId, facts);
+      }
+      out[p.projectId] = { auth: facts.auth, lastError: core.lastErrors.get(p.projectId) ?? null };
+    }
+    return out;
+  };
 }
 
 // ---------------------------------------------------------------- the owner's terminal
