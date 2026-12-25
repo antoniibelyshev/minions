@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ files: new Map<string, { repoPath: string }>(), loads: [] as string[] }));
+const h = vi.hoisted(() => ({ files: new Map<string, { repoPath: string; runtime?: 'host' }>(), loads: [] as string[] }));
 vi.mock('../../src/host/registry.js', async (orig) => ({
   ...(await orig<typeof import('../../src/host/registry.js')>()),
   loadRegistry: async () => ({ version: 1, projects: Object.fromEntries([...h.files.keys()].map((id) => [id, { gitCommonDir: '/g', repoPath: '/r', visibility: 'shared' }])) }),
@@ -14,7 +14,8 @@ vi.mock('../../src/host/project.js', async (orig) => ({
   loadEffectiveConfig: async () => ({ config: { publish: { mode: 'pr' } }, sources: {} }),
 }));
 
-const { realOps } = await import('../../src/host/publisher.js');
+const { applyFromTerminal, realOps } = await import('../../src/host/publisher.js');
+const { LAST_CLONE_COMMIT, loadProjectJson } = await import('../../src/host/project.js');
 
 beforeEach(() => { h.files.clear(); h.loads.length = 0; });
 
@@ -49,5 +50,25 @@ describe('realOps project.json loading', () => {
     h.files.set('p1', { repoPath: '/repos/one' });
     await realOps().mode({ projectId: 'p1', name: 'one', repoPath: '/repos/one', baseBranch: 'main' });
     expect(h.loads).toEqual(['p1']);
+  });
+});
+
+describe('a leftover project without the checkout layout', () => {
+  it('is not published: the refusal names the move and the last version able to do it, in chat and in the terminal', async () => {
+    h.files.set('p1', { repoPath: '/repos/one', runtime: 'host' });
+    const ops = realOps();
+    const [p] = await ops.projects();
+    const r = await ops.prepare(p!, 'a'.repeat(40));
+    expect(r.plan).toBeNull();
+    expect(LAST_CLONE_COMMIT).toMatch(/^[0-9a-f]{40}$/);
+    expect(r.error).toContain('`minions upgrade --server`');
+    expect(r.error).toContain(`The last minions version able to do that is github:antoniibelyshev/minions#${LAST_CLONE_COMMIT}`);
+
+    const marked: string[] = [];
+    const request = { id: 'cr_1', kind: 'publish', status: 'proposed', reason: null, payload: { sha: 'a'.repeat(40), base: 'main', tasks: [] } };
+    await expect(applyFromTerminal(await loadProjectJson('p1'), 'cr_1', {
+      confirm: async () => true, ops: { ...ops, requests: async () => [request as never], mark: async (_p, _id, status) => { marked.push(status); } },
+    })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining(LAST_CLONE_COMMIT) });
+    expect(marked).toEqual([]);
   });
 });

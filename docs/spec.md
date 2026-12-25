@@ -94,7 +94,7 @@ One runtime per project: the coordinator, native subagents, Git worktrees, backl
 
 ## Repository access
 
-The agents never touch the user's checkout. Dirty or unpushed host changes are not imported implicitly; `minions import` copies committed history of the base branch (a Git bundle) into the runtime clone. Delivered branches reach the user through `minions pull` into `refs/remotes/minions/*`. minions' own git calls in the clone run with a neutralized config (no hooks, filters, askpass or ssh commands).
+The agents never touch the user's checkout. Dirty or unpushed host changes are not imported implicitly; `minions import` copies committed history of the base branch (a Git bundle) into the runtime clone. With `layout: "checkout"` the agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls in the clone run with a neutralized config (no hooks, filters, askpass or ssh commands).
 
 ## Credentials and authentication
 

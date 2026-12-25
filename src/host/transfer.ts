@@ -1,7 +1,7 @@
 // Explicit repository transfer between the owner's checkout and the runtime workspace via Git bundles (spec §3A "Repository access").
-// Import copies committed history of the base branch only; export (`minions pull`) fetches agent branches into
+// Import copies committed history of the base branch only; exportRepo fetches agent branches into
 // refs/remotes/minions/* on the host, naming delivered/landed tasks minions/task-<id> (never touches local branches or the
-// working tree; the base fast-forward of `minions pull` is src/host/pull.ts).
+// working tree).
 import { chmod, lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -168,7 +168,7 @@ async function minionsRefs(runner: Runner, repo: string): Promise<Map<string, st
 
 export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ExportResult> {
   // The fetch below would overwrite minions/<base>, where this project's landings are.
-  if (project.layout) throw new MinionsError('PRECONDITION', 'The agents of this project work in your repository: there is nothing to pull.', `To take waiting work, run \`git merge --ff-only minions/${project.baseBranch}\` in your checkout.`);
+  if (project.layout) throw new MinionsError('PRECONDITION', 'The agents of this project work in your repository: there is nothing to export.', `To take waiting work, run \`git merge --ff-only minions/${project.baseBranch}\` in your checkout.`);
   const runner = opts.runner ?? run;
   const repo = opts.repoPath ?? project.repoPath;
   const { target } = opts;
@@ -199,7 +199,7 @@ export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; 
   const tasks: ExportResult['tasks'] = [];
   for (const t of taskRefs(data.tasks, new Set(fetched.keys()))) {
     const sha = fetched.get(t.source)!;
-    await runner('git', [...HOST_GIT, 'update-ref', '-m', 'minions pull', t.ref, sha], { cwd: repo, timeoutMs: 60_000 });
+    await runner('git', [...HOST_GIT, 'update-ref', '-m', 'minions export', t.ref, sha], { cwd: repo, timeoutMs: 60_000 });
     tasks.push({ ...t, sha });
   }
   const after = await minionsRefs(runner, repo);

@@ -22,7 +22,8 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunResult } from '../core/exec.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT } from './discovery.js';
-import { inTheWayList, TRACKED_STATUS, untrackedInTheWay } from './pull.js';
+import { TRACKED_STATUS } from './pull.js';
+import { inTheWayList, untrackedInTheWay } from '../runtime/team-base.js';
 import type { Runner } from '../core/exec.js';
 import { shellQuote } from './setup.js';
 import type { ExportResult } from './transfer.js';
@@ -157,7 +158,7 @@ export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> 
   const exported = opts.dryRun ? null : (await opts.exportRepo()).changes;
   const r = await fastForwardHost(git, {
     repo: opts.repo, branch, target, label: '--from-container', reflog: 'minions upgrade --from-container: fast-forward', rerun: 'minions upgrade --from-container', dryRun: !!opts.dryRun,
-    missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the runtime state.' : `The runtime has no ${opts.baseBranch} branch to take.`,
+    missingHint: opts.dryRun ? 'Without --dry-run the upgrade fetches it first.' : `The runtime has no ${opts.baseBranch} branch to take.`,
   });
   return { source: 'container', ...r, exported };
 }
