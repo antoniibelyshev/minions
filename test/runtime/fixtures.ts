@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { BacklogAdapter, CreateTaskInput, ScopeFilter, Task, TaskStatus } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -141,6 +141,24 @@ export function result(over: Record<string, unknown> & { branch: string; headSha
     checks: [{ command: 'npm test', outcome: 'pass' }], acceptanceEvidence: [{ criterion: 'works', evidence: 'test passes' }],
     findings: [], nextAction: 'continue', ...over,
   };
+}
+
+/** The error `p` rejects with; fails when it resolves. */
+export async function rejection(p: Promise<unknown>): Promise<MinionsError> {
+  try { await p; } catch (e) { return e as MinionsError; }
+  throw new Error('expected a rejection');
+}
+
+/** One stage of a task: claims it, commits `files` in the brief's worktree and records a result (`over` its fields). */
+export async function runStage(env: Env, id: string, role: string | undefined, files: string[] = [], over: Record<string, unknown> = {}) {
+  const brief = await env.sched.claim(id, role);
+  let head = brief.expectedHead;
+  for (const file of files) {
+    mkdirSync(dirname(join(brief.worktree, file)), { recursive: true });
+    head = commitFile(brief.worktree, file, `work ${Math.random()}`);
+  }
+  const r = await env.sched.record(brief.leaseId, result({ branch: brief.branch, headSha: head, modifiedPaths: files, ...over }));
+  return { brief, head, r };
 }
 
 /**

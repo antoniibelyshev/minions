@@ -15,13 +15,14 @@ describe('runtime DB upgrade from an older schema', () => {
     openDb(p.db).close();
     const raw = new DatabaseSync(p.db);
     raw.exec("INSERT INTO events (kind, task_id, data_json, at) VALUES ('keep', NULL, NULL, 'now')");
-    raw.exec('DROP TABLE outbox; DROP TABLE task_stages; ALTER TABLE leases DROP COLUMN harness');
+    raw.exec('DROP INDEX events_kind_at; DROP TABLE outbox; DROP TABLE task_stages; ALTER TABLE leases DROP COLUMN harness');
     raw.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
     raw.close();
     const db = openDb(p.db);
     try {
       expect(db.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
       for (const t of ['outbox', 'task_stages']) expect(db.get(`SELECT count(*) AS c FROM ${t}`)).toEqual({ c: 0 });
+      expect(db.get("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'events_kind_at'")).toBeDefined();
       expect(db.get<{ c: number }>("SELECT count(*) AS c FROM events WHERE kind = 'keep'")!.c).toBe(1);
     } finally { db.close(); }
   });
