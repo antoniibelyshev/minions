@@ -42,6 +42,7 @@ import { fastForwardBase } from './pull.js';
 import { loadRegistry } from './registry.js';
 import { agentWritableDirs, agentWritableHit, HostRuntime, realPathOf, runtimeOf } from './runtime.js';
 import { shellQuote } from './setup.js';
+import { readRuntime, type TickReads } from './tick-reads.js';
 import { exportRepo, parseEnvelope } from './transfer.js';
 import type { FleetUpgradeReport } from './upgrade.js';
 import { applyCli, checkCli, detectInstalled, isMinionsCheckout, type InstalledCli } from './upgrade-source.js';
@@ -298,13 +299,13 @@ async function mark(o: UpdateDeps, projects: PublisherProject[], u: Update, stat
 const statusOf = async (exec: Exec) => parseEnvelope<Partial<StatusReport>>(await exec(['minions', 'status', '--json']), 'status');
 
 /** The open upgrade requests the pass applies, oldest first. */
-async function openUpgrades(o: UpdateDeps, projects: PublisherProject[], log: PassContext['log']) {
+async function openUpgrades(o: UpdateDeps, projects: PublisherProject[], log: PassContext['log'], reads: TickReads | null = null) {
   const open: { p: PublisherProject; exec: Exec; r: ChangeRequestView }[] = [];
   for (const p of projects) {
     try {
       const exec = await o.handle(p);
       if (!exec) continue;
-      const d = parseEnvelope<{ requests?: ChangeRequestView[] }>(await exec(['minions', 'settings', 'requests', '--json']), 'settings requests');
+      const d = parseEnvelope<{ requests?: ChangeRequestView[] }>(await readRuntime(reads, p, 'requests', exec), 'settings requests');
       for (const r of d.requests ?? []) {
         if (r.kind !== 'upgrade' || (r.status !== 'proposed' && !ownerApproved(r)) || !isChangeRequestId(r.id)) continue;
         if (upgradePayloadOf(r.payload ?? {}).sync) continue; // the owner applies it: `minions upgrade --from-container`
@@ -315,12 +316,17 @@ async function openUpgrades(o: UpdateDeps, projects: PublisherProject[], log: Pa
   return open.sort((a, b) => String(a.r.createdAt).localeCompare(String(b.r.createdAt)));
 }
 
-/** The update to start (the oldest open request, with every project idle), why it waits, or null when none is open. */
-async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContext): Promise<Update | string | null> {
-  const [first, ...newer] = await openUpgrades(o, projects, ctx.log);
+/**
+ * The update to start (the oldest open request, with every project idle), why it waits, or null when none is open.
+ * The tick's shared reads settle the usual cases (none, or it waits). They may be old by now (the queue ran a start
+ * first), so an update never starts from them: everything is read again.
+ */
+async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContext, reads: TickReads | null = ctx.reads ?? null): Promise<Update | string | null> {
+  const [first, ...newer] = await openUpgrades(o, projects, ctx.log, reads);
   if (!first) return null;
-  const { watch, waits } = await survey(o, projects, true);
+  const { watch, waits } = await survey(o, projects, true, reads);
   if (waits) return `request ${first.r.id} waits${waits}`;
+  if (reads) return take(o, projects, ctx, null);
   for (const x of newer) {
     await markRequest(x.exec, x.r.id, 'expired', `superseded by ${first.r.id}`).catch((e: unknown) => ctx.log(`host service: ${x.p.name}: ${errText(e)}`));
   }
@@ -328,7 +334,7 @@ async function take(o: UpdateDeps, projects: PublisherProject[], ctx: PassContex
 }
 
 /** The coordinators that run now; with `idle`, stops at the first project that is not idle and says why (`waits`). */
-async function survey(o: UpdateDeps, projects: PublisherProject[], idle: boolean): Promise<{ watch: Update['watch']; waits: string | null }> {
+async function survey(o: UpdateDeps, projects: PublisherProject[], idle: boolean, reads: TickReads | null = null): Promise<{ watch: Update['watch']; waits: string | null }> {
   const watch: Update['watch'] = [];
   const registry = (await loadRegistry()).projects;
   for (const p of projects) {
@@ -338,7 +344,7 @@ async function survey(o: UpdateDeps, projects: PublisherProject[], idle: boolean
     try {
       const exec = await o.handle(p);
       if (!exec) continue;
-      s = await statusOf(exec);
+      s = parseEnvelope<Partial<StatusReport>>(await readRuntime(reads, p, 'status', exec), 'status');
     } catch (e) {
       if (!idle || !(await o.running(p).catch(() => true))) continue; // a stopped project does not block the others
       return { watch, waits: `: the status of ${p.name} is unreadable (${errText(e)})` };

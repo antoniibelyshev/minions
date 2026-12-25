@@ -23,7 +23,9 @@ vi.mock('node:readline/promises', () => ({ createInterface: () => ({ question: a
 vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] }));
 import { hostRuntimePaths } from '../../src/core/paths.js';
 import { handleGeneral } from '../../src/host/general.js';
-import { backgroundQueue, realOps, runProjectPasses, type PublisherCore } from '../../src/host/publisher.js';
+import { approvalPass } from '../../src/host/approval-pass.js';
+import { fileTasksPass } from '../../src/host/fleet-pass.js';
+import { backgroundQueue, observationPass, publishPass, PublisherCore, realOps, runProjectPasses, type PublisherState } from '../../src/host/publisher.js';
 import { autostartFile, realAutostartDeps } from '../../src/host/autostart.js';
 import { loadRegistry, outsideRepo, updateRegistry } from '../../src/host/registry.js';
 import { sleepPass } from '../../src/host/sleep.js';
@@ -46,7 +48,7 @@ async function team(name: string, topicId: number | undefined): Promise<Team> {
   const paths = hostRuntimePaths(id); // a runtime that was started before
   mkdirSync(paths.bin, { recursive: true });
   writeFileSync(paths.minionsShim, '');
-  return { id, name, repo, db: openDb(join(home.root, `${name}.db`)), live: true, dispatcher: true, workers: 0, jobs: [], stops: 0 };
+  return { id, name, repo, db: openDb(join(paths.state, 'minions.db')), live: true, dispatcher: true, workers: 0, jobs: [], stops: 0 };
 }
 
 /** The runtime's CLI. */
@@ -256,6 +258,49 @@ describe('update in General', () => {
     expect(service.told.slice(2)).toEqual([expect.stringMatching(/^Minions was already at the newest version/), 'shop is awake.']);
     expect([shop.live, blog.live]).toEqual([true, false]);
     expect(requests()).toEqual([[], [[reason, 'applied']]]);
+  });
+});
+
+describe('runtime reads of the minute pass', () => {
+  it('one read of each kind per project and tick, shared by the passes; none for a sleeping project until its DB changes', async () => {
+    const { shop, blog } = teams;
+    let st: PublisherState = { version: 1, prompts: [], handled: [] };
+    const asked: string[] = [];
+    const core = new PublisherCore({
+      ownerId: 1, ops: realOps(), state: { load: async () => structuredClone(st), save: async (s) => { st = structuredClone(s); } },
+      bot: { sendMessage: async (_c, text) => asked.push(text), editMessageText: async () => undefined, answerCallbackQuery: async () => undefined },
+    });
+    const calls: string[] = [];
+    const { run } = fake;
+    fake.run = async (cmd, args, cwd) => {
+      const t = [shop, blog].find((x) => hostRuntimePaths(x.id).minionsShim === cmd);
+      if (t) calls.push(`${t.name} ${args.join(' ')}`);
+      return run(cmd, args, cwd);
+    };
+    const passes = [publishPass, sleepPass(), observationPass(), fileTasksPass(), approvalPass(), updatePass()];
+    const minute = async () => {
+      calls.length = 0;
+      const queue = backgroundQueue((l) => asked.push(l));
+      await runProjectPasses(await realOps().projects(), passes, { publisher: core, log: () => undefined, queue });
+      await vi.waitFor(() => expect(queue.busy()).toBe(false));
+      return [...calls].sort();
+    };
+    const reads = (name: string) => [`${name} settings requests --json`, `${name} status --json`];
+
+    expect(await minute()).toEqual([...reads('blog'), ...reads('shop')]);
+    expect(await minute()).toEqual([...reads('blog'), ...reads('shop')]);
+
+    await cli(shop, 'down');
+    expect(await minute()).toEqual([...reads('blog'), ...reads('shop')]); // what it left open when it fell asleep
+    expect(await minute()).toEqual(reads('blog'));
+
+    blog.workers = 1; // the request waits: the update pass reads every project's requests and blog's status too
+    recordRequest(shop.db, { kind: 'upgrade', reason: 'owner: update from General' });
+    expect(await minute()).toEqual([...reads('blog'), ...reads('shop')]);
+    expect(asked).toEqual([expect.stringMatching(/^Upgrade shop\?/)]);
+    expect(await minute()).toEqual(reads('blog'));
+    expect(asked).toHaveLength(1);
+    expect(st.prompts).toHaveLength(1); // still open
   });
 });
 

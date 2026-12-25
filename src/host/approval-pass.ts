@@ -13,6 +13,7 @@ import { oneLine } from '../../packages/telegram-channel/src/index.js';
 import { issueApproval } from './approvals.js';
 import { loadProjectJson } from './project.js';
 import { runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
+import { readRuntime, type TickReads } from './tick-reads.js';
 import { parseEnvelope } from './transfer.js';
 
 export interface ApprovalDeps {
@@ -29,10 +30,10 @@ export function realApprovalDeps(): ApprovalDeps {
 export interface WaitingApproval { taskId: string; head: string; title?: string | null; detail: string | null }
 
 /** The integrations of the project that wait for a merge approval, or null when the runtime cannot be reached. */
-export async function waitingApprovals(d: ApprovalDeps, p: PublisherProject): Promise<WaitingApproval[] | null> {
+export async function waitingApprovals(d: ApprovalDeps, p: PublisherProject, reads?: TickReads): Promise<WaitingApproval[] | null> {
   const h = await d.handle(p);
   if (!h) return null;
-  const s = parseEnvelope<Partial<StatusReport>>(await h.exec(['minions', 'status', '--json']), 'status');
+  const s = parseEnvelope<Partial<StatusReport>>(await readRuntime(reads, p, 'status', h.exec), 'status');
   return (s.integration?.awaitingApproval ?? []).filter((w) => /^[A-Za-z0-9][\w.-]*$/.test(w.taskId) && /^[0-9a-f]{40}$/.test(w.head));
 }
 
@@ -61,5 +62,5 @@ export async function signAndQueue(d: ApprovalDeps, p: PublisherProject, a: { ta
 
 /** Off (the host command is the only way to approve) until `minions auth publisher` is done. */
 export function approvalPass(): ProjectPass {
-  return { name: 'approvals', run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanApprovals(project); } };
+  return { name: 'approvals', run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanApprovals(project, ctx.reads); } };
 }
