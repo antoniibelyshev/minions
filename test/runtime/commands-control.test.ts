@@ -2,12 +2,13 @@
 // commander program and the runtime DB (experiments.test.ts covers the rules). Nothing here spawns a process.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
+import type { Command } from 'commander';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { MinionsError } from '../../src/core/errors.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
+import { runRegistered } from '../run-cli.js';
 import { tmp } from './fixtures.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => ({
@@ -28,17 +29,7 @@ beforeAll(async () => {
 });
 afterAll(() => { vi.unstubAllEnvs(); });
 
-async function run(...args: string[]): Promise<string> {
-  const program = new Command().exitOverride().option('--json');
-  register(program);
-  const out: string[] = [];
-  const sink = (s: unknown) => { out.push(String(s)); return true; };
-  vi.spyOn(process.stdout, 'write').mockImplementation(sink);
-  vi.spyOn(process.stderr, 'write').mockImplementation(sink);
-  vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit'); }) as never);
-  try { await program.parseAsync(['node', 'minions', '--json', ...args]); } catch (e) { if ((e as Error).message !== 'exit') throw e; } finally { vi.restoreAllMocks(); process.exitCode = undefined; }
-  return out.join('');
-}
+const run = async (...args: string[]) => (await runRegistered(register, ['--json', ...args])).out;
 
 it('starts an experiment from the flags, lists it, and ends it with --end-experiment', async () => {
   const db = new RuntimeDb(runtimePaths().db);

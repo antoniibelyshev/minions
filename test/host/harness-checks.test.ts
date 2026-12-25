@@ -6,18 +6,7 @@ import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import type { WorkProbeReport } from '../../src/runtime/sandbox/probe.js';
 import type { SelfTestReport } from '../../src/runtime/sandbox/selftest.js';
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), 'coordinator\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 /** Until task-14.2 adds `harnesses` to the schema, a test injects it into the loaded effective config. */
 const injected: { harnesses?: unknown; roles?: Record<string, unknown> } = {};
