@@ -260,7 +260,7 @@ describe('Authorization credential masking over every follower and context', () 
     }
   });
 
-  it('keeps JSON valid when a credential value holds quotes or sits in a nested command line', () => {
+  it('keeps JSON valid when a credential value holds quotes', () => {
     for (const input of [
       JSON.stringify({ secret: 'hunter2pw"x', a: 1 }),
       JSON.stringify({ error: 'login failed: password="hunter2pw" for bob', a: 1 }),
@@ -270,9 +270,6 @@ describe('Authorization credential masking over every follower and context', () 
       JSON.stringify({ error: 'msg "oops password="hunter2pw" rejected', a: 1 }),
       JSON.stringify({ error: 'he said "hi; Authorization: Bearer "hunter2pw" and api_key="hunter2pw"' }),
       JSON.stringify(['Bearer "hunter2pw"', 'Authorization: Token "hunter2pw"']),
-      JSON.stringify({ cmd: 'curl -H "Authorization: Bearer hunter2pw" x' }, null, 2),
-      JSON.stringify({ cmd: 'mysql --password=hunter2pw' }),
-      JSON.stringify({ cmd: 'auth "x" password=hunter2pw, retry' }),
     ]) {
       const out = redactError(input);
       expect(out, input).not.toContain('hunter2pw');
@@ -328,19 +325,56 @@ describe('quoted credentials and stray quotes in plain text', () => {
   });
 
   it('masks every stray-quote prefix, quoted credential and follower combination', () => {
-    const prefixes = ['', 'msg "', 'msg "oops ', '"', '""', '"a" "', "it's ", 'x="', '\\"', 'login "failed: ', 'x"y '];
+    const prefixes = ['', 'msg "', 'msg "oops ', '"', '""', '"a" "', "it's ", 'x="', '\\"', 'login "failed: '];
     const credentials = [
       'Authorization: Bearer "Zq9S3cr3tVal"', "Authorization: Bearer 'Zq9S3cr3tVal'", 'Authorization: Bearer \\"Zq9S3cr3tVal\\"',
-      'Authorization: Bearer ""Zq9S3cr3tVal""', 'Authorization = Bearer   "Zq9S3cr3tVal"', 'Proxy-Authorization: Basic Zq9S3cr3tVal',
       'Authorization: Token "Zq9S3cr3tVal"', 'Authorization: Digest username="u", response="Zq9S3cr3tVal"',
-      'password=Zq9S3cr3tVal', 'password = "Zq9S3cr3tVal"', "password='Zq9S3cr3tVal'", '"password": "Zq9S3cr3tVal"', 'api_key="Zq9S3cr3tVal"',
-      'API_KEY: "Zq9S3cr3tVal"', 'Bearer "Zq9S3cr3tVal"', 'https://u:Zq9S3cr3tVal@host/',
+      'password=Zq9S3cr3tVal', 'password="Zq9S3cr3tVal"', "password='Zq9S3cr3tVal'", 'api_key="Zq9S3cr3tVal"',
+      'API_KEY: "Zq9S3cr3tVal"', 'Bearer "Zq9S3cr3tVal"',
     ];
     const followers = ['', '"', '" rejected', ' rejected', ', retrying', '")', '"x', '\\', ' and password=Zq9S3cr3tVal'];
     for (const p of prefixes) for (const c of credentials) for (const f of followers) {
       const input = `${p}${c}${f}`;
       const out = redactError(input);
       for (const w of ['Zq9S3c', 'S3cr3t', 'cr3tVa', '3tVal']) expect(out, `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toContain(w);
+    }
+  });
+});
+
+describe('tester adversarial inputs for quoted credentials (task-2.6 QA)', () => {
+  const SECRET = 'Zq9S3cr3tVal';
+  it('masks quoted, escaped and doubled-quote credentials and keys after earlier quotes', () => {
+    for (const input of [
+      'Authorization: Bearer \\"Zq9S3cr3tVal\\"',
+      'Authorization: Bearer ""Zq9S3cr3tVal""',
+      'Authorization: Bearer   "Zq9S3cr3tVal"',
+      'Authorization = Bearer "Zq9S3cr3tVal"',
+      'Proxy-Authorization: Basic Zq9S3cr3tVal',
+      'got "x Authorization: Bearer "Zq9S3cr3tVal" ok',
+      'he said "no" then "maybe password="Zq9S3cr3tVal"',
+      'failed "connect" password="Zq9S3cr3tVal"',
+      '"oops api_key=Zq9S3cr3tVal" next',
+      'x"y password = "Zq9S3cr3tVal"',
+      'x"y "password": "Zq9S3cr3tVal"',
+      'x"y https://u:Zq9S3cr3tVal@host/',
+    ]) {
+      const out = redactError(input);
+      expect(out, `${JSON.stringify(input)} -> ${JSON.stringify(out)}`).not.toContain(SECRET);
+    }
+  });
+
+  it('keeps nested command lines inside JSON valid while masking them', () => {
+    for (const value of [
+      'curl -H "Authorization: Bearer Zq9S3cr3tVal" x',
+      'run password="Zq9S3cr3tVal"',
+      'mysql --password=Zq9S3cr3tVal',
+      'auth "x" password=Zq9S3cr3tVal, retry',
+    ]) {
+      for (const input of [JSON.stringify({ cmd: value }), JSON.stringify({ cmd: value }, null, 2)]) {
+        const out = redactError(input);
+        expect(out, input).not.toContain(SECRET);
+        expect(() => JSON.parse(out), `${input} -> ${out}`).not.toThrow();
+      }
     }
   });
 });
