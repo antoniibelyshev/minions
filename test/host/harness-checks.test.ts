@@ -79,8 +79,8 @@ describe('harnessChecks', () => {
     expect(parseWorkProbe({ code: 0, stdout: JSON.stringify({ ok: true, data: report() }), stderr: '' })).toEqual(report());
   });
 
-  it('skips: host runtime fails (process harnesses need Docker), container down or Docker missing warns', () => {
-    expect(harnessSkipChecks(view, 'host-runtime')[0]).toMatchObject({ status: 'fail', detail: expect.stringContaining('only in the Docker runtime') });
+  it('skips: host runtime fails (it refuses process harnesses), container down or Docker missing warns', () => {
+    expect(harnessSkipChecks(view, 'host-runtime')[0]).toMatchObject({ status: 'fail', detail: 'the host runtime refuses process harnesses', hint: expect.stringContaining('minions settings') });
     expect(harnessSkipChecks(view, 'not-running')[0]).toMatchObject({ status: 'warn', detail: 'skipped: container not running' });
     expect(harnessSkipChecks(view, 'no-docker')[0]).toMatchObject({ status: 'warn', detail: 'skipped: Docker unavailable' });
   });

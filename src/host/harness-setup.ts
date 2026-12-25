@@ -134,8 +134,8 @@ export async function harnessStep(x: HarnessStepInput): Promise<HarnessStepResul
   const keepDetail = onProcess.length ? `harnesses.default ${current}; on a process harness: ${onProcess.join(', ')}` : 'every worker runs on Claude Code';
   if (x.hostRuntime) {
     return onProcess.length
-      ? { status: 'kept', detail: `${keepDetail}; the host runtime refuses process harnesses (\`work run\` needs the Docker runtime)`, later }
-      : { status: 'skipped', detail: 'the host runtime runs every worker on Claude Code (process harnesses need the Docker runtime)' };
+      ? { status: 'kept', detail: `${keepDetail}; the host runtime refuses process harnesses`, later }
+      : { status: 'skipped', detail: 'the host runtime runs every worker on Claude Code' };
   }
   if (!io) return onProcess.length || current !== 'claude' ? { status: 'kept', detail: keepDetail } : { status: 'skipped', detail: keepDetail, later };
 
