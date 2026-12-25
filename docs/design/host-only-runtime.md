@@ -201,10 +201,11 @@ unreachable code (see Trade-offs, point 6).
 
 ## Migration of a Docker project
 
-The owner runs this once per Docker project, **on the last Docker-capable release** (the version before F-1 lands;
-the F-1 release notes name it), from the repository checkout:
+The owner runs this once per Docker project, **on the last Docker-capable release** (the commit on
+`main` before F-1 landed; `LAST_DOCKER_COMMIT` in host/project.ts), from the repository checkout:
 
 ```sh
+npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#410c1cbc5646a4e77f8d85f72e80920e9efb6b00
 minions pause --drain                 # wait until `minions status` shows no active workers
 minions pull                          # agents' branches into refs/remotes/minions/*; base fast-forwarded when clean
 minions export --state                # prints the archive path (backlog, notes, briefs, results, DB snapshot)
@@ -227,7 +228,7 @@ fold into `runtime set`. That fold was never built, and with F1 it is not needed
 **What the new CLI does with a Docker project** (`runtime` missing or `"docker"`): `start`, `upgrade`, `down`, `import`,
 `export`, `pull`, `status`, `settings`, `auth`, `channel` and `mode` refuse with `INCOMPATIBLE_RUNTIME`. The message is
 "This project uses the Docker runtime, which this minions version no longer supports.", and the hint gives the steps
-above, starting with `npm install -g minions@<last Docker version>`. `doctor` reports the same as a `runtime` fail.
+above, starting with the install from GitHub. `doctor` reports the same as a `runtime` fail.
 `status --all` lists the project as `docker (migrate)`. `uninstall` works and prints the volume names. Nothing is
 converted automatically. Projects created with the new CLI are always host.
 
