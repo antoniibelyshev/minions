@@ -1,15 +1,16 @@
 // The Telegram gateway (docs/design/autonomy.md Decision 7): owner messages routed without a model, due items sent as
 // threaded replies and polls, the sessions index, topics and handovers.
-import { readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Task, TaskStatus } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { isGatewayLaunch } from '../../src/runtime/coordinator.js';
+import { hostHardeningFromEnv, isGatewayLaunch } from '../../src/runtime/coordinator.js';
 import { BUDGET_USAGE, DASHBOARD_USAGE, deliverDue, formatSessionsIndex, GATEWAY_COMMANDS, handoverSession, parseBudgetCommand, parseDashboardCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
-import { GENERAL_SESSION_NOTE, threadSessionNote } from '../../src/runtime/router-prompt.js';
-import { taskSessionPromptNote } from '../../src/runtime/sessions.js';
+import { runtimePaths } from '../../src/runtime/paths.js';
+import { GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE, withSessionKey } from '../../src/runtime/router-prompt.js';
+import { buildSessionCommand, TASK_SESSION_NOTE } from '../../src/runtime/sessions.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
@@ -539,10 +540,32 @@ describe('gateway: files after the text (task-177)', () => {
   });
 
   it('every headless session prompt tells the coordinator when and how to send files', () => {
-    for (const note of [GENERAL_SESSION_NOTE, threadSessionNote('thread:1'), taskSessionPromptNote('task-7')]) {
+    for (const note of [GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE, TASK_SESSION_NOTE]) {
       expect(note).toContain('--file <absolute path>');
       expect(note).toContain('QA screenshot');
       expect(note).toContain('Never send secrets');
     }
   });
+});
+
+// Headless sessions share one cached prompt prefix (task-290.1): two of a kind differ only in their config dir and key.
+it.each([['task:task-57', 'task:task-290.1', TASK_SESSION_NOTE], ['thread:100', 'thread:2000000000417', THREAD_SESSION_NOTE]])('%s and %s get the same prompt and settings', async (a, b, note) => {
+  const root = tmp('minions-session-prefix-');
+  for (const d of ['bin', 'plugin', 'secrets', 'scratch']) mkdirSync(join(root, d));
+  writeFileSync(join(root, 'bin', 'claude'), '', { mode: 0o755 }); // looked up, never started
+  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'session prompt\n');
+  const env = { PATH: join(root, 'bin'), HOME: join(root, 'home'), MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'),
+    MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') };
+  const paths = runtimePaths(env);
+  writeFileSync(paths.claudeHeadlessTokenFile, `sk-ant-oat01-${'A'.repeat(80)}`, { mode: 0o600 });
+  const build = (key: string) => buildSessionCommand(defaults(), key, { method: 'login', paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
+  const [x, y] = [await build(a), await build(b)];
+  expect(x.args[x.args.indexOf('--append-system-prompt') + 1]!.endsWith(note)).toBe(true);
+  expect(x.flagSettings).toHaveProperty('sandbox');
+  expect(y.args).toEqual(x.args); // the prompt and --settings included
+  expect([y.flagSettings, y.userSettings]).toEqual([x.flagSettings, x.userSettings]);
+  expect(y.env).toEqual({ ...x.env, CLAUDE_CONFIG_DIR: y.configDir, MINIONS_SESSION: b, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  // The key travels in the messages instead; a task's kickoff names the task itself.
+  expect(withSessionKey(a, 'hello')).toBe(`hello\n\n(this session: ${a})`);
+  expect(withSessionKey('task:task-7', '/minions:task task-7\n\nx')).toBe('/minions:task task-7\n\nx');
 });

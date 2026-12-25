@@ -216,6 +216,13 @@ describe('minions status --dashboard', () => {
     expect(narrow).toMatch(/^task-1 {2}reviewing \(running /m);
     expect(Math.max(...narrow.split('\n').map((l) => l.length))).toBeLessThanOrEqual(40);
 
+    expect(json.data).not.toHaveProperty('sessionFirstCalls');
+    const projects = join(state, 'run', 'sessions', 'task:task-1', 'config', 'projects', '-repo');
+    mkdirSync(projects, { recursive: true });
+    writeFileSync(join(projects, 's1.jsonl'), '{"type":"assistant","timestamp":"2026-12-24T09:00:00.000Z","message":{"id":"m1","model":"claude-opus-5-6","usage":{"cache_read_input_tokens":6000,"cache_creation_input_tokens":28400}}}\n');
+    expect(JSON.parse(await run('--dashboard', '--sessions', '20', '--json')).data.sessionFirstCalls).toMatchObject([{ key: 'task:task-1', first: { cacheWrite: 28_400 } }]);
+    expect(await run('--dashboard', '--sessions', '20')).toMatch(/^session first calls: mean cache write 28\S*k, read 6\S*k \(1\)\n2026-12-24 09:00 +task:task-1 +claude-opus-5-6 +write 28/m);
+
     const plain = await run();
     expect(plain).toMatch(/^config revision /);
     expect(plain).not.toContain('minions dashboard');

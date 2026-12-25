@@ -56,7 +56,7 @@ import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorke
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { coordinatorReady, humanReady, isReady, parseTurnWait, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
-import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
+import { completeOpenSessions, noteResetRequest, sessionFirstCalls } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
@@ -1620,10 +1620,12 @@ export function register(program: Command): void {
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); outside a repository: every project on this machine, one row each')
     .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
     .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
+    .option('--sessions <n>', 'with --dashboard: also the prompt-cache tokens of the first call of the last <n> headless coordinator sessions, from their transcripts')
     .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
-    .action(action(async (o: { dashboard?: boolean; recent?: string; width?: string }, cmd: Command) => {
-      if (!o.dashboard && (o.recent !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent and --width are only used with --dashboard.');
+    .action(action(async (o: { dashboard?: boolean; recent?: string; sessions?: string; width?: string }, cmd: Command) => {
+      if (!o.dashboard && (o.recent !== undefined || o.sessions !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent, --sessions and --width are only used with --dashboard.');
       const recent = wholeNumber('--recent', o.recent, 0);
+      const sessions = wholeNumber('--sessions', o.sessions, 1);
       const width = wholeNumber('--width', o.width, 20);
       if (runtimeMode() === 'host' && await outsideRepo()) {
         if (o.dashboard) throw new MinionsError('PRECONDITION', '--dashboard shows one project.', 'Run it inside that project\'s repository.');
@@ -1638,7 +1640,8 @@ export function register(program: Command): void {
       }
       if (o.dashboard) {
         const now = new Date();
-        const model = collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent });
+        const model: DashboardModel = { ...collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent }),
+          ...(sessions ? { sessionFirstCalls: sessionFirstCalls(runtimePaths().state, sessions) } : {}) };
         emit(model, { json: globalOpts(cmd).json, human: (m: DashboardModel) => renderDashboard(m, { width: width ?? (process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 100), now }) });
         return;
       }

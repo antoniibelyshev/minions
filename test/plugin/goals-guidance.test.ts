@@ -8,7 +8,7 @@ import { generatePlugin } from '../../src/plugin/generate.js';
 import { currentValue, settingDef, type SettingsContext } from '../../src/host/settings.js';
 import { classifyKey } from '../../src/config/setting-classes.js';
 import { validateConfig } from '../../src/config/resolve.js';
-import { GENERAL_SESSION_NOTE, threadSessionNote } from '../../src/runtime/router-prompt.js';
+import { GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
 import { defaults } from '../helpers.js';
 
 const dirs: string[] = [];
@@ -110,7 +110,7 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
   });
 
   it('goals from Telegram (Decision 20): general and thread sessions propose drafts and never write goals or the poll', () => {
-    for (const [note, key] of [[GENERAL_SESSION_NOTE, 'general'], [threadSessionNote('thread:42'), 'thread:42']] as const) {
+    for (const [note, key] of [[GENERAL_SESSION_NOTE, 'general'], [THREAD_SESSION_NOTE, '<this key>']] as const) {
       const g = note.slice(note.indexOf('**A raw goal idea**'));
       expect(g).toMatch(/^\*\*A raw goal idea\*\* \(`goal: \.\.\.`.*it is not a task\. Read `minions backlog goals --json`/);
       expect(g).toMatch(/refines an existing goal, say so and draft a replacement of it \(`--replaces <id>`\)\. Draft 2-3 formulations/);

@@ -56,6 +56,7 @@ import { enqueue } from './outbox.js';
 import { ancestorsOf, hasEnvEntry } from './runner/escapees.js';
 import { groupMembers, hostIdentity, isAlive, procIdentity, procStat, sameHost, type HostIdentity, type ProcIdentity } from './runner/record.js';
 import { supervise, type StopReason, type SuperviseOutcome } from './runner/supervise.js';
+import { withSessionKey } from './router-prompt.js';
 import { enqueueInbox, getSession, keysWithPendingInbox, markInboxDelivered, openSession, pendingInbox, requeueInbox, updateSession } from './session-store.js';
 import { NOEXEC_ROOTS, parseSessionKey, sessionConfigDir, sessionDir, sessionsSettings } from './sessions.js';
 import { recoverNotice, type RecoverOutcome, type TaskSessionPass } from './task-sessions.js';
@@ -430,7 +431,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     for (const m of pendingInbox(db, l.key, sources ? { sources } : {})) {
       const s = l.stdin;
       if (!s || s.writableEnded || s.destroyed) return;
-      s.write(userMessageLine(m.text));
+      s.write(userMessageLine(withSessionKey(l.key, m.text)));
       if (!l.busy) l.turn = new TurnWatch();
       l.busy = true;
       l.betweenTurns = false;
