@@ -61,6 +61,7 @@ import { enqueueInbox, getSession, keysWithPendingInbox, markInboxDelivered, ope
 import { NOEXEC_ROOTS, parseSessionKey, sessionConfigDir, sessionDir, sessionsSettings } from './sessions.js';
 import { recoverNotice, type RecoverOutcome, type TaskSessionPass } from './task-sessions.js';
 import { noteUsageLimit, TurnWatch, usageLimitPause } from './usage-limit.js';
+import { routineSettings } from './routine.js';
 
 /** Resumes in a row (without a completed turn) before a session is marked failed. */
 export const MAX_SESSION_RESUMES = 2;
@@ -444,7 +445,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
   const hitLimit = (l: Live, text: string) => {
     const again = l.limited; // a second message of the same delivery hit it too: already requeued
     l.limited = true;
-    const p = noteUsageLimit(db, text, { source: 'session', key: l.key, taskId: l.taskId }, now());
+    const p = noteUsageLimit(db, text, { source: 'session', key: l.key, taskId: l.taskId }, now(), routineSettings(cfg).timezone);
     if (l.unanswered.length) requeueInbox(db, l.unanswered);
     else if (!again) notice(l.key, SUPERVISOR_SOURCE, 'minions supervisor: the Claude usage limit ended your last turn and has now reset. Continue where you left off.');
     l.unanswered = [];

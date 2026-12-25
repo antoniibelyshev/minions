@@ -1,5 +1,5 @@
 // Publishing against real git (integration tier): a bare repository as origin, the owner's clone with the agents' base
-// exported as refs/remotes/minions/<base> (what `minions pull` leaves), and planPublish / publishCommit from
+// exported as refs/remotes/minions/<base> (where their work lands), and planPublish / publishCommit from
 // src/host/publish.ts: the binding to the agents' base, the fast-forward check, the secret and large-file scan, the
 // direct push with the owner's checkout fast-forward, and pull-request mode with a stubbed `gh`.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -101,20 +101,20 @@ describe('publishCommit', () => {
   it('direct: pushes exactly the approved commit and fast-forwards the clean checkout on the base', async () => {
     const w = world();
     const plan = await planPublish({ repo: w.owner, base: 'main', sha: w.head });
-    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'direct' });
+    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'direct' });
     expect(originHead(w)).toBe(w.head);
     expect(r).toMatchObject({ mode: 'direct', ref: 'refs/heads/main', checkout: { action: 'fast-forward', applied: true } });
     expect(git(w.owner, 'rev-parse', 'HEAD')).toBe(w.head);
   });
 
-  it('direct: leaves a checkout with tracked changes (or on another branch) alone, keeping its untracked files', async () => {
+  it('direct: leaves a checkout with tracked changes alone, keeping its untracked files', async () => {
     const w = world();
     writeFileSync(join(w.owner, 'README.md'), '# my edit\n');
     writeFileSync(join(w.owner, 'notes.txt'), 'mine\n');
     const plan = await planPublish({ repo: w.owner, base: 'main', sha: w.head });
-    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'direct' });
+    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'direct' });
     expect(originHead(w)).toBe(w.head);
-    expect(r.checkout).toMatchObject({ applied: false, reason: expect.stringMatching(/uncommitted change/) });
+    expect(r.checkout).toMatchObject({ applied: false, reason: expect.stringMatching(/has uncommitted changes: README\.md/) });
     expect(git(w.owner, 'rev-parse', 'HEAD')).toBe(w.base);
     expect(git(w.owner, 'status', '--porcelain')).toContain('notes.txt');
   });
@@ -126,7 +126,7 @@ describe('publishCommit', () => {
     git(w.root, 'clone', '-q', w.origin, other);
     const theirs = commit(other, { 'theirs.txt': 'x\n' }, 'pushed meanwhile');
     git(other, 'push', '-q', 'origin', 'main');
-    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'direct' })).rejects.toThrow(/git push origin .* failed/);
+    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'direct' })).rejects.toThrow(/git push origin .* failed/);
     expect(originHead(w)).toBe(theirs);
   });
 
@@ -137,7 +137,7 @@ describe('publishCommit', () => {
     git(w.owner, 'fetch', '-q', w.agents, '+refs/heads/*:refs/remotes/minions/*');
     const plan = await planPublish({ repo: w.owner, base: 'release', sha: head });
     expect(plan).toMatchObject({ refusal: null, from: null, commits: 3 });
-    await publishCommit({ repo: w.owner, base: 'release', sha: head, plan, mode: 'direct' });
+    await publishCommit({ repo: w.owner, base: 'release', sha: head, plan, agentsDir: w.agents, mode: 'direct' });
     expect(originHead(w, 'release')).toBe(head);
   });
 
@@ -150,7 +150,7 @@ describe('publishCommit', () => {
       return { code: 0, stdout: 'Creating pull request...\nhttps://github.com/owner/repo/pull/7\n', stderr: '' };
     };
     const plan = await planPublish({ repo: w.owner, base: 'main', sha: w.head, runner });
-    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'pull-request', runner, title: 'Checkout flow', body: 'Tasks: task-1' });
+    const r = await publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'pull-request', runner, title: 'Checkout flow', body: 'Tasks: task-1' });
     expect(r).toMatchObject({ mode: 'pull-request', prUrl: 'https://github.com/owner/repo/pull/7', checkout: null, ref: `refs/heads/${prBranch(w.head)}` });
     expect(git(w.origin, 'rev-parse', `refs/heads/${prBranch(w.head)}`)).toBe(w.head);
     expect(originHead(w)).toBe(w.base);
@@ -164,14 +164,14 @@ describe('publishCommit', () => {
     const w = world();
     const runner = async (cmd: string, args: string[], opts: RunOptions = {}) => (cmd === 'gh' ? { code: 127, stdout: '', stderr: 'spawn gh ENOENT' } : run(cmd, args, opts));
     const plan = await planPublish({ repo: w.owner, base: 'main', sha: w.head, runner });
-    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'pull-request', runner })).rejects.toMatchObject({ hint: expect.stringMatching(/Install the GitHub CLI/) });
+    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'pull-request', runner })).rejects.toMatchObject({ hint: expect.stringMatching(/Install the GitHub CLI/) });
     expect(git(w.origin, 'rev-parse', `refs/heads/${prBranch(w.head)}`)).toBe(w.head);
   });
 
   it('never pushes a refused plan', async () => {
     const w = world([{ '.env': 'X=1\n' }]);
     const plan = await planPublish({ repo: w.owner, base: 'main', sha: w.head });
-    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, mode: 'direct' })).rejects.toThrow(/not published/);
+    await expect(publishCommit({ repo: w.owner, base: 'main', sha: w.head, plan, agentsDir: w.agents, mode: 'direct' })).rejects.toThrow(/not published/);
     expect(originHead(w)).toBe(w.base);
   });
 });

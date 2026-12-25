@@ -216,12 +216,6 @@ RID="$("$SHIM" settings requests add upgrade --reason "self-update" --json | jso
 expect_eq "$("$SHIM" settings requests --all --json | json "d.data.requests.find(r=>r.id==='$RID').status")" applied "upgrade request marked applied"
 "$M" down --json >/dev/null
 
-step "pull into refs/remotes/minions/* (\`export\` now only writes state backups)"
-heads_before="$(git for-each-ref refs/heads)"
-"$M" pull --no-ff-main --json >/dev/null
-expect_eq "$(git rev-parse "refs/remotes/minions/$BRANCH")" "$H" "host repo has refs/remotes/minions/$BRANCH"
-expect_eq "$(git for-each-ref refs/heads)" "$heads_before" "local branches untouched"
-
 step "Claude key helper in host mode (fake key script; apiKeyHelper reads the 0600 file)"
 printf '#!/bin/sh\necho fake-e2e-host-key-0001\n' > "$WORK/bin/fake-key"; chmod +x "$WORK/bin/fake-key"
 "$M" auth set helper --yes --json -- "$WORK/bin/fake-key" >/dev/null

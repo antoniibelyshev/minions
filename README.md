@@ -22,7 +22,6 @@ Run these inside your repository:
 ```sh
 minions start      # start the team and attach to the coordinator
 minions status     # queue, workers, spend
-minions pull       # bring the team's work into your checkout, then git push
 minions down       # stop the team; data is kept
 ```
 

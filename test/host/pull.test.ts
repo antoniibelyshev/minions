@@ -1,5 +1,5 @@
-// `minions pull` (docs/design/autonomy.md Decision 13): delivered/landed tasks as minions/task-<id>, and the base
-// fast-forward decision (clean checkout on the base, strict fast-forward only).
+// The export of the agents' branches: delivered/landed tasks as minions/task-<id>, and the base
+// fast-forward decision of `/update` (clean checkout on the base, strict fast-forward only).
 import { describe, expect, it } from 'vitest';
 import { ffDecision, type FfFacts } from '../../src/host/pull.js';
 import { taskRefs } from '../../src/host/transfer.js';

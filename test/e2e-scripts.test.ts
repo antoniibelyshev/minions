@@ -69,8 +69,8 @@ function problems(program: Command, words: string[]): string[] {
     if (w === '--') break;
     if (w.startsWith('--') && !known.has(w.split('=')[0])) out.push(`unknown option ${w} for ${cmd.name()}`);
   }
-  // `minions export` only writes a state backup now; the ref fetch moved to `minions pull`.
-  if (cmd.name() === 'export' && cmd.parent === program && !words.includes('--state')) out.push('export without --state (use `minions pull`)');
+  // `minions export` only writes a state backup now.
+  if (cmd.name() === 'export' && cmd.parent === program && !words.includes('--state')) out.push('export without --state');
   return out;
 }
 
@@ -94,11 +94,11 @@ describe('e2e scripts use only existing minions commands (task-193)', () => {
 
   it('flags removed commands and the removed export form', () => {
     expect(problems(program, ['telegram', 'install', '--json'])).toEqual(['unknown subcommand telegram install']);
-    expect(problems(program, ['export', '--json'])).toEqual(['export without --state (use `minions pull`)']);
+    expect(problems(program, ['export', '--json'])).toEqual(['export without --state']);
     expect(problems(program, ['config', 'show'])).toEqual(['unknown command config']);
-    expect(problems(program, ['pull', '--no-ff-main', '--bogus'])).toEqual(['unknown option --bogus for pull']);
-    expect(problems(program, ['pull', '--no-ff-main', '--json'])).toEqual([]);
-    expect(problems(program, ['pull', '--ff-main'])).toEqual(['unknown option --ff-main for pull']);
+    expect(problems(program, ['pull', '--json'])).toEqual(['unknown command pull']);
+    expect(problems(program, ['start', '--no-attach', '--json'])).toEqual([]);
+    expect(problems(program, ['start', '--attach', '--bogus'])).toEqual(['unknown option --attach for start', 'unknown option --bogus for start']);
   });
 
   it('splits words at pipes, redirects and command substitution ends', () => {

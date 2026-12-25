@@ -106,7 +106,7 @@ export interface UpdateDeps {
   check: typeof checkCli;
   apply: typeof applyCli;
   backup: typeof backupInstalledCli;
-  /** Exports the agents' branches into refs/remotes/minions/* of `repo` (as `minions pull`); false when the runtime was never started. */
+  /** Exports the agents' branches into refs/remotes/minions/* of `repo` when they work in a private clone; false when the runtime was never started. */
   exportAgents(p: PublisherProject, repo: string): Promise<boolean>;
   now(): number;
   sleep(ms: number): Promise<void>;

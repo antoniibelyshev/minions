@@ -76,9 +76,9 @@ describe('a Docker project through the CLI', () => {
     return { repo, projectId };
   }
 
-  it('start, upgrade, down, import, export, pull, status, settings, auth, channel and mode refuse with INCOMPATIBLE_RUNTIME and the hint', async () => {
+  it('start, upgrade, down, import, export, status, settings, auth, channel and mode refuse with INCOMPATIBLE_RUNTIME and the hint', async () => {
     const { repo, projectId } = await dockerProject();
-    for (const args of [['start', '--no-attach'], ['upgrade'], ['down'], ['import', '--state', 'archive.tar.gz'], ['export', '--state'], ['pull'], ['status'],
+    for (const args of [['start', '--no-attach'], ['upgrade'], ['down'], ['import', '--state', 'archive.tar.gz'], ['export', '--state'], ['status'],
       ['settings', '--list'], ['auth', 'show'], ['channel', 'set', 'terminal', '--yes'], ['mode', 'set', 'supervised']]) {
       const out = await cli(repo, args);
       expect(out, args.join(' ')).toContain('INCOMPATIBLE_RUNTIME');

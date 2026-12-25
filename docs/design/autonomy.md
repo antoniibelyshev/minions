@@ -313,7 +313,8 @@ them.
   own tmux session on the runtime's server, not a window of `coordinator`: windows of one tmux session share the
   current window across attached clients, so two terminals would switch each other. `session:<name>` is a scope with
   no DB row, so it claims nothing and leaves notifications and topics to the primary coordinator.
-- **`minions pull` replaces `minions export`** (kept as `pull --no-ff-main`). Task refs come from the runtime (latest
+- **`minions pull` replaces `minions export`** (removed by server build 21, Decision 26: the agents work in the owner's
+  repository; it was kept as `pull --no-ff-main`). Task refs come from the runtime (latest
   lease branch, backlog status delivered or done) because a branch slug does not encode the task id reliably. The base
   only moves by `merge --ff-only` in a checkout that has it checked out and no tracked changes; everything else is
   reported, since moving a branch the user is not on, or a dirty tree, is the user's call. Untracked files (a shared
@@ -1202,7 +1203,8 @@ two sessions that were to decide about them. The limit reset 6 minutes later, bu
   is no repair cycle. It still counts as a claim for an owner budget set in attempts. A session's unanswered messages go
   back to its inbox, and its exit is no crash. Claude may answer several messages in one turn; they count as
   answered once the session has been silent for 10 seconds after a turn. A limit before that can deliver them twice.
-- **Shown** as `usage limit, resumes at HH:MM` in `minions status`. The owner gets one message per pause; a retry that hits
+- **Shown** as `usage limit, resumes at HH:MM (zone)` in `minions status`: the zone the notice names; for a wait without a
+  stated reset, the episode's zone, else `routine.timezone`. The owner gets one message per pause; a retry that hits
   the limit again at once without a new reset time sends none. Each stop is an event `usage-limit`.
 - **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
   reset.

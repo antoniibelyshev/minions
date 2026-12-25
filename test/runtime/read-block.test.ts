@@ -1,4 +1,4 @@
-// Permission prompts of the read block (task-302): the pre-read hook, its registration and the per-day count.
+// Permission prompts of the read block (task-302): the pre-read hook, the answer to a prompt, their registration and the per-day count.
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -6,7 +6,7 @@ import { coordinatorSettings, hostPromptNote } from '../../src/runtime/coordinat
 import { collectDashboard, renderDashboard } from '../../src/runtime/dashboard.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runHook } from '../../src/runtime/hooks.js';
-import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND, readBlockPrompts, relativeReadAfterCd, startReadBlockCount } from '../../src/runtime/read-block.js';
+import { PRE_READ_HOOK_COMMAND, readBlockPrompts, relativeReadAfterCd, startReadBlockCount } from '../../src/runtime/read-block.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -73,29 +73,29 @@ describe('minions hook pre-read', () => {
   });
 });
 
-describe('the generated settings and prompt', () => {
-  const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
-  type Settings = { permissions: { blockReadsOutsideWorkingDirectories?: boolean }; hooks?: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
-  const settings = (o: { sandbox?: boolean; host?: null; readySignal?: boolean; telegram?: boolean }) => {
-    const cfg: MinionsConfig = { ...defaults(), coordinator: { ...defaults().coordinator, ...(o.sandbox === undefined ? {} : { sandbox: o.sandbox }) } };
-    return coordinatorSettings(cfg, { auth: 'login', host: o.host === null ? null : host, readySignal: o.readySignal, telegram: o.telegram }) as Settings;
-  };
-  const commands = (s: Settings, event: string) => (s.hooks?.[event] ?? []).map((e) => e.hooks[0]!.command);
+const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+type Settings = { permissions: { deny: string[]; blockReadsOutsideWorkingDirectories?: boolean }; hooks?: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
+const settings = (o: { coordinator?: MinionsConfig['coordinator']; host?: null; readySignal?: boolean; telegram?: boolean }) => {
+  const cfg: MinionsConfig = { ...defaults(), coordinator: { ...defaults().coordinator, ...o.coordinator } };
+  return coordinatorSettings(cfg, { auth: 'login', host: o.host === null ? null : host, readySignal: o.readySignal, telegram: o.telegram }) as Settings;
+};
+const commands = (s: Settings, event: string) => (s.hooks?.[event] ?? []).map((e) => e.hooks[0]!.command);
 
-  it('the hook comes with the read block: every sandboxed session, next to the Telegram hook; none without the sandbox', () => {
+describe('the generated settings and prompt', () => {
+  it('the read block has one hook: pre-read where nobody can be asked, the answer in the terminal session; none without the sandbox', () => {
     const s = settings({});
     expect(s.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
     expect(s.hooks!.PreToolUse).toEqual([{ matcher: 'Bash', hooks: [{ type: 'command', command: PRE_READ_HOOK_COMMAND, timeout: 30 }] }]);
+    expect(commands(s, 'PermissionRequest')).toEqual([]);
     expect(commands(settings({ telegram: true }), 'PreToolUse')).toHaveLength(2);
-    for (const off of [settings({ sandbox: false, readySignal: true }), settings({ host: null, readySignal: true })]) {
+    const terminal = settings({ readySignal: true });
+    expect(terminal.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
+    expect(terminal.hooks).not.toHaveProperty('PreToolUse');
+    expect(terminal.hooks!.PermissionRequest).toMatchObject([{ matcher: 'Bash' }]);
+    for (const off of [settings({ coordinator: { sandbox: false }, readySignal: true }), settings({ host: null, readySignal: true })]) {
       expect(off.permissions).not.toHaveProperty('blockReadsOutsideWorkingDirectories');
       expect(Object.keys(off.hooks!)).toEqual(['UserPromptSubmit', 'SessionStart', 'Stop', 'Notification']);
     }
-  });
-
-  it('only the terminal session, which can prompt, counts prompts', () => {
-    expect(commands(settings({ readySignal: true }), 'PermissionRequest')).toEqual([PERMISSION_REQUEST_HOOK_COMMAND]);
-    expect(commands(settings({}), 'PermissionRequest')).toEqual([]);
   });
 
   it('the host prompt tells the model to read by absolute path or with the Read tool', () => {
@@ -103,28 +103,74 @@ describe('the generated settings and prompt', () => {
   });
 });
 
-describe('the count of read-block prompts', () => {
-  const newDb = () => new RuntimeDb(join(tmp('minions-read-block-'), 'minions.db'));
+describe('the answer to a Bash prompt of the terminal session', () => {
+  // The value the generated hook command carries, for a session with an SSH host and an unsandboxed command.
+  const generated = settings({ readySignal: true, coordinator: { sshHosts: ['gpu'], unsandboxedCommands: ['uv run *', 'make bench'] } });
+  const carried = /--sandbox '([^']*)'/.exec(commands(generated, 'PermissionRequest')[0]!)![1]!;
+  const db = () => new RuntimeDb(join(tmp('minions-read-block-'), 'minions.db'));
+  const ask = async (stdin: string, sandbox: string | undefined = carried, load = async () => ({ db: db(), sandbox })) => {
+    const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try { return (await runHook('permission-request', load, stdin)).stdout; } finally { write.mockRestore(); }
+  };
+  const allow = { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
 
-  it('the hook counts prompts with a cd or a computed path, never decides, and leaves the prompt when the DB fails', async () => {
-    const db = newDb();
-    startReadBlockCount(db);
-    const ask = (command: string, load = async () => ({ db })) => runHook('permission-request', load, bash(command));
-    for (const command of ['cd x && git status', 'cat "$F"', 'curl https://example.com', 'npm install']) expect((await ask(command)).stdout).toBeUndefined();
-    expect((await ask('cd x && git status', noContext)).stdout).toBeUndefined();
-    expect(readBlockPrompts(db, new Date()).at(-1)!.count).toBe(2);
+  it.each([
+    'R="/w/repo"; grep -n foo "$R/src/a.ts"', 'cd /w && cat a.ts', 'python3 "$F"', 'npm install',
+    'grep -rn "uv run" "$R"', 'uvx run "$F"', 'make bench2', 'grep -rn security "$R/src"', // names a pattern, runs none
+  ])('is Yes for a command that stays in the sandbox: %s', async (command) => {
+    expect(JSON.parse((await ask(bash(command)))!)).toEqual(allow);
   });
 
-  it('the dashboard shows it per UTC day from the first counted day, 0 included; nothing when it never started', () => {
-    const db = newDb();
+  it.each([
+    'ssh gpu', "ssh gpu 'cat $F'", 'scp "$F" gpu:/tmp/x', 'uv run', 'uv run train.py "$X"', 'make bench',
+    'cat "$F" && uv run x', 'echo "$(uv run x)"', 'echo `uv run x`', 'A=1 uv run x', 'timeout -k 5 30 uv run x', 'if true; then uv run x; fi',
+  ])('is left to the owner for an excluded command: %s', async (command) => {
+    expect(await ask(bash(command))).toBeUndefined();
+  });
+
+  it('is never given to a command a deny rule covers (Claude Code refuses it before it asks)', async () => {
+    expect(generated.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(security *)', 'Bash(git -c*)']));
+    for (const command of ['git push', 'cd /w && git push origin "$B"', 'git -C "$R" push', 'security dump-keychain', 'git -c core.pager=x log', 'minions approve "$T"']) {
+      expect(await ask(bash(command)), command).toBeUndefined();
+    }
+  });
+
+  it('is never given without the sandbox as the boundary, or without readable settings', async () => {
+    const facts = JSON.parse(carried) as Record<string, unknown>;
+    const { excludedCommands: _e, ...partial } = facts;
+    for (const s of [{ ...facts, enabled: false }, { ...facts, allowUnsandboxedCommands: true }, { ...facts, excludedCommands: 'ssh' }, partial, null]) {
+      expect(await ask(bash('cat "$F"'), JSON.stringify(s)), JSON.stringify(s)).toBeUndefined();
+    }
+    expect(await ask(bash('cat "$F"'), '{')).toBeUndefined();
+    expect(await ask(bash('cat "$F"'), undefined, async () => ({ db: db(), sandbox: undefined as never }))).toBeUndefined();
+  });
+
+  it('leaves the prompt for another tool, unreadable input or command line, and a failing DB', async () => {
+    for (const stdin of ['', '{', '{}', bash(7), bash('cat "a'), JSON.stringify({ tool_name: 'Read', tool_input: { file_path: '/x' } }), JSON.stringify({ tool_name: 'Monitor', tool_input: { command: 'cat "$F"' } })]) {
+      expect(await ask(stdin), stdin).toBeUndefined();
+    }
+    expect(await ask(bash('cat "$F"'), carried, noContext)).toBeUndefined();
+  });
+
+  it('is counted per UTC day, answered apart from waiting', async () => {
+    const d = db();
+    startReadBlockCount(d);
+    for (const command of ['cat "$F"', 'npm install', 'uv run x']) await ask(bash(command), carried, async () => ({ db: d, sandbox: carried }));
+    await ask('{}', carried, async () => ({ db: d, sandbox: carried }));
+    expect(readBlockPrompts(d, new Date()).at(-1)).toMatchObject({ answered: 2, waiting: 1 });
+  });
+
+  it('the dashboard shows both counts from the first counted day, 0 included; nothing when it never started', () => {
+    const d = db();
     const now = new Date('2026-12-28T10:00:00Z');
-    const show = () => { const m = collectDashboard({ db, tasks: [], now }); return { prompts: m.readBlockPrompts, text: renderDashboard(m, { width: 100, now }) }; };
+    const show = () => { const m = collectDashboard({ db: d, tasks: [], now }); return { prompts: m.readBlockPrompts, text: renderDashboard(m, { width: 100, now }) }; };
     expect(show().prompts).toEqual([]);
-    expect(show().text).not.toContain('read-block');
-    startReadBlockCount(db, new Date('2026-12-26T09:00:00Z'));
-    startReadBlockCount(db, new Date('2026-12-28T09:00:00Z')); // a later launch keeps the first day
-    for (const at of ['2026-12-26T10:00:00Z', '2026-12-26T23:59:00Z', '2026-12-28T01:00:00Z']) db.addEvent('read-block-prompt', null, undefined, at);
-    expect(show().prompts).toEqual([{ day: '2026-12-26', count: 2 }, { day: '2026-12-27', count: 0 }, { day: '2026-12-28', count: 1 }]);
-    expect(show().text).toContain('read-block prompts (UTC): 12-26: 2 12-27: 0 12-28: 1');
+    expect(show().text).not.toContain('Bash prompts');
+    startReadBlockCount(d, new Date('2026-12-26T09:00:00Z'));
+    startReadBlockCount(d, new Date('2026-12-28T09:00:00Z')); // a later launch keeps the first day
+    d.addEvent('read-block-prompt', null, undefined, '2026-12-26T10:00:00Z'); // counted before the hook answered
+    for (const [at, answered] of [['2026-12-26T23:59:00Z', true], ['2026-12-28T01:00:00Z', true], ['2026-12-28T02:00:00Z', true]] as const) d.addEvent('read-block-prompt', null, { answered }, at);
+    expect(show().prompts).toEqual([{ day: '2026-12-26', answered: 1, waiting: 1 }, { day: '2026-12-27', answered: 0, waiting: 0 }, { day: '2026-12-28', answered: 2, waiting: 0 }]);
+    expect(show().text).toContain('Bash prompts answered/waiting (UTC): 12-26: 1/1 12-27: 0/0 12-28: 2/0');
   });
 });
