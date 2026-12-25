@@ -2,7 +2,7 @@
 // runtime; nothing is installed, no shim or coordinator is touched for real), and the agent-writable CLI guard.
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import { hostRuntimePaths } from '../../src/core/paths.js';
 import type { ProjectJson } from '../../src/host/project.js';
@@ -12,16 +12,14 @@ import { agentWritableDirs, hostHelperControl, hostUpgradeTarget, unsafeCliReaso
 import type { ProcessLockKey, SupervisorLock } from '../../src/runtime/db.js';
 import { dispatcherAlive } from '../../src/runtime/dispatcher.js';
 import { supervisorAlive, type LockProcessView } from '../../src/runtime/supervisor.js';
-import { tempDir, withHome } from './fixtures.js';
+import { tempDir, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: JSON.stringify({ ok: true, data }) + '\n', stderr: '' });
 const fail = (msg: string): RunResult => ({ code: 1, stdout: '', stderr: msg });
 const noInterrupts: InterruptHooks = { subscribe: () => () => undefined, exit: () => undefined, notice: () => undefined };
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+homeEachTest();
 
 interface HostWorld {
   prepared: boolean;

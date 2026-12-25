@@ -3,23 +3,13 @@
 // from a file (never an argument), dedup, masked errors, and cancel argument validation.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { defaults } from '../helpers.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cliState } from '../cli-state.js';
 import { runJson } from '../run-cli.js';
-import { tmp } from './fixtures.js';
 
 const { register } = await import('../../src/runtime/commands.js');
 
-let root = '';
-beforeAll(() => {
-  root = tmp();
-  mkdirSync(join(root, 'state'), { recursive: true });
-  writeFileSync(join(root, 'config.json'), JSON.stringify(defaults('independent')));
-  process.env.MINIONS_RUNTIME = 'host';
-  process.env.MINIONS_STATE_DIR = join(root, 'state');
-  process.env.MINIONS_CONFIG = join(root, 'config.json');
-  process.env.MINIONS_WORKSPACE = join(root, 'workspace');
-});
+const { root } = cliState();
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
 const run = (...args: string[]) => runJson(register, args);

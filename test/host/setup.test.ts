@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { allFiles, fakeRuntime, scripted, step } from './setup-fakes.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
@@ -12,55 +12,19 @@ const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/pr
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { MinionsError } = await import('../../src/core/errors.js');
-const { makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 const { addOrigin } = await import('./fs-git.js');
 
 const TG_TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
+
+/** Every `minions ...` instruction runs in the repository `q` (shell-quoted), but for the `bare` one. */
+function expectInRepo(out: string, q: string, bare?: string) {
+  for (const m of out.matchAll(/`([^`]*minions [^`]*)`/g)) expect(m[1]!.startsWith(`cd ${q} && `) || m[1] === `minions setup ${q}` || m[1] === bare, m[1]).toBe(true);
+}
 
 describe('minions setup', () => {
-  it('runs the whole flow end to end: mode, Telegram, container, import, coordinator', async () => {
-    const repo = makeRepo(env.root);
-    const a = scripted({ 'Mode': '1', 'Set up Telegram': 'y' }, [TG_TOKEN]);
-    const rt = fakeRuntime();
-    const r = await runSetup({ path: repo, yes: false, io: a.io, visibility: 'private', runtime: rt.runtime });
-
-    // Order of the questions: the mode first, then what defaults.json does not answer, then the integrations and the container.
-    const order = ['Mode', 'Claude authorization', 'Apply this plan?',
-      'Set up Telegram', 'secret:Telegram bot token', 'Check the token with Telegram', 'Build and start the container'];
-    const idx = order.map((q) => a.asked.findIndex((x) => x.startsWith(q)));
-    expect(idx.every((i) => i >= 0), JSON.stringify(a.asked)).toBe(true);
-    expect([...idx].sort((x, y) => x - y)).toEqual(idx);
-    // The mode answers the rest: no visibility, channel or local integration question.
-    expect(a.asked.some((q) => /^(Installation visibility|Communication channel|Store the Telegram|Integrate approved)/.test(q))).toBe(false);
-
-    // Choices land in the host-only local layer and in the regenerated plugin/runtime config.
-    const paths = projectPaths(r.projectId);
-    // communication.channel stays auto (the default): a stored bot token is what turns Telegram on.
-    expect(existsSync(paths.configLocalJson)).toBe(false);
-    const eff = (await loadEffectiveConfig(await loadProjectJson(r.projectId))).config;
-    expect(eff.delivery.merge).toBe('auto-when-eligible');
-    expect(eff.communication.channel).toBe('auto');
-    expect(readFileSync(join(paths.pluginDir, 'coordinator.md'), 'utf8')).toBe('merge auto-when-eligible channel auto\n');
-    expect(JSON.parse(readFileSync(paths.runtimeConfigJson, 'utf8')).communication.channel).toBe('auto');
-
-    // Attach and pairing instructions.
-    const out = formatSetup(r);
-    expect(r.attach).toContain('exec app minions coordinator');
-    expect(out).toContain('minions telegram access pair <code>');
-    expect(out).toContain('minions telegram access policy allowlist');
-    expect(out).toContain('/login');
-
-    // Secrets never appear in the result, its rendering, prompts, notes, or generated files.
-    const visible = JSON.stringify(r) + out + a.asked.join('\n') + a.info.join('\n');
-    expect(visible).not.toContain(TG_TOKEN);
-    for (const p of [...allFiles(repo), ...allFiles(paths.pluginDir), paths.configJson, paths.runtimeConfigJson, paths.composeYaml].filter((p) => existsSync(p))) {
-      expect(readFileSync(p, 'utf8'), p).not.toContain(TG_TOKEN);
-    }
-  });
   it('every printed command names the repository (shell-quoted), so it works from any directory', async () => {
     const repo = makeRepo(env.root, "my repo's dir");
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime });
@@ -73,9 +37,7 @@ describe('minions setup', () => {
     const out = formatSetup(r);
     expect(out).toContain(`Attach: cd ${q} && minions start   (or: `);
     // Every \`minions ...\` instruction is either \`minions setup <path>\` or prefixed with \`cd <path> &&\`.
-    for (const m of out.matchAll(/\`([^\`]*minions [^\`]*)\`/g)) {
-      expect(m[1]!.startsWith(`cd ${q} && `) || m[1] === `minions setup ${q}`, m[1]).toBe(true);
-    }
+    expectInRepo(out, q);
     expect(step(r, 'telegram').later).toContain(`\`cd ${q} && minions auth telegram\``);
   });
 
@@ -91,7 +53,7 @@ describe('minions setup', () => {
     expect(r.attach).toBeNull();
   });
 
-  it('every printed command in the kept and import branches also names the repository', async () => {
+  it('every printed command in the kept, import and dry-run branches also names the repository', async () => {
     const repo = makeRepo(env.root, "my repo's dir");
     const rt = fakeRuntime();
     const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
@@ -102,21 +64,12 @@ describe('minions setup', () => {
       io: scripted({ 'Telegram is set up': 'disable' }).io });
     expect(step(kept, 'import').detail).toContain(inRepo('minions import'));
     expect(step(kept, 'telegram').detail).toContain(inRepo('minions auth telegram --remove'));
-    for (const m of formatSetup(kept).matchAll(/\`([^\`]*minions [^\`]*)\`/g)) {
-      expect(m[1]!.startsWith(`cd ${q} && `) || m[1] === `minions setup ${q}`, m[1]).toBe(true);
-    }
+    expectInRepo(formatSetup(kept), q);
+    const dry = formatSetup(await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime }));
+    // The init plan above the setup plan is shared with `minions init`; its coordinator step names the bare attach command (setup rewrite: F-2).
+    expectInRepo(dry.slice(dry.indexOf('Setup plan')), q, 'minions start');
   });
-  it('every printed command in the dry-run branch also names the repository', async () => {
-    const rt = fakeRuntime();
-    const repo3 = makeRepo(env.root, "my repo's dir 3");
-    const d = await runSetup({ mode: 'independent', path: repo3, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime });
-    const q3 = `'${d.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
-    const planned = formatSetup(d); // the init plan above the setup plan is shared with `minions init`
-    for (const m of planned.slice(planned.indexOf('Setup plan')).matchAll(/\`([^\`]*minions [^\`]*)\`/g)) {
-      // init writes the host runtime: its coordinator step names the bare attach command (setup rewrite: F-2).
-      expect(m[1]!.startsWith(`cd ${q3} && `) || m[1] === `minions setup ${q3}` || m[1] === 'minions start', m[1]).toBe(true);
-    }
-  });
+
   it('rerun with "change" asks the mode again and rebuilds the configuration from it; the runtime and the token stay', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
@@ -275,6 +228,12 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     explanationBefore(w.transcript, 'Which agent should do the work?');
     expect(explanationBefore(w.transcript, 'Build and start the container')).toMatch(/Docker container .* coordinator is the Claude session you talk to/);
 
+    // The mode comes first; it answers the visibility, channel and integration questions.
+    const idx = ['Mode', 'Claude authorization', 'Apply this plan?', 'Set up Telegram', 'secret:Telegram bot token', 'Check the token with Telegram', 'Build and start the container']
+      .map((q) => w.asked().findIndex((x) => x.startsWith(q)));
+    expect([...idx].sort((x, y) => x - y)).toEqual(idx);
+    expect(w.asked().some((q) => /^(Installation visibility|Communication channel|Store the Telegram|Integrate approved)/.test(q))).toBe(false);
+
     // Final state: project registered, config written, runtime started once, repository imported, coordinator up.
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'], ['telegram', 'done'], ['publish', 'done'], ['harness', 'skipped'],
@@ -283,6 +242,10 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(Object.keys((await loadRegistry()).projects)).toEqual([r.projectId]);
     const paths = projectPaths(r.projectId);
     expect(existsSync(paths.configJson)).toBe(true);
+    // communication.channel stays auto (the default): a stored bot token is what turns Telegram on.
+    expect(existsSync(paths.configLocalJson)).toBe(false);
+    expect(readFileSync(join(paths.pluginDir, 'coordinator.md'), 'utf8')).toBe('merge auto-when-eligible channel auto\n');
+    expect(JSON.parse(readFileSync(paths.runtimeConfigJson, 'utf8')).communication.channel).toBe('auto');
     expect((await loadProjectJson(r.projectId)).repoPath).toBe(r.init.plan.repoPath);
     expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
     expect(await readTelegramToken(r.projectId)).toBe(TG_TOKEN);
@@ -293,11 +256,15 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const out = formatSetup(r);
     expect(r.pairing.length).toBeGreaterThan(0);
     expect(out).toContain('minions telegram access pair <code>');
+    expect(out).toContain('minions telegram access policy allowlist');
+    expect(out).toContain('/login');
     expect(out).toContain('Attach: ');
-    // Secrets never appear in anything printed.
+    expect(r.attach).toContain('exec app minions coordinator');
+    // Secrets never appear in anything printed or in a generated file.
     const seen = JSON.stringify(r) + out + w.transcript.map((t) => t.text).join('\n');
     expect(seen).not.toContain(TG_TOKEN);
     expect(seen).not.toContain(PUB_TOKEN);
+    for (const p of [...allFiles(repo), ...allFiles(paths.pluginDir), paths.configJson, paths.runtimeConfigJson]) expect(readFileSync(p, 'utf8'), p).not.toContain(TG_TOKEN);
   });
 
   it('without a git remote or a publisher token the host service is installed, not skipped; the step keeps its id', async () => {
@@ -312,7 +279,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(formatSetup(r)).not.toMatch(/^ {2}publish /m);
   });
 
-  it('with a remote, declining publishing still installs the host service; a failed install says how to fix it', async () => {
+  it('with a remote, declining Telegram and publishing leaves nothing behind and still installs the host service; a failed install says how to fix it', async () => {
     const repo = makeRepo(env.root);
     addOrigin(repo, 'git@example.com:me/demo.git');
     const pub = fakePublisher();
@@ -320,6 +287,10 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const r = await runSetup({ path: repo, yes: false, io: w.io, visibility: 'private', runtime: fakeRuntime().runtime, publisher: pub.publisher });
     expect(pub.calls).toEqual(['ensureService']);
     expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; publishing not set up; push by hand/) });
+    const paths = projectPaths(r.projectId);
+    expect(w.asked().some((q) => q.startsWith('secret:'))).toBe(false);
+    expect([join(paths.dir, 'credentials.json'), paths.configLocalJson, repoPaths(repo).dir].filter((p) => existsSync(p))).toEqual([]);
+    expect(allFiles(paths.secretsDir)).toEqual([]);
 
     const broken = { ...pub.publisher, ensureService: async () => { throw new MinionsError('PRECONDITION', 'launchctl bootstrap failed'); } };
     const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: broken });

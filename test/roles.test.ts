@@ -124,6 +124,7 @@ describe('effort precedence', () => {
     const d = defaults();
     expect(engineerDeepEffort(d)).toBe('high');
     expect(engineerDeepEffort(withRoles({ engineer: { effort: 'high' } }))).toBe('xhigh');
+    expect(engineerDeepEffort(withRoles({ engineer: { effort: 'max' } }))).toBe('max');
     const models = { ...d.models, effortByRole: { engineerDeep: 'medium' as const } };
     expect(engineerDeepEffort(withRoles({}, { models }))).toBe('medium');
     expect(engineerDeepEffort(withRoles({ engineer: { deepEffort: 'max' } }, { models }))).toBe('max');

@@ -1,12 +1,12 @@
 // Merge approvals from Telegram (docs/design/autonomy.md Decision 27), with a fake bot, runtime and signer.
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { publisherPaths } from '../../src/core/paths.js';
 import { approvalPass } from '../../src/host/approval-pass.js';
 import { callbackData, fileStateStore, PROJECT_PASSES, PROMPT_TTL_MS, PublisherCore, type PublisherOps, type PublisherProject, type PublisherState, type StateStore } from '../../src/host/publisher.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
 const OWNER = 4242;
 const HEAD = 'a'.repeat(40);
@@ -162,9 +162,7 @@ describe('merge approvals: the press', () => {
 });
 
 describe('merge approvals: state.json', () => {
-  let env: ReturnType<typeof withHome>;
-  beforeEach(() => { env = withHome(); });
-  afterEach(() => env.cleanup());
+  homeEachTest();
 
   it('keeps the publish prompts of a file written before merge approvals, and round-trips the new questions', async () => {
     const old = { version: 1, handled: ['p/cr_1'], prompts: [{ nonce: nonce(5), projectId: randomUUID(), requestId: null, base: 'main', sha: HEAD, mode: 'direct', commits: 1, tasks: [], summary: null, messageId: 3, askedAt: '2026-12-23T10:00:00Z', status: 'asked' }] };

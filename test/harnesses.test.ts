@@ -10,26 +10,12 @@ import { suggestModel } from '../src/config/models.js';
 import { resolve, validateConfig } from '../src/config/resolve.js';
 import { harnessConfigIssues, harnessRoleEffort, roleRegistry, workerRole } from '../src/config/roles.js';
 import { MODES, configJsonSchema, type MinionsConfig } from '../src/config/schema.js';
-import { MinionsError } from '../src/core/errors.js';
+import { CODEX, cfgWith, gate, issues, paths, raw } from './harness-fixtures.js';
 import { defaults } from './helpers.js';
 
-const CODEX = { models: { default: 'gpt-6.1-sol', allowed: ['gpt-6.1-sol', 'gpt-6.1-mini'] } };
-const gate = (over: Record<string, unknown> = {}) => ({ description: 'Second-opinion review.', promptText: 'Review the head.', contract: 'gate', ...over });
 const PILOT = { 'codex-reviewer': gate({ harness: 'codex' }) };
 
-const cfgWith = (patch: Record<string, unknown>): Record<string, unknown> => ({ ...defaults(), ...patch });
 const valid = (patch: Record<string, unknown>): MinionsConfig => validateConfig(cfgWith(patch), 'test');
-/** A config object that skips validateConfig (e.g. a later phase's assignment), as the runtime would hold it. */
-const raw = (patch: Record<string, unknown>): MinionsConfig => cfgWith(patch) as unknown as MinionsConfig;
-
-function issues(patch: Record<string, unknown>): { path: string; message: string }[] {
-  try { validateConfig(cfgWith(patch), 'test'); } catch (e) {
-    if (e instanceof MinionsError) return (e.details as { issues: { path: string; message: string }[] }).issues;
-    throw e;
-  }
-  return [];
-}
-const paths = (patch: Record<string, unknown>) => issues(patch).map((i) => i.path);
 
 describe('back-compat: no harnesses block', () => {
   it('every profile default validates unchanged and runs every worker on claude', () => {

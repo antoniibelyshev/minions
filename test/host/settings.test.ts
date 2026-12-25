@@ -3,7 +3,7 @@
 // pause controls. Temp MINIONS_HOME, file credential store, fake runtime; no Docker.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
 vi.mock('../../src/plugin/generate.js', async () => {
@@ -24,20 +24,14 @@ const { loadProjectJson, loadEffectiveConfig, projectConfigPath } = await import
 const C = await import('../../src/host/credentials.js');
 const S = await import('../../src/host/settings.js');
 const SC = await import('../../src/host/settings-cli.js');
-const { initFromTemplate, withHome } = await import('./fixtures.js');
+const { initFromTemplate, homeEachTest } = await import('./fixtures.js');
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
 
-async function install(visibility: 'shared' | 'private' = 'private') {
-  const { repo, projectId } = await initFromTemplate(env.root, { visibility });
+async function install(visibility: 'shared' | 'private' = 'private', name?: string) {
+  const { repo, projectId } = await initFromTemplate(env.root, { visibility, name });
   const project = await loadProjectJson(projectId);
   return { repo, project, file: projectConfigPath(project), local: projectPaths(project.projectId).configLocalJson };
 }
@@ -172,11 +166,10 @@ describe('settings set', () => {
   });
 
   it('--shared: refused on a private install; on a shared install it writes .minions/config.json with a revision bump', async () => {
-    const priv = await install('private');
+    const priv = await install('private', 'priv');
     const { runtime } = fakeRuntime({ running: false });
     await expect(SC.applySetting(await ctxOf(priv.project), 'communication.progress', 'tasks', { layer: 'shared' }, { runtime, confirm: never }))
       .rejects.toMatchObject({ code: 'PRECONDITION' });
-    env.cleanup(); env = withHome();
     const { project, file, local } = await install('shared');
     const rev = readJson(file).configRevision as number;
     const r = await SC.applySetting(await ctxOf(project), 'communication.progress', 'tasks', { layer: 'shared' }, { runtime, confirm: never });
@@ -362,6 +355,7 @@ describe('remaining loosening changes (task-50)', () => {
       if (c.seed) writeFileSync(local, JSON.stringify(c.seed));
       const seeded = c.seed ? readFileSync(local, 'utf8') : undefined;
       const { runtime } = fakeRuntime({ running: false });
+      expect(S.listSettings(await ctxOf(project)).find((v) => v.key === c.key)).toMatchObject({ canLoosen: true });
       // No terminal, no --yes: refused, nothing written.
       await expect(SC.applySetting(await ctxOf(project), c.key, c.to, {}, { runtime, confirm: async () => null }))
         .rejects.toMatchObject({ code: 'POLICY_DENIED' });
@@ -394,16 +388,5 @@ describe('remaining loosening changes (task-50)', () => {
     expect(narrow).toMatchObject({ loosens: null, written: true });
     // Swapping one model for another still adds a model: loosening.
     expect((await S.planSetting(await ctxOf(project), 'models.allowed', ['haiku', 'opus'])).loosens).toMatch(/may pick opus/);
-  });
-
-  it('delivery.merge: auto -> disabled is not loosening; the settings list flags every new key as canLoosen', async () => {
-    const { project, local } = await install('private');
-    writeFileSync(local, JSON.stringify({ delivery: { merge: 'auto-when-eligible' } }));
-    const ctx = await ctxOf(project);
-    expect((await S.planSetting(ctx, 'delivery.merge', 'disabled')).loosens).toBeNull();
-    const views = S.listSettings(ctx);
-    for (const k of ['models.allowed', 'models.default', 'coordinator.bundledSkills', 'delivery.merge', 'execution.maxRepairCyclesBeforeReplan']) {
-      expect(views.find((v) => v.key === k)).toMatchObject({ canLoosen: true });
-    }
   });
 });

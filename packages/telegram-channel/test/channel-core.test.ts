@@ -93,11 +93,11 @@ describe('attachment downloads', () => {
   it('targets the largest photo and a document; voice, audio, video and stickers are not downloaded', () => {
     expect(downloadTarget(photo(), 0)).toEqual({ kind: 'photo', fileId: 'big', fileSize: 900, name: 'photo', fileName: '10-photo.jpg' });
     expect(downloadTarget(doc('report.pdf'), 0)).toEqual({ kind: 'document', fileId: 'D', fileSize: 50, name: 'report.pdf', fileName: '10-report.pdf' });
-    for (const m of [{ voice: { file_id: 'v' } }, { audio: { file_id: 'a' } }, { video: { file_id: 'v' } }, { sticker: { file_id: 's', emoji: '👍' } }]) {
+    for (const [m, content] of [[{ voice: { file_id: 'v' } }, '(voice message)'], [{ audio: { file_id: 'a' } }, '(audio)'], [{ video: { file_id: 'v' } }, '(video)'],
+      [{ sticker: { file_id: 's' } }, '(sticker)'], [{ sticker: { file_id: 's', emoji: '👍' } }, '(sticker 👍)']] as const) {
       expect(downloadTarget({ ...dm(''), text: undefined, ...m }, 0)).toBeNull();
+      expect(toNotification({ ...dm(''), text: undefined, ...m }, opts)?.content).toBe(content);
     }
-    expect(toNotification({ ...dm(''), text: undefined, voice: { file_id: 'v' } }, opts)?.content).toBe('(voice message)');
-    expect(toNotification({ ...dm(''), text: undefined, sticker: { file_id: 's', emoji: '👍' } }, opts)?.content).toBe('(sticker 👍)');
   });
 
   it('sanitises file names: no path separators, no traversal, no leading dot, bounded', () => {

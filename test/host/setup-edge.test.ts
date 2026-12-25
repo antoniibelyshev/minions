@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { allFiles, fakeRuntime, scripted, step } from './setup-fakes.js';
-import { commitAll, fsStatus } from './fs-git.js';
+import { commitAll } from './fs-git.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
@@ -141,23 +141,6 @@ describe('minions export --state', () => {
     const archive = '/Users/x/Library/Application Support/Minions/state.tar.gz';
     expect(formatStateBackup({ archive, files: 1, bytes: 1, schemaVersion: 1, skipped: [], activeLeases: 0 } as unknown as Parameters<typeof formatStateBackup>[0]))
       .toContain(`Restore with: minions import --state '${archive}'`);
-  });
-});
-
-describe('minions setup: declined integrations leave nothing behind', () => {
-  it('declining Telegram writes no credential, secret, local layer, or repo file', async () => {
-    const repo = repoNamed();
-    const a = scripted({ 'Set up Telegram': 'n' });
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
-    const paths = projectPaths(r.projectId);
-    expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
-    expect(existsSync(join(paths.dir, 'credentials.json'))).toBe(false);
-    expect(allFiles(paths.secretsDir)).toEqual([]);
-    expect(existsSync(paths.configLocalJson)).toBe(false);
-    expect(fsStatus(repo).join('\n')).toBe('');
-    const eff = JSON.parse(readFileSync(paths.runtimeConfigJson, 'utf8'));
-    expect(eff.communication.channel).toBe('auto'); // the default; terminal while no bot token is stored
-    expect(eff.delivery.merge).toBe('auto-when-eligible');
   });
 });
 

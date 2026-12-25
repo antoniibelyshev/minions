@@ -1,6 +1,6 @@
 // task-14.3: `harness.*` checks in `minions doctor` (docs/design/agent-runtimes.md D7):
 // helper absent, present but failing, and passing, plus the runDoctor wiring. All fakes: no Docker.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import type { WorkProbeReport } from '../../src/runtime/sandbox/probe.js';
@@ -25,7 +25,7 @@ vi.mock('../../src/host/project.js', async (importOriginal) => {
 const { harnessChecks, harnessSkipChecks, parseWorkProbe } = await import('../../src/host/harness-checks.js');
 const { runInit } = await import('../../src/host/install.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
-const { makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 
 const sandbox = (over: Partial<SelfTestReport> = {}): SelfTestReport => ({ state: 'ok', detail: 'ok (Landlock ABI 8, 29 checks)', abi: 8, arch: 'aarch64', helperVersion: '1.0.0', checks: [], ...over });
 const codexOk = { id: 'codex', found: true, version: '0.130.0', pinned: '0.130.0', ok: true, detail: 'codex 0.130.0 (pinned)' };
@@ -86,14 +86,8 @@ describe('harnessChecks', () => {
   });
 });
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  delete injected.harnesses; delete injected.roles;
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
+afterEach(() => { delete injected.harnesses; delete injected.roles; });
 
 /** A running container whose `minions work probe --json` answers `probe`. */
 const container = (probe: RunResult | null, calls: string[], running = true) => async (cmd: string, args: string[], _o?: RunOptions): Promise<RunResult> => {

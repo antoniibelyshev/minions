@@ -19,7 +19,7 @@ export async function gen(cfg: MinionsConfig = defaults(), opts?: GenerateOption
   const out = tmp();
   const files = (await generatePlugin(cfg, out, opts)).map((f) => ({ ...f, rel: relative(out, f.path).split('\\').join('/') }));
   return {
-    files, rel: files.map((f) => f.rel),
+    out, files, rel: files.map((f) => f.rel),
     read: (rel: string) => readFile(join(out, rel), 'utf8'),
     hash: (rel: string) => files.find((f) => f.rel === rel)?.sha256,
   };

@@ -27,12 +27,13 @@ afterEach(() => {
 
 describe('codex credential kind', () => {
   it('checks the key shape without echoing it', () => {
-    expect(C.checkOpenAiKeyFormat(`  ${KEY}\n`).token).toBe(KEY);
+    for (const ok of [`  ${KEY}\r\n`, `${KEY}\n\n`]) expect(C.checkOpenAiKeyFormat(ok).token).toBe(KEY);
     for (const bad of ['', 'not-a-key', 'sk-short', `sk-${'a'.repeat(30)} x`, `"${KEY}"`]) {
       let msg = '';
-      try { C.checkOpenAiKeyFormat(bad); } catch (e) { msg = (e as Error).message; }
+      try { C.checkOpenAiKeyFormat(bad); } catch (e) { msg = `${(e as Error).message} ${(e as { hint?: string }).hint ?? ''}`; }
       expect(msg).not.toBe('');
       expect(msg).not.toContain(KEY);
+      if (bad) expect(msg).not.toContain(bad);
     }
     expect(C.codexKeyGuidance().join('\n')).toMatch(/CODEX_API_KEY, never as an argument/);
     expect(C.CREDENTIAL_KINDS.map((k) => k.name)).toEqual(['telegram', 'codex', 'claude']);
@@ -64,8 +65,11 @@ describe('codex credential kind', () => {
     const s = await C.codexCredentialStatus(ID);
     expect(s).toMatchObject({ state: 'invalid', detail: expect.stringMatching(/not an OpenAI API key/) });
 
-    await C.removeCodexKey(ID);
+    expect(await C.removeCodexKey(ID)).toEqual({ removed: true, backend: 'file' });
+    expect([file, mounted].filter((f) => existsSync(f))).toEqual([]);
     expect((await C.codexCredentialStatus(ID)).state).toBe('missing');
+    expect((await C.loadCredentialRefs(ID)).codex).toBeUndefined();
+    expect(await C.removeCodexKey(ID)).toEqual({ removed: false, backend: null });
     expect(JSON.stringify(s)).not.toMatch(/sk-proj/);
   });
 

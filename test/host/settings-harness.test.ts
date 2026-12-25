@@ -3,7 +3,7 @@
 // The phase rule (D9, phase 1 b: a process harness only for project gate roles) is the config validation's,
 // so refused values fail before anything is written. Temp MINIONS_HOME, file credential store; no Docker.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
 vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
@@ -14,19 +14,13 @@ const { workerRole } = await import('../../src/config/roles.js');
 const C = await import('../../src/host/credentials.js');
 const S = await import('../../src/host/settings.js');
 const SC = await import('../../src/host/settings-cli.js');
-const { initFromTemplate, withHome } = await import('./fixtures.js');
+const { initFromTemplate, homeEachTest } = await import('./fixtures.js');
 
 const OPENAI_KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 const CODEX = { models: { default: 'gpt-test', allowed: ['gpt-test'] } };
 const PILOT = { description: 'Second review.', promptText: 'Review.', contract: 'gate' };
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
 
 /** A private install whose project config gets `extra` merged in (roles, harnesses blocks). */
 async function install(extra: Record<string, unknown> = {}, name?: string) {

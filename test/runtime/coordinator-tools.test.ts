@@ -46,7 +46,9 @@ describe('coordinator startup trim: tools', () => {
     const { args } = await buildClaudeCommand(defaults(), paths(), { telegram: true, channelServer: { command: 'minions', launchId: 'l', tokenFile: '/t', stateDir: '/s' }, startupPrompt: 'go' });
     expect(valueOf(args, '--disallowedTools')!.split(',')).toEqual([...COORDINATOR_DISALLOWED_TOOLS]);
     expect(args.indexOf('--disallowedTools')).toBeLessThan(args.indexOf('--settings'));
-    expect(args.slice(-2)).toEqual(['--', 'go']);
+    expect(args.slice(args.indexOf('--'))).toEqual(['--', 'go']); // the prompt after every option
+    const plain = (await buildClaudeCommand(defaults(), paths(), { telegram: true, channelServer: { command: 'minions', launchId: 'l', tokenFile: '/t', stateDir: '/s' } })).args;
+    expect([plain.includes('--'), plain.at(-2)]).toEqual([false, '--settings']);
   });
 
   it('coordinator.disallowedTools replaces the list; [] keeps every tool', async () => {

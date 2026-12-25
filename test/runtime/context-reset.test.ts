@@ -3,8 +3,7 @@
 // without a session (task-152.4: no unscoped reset), the detached self-restart, and that the Telegram pairing,
 // inbound queue and the outbox survive a restart.
 // Temp state dirs and SQLite DBs only; tmux, claude and the restart child are fakes.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
@@ -27,15 +26,6 @@ import { defaults } from '../helpers.js';
 import { commitFile, makeDefaultEnv, result, tmp, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
-
-/** The installed official Telegram plugin's server source (any cached version), or null when it is not installed. */
-const TELEGRAM_SERVER = ((): string | null => {
-  const dir = join(process.env.HOME ?? homedir(), '.claude', 'plugins', 'cache', 'claude-plugins-official', 'telegram');
-  try {
-    for (const v of readdirSync(dir).sort().reverse()) if (existsSync(join(dir, v, 'server.ts'))) return join(dir, v, 'server.ts');
-  } catch { /* not installed */ }
-  return null;
-})();
 
 const withReset = (c: NonNullable<NonNullable<MinionsConfig['coordinator']>['contextReset']> | undefined): MinionsConfig => {
   const cfg = defaults();
@@ -469,18 +459,6 @@ describe('Telegram survives a restart (pairing, inbound queue, outbox)', () => {
     expect(readHandoff(paths.coordinatorHandoff)).toMatchObject({ present: true, text: expect.stringContaining('Rename the CLI?') });
     // Nothing in the restart path references the Telegram state dir.
     expect(calls.flat().join(' ')).not.toContain(paths.telegramStateDir);
-  });
-
-  // Skipped explicitly (reported as skipped, never a silent pass) when the plugin is not installed on this
-  // host; docs/design/telegram.md records the same evidence.
-  it.skipIf(!TELEGRAM_SERVER)(`the plugin keeps unconfirmed inbound updates across a restart (no drop_pending_updates), per its source${TELEGRAM_SERVER ? '' : ' (skipped: Telegram plugin not installed on this host)'}`, () => {
-    // Evidence for the inbound queue: Telegram holds unconfirmed getUpdates for 24 h; the plugin starts polling
-    // with bot.start({ onStart }) and never passes drop_pending_updates, so messages sent while no session polls
-    // are delivered to the next session.
-    const src = readFileSync(TELEGRAM_SERVER!, 'utf8');
-    expect(src).toMatch(/await bot\.start\(\{/);
-    expect(src).not.toMatch(/drop_pending_updates/);
-    expect(src).toMatch(/const ACCESS_FILE = join\(STATE_DIR, 'access\.json'\)/);
   });
 });
 

@@ -11,33 +11,18 @@ import {
 } from '../../src/runtime/coordinator.js';
 import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { parseScope } from '../../src/runtime/session-scope.js';
 import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { saveRegistry } from '../../src/host/registry.js';
 import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
+import { hostLayout } from './launch-fixtures.js';
 import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND } from '../../src/runtime/read-block.js';
 import { tmp } from './fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const saved = { ...process.env };
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); });
-
-function hostLayout(token: string | null) {
-  const root = tmp('minions-terminal-');
-  const project = join(root, 'projects', 'p1');
-  const env = {
-    MINIONS_RUNTIME: 'host', MINIONS_HOME: root, MINIONS_PROJECT_DIR: project,
-    MINIONS_WORKSPACE: join(project, 'host', 'workspace'), MINIONS_STATE_DIR: join(project, 'host', 'state'), MINIONS_SECRETS_DIR: join(project, 'host', 'secrets'),
-  };
-  for (const d of [env.MINIONS_WORKSPACE, env.MINIONS_STATE_DIR, env.MINIONS_SECRETS_DIR, join(project, 'host', 'bin'), join(root, 'plugin')]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  if (token !== null) writeFileSync(join(env.MINIONS_SECRETS_DIR, 'telegram-bot-token'), token + '\n', { mode: 0o600 });
-  for (const k of Object.keys(process.env)) if (k.startsWith('MINIONS_') || k === 'TELEGRAM_STATE_DIR' || k === 'CLAUDE_CONFIG_DIR') delete process.env[k];
-  Object.assign(process.env, env);
-  return { ...runtimePaths(process.env), pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md') };
-}
 
 type Call = { cmd: string; args: string[]; env: NodeJS.ProcessEnv; stdio: unknown; detached?: boolean; killed: NodeJS.Signals[] };
 /** Fake spawn: the claude child exits 0 on the next turn; the gateway stays until it is killed. */
@@ -138,7 +123,9 @@ describe('the terminal session launch', () => {
     expect(code).toBe(0);
     expect(calls.map((c) => c.args[0] === 'telegram' ? 'gateway' : c.cmd)).toEqual(['gateway', 'claude']);
     const [gw, claude] = calls as [Call, Call];
+    expect(gw.cmd).toBe(paths.minionsShim);
     expect(gw.args).toEqual(['telegram', 'gateway']);
+    expect(JSON.parse(readFileSync(paths.coordinatorLaunch, 'utf8'))).toMatchObject({ launchId: 'launch-t' });
     expect(gw.detached).toBe(true);
     expect(gw.stdio).toEqual(['ignore', expect.any(Number), expect.any(Number)]);
     expect(gw.env).toMatchObject({ [LAUNCH_ENV]: 'launch-t', [TOKEN_FILE_ENV]: paths.telegramTokenFile, TELEGRAM_STATE_DIR: paths.telegramStateDir });

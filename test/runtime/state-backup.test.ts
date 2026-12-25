@@ -371,14 +371,15 @@ describe('state backup: minions secret file names (task-20.1)', () => {
     const src = seed();
     const names = ['notes/telegram-bot-token', 'briefs/sub/github-token', 'results/anthropic-api-key', 'backlog/approval-signing-key'];
     for (const n of names) put(join(src.p.state, n), 'not-a-mounted-value\n');
-    put(join(src.p.notes, 'github-token-rotation.md'), 'a note about rotating the token\n'); // a similar name is still archived
+    const similar = ['notes/github-token-rotation.md', 'notes/github-token.md', 'notes/my-github-token', 'notes/telegram-bot-token-notes.txt']; // still archived
+    for (const n of similar) put(join(src.p.state, n), 'a note about rotating the token\n');
     const file = join(tmp('minions-state-out-'), 'state.tar.gz');
     const r = await createStateBackup(src.p, file);
     src.db.close();
     for (const n of names) expect(r.skipped).toContainEqual({ path: n, reason: 'secret-like name' });
     const paths = readTar(gunzipSync(readFileSync(file))).map((e) => e.path);
     for (const n of names) expect(paths).not.toContain(n);
-    expect(paths).toContain('notes/github-token-rotation.md');
+    expect(paths).toEqual(expect.arrayContaining(similar));
   });
 });
 

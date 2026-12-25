@@ -85,14 +85,18 @@ describe('control mapping', () => {
 });
 
 describe('minions work cancel (best effort)', () => {
-  it('keeps the worktree directory and branch after releasing; unknown and idle ids are reported, not errors', async () => {
+  it('releases only the named tasks, keeps their worktree and branch; unknown and idle ids are reported, not errors', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1', title: 'One' });
+    env.backlog.add({ id: 'task-2', title: 'Two' });
     const brief = await env.sched.claim('task-1', 'engineer');
+    const other = await env.sched.claim('task-2', 'engineer');
     expect(existsSync(brief.worktree)).toBe(true);
 
     const r = await cancelWork({ db: env.db, release: (id, why) => env.sched.release(id, why), backlog: env.backlog }, { taskIds: ['TASK-1', 'task-404'] }, 'owner cancelled');
-    expect(r.released.map((x) => x.leaseId)).toEqual([brief.leaseId]);
+    expect(r.released).toEqual([expect.objectContaining({ leaseId: brief.leaseId, taskId: 'task-1', role: 'engineer', worktree: brief.worktree })]);
+    expect([env.db.lease(brief.leaseId)!.status, env.db.lease(other.leaseId)!.status]).toEqual(['released', 'active']);
+    expect(env.backlog.notes.some((n) => n.id === 'task-1' && n.text.includes('owner cancelled'))).toBe(true);
     expect(r.idle).toEqual(['task-404']);
     expect(existsSync(brief.worktree)).toBe(true);
     expect((await git(env.layout.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${brief.branch}`], true)).code).toBe(0);
@@ -103,20 +107,6 @@ describe('minions work cancel (best effort)', () => {
     expect(again).toEqual({ released: [], failed: [], blocked: [], blockFailed: [], idle: ['task-1'] });
     expect(formatCancel(again)).toBe('no active leases released\nno active lease: task-1');
     expect(existsSync(brief.worktree)).toBe(true);
-  });
-
-  it('releases the active leases of the named tasks, keeps worktrees, and reports idle tasks', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1', title: 'One' });
-    env.backlog.add({ id: 'task-2', title: 'Two' });
-    const b1 = await env.sched.claim('task-1', 'engineer');
-    const b2 = await env.sched.claim('task-2', 'engineer');
-    const r = await cancelWork({ db: env.db, release: (id, why) => env.sched.release(id, why), backlog: env.backlog }, { taskIds: ['task-1', 'task-9'] }, 'owner cancelled');
-    expect(r.released).toEqual([expect.objectContaining({ leaseId: b1.leaseId, taskId: 'task-1', role: 'engineer', worktree: b1.worktree })]);
-    expect(r.idle).toEqual(['task-9']);
-    expect(env.db.lease(b1.leaseId)!.status).toBe('released');
-    expect(env.db.lease(b2.leaseId)!.status).toBe('active');
-    expect(env.backlog.notes.some((n) => n.id === 'task-1' && n.text.includes('owner cancelled'))).toBe(true);
   });
 
   it('--all continues past a failing release and reports it', async () => {
@@ -182,21 +172,6 @@ describe('an owner-cancelled task is not re-dispatched', () => {
     expect(env.backlog.status('task-1')).toBe('blocked');
     const n = await env.sched.next();
     expect([...n.runnable, ...n.waiting, ...n.stuck].map((x) => x.taskId)).not.toContain('task-1');
-  });
-
-  it('--all blocks every released task the same way', async () => {
-    const env = makeDefaultEnv();
-    env.backlog.add({ id: 'task-1', title: 'One' });
-    env.backlog.add({ id: 'task-2', title: 'Two' });
-    env.backlog.add({ id: 'task-3', title: 'Three' });
-    await pastEngineer(env, 'task-2');
-    await env.sched.claim('task-1', 'engineer');
-    await env.sched.claim('task-2', 'reviewer');
-    const r = await cancel(env, { taskIds: [], all: true });
-    expect(r.blocked.map((b) => b.taskId).sort()).toEqual(['task-1', 'task-2']);
-    expect(env.backlog.status('task-1')).toBe('blocked');
-    expect(env.backlog.status('task-2')).toBe('blocked');
-    expect(await dispatchable(env)).toEqual(['task-3']);
   });
 
   it('a backlog failure while blocking is reported, not thrown; the lease is still released', async () => {

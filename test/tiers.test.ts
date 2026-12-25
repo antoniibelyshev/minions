@@ -34,10 +34,10 @@ describe('test tiers', () => {
   it('the unit tier stays within its size budget (task-249)', () => {
     // 30,700 lines on 2026-12-24. A size, not a time, so a loaded machine cannot fail it. Over budget: first merge or
     // delete tests that repeat a behaviour (docs/troubleshooting.md, "When a new test is worth adding"); raising it is a decision.
-    // 36,000 since 2026-12-25: 34,957 on main; raised for task-307, a dedicated prune task brings it back with headroom.
+    // 35,000 since 2026-12-25: 32,583 lines after the task-308 and task-309 prunes (34,895 before).
     const unit = ALL.filter((f) => !INTEGRATION_TESTS.some((e) => matches(e, f)));
     const lines = unit.reduce((n, f) => n + readFileSync(join(ROOT, f), 'utf8').split('\n').length - 1, 0);
-    expect(lines, `${unit.length} unit test files`).toBeLessThanOrEqual(36_000);
+    expect(lines, `${unit.length} unit test files`).toBeLessThanOrEqual(35_000);
   });
 
   it('every process-state entry names one existing unit-tier file', () => {

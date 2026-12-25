@@ -2,14 +2,12 @@
 // a CLI an interrupted update left broken. No process is started.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { launchUpdate, updaterEnv, type LaunchDeps } from '../../src/host/update-launch.js';
 import { takeUpdateLock, updateFile } from '../../src/host/update-pass.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const ID = 'aaaaaaaa-1111-4111-8111-111111111111';
 function launcher(o: { broken?: boolean } = {}) {

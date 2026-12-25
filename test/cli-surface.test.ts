@@ -95,11 +95,12 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).not.toContain('minions help --all` for advanced');
   });
 
-  it('`minions help --all --json` returns the tiers', async () => {
+  it('`minions help --all --json` returns the tiers; without --all only the primary one', async () => {
     const { out } = await run(['help', '--all', '--json']);
     const parsed = JSON.parse(out) as { ok: boolean; data: unknown };
     expect(parsed).toEqual({ ok: true, data: surfaceListing(buildProgram(), true) });
     expect(parsed.data).toEqual({ primary: [...PRIMARY_COMMANDS], advanced: [...ADVANCED_COMMANDS], internal: [...INTERNAL_COMMANDS] });
+    expect(JSON.parse((await run(['help', '--json'])).out)).toEqual({ ok: true, data: { primary: [...PRIMARY_COMMANDS] } });
   });
 
   it('hidden commands still parse and dispatch, with their own subcommand help', async () => {
@@ -127,12 +128,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       expect(code, args.join(' ')).toBe(6);
       expect(JSON.parse(out).error.code).toBe('INCOMPATIBLE_RUNTIME');
     }
-  });
-
-  it('`minions help --json` without --all returns only the primary tier', async () => {
-    const { out, code } = await run(['help', '--json']);
-    expect(code).toBe(0);
-    expect(JSON.parse(out)).toEqual({ ok: true, data: { primary: [...PRIMARY_COMMANDS] } });
   });
 
   it('`minions help <command> --json` prints structured help instead of text', async () => {

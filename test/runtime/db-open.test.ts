@@ -38,9 +38,13 @@ describe('runtime DB upgrade from an older schema', () => {
       expect(verifyAnyApproval(rows.map((r) => r.signature), approvalKeys().publicKeyPem, { taskId: 'task-1', head: HEAD }))
         .toMatchObject({ ok: false, reason: expect.stringMatching(/no host-signed approval/) });
     }],
-    ['3: adds outbox, task_stages, leases.harness and the events index', 3, `DROP INDEX events_kind_at; DROP TABLE outbox; DROP TABLE task_stages; ALTER TABLE leases DROP COLUMN harness; ${LEASE}`, (db) => {
+    ['3: adds outbox, task_stages, leases.harness and the events index', 3, `DROP INDEX events_kind_at; DROP TABLE outbox; DROP TABLE task_stages; ALTER TABLE leases DROP COLUMN harness; ${LEASE}
+      INSERT INTO events (kind, task_id, data_json, at) VALUES ('note', 'task-1', '{"before":"upgrade"}', '2026-01-01T00:00:00Z');
+      INSERT INTO approvals (task_id, scope, head_sha, approved_by, note, recorded_at, signature) VALUES ('task-1', 'publish', '${HEAD}', 'owner', NULL, '2026-01-01T00:00:00Z', 'sig')`, (db) => {
       expect(db.lease('lease-x')).toBeDefined();
-      expect(['outbox', 'task_stages', 'events_kind_at'].map((n) => table(db, n))).toEqual(['table', 'table', 'index']);
+      expect(db.events('task-1', 'note')).toEqual([expect.objectContaining({ data: { before: 'upgrade' } })]);
+      expect(db.approvals('task-1', 'publish', HEAD)).toMatchObject([{ signature: 'sig' }]);
+      expect(['outbox', 'outbox_pending', 'task_stages', 'events_kind_at'].map((n) => table(db, n))).toEqual(['table', 'index', 'table', 'index']);
     }],
     // As the old migration 6 left it; a new DB has no such table (Decision 8).
     ['6: keeps an old role_proposals table', 6, `CREATE TABLE role_proposals (id TEXT PRIMARY KEY, name TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL, applied_revision INTEGER);

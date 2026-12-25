@@ -2,13 +2,13 @@
 // kinds, the idle wait, the request bookkeeping, the rollback and the one report.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
 import { callbackData, publishPass, PublisherCore, runProjectPasses, type PassContext, type PublisherOps, type PublisherProject, type PublisherState } from '../../src/host/publisher.js';
 import { busyReason, gitInstallSpec, runOwnerUpdate, takeUpdateLock, updateFile, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck, InstalledCli } from '../../src/host/upgrade-source.js';
 import { OWNER_APPROVED } from '../../src/runtime/change-requests.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
 const A: PublisherProject = { projectId: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'shop', repoPath: '/repo/shop', baseBranch: 'main' };
 const B: PublisherProject = { projectId: 'bbbbbbbb-2222-4222-8222-222222222222', name: 'blog', repoPath: '/repo/blog', baseBranch: 'main' };
@@ -19,9 +19,7 @@ const req = (id: string, createdAt: string, over: Partial<Req> = {}): Req => ({ 
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: '' });
 const healthy = () => ({ activeLeases: [] as unknown[], draining: null, coordinatorLaunch: { state: 'current' }, coordinatorLock: { pid: 7, acquiredAt: 't' }, telegramPoller: { state: 'ok' } });
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: string; checkoutProject?: boolean } = {}) {
   const root = join(env.root, 'cli');

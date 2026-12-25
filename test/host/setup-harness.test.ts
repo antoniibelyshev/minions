@@ -3,7 +3,7 @@
 // the read-only codex-reviewer pilot after the Claude reviewer in one owner-chosen workflow. Temp MINIONS_HOME,
 // file credential store, fake container runtime; no Docker, no network.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fakeRuntime as setupRuntime, scripted, step } from './setup-fakes.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
@@ -16,15 +16,13 @@ const { loadEffectiveConfig, loadProjectJson, projectConfigPath } = await import
 const { workerRole } = await import('../../src/config/roles.js');
 const { resolveWorkflow } = await import('../../src/config/workflows.js');
 const { projectPaths } = await import('../../src/core/paths.js');
-const { makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 const { defaults } = await import('../helpers.js');
 type SetupResult = import('../../src/host/setup.js').SetupResult;
 
 const OPENAI_KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const fakeRuntime = (kind: 'docker' | 'host' = 'docker') => setupRuntime(kind).runtime;
 const effective = async (r: SetupResult) => (await loadEffectiveConfig(await loadProjectJson(r.projectId))).config;

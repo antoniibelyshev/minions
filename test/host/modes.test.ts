@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
 const { projectPaths } = await import('../../src/core/paths.js');
@@ -14,11 +14,9 @@ const { loadDefaults } = await import('../../src/host/auth.js');
 const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
 const { runtimeProjectFacts } = await import('../../src/runtime/change-requests.js');
 const { seedOwnerAccess } = await import('../../packages/telegram-channel/src/index.js');
-const { initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
+const { initFromTemplate, makeRepo, homeEachTest } = await import('./fixtures.js');
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 

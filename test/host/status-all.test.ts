@@ -1,13 +1,13 @@
 // `minions status` outside a repository: one row per registered project from its runtime's `status --json`. Fakes only: the
 // registry and project.json are real files under a temp MINIONS_HOME, the runtimes' answers are canned.
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { writeFile } from 'node:fs/promises';
 import type { RunResult } from '../../src/core/exec.js';
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths } from '../../src/core/paths.js';
 import { saveRegistry } from '../../src/host/registry.js';
 import { collectStatusAll, humanStatusAll, realStatusAllOps, type StatusAllOps, type StatusAllProject } from '../../src/host/status-all.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
 const A = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const B = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
@@ -35,9 +35,7 @@ const statusOf = (o: { landed: number; cancelled: number; blocked: number; today
   spend: { billing: 'subscription', total: { tokens: o.total, attempts: 3 }, today: { tokens: o.today, attempts: 1, since: 'x' }, perTask: [{ taskId: 't', tokens: 1, attempts: 1 }] },
 });
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+homeEachTest();
 
 async function register(projects: [string, string, ('host' | 'docker')?][]) {
   await saveRegistry({ version: 1, projects: Object.fromEntries(projects.map(([id, repo]) => [id, { gitCommonDir: `${repo}/.git`, repoPath: repo, visibility: 'private' as const }])) });

@@ -360,7 +360,7 @@ the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unle
 
 The unit tier runs in worker threads, without the fsync of atomic writes (`test/setup/no-flush.ts`); a file that calls
 `process.umask()` or `process.chdir()` goes into `PROCESS_STATE_TESTS` in `test/tiers.ts`, which runs on forks.
-`test/tiers.test.ts` caps the unit tier at 36,000 lines of test files. Measurements and the last pruning:
+`test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and the last pruning:
 [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md).
 
 **In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests
