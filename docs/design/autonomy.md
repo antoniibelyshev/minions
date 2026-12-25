@@ -1326,4 +1326,4 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 - **Opt-in.** A bot of its own and a bound group work as before.
 - **Projects with a topic in the group move along (task-283).** The gateway prefers `topicId`, which nothing serves once the
   server is on the hub. So `minions auth publisher --hub` first gives each such project a hub key and clears its `topicId`,
-  and does not switch when one fails; storing a hub key for a project always clears it. `minions doctor` reports a leftover.
+  and does not switch when one fails (a project whose folder is missing is skipped with a warning); storing a hub key for a project always clears it. `minions doctor` reports a leftover.

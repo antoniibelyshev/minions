@@ -1,5 +1,6 @@
 // `minions auth publisher` and the publishing step of `minions setup` (docs/design/autonomy.md Decision 17): store the
 // host-wide publisher bot token and install (or restart) the publisher service; doctor's publishing checks.
+import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { botLabel, connectHubProject, hubDir, parseHubCredential } from '../telegram/hub-client.js';
@@ -45,28 +46,32 @@ export interface EnablePublishingResult { token: PublisherProvisionResult; servi
 /**
  * Gives every project with a topic in the group a telegram-hub key of its own instead: on the hub the server serves no
  * group. Before the switch, so a failure leaves each project served: by its topic, or by the hub without the server.
+ * A project whose folder is missing (deleted, volume not mounted) does not block the switch: it keeps its topic.
  */
-async function moveTopicsToHub(): Promise<string[]> {
+async function moveTopicsToHub(): Promise<{ moved: string[]; missing: string[] }> {
   const moved: string[] = [];
+  const missing: string[] = [];
   for (const [id, e] of Object.entries((await loadRegistry()).projects)) {
     if (e.topicId === undefined) continue;
+    if (!existsSync(e.repoPath)) { missing.push(e.repoPath); continue; }
     await createTopic(null, id, basename(e.repoPath)).catch((err: MinionsError) => {
       throw new MinionsError('PRECONDITION', `The minions server was not switched to telegram-hub: ${e.repoPath} has a topic in the Telegram group and could not move to the hub: ${err.message}`,
         `${err.hint ? `${err.hint} ` : ''}${moved.length ? `Already moved, restart their teams with \`minions down && minions start\`: ${moved.join(', ')}. ` : ''}Then run \`minions auth publisher --hub\` again. If you no longer use that project, run \`minions uninstall\` in it first.`);
     });
     moved.push(e.repoPath);
   }
-  return moved;
+  return { moved, missing };
 }
 
 /** Stores the token (refusing a coordinator bot) and installs or restarts the publisher service. With a hub key, the projects' topics move first. */
 export async function enablePublishing(token: string, o: { verify?: boolean } & EnablePublishingDeps = {}): Promise<EnablePublishingResult> {
-  const moved = parseHubCredential(token) ? await moveTopicsToHub() : [];
+  const { moved, missing } = parseHubCredential(token) ? await moveTopicsToHub() : { moved: [], missing: [] };
   const r = await provisionPublisherToken({ token, verify: o.verify, runner: o.runner, fetch: o.fetch });
   const service = await installPublisherService(o.host ?? serviceHost(), { restart: true });
   const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner ?? null;
   const warnings = [...r.warnings, ...service.warnings,
-    ...moved.map((p) => `${p} moved from its topic in the Telegram group to telegram-hub: if its team is running, run \`minions down && minions start\` there, or it stays silent`)];
+    ...moved.map((p) => `${p} moved from its topic in the Telegram group to telegram-hub: if its team is running, run \`minions down && minions start\` there, or it stays silent`),
+    ...missing.map((p) => `${p} does not exist, so that project was not moved to telegram-hub: if the folder comes back, run \`minions auth telegram --hub\` in it, or the project stays silent`)];
   if (!owner && !r.botId.startsWith('hub:')) warnings.push('no Telegram owner id is set, so the publisher accepts no one yet: `minions defaults set telegram.owner <your numeric Telegram user id>` (ask @userinfobot)');
   return { token: r, service, owner, warnings };
 }

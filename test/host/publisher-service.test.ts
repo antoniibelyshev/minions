@@ -1,6 +1,6 @@
 // The host publisher's service and token (docs/design/autonomy.md Decision 17): the launchd / systemd unit (fake
 // launchctl and systemctl), its record, the per-home lock, and the host-wide token that must never be a coordinator's bot.
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
@@ -187,6 +187,7 @@ describe('the server moves from a group to telegram-hub (task-283)', () => {
   const [A, B, OWN] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222', '33333333-3333-4333-8333-333333333333'] as const;
   const key = (c: string) => `thub_${c.repeat(32)}`;
   let down = '';
+  const repo = (n: string) => join(home.root, 'repos', n);
   beforeEach(async () => {
     down = '';
     const hub = join(home.root, 'hub');
@@ -198,10 +199,11 @@ describe('the server moves from a group to telegram-hub (task-283)', () => {
       const name = init.body ? (JSON.parse(String(init.body)) as { name: string }).name : 'x';
       return name === down ? Response.json({ error: { message: 'no such folder' } }, { status: 400 }) : Response.json({ name, bot: 'hub_bot', paired: true });
     });
-    const entry = (n: string) => ({ gitCommonDir: `/r/${n}/.git`, repoPath: `/r/${n}`, visibility: 'private' as const });
+    for (const n of ['a', 'b', 'own']) mkdirSync(repo(n), { recursive: true });
+    const entry = (n: string) => ({ gitCommonDir: join(repo(n), '.git'), repoPath: repo(n), visibility: 'private' as const });
     await saveRegistry({ version: 1, projects: { [A]: { ...entry('a'), topicId: 11 }, [B]: { ...entry('b'), topicId: 12 }, [OWN]: entry('own') } });
     await provisionPublisherToken({ token: PUB_TOKEN });
-    await provisionTelegramToken({ projectId: OWN, token: COORD_TOKEN, repoPath: '/r/own' });
+    await provisionTelegramToken({ projectId: OWN, token: COORD_TOKEN, repoPath: repo('own') });
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
   const topics = async () => Object.values((await loadRegistry()).projects).map((e) => e.topicId);
@@ -215,25 +217,35 @@ describe('the server moves from a group to telegram-hub (task-283)', () => {
       expect((await materializeSecrets(id)).telegram).toBe(true);
       expect(readFileSync(projectPaths(id).telegramTokenFile, 'utf8').trim()).toBe(k);
     }
-    expect(r.warnings.filter((w) => w.includes('minions down && minions start')).map((w) => w.split(' ')[0])).toEqual(['/r/a', '/r/b']);
+    expect(r.warnings.filter((w) => w.includes('minions down && minions start')).map((w) => w.split(' moved ')[0])).toEqual([repo('a'), repo('b')]);
   });
 
   it('when a project cannot move, the server is not switched and the refusal says what to do', async () => {
     down = 'b';
     await expect(enablePublishing(key('s'), { host: fakeHost('linux').host })).rejects.toMatchObject({
-      message: expect.stringMatching(/not switched.*\/r\/b.*no such folder/), hint: expect.stringMatching(/minions start`: \/r\/a\. .*minions auth publisher --hub` again/) });
+      message: expect.stringMatching(/not switched.*\/repos\/b .*no such folder/), hint: expect.stringMatching(/minions start`: .*\/repos\/a\. .*minions auth publisher --hub` again/) });
     expect((await loadPublisherCredentialRef())?.botId).toBe('1234567');
     expect(await topics()).toEqual([undefined, 12, undefined]); // a on the hub, b still in the group: both served
   });
 
+  it('a project whose folder is missing does not block the switch: the others move and a warning names it', async () => {
+    down = 'a'; // the hub would refuse it
+    rmSync(repo('a'), { recursive: true });
+    const r = await enablePublishing(key('s'), { host: fakeHost('linux').host });
+    expect((await loadPublisherCredentialRef())?.botId).toMatch(/^hub:/);
+    expect(await topics()).toEqual([11, undefined, undefined]); // doctor reports it if the folder comes back
+    expect(r.warnings.filter((w) => w.startsWith(repo('a')))).toEqual([expect.stringMatching(/does not exist.*minions auth telegram --hub/)]);
+    expect(r.warnings.some((w) => w.startsWith(`${repo('b')} moved `))).toBe(true);
+  });
+
   it('doctor reports a topic left behind, and storing the hub key (`minions auth telegram --hub`) clears it', async () => {
-    await provisionTelegramToken({ projectId: A, token: key('a'), repoPath: '/r/a' });
+    await provisionTelegramToken({ projectId: A, token: key('a'), repoPath: repo('a') });
     await setTopic(A, 11);
     expect(await telegramCredentialStatus(A)).toMatchObject({ state: 'ok', detail: expect.stringContaining('not needed') });
     await provisionPublisherToken({ token: key('s') });
     expect(telegramCredentialCheck(await telegramCredentialStatus(A), 'auto')).toMatchObject({
       status: 'warn', detail: expect.stringContaining('does not serve it'), hint: expect.stringContaining('minions auth telegram --hub') });
-    await provisionTelegramToken({ projectId: A, token: key('a'), repoPath: '/r/a' });
+    await provisionTelegramToken({ projectId: A, token: key('a'), repoPath: repo('a') });
     expect(await telegramCredentialStatus(A)).toMatchObject({ state: 'ok', detail: expect.stringContaining('telegram-hub') });
   });
 });
