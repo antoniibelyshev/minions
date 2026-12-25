@@ -18,6 +18,7 @@ import type { RuntimePaths } from './paths.js';
 
 const LOCK_TRIES = 40;
 const LOCK_POLL_MS = 50;
+const LOCK_STALE_MS = 30_000;
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -46,17 +47,25 @@ export async function trustFolders(folders: readonly string[], env: NodeJS.Proce
   if (!(await read()).missing.length) return false;
 
   const lock = `${file}.lock`;
+  let broken = false;
   for (let i = 0; ; i++) {
     try { await mkdir(lock); break; } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || i >= LOCK_TRIES) throw e;
+      // Its holder was killed before it removed the lock. Broken only once: a lock that comes back is in use.
+      if (!broken && Date.now() - (await stat(lock).catch(() => ({ mtimeMs: Infinity }))).mtimeMs > LOCK_STALE_MS) {
+        broken = true;
+        await rmdir(lock).catch(() => undefined);
+        continue;
+      }
       await new Promise((r) => setTimeout(r, LOCK_POLL_MS));
     }
   }
   try {
     const { config, projects, missing } = await read();
+    if (!missing.length) return false; // another launch marked them meanwhile
     for (const k of missing) projects[k] = { ...(isObject(projects[k]) ? projects[k] : {}), hasTrustDialogAccepted: true };
     await atomicWrite(file, JSON.stringify({ ...config, projects }, null, 2), { mode: (await stat(file)).mode & 0o777 });
-    return missing.length > 0;
+    return true;
   } finally { await rmdir(lock).catch(() => undefined); }
 }
 

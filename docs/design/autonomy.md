@@ -1310,6 +1310,7 @@ mode, because the launch loads no user settings (`--setting-sources=`).
 - **The bypass warning** is skipped only when the project is in `bypassPermissions` and the owner accepted it for good in
   their own user settings (`skipDangerousModePermissionPrompt: true`). minions never sets that itself.
 - **A failure changes nothing:** without a readable `.claude.json`, or when its lock stays taken, Claude Code asks as before.
+  A lock older than 30 s was left by a killed process and is removed once.
 
 ## Decision 33. The minions server on telegram-hub (owner request, 2026-12-25)
 
