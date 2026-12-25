@@ -1,7 +1,6 @@
 // Host runtime (no Docker): path resolution, host-only selection (repository config cannot set it),
 // the warning, settings hardening, and command delegation in both runtimes. No real tmux/claude/docker.
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
@@ -15,16 +14,13 @@ const { runtimePaths } = await import('../../src/runtime/paths.js');
 const { requireMode, runtimeMode } = await import('../../src/core/cli-helpers.js');
 const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
-const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_SHORT, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HOST_RUNTIME_SHORT, HostRuntime, hostRuntimeEnv, hostTools, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
-const { delegateToRuntime } = await import('../../src/host/delegate.js');
-const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');
+const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings } = await import('../../src/runtime/coordinator.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
-const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
-const { git, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };

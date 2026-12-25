@@ -340,7 +340,7 @@ const ask = (project: string, path: string, body: string | Fields = {}) => new P
 });
 const isSocket = (project: string) => existsSync(socketFile(project)) && statSync(socketFile(project)).isSocket();
 
-describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
   let open: TopicHub | undefined;
   afterEach(async () => { await open?.close(); open = undefined; });
   const listening = async (over: Partial<TopicHubOptions> = {}) => { open = hub([], over); await open.listen(); return open; };
@@ -450,7 +450,7 @@ const client = (project: string) => new BotApi({
   }) as unknown as typeof globalThis.fetch,
 });
 
-describe.skipIf(!(await unixSocketsAllowed()))('topic hub: scoped sends and files', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('topic hub: scoped sends and files (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
   let open: TopicHub | undefined;
   afterEach(async () => { await open?.close(); open = undefined; });
 

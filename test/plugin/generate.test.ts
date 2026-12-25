@@ -4,7 +4,7 @@ import { DRAIN_HOOK_COMMAND } from '../../src/runtime/drain.js';
 import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { PRE_BASH_HOOK_COMMAND, PRE_SSH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND } from '../../src/runtime/hooks.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
-import { defaults, FAKE_MINIONS, runHookCommand } from '../helpers.js';
+import { defaults } from '../helpers.js';
 import { gen as generate } from './harness.js';
 
 /** Plugin output per distinct config, generated once per file (task-104.3): nothing here writes into it; `fresh` generates anew. */

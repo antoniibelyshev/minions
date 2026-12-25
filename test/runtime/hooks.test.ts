@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hookLog, MAX_LOG_BYTES, preAgentHook, preTelegramHook, PROMPT_NOTICES_MAX, promptNoticesHook, runHook, stopHook } from '../../src/runtime/hooks.js';
 import { enqueue, fail, pending } from '../../src/runtime/outbox.js';
 import { writeHolds, type DispatchHold } from '../../src/runtime/dispatch-state.js';
-import { commitFile, makeEnv, result, tmp, type Env } from './fixtures.js';
+import { makeEnv, tmp, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 

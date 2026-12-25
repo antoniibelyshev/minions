@@ -68,7 +68,7 @@ describe('state-import (command layer) QA', () => {
   });
 
   it('a swap that fails midway leaves the live DB, lease and lock row intact and releases nothing', async (ctx) => {
-    if (process.getuid?.() === 0) ctx.skip();
+    if (process.getuid?.() === 0) ctx.skip('running as root: root ignores the directory permission that induces the failure');
     const p = runtimePaths();
     const lock = { pid: process.pid, session: 'coordinator', acquiredAt: '2026-10-23T10:00:00.000Z' };
     const db = openDb(p.db);
