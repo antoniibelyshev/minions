@@ -1,7 +1,7 @@
 // `minions status` outside a repository: one row per registered project from its runtime's `status --json`. Fakes only: the
 // registry and project.json are real files under a temp MINIONS_HOME, the runtimes' answers are canned.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import type { RunResult } from '../../src/core/exec.js';
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths } from '../../src/core/paths.js';
@@ -75,6 +75,8 @@ describe('minions status of every project', () => {
     expect(text).toContain('alpha (host): outcomes since the last retrospective: 3 landed, 1 cancelled');
     expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers; base abcdef012345 (halted)');
     expect(text).toMatch(/gamma \(host\): not running/);
+    const unchecked = humanStatusAll(await collectStatusAll({ ...o, runState: async () => ({ state: 'unknown', reason: 'the check could not run' }) }));
+    expect(unchecked).toMatch(/alpha \(host\): the check could not run; outcomes[^]*gamma \(host\): the check could not run\n/);
     expect(text).toContain('total: 3 projects (2 reachable), 5 landed, 1 cancelled, 1 blocked, tokens today 75k');
   });
 
@@ -112,12 +114,8 @@ describe('minions status of every project', () => {
   });
 
   it('a missing or corrupt project.json is reported with runtime unknown (never a guessed docker), told apart, with a hint', async () => {
-    await register([[A, '/repos/alpha', 'host'], [B, '/repos/beta', 'host']]);
-    await saveRegistry({ version: 1, projects: {
-      [A]: { gitCommonDir: '/repos/alpha/.git', repoPath: '/repos/alpha', visibility: 'private' },
-      [B]: { gitCommonDir: '/repos/beta/.git', repoPath: '/repos/beta', visibility: 'private' },
-      [C]: { gitCommonDir: '/repos/gamma/.git', repoPath: '/repos/gamma', visibility: 'private' },
-    } });
+    await register([[A, '/repos/alpha'], [B, '/repos/beta'], [C, '/repos/gamma']]);
+    await rm(projectPaths(C).projectJson);
     await writeFile(projectPaths(B).projectJson, '{ broken\n');
     const o = ops({ [A]: statusOf({ landed: 1, cancelled: 0, blocked: 0, today: 1, total: 2 }) });
     const r = await collectStatusAll(o);
@@ -144,12 +142,10 @@ describe('minions status of every project', () => {
     };
     const t0 = Date.now();
     const r = await collectStatusAll(o, { timeoutMs: 200 });
-    const took = Date.now() - t0;
-    expect(took).toBeLessThan(2 * 200 + 300); // sequential would be at least 2 x 200 ms
+    expect(Date.now() - t0).toBeLessThan(2 * 200 + 300); // sequential would be at least 2 x 200 ms
     expect(hung).toBe(2);
     expect(r.projects.map((p) => [p.projectId, p.reachable])).toEqual([[A, false], [B, true], [C, false]]);
-    expect(r.projects[0]!.error).toMatch(/timed out/);
-    expect(r.projects[2]!.error).toMatch(/timed out/);
+    for (const i of [0, 2]) expect(r.projects[i]!.error).toMatch(/timed out/);
     expect(r.totals).toMatchObject({ projects: 3, reachable: 1, landed: 1 });
   });
 

@@ -72,6 +72,27 @@ describe('publisher service unit', () => {
     expect(existsSync(publisherPaths().serviceJson)).toBe(false);
   });
 
+  it('a PATH without tmux, claude, git or node: a first install warns, a working service file is kept (also at another path)', async () => {
+    const dir = (name: string, tools: string[]) => {
+      mkdirSync(join(home.root, name), { recursive: true });
+      for (const t of tools) writeFileSync(join(home.root, name, t), '', { mode: 0o755 });
+      return join(home.root, name);
+    };
+    const { host, calls } = fakeHost('linux');
+    const on = (PATH: string, xdg = 'x'): ServiceHost => ({ ...host, nodeDir: dir('node', ['node']), env: { ...host.env, PATH, SSH_AUTH_SOCK: '/agent', XDG_CONFIG_HOME: join(home.root, xdg) } });
+    const [good, bad] = [dir('good', ['tmux', 'claude', 'git']), dir('bad', ['git'])];
+    const lacks = expect.stringMatching(/tmux, claude not found on the PATH of this shell \(.*bad\)/);
+    expect(await installPublisherService(on(bad))).toMatchObject({ action: 'installed', warnings: [lacks] });
+    const { path } = await installPublisherService(on(good));
+    const file = readFileSync(path!, 'utf8');
+    calls.length = 0;
+    for (const xdg of ['x', 'y']) expect(await installPublisherService(on(bad, xdg))).toMatchObject({ action: 'unchanged', path, warnings: [lacks] });
+    expect(calls.filter((c) => /restart|disable|reload/.test(c))).toEqual([]);
+    await installPublisherService(on(bad), { restart: true }); // a new token: restarted on the file it had
+    expect(calls.filter((c) => c.includes(' restart '))).toHaveLength(1);
+    expect(readFileSync(path!, 'utf8')).toBe(file);
+  });
+
   it('systemd: enables and restarts the user unit, and warns about linger and a missing ssh-agent', async () => {
     const { host, calls } = fakeHost('linux', (cmd) => (cmd === 'loginctl' ? { stdout: 'no\n' } : {}));
     const r = await installPublisherService(host);
@@ -150,11 +171,7 @@ describe('publisher token', () => {
     expect(await runPublisher({ log: () => undefined, cliChanged: () => true })).toBe(75);
   });
 
-  it('without a remote or a token: installs, visits every project each minute with publishing off, and says so once', async () => {
-    // A registered project with no git remote, no publisher token: the unit is installed all the same.
-    const { host, calls } = fakeHost('darwin', (cmd, args) => (args[0] === 'print' ? { code: 113 } : {}));
-    expect(await installPublisherService(host)).toMatchObject({ action: 'installed', kind: 'launchd', started: true });
-    expect(calls.some((c) => c.startsWith('launchctl bootstrap gui/501 '))).toBe(true);
+  it('without a remote or a token: visits every project each minute with publishing off, and says so once', async () => {
     const { runPublisher } = await import('../../src/host/publisher.js');
     const { readHeartbeat } = await import('../../src/host/publisher-service.js');
     const p = { projectId: '44444444-4444-4444-8444-444444444444', name: 'local-only', repoPath: '/r/local-only', baseBranch: 'main' };

@@ -81,14 +81,14 @@ describe('file-task requests', () => {
     reason: null, createdAt: '', status: 'proposed', updatedAt: '', detail: null, summary: '',
   });
   /** A source runtime with requests and target runtimes with a backlog keyed by --key. */
-  function world(requests: ChangeRequestView[], o: { projects?: PublisherProject[]; stopped?: PublisherProject[]; create?: () => RunResult | null; failMarks?: number } = {}) {
+  function world(requests: ChangeRequestView[], o: { projects?: PublisherProject[]; stopped?: PublisherProject[]; unknown?: boolean; create?: () => RunResult | null; failMarks?: number } = {}) {
     const created: { project: string; args: string[]; input?: string }[] = [];
     const keys = new Map<string, string>();
     const logs: string[] = [];
     let failMarks = o.failMarks ?? 0;
     const deps: FileTaskDeps = {
       projects: async () => o.projects ?? [LAB, SHOP, BLOG],
-      running: async (p) => !o.stopped?.includes(p),
+      runState: async (p) => o.unknown ? { state: 'unknown', reason: 'no tmux' } : ({ state: o.stopped?.includes(p) ? 'stopped' : 'running' }),
       handle: async (p) => ({ exec: async (args, input) => {
         if (args[3] === 'mark') {
           if (failMarks-- > 0) return err('database is locked');
@@ -137,6 +137,7 @@ describe('file-task requests', () => {
     ['an ambiguous name', {}, { projects: [LAB, SHOP, { ...BLOG, name: 'shop' }] }, /use the projectId/],
     ['the source itself', { project: 'lab' }, {}, /the target is this project/],
     ['a stopped runtime', {}, { stopped: [SHOP] }, /runtime of shop is not running/],
+    ['a target whose check cannot run', {}, { unknown: true }, /cannot tell whether shop is running: no tmux/],
     ['an invalid task', { title: 'x'.repeat(121) }, {}, /invalid task: title/],
     ['the target owner\'s authorization label', { labels: ['experiment', 'Minions:authorized'] }, {}, /invalid task: labels\.1/],
     ['a paused intake', {}, { create: () => err('Intake is paused: not creating "h1".') }, /Intake is paused/],

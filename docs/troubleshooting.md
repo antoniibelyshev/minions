@@ -85,6 +85,10 @@ update of minions also makes the service try again. `minions down` marks a proje
 A project without Telegram is not started for you either (the log says so once): run `minions start` in a terminal there.
 A team that stays "falling asleep" still has a worker, a job or an integration running: `minions status` in its repository
 lists them, and `minions down --now` there stops the team without waiting.
+When the service's PATH has no `tmux`, it cannot tell whether a team runs: `status` in General and one message per team
+say that the running check could not run, and nothing is started. The service gets the PATH of the shell that ran
+`minions setup`: run it again from a shell where `tmux`, `claude`, `git` and `node` are on PATH. From a shell without
+one of them, `minions setup` keeps the existing service file and warns.
 Other projects are started once after a reboot. The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
 
 ## Claude authorization expired

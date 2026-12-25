@@ -236,6 +236,9 @@ export async function ensureHostWorktreesDir(repo: string): Promise<WorktreesDir
 
 // ---------------------------------------------------------------- lifecycle
 
+/** Whether the coordinator's session exists; `unknown`: the check itself could not run (`reason`, for the owner). */
+export type RunState = { state: 'running' | 'stopped' } | { state: 'unknown'; reason: string };
+
 /** Host-runtime counterpart of `Compose` for the operations the host CLI needs. */
 export class HostRuntime {
   constructor(readonly project: ProjectJson, private readonly runner: Runner = run) {}
@@ -272,11 +275,16 @@ export class HostRuntime {
     });
   }
 
-  /** True when the coordinator's tmux session exists on the dedicated server. */
-  async isRunning(): Promise<boolean> {
+  /** Asks the dedicated tmux server for the coordinator's session. */
+  async runState(): Promise<RunState> {
     const r = await this.runner('tmux', ['-L', this.paths.tmuxSocket, 'has-session', '-t', 'coordinator'], { allowFailure: true, timeoutMs: 10_000, env: this.env() });
-    return r.code === 0;
+    // 127: tmux is missing (`run` maps a failed spawn to it). tmux itself exits 1 without a server or session.
+    if (r.code === 127) return { state: 'unknown', reason: 'the running check could not run: tmux was not found on PATH; run `minions setup` from a shell where `tmux` and `claude` are on PATH' };
+    return { state: r.code === 0 ? 'running' : 'stopped' };
   }
+
+  /** True when the coordinator's session is known to exist; a check that could not run is false (runState tells them apart). */
+  async isRunning(): Promise<boolean> { return (await this.runState()).state === 'running'; }
 
   /** Stops the coordinator: kills the dedicated tmux server (only minions sessions live there). */
   async down(): Promise<boolean> {

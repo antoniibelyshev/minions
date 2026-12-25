@@ -4,7 +4,8 @@
 // stops until the coordinator is seen live again (a wake), the project was asleep, or the service restarts (a reboot, a
 // CLI change). A coordinator that dies within STABLE_MS of a start counts as a failure too. Only the wrapper is watched
 // (its tmux session ends with it); the wrapper restarts its own helpers. A project without Telegram is skipped: its
-// coordinator starts only in a terminal.
+// coordinator starts only in a terminal. When the check itself cannot run (no tmux on the service's PATH), nothing is
+// started; one notice in General says so.
 //
 // Every other project keeps the start pass (docs/design/multi-project.md "Part 4. Teams that come back after a reboot"),
 // until the migration: once per boot, every registry entry marked `autostart` (set by `minions start`, cleared by `minions down`) is started again with
@@ -27,13 +28,13 @@ import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
 import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
-import { ownCoordinatorRunning } from './bot-guard.js';
+import { ownRunState } from './bot-guard.js';
 import { hostChannel } from './channel-cli.js';
 import { loadCredentialRefs } from './credentials.js';
 import { loadRegistry, outsideRepo, topicIdOf } from './registry.js';
 import { loadEffectiveConfig, loadProjectJson } from './project.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
 import { ownerRepoProblem } from './transfer.js';
 import { takeUpdateLock } from './update-pass.js';
 
@@ -45,7 +46,7 @@ export interface AutostartDeps {
   bootId(): Promise<string | null>;
   load(): Promise<AutostartState | null>;
   save(s: AutostartState): Promise<void>;
-  coordinatorLive(p: PublisherProject): Promise<boolean>;
+  runState(p: PublisherProject): Promise<RunState>;
   /** `minions start --no-attach` in the project's repo, once no update replaces the CLI; `asleep`: put to sleep meanwhile, not started. */
   start(p: PublisherProject): Promise<{ ok: boolean; detail: string; asleep?: boolean }>;
   /** Whether `start --no-attach` launches a coordinator: only a project that uses Telegram gets one without a terminal. */
@@ -87,7 +88,7 @@ export function realAutostartDeps(): AutostartDeps {
     bootId: async () => readBootId(),
     load: async () => (await readJsonIfExists(autostartFile(), StateSchema)) ?? null,
     save: (s) => writeJson(autostartFile(), s, { mode: 0o600 }),
-    coordinatorLive: (p) => ownCoordinatorRunning(p.projectId),
+    runState: (p) => ownRunState(p.projectId),
     async start(p) {
       await updateEnded();
       if (!(await loadRegistry()).projects[p.projectId]?.autostart) return { ok: false, detail: 'asleep', asleep: true };
@@ -125,13 +126,26 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
   const d = (): AutostartDeps => ({ ...(real ??= realAutostartDeps()), ...deps });
   let noBootLogged = false;
   const watched = new Map<string, Watch>();
+  /** Projects whose owner was told that the running check cannot run. */
+  const unchecked = new Set<string>();
+  const runState = (p: PublisherProject) => d().runState(p).catch((): RunState => ({ state: 'stopped' }));
 
   async function watch(project: PublisherProject, ctx: PassContext): Promise<void> {
     const o = d();
     const id = project.projectId;
     const now = o.now();
     let w = watched.get(id);
-    if (await o.coordinatorLive(project).catch(() => false)) {
+    const s = await runState(project);
+    if (s.state === 'unknown') {
+      if (unchecked.has(id)) return;
+      const text = `I cannot tell whether ${project.name} is running: ${s.reason}.`;
+      ctx.log(`host service: ${text}`);
+      await ctx.publisher?.notify(text); // when it cannot be sent, the next pass tries again
+      unchecked.add(id);
+      return;
+    }
+    unchecked.delete(id);
+    if (s.state === 'running') {
       if (w && (w.told || now - (w.liveSince ??= now) >= STABLE_MS)) watched.delete(id);
       return;
     }
@@ -157,7 +171,7 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
     cur.queued = true;
     const job = async () => {
       try {
-        if (watched.get(id) !== cur || await o.coordinatorLive(project).catch(() => false)) return;
+        if (watched.get(id) !== cur || (await runState(project)).state !== 'stopped') return;
         ctx.log(`host service: ${project.name}: its coordinator is not running; start ${cur.starts + 1} of ${WAITS_MS.length} (minions start --no-attach)`);
         const r = await o.start(project).catch((e: unknown) => ({ ok: false, detail: (e as Error)?.message ?? String(e), asleep: false }));
         if (r.asleep) return;
@@ -192,7 +206,9 @@ export function autostartPass(deps: Partial<AutostartDeps> = {}): ProjectPass {
         ctx.log(`host service: ${project.name}: ${text}`);
         if (!(await o.notify(project, `autostart:${boot}`, text).catch(() => false))) ctx.log(`host service: ${project.name}: the notice stays in this log (the runtime is not up)`);
       };
-      if (await o.coordinatorLive(project).catch(() => false)) return; // running: nothing to do
+      const s = await runState(project);
+      if (s.state === 'running') return; // nothing to do
+      if (s.state === 'unknown') return notice(`was not started after the restart: ${s.reason}. Then run \`minions start\` in ${project.repoPath}.`);
       const job = async () => {
         ctx.log(`host service: ${project.name}: starting after the restart (minions start --no-attach)`);
         const r = await o.start(project).catch((e: unknown) => ({ ok: false, detail: (e as Error)?.message ?? String(e), asleep: false }));

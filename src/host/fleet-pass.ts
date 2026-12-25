@@ -21,7 +21,7 @@ import { FLEET_FILE, FLEET_PROJECT_MAX_BYTES, fleetText, readFleet, type FleetPr
 import { scrub } from '../runtime/observation.js';
 import { loadProjectJson } from './project.js';
 import { markIn, realOps, runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
 import { collectStatusAll, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
 import { readRuntime } from './tick-reads.js';
 import { parseEnvelope } from './transfer.js';
@@ -30,10 +30,10 @@ export const FLEET_REFRESH_MS = 3600_000;
 /** Requests filed per project and pass, so a slow target cannot hold the service for long. */
 export const FILE_TASKS_PER_PASS = 5;
 
-/** The project's coordinator session is up. */
-async function projectRunning(p: PublisherProject): Promise<boolean> {
+/** The project's coordinator session. */
+async function projectState(p: PublisherProject): Promise<RunState> {
   const project = p.project ?? await loadProjectJson(p.projectId);
-  return runtimeOf(project) === 'host' && new HostRuntime(project).isRunning().catch(() => false);
+  return runtimeOf(project) === 'host' ? new HostRuntime(project).runState().catch((): RunState => ({ state: 'stopped' })) : { state: 'stopped' };
 }
 
 // ---------------------------------------------------------------- the snapshot
@@ -56,7 +56,7 @@ export function fleetProject(row: StatusAllRow): FleetProject {
 }
 
 export function fleetPass(deps: Partial<FleetDeps> = {}): ProjectPass {
-  const d: FleetDeps = { collect: () => collectStatusAll(), running: projectRunning, now: () => new Date(), ...deps };
+  const d: FleetDeps = { collect: () => collectStatusAll(), running: async (p) => (await projectState(p)).state === 'running', now: () => new Date(), ...deps };
   let last: FleetSnapshot | null = null;
   const fresh = (s: FleetSnapshot | null): s is FleetSnapshot => {
     const age = s ? d.now().getTime() - Date.parse(s.writtenAt) : -1;
@@ -79,7 +79,7 @@ type Exec = Pick<RuntimeHandle, 'exec'>;
 export interface FileTaskDeps {
   projects(): Promise<PublisherProject[]>;
   handle(p: PublisherProject): Promise<Exec | null>;
-  running(p: PublisherProject): Promise<boolean>;
+  runState(p: PublisherProject): Promise<RunState>;
 }
 
 /** The registered project a request names, by projectId or else by its unique name. */
@@ -96,7 +96,9 @@ function targetOf(projects: PublisherProject[], source: PublisherProject, wanted
 async function fileTask(d: FileTaskDeps, projects: PublisherProject[], source: PublisherProject, r: ChangeRequestView): Promise<string> {
   const t = scrubFileTask(parseFileTask(r.payload));
   const target = targetOf(projects, source, t.project);
-  const h = await d.running(target) ? await d.handle(target) : null;
+  const s = await d.runState(target);
+  if (s.state === 'unknown') throw new MinionsError('PRECONDITION', `cannot tell whether ${target.name} is running: ${s.reason}`);
+  const h = s.state === 'running' ? await d.handle(target) : null;
   if (!h) throw new MinionsError('PRECONDITION', `the runtime of ${target.name} is not running`);
   const label = displayText(source.name).replace(/[,\s]+/g, '-');
   // `--opt=value`: a text that starts with a dash is never read as an option.
@@ -110,7 +112,7 @@ async function fileTask(d: FileTaskDeps, projects: PublisherProject[], source: P
 
 export function fileTasksPass(deps: Partial<FileTaskDeps> = {}): ProjectPass {
   const d: FileTaskDeps = {
-    projects: () => realOps().projects(), running: projectRunning,
+    projects: () => realOps().projects(), runState: projectState,
     handle: async (p) => runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS }), ...deps,
   };
   return {

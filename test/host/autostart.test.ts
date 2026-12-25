@@ -22,7 +22,7 @@ function fake(over: Partial<AutostartDeps> & { docker?: Set<string> } = {}) {
     bootId: async () => boot,
     load: async () => (state ? structuredClone(state) : null),
     save: async (s) => { state = structuredClone(s); },
-    coordinatorLive: async () => false,
+    runState: async () => ({ state: 'stopped' }),
     start: async (p) => { active++; maxActive = Math.max(maxActive, active); await Promise.resolve(); started.push(p.name); active--; return { ok: true, detail: 'started' }; },
     upgradePending: async () => false,
     telegramToken: async () => true,
@@ -79,7 +79,7 @@ describe('autostart pass', () => {
 
   it('skips a project whose coordinator is live, silently, and does not try it again this boot', async () => {
     let live = true;
-    const f = fake({ coordinatorLive: async (p) => p.projectId === 'a' && live });
+    const f = fake({ runState: async (p) => ({ state: p.projectId === 'a' && live ? 'running' : 'stopped' }) });
     await f.run([A, B]);
     expect(f.started).toEqual(['blog']);
     expect(f.notices.map((n) => n.project)).toEqual(['blog']);
@@ -101,12 +101,15 @@ describe('autostart pass', () => {
     expect(f.logs.filter((l) => l.includes('the notice stays in this log'))).toHaveLength(2);
   });
 
-  it('without a readable boot id it starts nothing (logged once)', async () => {
+  it('without a readable boot id (logged once) or a running check (one notice) it starts nothing', async () => {
     const f = fake({ bootId: async () => null });
     await f.run([A, B]);
     await f.run([A, B]);
     expect(f.started).toEqual([]);
     expect(f.logs).toEqual(['host service: autostart is off: the boot id cannot be read']);
+    const g = fake({ runState: async () => ({ state: 'unknown', reason: 'no tmux' }) });
+    await g.run([A]);
+    expect([g.started, g.notices.map((n) => n.text)]).toEqual([[], [expect.stringMatching(/^was not started after the restart: no tmux\./)]]);
   });
 });
 
@@ -116,11 +119,11 @@ describe('team watch (a project on the minions server)', () => {
 
   /** One pass a minute; `up` is what each start leaves behind. Everything told in General is in `told`. */
   function team(over: Partial<AutostartDeps> = {}) {
-    const t = { live: false, up: false, minute: 0, starts: [] as number[], told: [] as string[], sendFails: false, project: S };
+    const t = { live: false, unknown: false, up: false, minute: 0, starts: [] as number[], told: [] as string[], sendFails: false, project: S };
     const logs: string[] = [];
     const publisher = { notify: async (text: string) => { if (t.sendFails) throw new Error('telegram is down'); t.told.push(text); } } as unknown as PublisherCore;
     const pass = autostartPass({
-      coordinatorLive: async () => t.live, now: () => t.minute * MIN,
+      runState: async () => t.unknown ? { state: 'unknown', reason: 'no tmux' } : { state: t.live ? 'running' : 'stopped' }, now: () => t.minute * MIN,
       start: async () => { t.starts.push(t.minute); t.live = t.up; return t.up ? { ok: true, detail: 'started' } : { ok: false, detail: 'no claude on PATH' }; },
       startsDetached: async () => true,
       bootId: async () => { throw new Error('the once-per-boot pass must not run'); }, ...over,
@@ -136,6 +139,18 @@ describe('team watch (a project on the minions server)', () => {
     await t.minutes(120);
     expect(t.starts).toEqual([1, 6, 21]);
     expect(t.told).toEqual([expect.stringMatching(/^shop does not stay up: 3 starts failed, the last one: no claude on PATH\..*`minions start` in \/repo\/shop\.$/)]);
+  });
+
+  it('a check that cannot run starts nothing: one notice says so instead of "not running"; the watch goes on once it works', async () => {
+    const t = team();
+    t.unknown = true;
+    await t.minutes(60);
+    expect(t.starts).toEqual([]);
+    expect(t.told).toEqual(['I cannot tell whether shop is running: no tmux.']);
+    expect(t.logs.join('\n')).not.toContain('not running');
+    t.unknown = false;
+    await t.minutes(2);
+    expect(t.starts).toHaveLength(1);
   });
 
   it('a wrapper that comes up and dies again within minutes counts as failing; one that ran for long does not', async () => {
@@ -194,7 +209,7 @@ describe('team watch (a project on the minions server)', () => {
     const queue = backgroundQueue(() => undefined);
     let open!: () => void;
     queue.add(() => new Promise((r) => { open = r; }));
-    const pass = autostartPass({ coordinatorLive: async () => false, now: () => t.minute * MIN, start: async () => { t.starts.push(t.minute); return { ok: true, detail: '' }; } });
+    const pass = autostartPass({ runState: async () => ({ state: 'stopped' }), now: () => t.minute * MIN, start: async () => { t.starts.push(t.minute); return { ok: true, detail: '' }; } });
     const run = (p: PublisherProject) => runProjectPasses([p], [pass], { publisher: null, log: () => undefined, queue });
     await run(S);
     t.minute = 1;

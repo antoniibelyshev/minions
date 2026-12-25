@@ -23,7 +23,7 @@ import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
 import { runtimeHandle } from './publisher.js';
 import { loadRegistry } from './registry.js';
-import { runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
 import { parseEnvelope } from './transfer.js';
 
 export interface StatusAllProject {
@@ -43,6 +43,8 @@ export interface StatusAllOps {
   projects(): Promise<StatusAllProject[]>;
   /** The runtime's `minions status --json` run, or null when the runtime is not running. */
   status(p: StatusAllProject): Promise<RunResult | null>;
+  /** The coordinator's session. */
+  runState?(p: StatusAllProject): Promise<RunState>;
 }
 
 export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 'tokens' | 'estimatedUsd'>; total: Pick<SpendFigures, 'tokens' | 'estimatedUsd'> }
@@ -59,6 +61,8 @@ export interface StatusAllRow {
   /** The integration base and what holds landings up, when local integration is or was used. */
   base?: string;
   sleep?: StatusAllProject['sleep'];
+  /** Why the check of the coordinator's session could not run: whether the team runs is then unknown. */
+  unchecked?: string;
   error?: string;
 }
 
@@ -125,10 +129,16 @@ export async function collectStatusAll(
       const p = list[i]!;
       let r: RunResult | null = null;
       let error: string | undefined;
+      let unchecked: string | undefined;
       if (!p.error) {
+        const state = ops.runState?.(p).catch(() => null);
         try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+        const s = await state;
+        if (s?.state === 'unknown') unchecked = s.reason;
+        if (!r) error ??= unchecked;
       }
-      projects[i] = statusRow(error ? { ...p, error } : p, r);
+      const row = statusRow(error ? { ...p, error } : p, r);
+      projects[i] = row.reachable && unchecked ? { ...row, unchecked } : row;
     }
   };
   const n = Math.max(1, Math.min(opts.concurrency ?? STATUS_ALL_CONCURRENCY, list.length));
@@ -175,6 +185,7 @@ export function realStatusAllOps(): StatusAllOps {
       const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS });
       return h ? h.exec(['minions', 'status', '--json']) : null;
     },
+    runState: async (p) => new HostRuntime(p.project ?? await loadProjectJson(p.projectId)).runState(),
   };
 }
 
@@ -192,6 +203,7 @@ export function humanStatusAll(r: StatusAllReport): string {
     const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})${p.sleep ? `: ${p.sleep}` : ''}`;
     if (!p.reachable) return `${head}: ${p.error ?? 'not running'}`;
     const parts = [
+      ...(p.unchecked ? [p.unchecked] : []),
       `outcomes since the last retrospective: ${(p.outcomes && outcomeLine(p.outcomes.sinceRetro)) ?? 'none'}`,
       ...(p.spend ? [`tokens today ${tok(p.spend.today.tokens)}, total ${tok(p.spend.total.tokens)}`] : []),
       ...(p.queue !== undefined ? [`queue ${p.queue}`] : []),
