@@ -89,6 +89,7 @@ import { buildSessionCommand, sessionConfigDir, threadSettings } from './session
 import { enqueueInbox, openSession, pendingInbox } from './session-store.js';
 import { formatSessionsIndex, handoverSession, runGateway, sessionsIndex, setSessionTopic } from './gateway.js';
 import { heldBySession, recordSent, sendToSession, sessionKeyOf, threadReplyTarget, type ReplyContext } from './router.js';
+import { prepareStartup } from './startup-prompts.js';
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { seatbeltGate } from './gate-sandbox.js';
@@ -1244,6 +1245,7 @@ export function register(program: Command): void {
         integrationWatch: wrapperIntegrationWatch,
         dispatchWatch: wrapperDispatchWatch,
         readyWatch: wrapperReadyWatch,
+        prepareStartup,
         onStart: async (c, l, stop) => {
           // D3b: no process run of the previous session outlives it. Every record that is not done is reaped
           // (cancel or kill, escapee sweep, wip: checkpoint) before anything else touches its scratch dir.

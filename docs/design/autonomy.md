@@ -1296,3 +1296,17 @@ Container parts of documents that stay (the Docker runtime was removed by packag
   response lists every key it changes.
 - **`ci` marker**: landing already waits for CI where minions knows CI (PR required checks; the local integration
   gate's verification commands), so the marker documents the flow and selects nothing extra yet.
+
+## Decision 32. Startup prompts the owner already answered (owner request, 2026-12-25)
+
+Status: **built (src/runtime/startup-prompts.ts).** Every restart and upgrade left the terminal coordinator at a prompt:
+Claude Code asks about each `--add-dir` folder it does not trust, for that session only, and about bypass permissions
+mode, because the launch loads no user settings (`--setting-sources=`).
+
+- **Folders minions created are trusted.** Before claude starts, the wrapper sets `hasTrustDialogAccepted` for the
+  workspace, the state dir and the agents' clone in the `.claude.json` of the config dir in use, under Claude Code's lock.
+- **The owner's repository is not.** In the checkout layout the working directory is a worktree of it, and trust would
+  cover the whole repository. Claude Code asks once there, and that answer lasts.
+- **The bypass warning** is skipped only when the project is in `bypassPermissions` and the owner accepted it for good in
+  their own user settings (`skipDangerousModePermissionPrompt: true`). minions never sets that itself.
+- **A failure changes nothing:** without a readable `.claude.json`, or when its lock stays taken, Claude Code asks as before.

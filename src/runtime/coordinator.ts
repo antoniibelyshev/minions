@@ -443,7 +443,7 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
  * Key methods (api-key/helper) add apiKeyHelper; the login method relies on /login state instead.
  * The host runtime adds the sandbox and credential denies (`host`; default: from the environment).
  */
-export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean } = {}): Record<string, unknown> {
+export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Record<string, unknown> {
   const auth = opts.auth ?? runtimeAuthMethod();
   const host = opts.host === undefined ? defaultHost() : opts.host;
   const hs = host ? hostSettings(host) : null;
@@ -486,6 +486,8 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
     ...(cfg.coordinator?.toolSearch === false ? {} : { env: { ENABLE_TOOL_SEARCH: 'true' } }),
     ...(cfg.coordinator?.bundledSkills ? {} : { disableBundledSkills: true }),
+    // The owner accepted Claude Code's bypass warning for good (startup-prompts.ts): it does not ask at every launch.
+    ...(bypass && opts.bypassAccepted ? { skipDangerousModePermissionPrompt: true } : {}),
     ...(Object.keys(hooks).length ? { hooks } : {}),
   };
 }
@@ -610,7 +612,7 @@ This is the owner's conversation in the terminal (\`minions start\`). Headless c
 `;
 
 /** argv of the terminal session's claude; run it with terminalEnv. */
-export function buildTerminalCommand(cfg: MinionsConfig, paths: RuntimePaths, opts: { startupPrompt?: string; permissionModes?: readonly string[] | null; notices?: boolean } = {}): Promise<CoordinatorCommand> {
+export function buildTerminalCommand(cfg: MinionsConfig, paths: RuntimePaths, opts: { startupPrompt?: string; permissionModes?: readonly string[] | null; notices?: boolean; bypassAccepted?: boolean } = {}): Promise<CoordinatorCommand> {
   return buildClaudeCommand(cfg, paths, { ...opts, telegram: false, readySignal: true, extraPrompt: terminalPromptNote });
 }
 
@@ -639,7 +641,7 @@ export function coordinatorDisallowedTools(cfg: Pick<MinionsConfig, 'coordinator
  * argv of the coordinator's claude process. Never contains a secret. `startupPrompt` becomes the first user message.
  * `permissionModes`: the installed Claude Code's --permission-mode choices (claudePermissionModes); undefined = not checked.
  */
-export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string; notices?: boolean; readySignal?: boolean } = {}): Promise<CoordinatorCommand> {
+export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths = runtimePaths(), opts: { telegram?: boolean; startupPrompt?: string; permissionModes?: readonly string[] | null; channelServer?: ChannelServerLaunch; extraPrompt?: string; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Promise<CoordinatorCommand> {
   const onHost = runtimeMode() === 'host-runtime';
   const prompt = await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (opts.extraPrompt ?? '');
   const disallowed = coordinatorDisallowedTools(cfg);
@@ -815,6 +817,8 @@ export interface RunCoordinatorDeps {
   runner?: Runner;
   /** Started when claude is spawned, stopped when it exits: alerts the owner when the session does not get ready (the CLI passes wrapperReadyWatch). Returns its stop function. */
   readyWatch?: (launch: { startId: string; startedAt: string }, log: (line: string) => void) => () => void;
+  /** Passes on what the owner already answered, before claude is built (the CLI passes prepareStartup, startup-prompts.ts). */
+  prepareStartup?: (paths: RuntimePaths, env: NodeJS.ProcessEnv, log: (line: string) => void) => Promise<{ bypassAccepted: boolean }>;
   /** Called with true right before claude takes over the terminal and false once it exited. */
   claudeRuns?: (running: boolean) => void;
 }
@@ -954,7 +958,9 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   // The gateway (docs/design/autonomy.md Decision 7) runs next to the terminal session; no model holds the chat.
   const gateway = isGatewayLaunch(decision) && channelServer ? channelServer : null;
   if (gateway) log('minions: the Telegram gateway routes owner messages to coordinator sessions; its log is in window 1 (Ctrl-b n).');
-  const c = await buildTerminalCommand(cfg, paths, { startupPrompt: deps.startupPrompt, permissionModes, notices: !gateway });
+  const startup = await deps.prepareStartup?.(paths, deps.env ?? process.env, log);
+  if (cancelled() !== null) return cancelled()!;
+  const c = await buildTerminalCommand(cfg, paths, { startupPrompt: deps.startupPrompt, permissionModes, notices: !gateway, ...startup });
   // Before the launch record: a cancelled wrapper must not overwrite its successor's record.
   if (cancelled() !== null) return cancelled()!;
   const base: NodeJS.ProcessEnv = { ...(deps.env ?? process.env) };

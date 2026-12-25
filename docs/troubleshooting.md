@@ -133,7 +133,9 @@ message with an attach command, or `minions upgrade` fails its `coordinator` ste
 its messages go to other sessions.
 
 Claude Code asks before it starts a session (trust this folder, an added directory, bypass permissions mode, login)
-and preselects "No, exit". minions never answers these prompts: trust is your decision. Attach with the command shown
+and preselects "No, exit". Before the launch, minions marks the folders it created itself (workspace, clone, state) as
+trusted, and passes on `skipDangerousModePermissionPrompt` when you set it in your Claude Code user settings, for a
+project in bypass permissions mode. Every other prompt, also trust in your own repository, is your decision. Attach with the command shown
 (`tmux -L minions-<id> attach -t coordinator`, or `minions start`), read each prompt and answer it; there can be
 several in a row. The status clears when the session starts. After a failed upgrade, answer the prompts first.
 

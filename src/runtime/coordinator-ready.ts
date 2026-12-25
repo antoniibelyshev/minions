@@ -5,7 +5,8 @@
 // Architecture decisions:
 // - The signal is positive: the terminal session's SessionStart hook (`minions hook session-start`) writes
 //   <state>/coordinator-ready.json with this launch's start id. Prompt texts are never matched (they change between
-//   Claude Code versions) and never answered (trust is the owner's decision).
+//   Claude Code versions) and never answered in the terminal. What the owner already decided is passed on before the
+//   launch (startup-prompts.ts).
 // - A launch that is not ready READY_TIMEOUT_MS after claude was spawned is `waiting`. The wrapper then queues one
 //   notification (dedup key: the start id); status, doctor and the upgrade read the same two files.
 // - The CLAUDE_CONFIG_DIR of the last launch is kept outside the agent-writable state dir on the host (runtimePaths
