@@ -111,7 +111,7 @@ export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: Mi
       : channel === 'auto'
         ? { name, status: 'ok', detail: 'missing: not needed (host runtime: communication.channel auto runs the coordinator in the terminal)' }
         : { name, status: 'ok', detail: 'missing: not needed (communication.channel is terminal)' };
-    default: return { name, status: 'warn', detail: `invalid: ${s.detail}`, hint: 'Store the token again with `minions auth telegram`.' };
+    default: return { name, status: 'warn', detail: `invalid: ${s.detail}`, hint: s.hint ?? 'Store the token again with `minions auth telegram`.' };
   }
 }
 
@@ -179,13 +179,13 @@ export function setupGapsCheck(config: Pick<MinionsConfig, 'verification' | 'com
 }
 
 /** Overall Telegram readiness from the channel resolution. Never 'fail': terminal is the baseline. */
-export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state']): Check {
+export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state'], hint = 'Run `minions auth telegram`.'): Check {
   const name = 'telegram';
   if (res.configured === 'terminal') return { name, status: 'ok', detail: 'terminal mode (Telegram not selected)' };
   if (!res.wantsTelegram) return { name, status: 'ok', detail: `auto: terminal mode (${res.reason})` };
   switch (res.cause) {
     case 'no-token': case 'invalid-token':
-      return { name, status: 'warn', detail: `${token === 'missing' ? 'missing' : 'invalid'}: bot token ${token}; the coordinator runs terminal-only`, hint: 'Run `minions auth telegram`.' };
+      return { name, status: 'warn', detail: `${token === 'missing' ? 'missing' : 'invalid'}: bot token ${token}; the coordinator runs terminal-only`, hint };
     case 'unchecked': return { name, status: 'warn', detail: `unknown: bot token stored; the minions channel server was not checked (host runtime not prepared)`, hint: 'Run `minions start`, then rerun doctor.' };
     case 'plugin-unavailable': case 'probe-not-run':
       return { name, status: 'unavailable', detail: `unavailable: ${tgPlugin?.detail ?? res.reason}; the coordinator runs terminal-only`, ...(tgPlugin?.hint ? { hint: tgPlugin.hint } : {}) };
@@ -413,7 +413,7 @@ export async function runDoctor(opts: {
       const probe = tgPlugin ? { available: tgPlugin.status === 'ok', summary: tgPlugin.detail, items: [] } : undefined;
       const res = resolveChannel(channel, { ...facts, probe });
       add('communication.channel', 'ok', `configured ${res.configured}, effective ${res.effective}${res.cause === 'unchecked' ? ' (predicted)' : ''}: ${res.reason}`);
-      checks.push(telegramReadiness(res, tgPlugin, tgCred.state));
+      checks.push(telegramReadiness(res, tgPlugin, tgCred.state, tgCred.hint));
     }
     if (config) {
       const nodeProject = await stat(join(ref.repoPath, 'package.json')).then((x) => x.isFile(), () => false);

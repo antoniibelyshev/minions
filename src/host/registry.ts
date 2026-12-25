@@ -83,6 +83,13 @@ export const setTopic = (projectId: string, topicId: number): Promise<void> => u
   return reg;
 });
 
+/** Removes a project's topic: it talks through its own bot or hub key again. */
+export const clearTopic = (projectId: string): Promise<void> => updateRegistry((reg) => {
+  if (reg.projects[projectId]?.topicId === undefined) return undefined;
+  delete reg.projects[projectId].topicId;
+  return reg;
+});
+
 /** The intake project's id and entry, if one is marked. */
 export const intakeOf = (reg: Registry): [string, RegistryEntry] | undefined => Object.entries(reg.projects).find(([, e]) => e.intake);
 
