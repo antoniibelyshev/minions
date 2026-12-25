@@ -1048,6 +1048,10 @@ change becomes its own task.
   `coordinator.sandbox false` from the project's settings.
 - No document or prompt tells the coordinator to use `minions pull` or `--from-container` for a self-update. If
   task-211 left such a line in `CLAUDE.md`, changing it needs owner approval (sensitive path).
+- Measured with the rules of `hostSettings()` under `srt` 0.0.81 and with `gateProfile()`, the owner's checkout closed in
+  both. What a sandboxed run skips is in [troubleshooting](../troubleshooting.md#the-verification-gate-fails-under-load).
+- The CLI must be a packed install, not a link into the checkout ([guide](../guide.md#moving-a-project-onto-the-server)).
+  `/update` rebuilds a packed install from the registered checkout.
 
 **19. New project from chat.** Depends: 5, 6, 9, 12. Size: src 145, tests 220.
 - Both forms work with fakes; each refusal leaves no file behind; a repeated command continues after a failure.

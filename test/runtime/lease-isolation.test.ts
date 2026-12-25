@@ -2,17 +2,19 @@
 // library (@anthropic-ai/sandbox-runtime, pinned to the version Claude Code 2.1.311 bundles; its `srt` CLI), a worker's
 // sandboxed commands cannot read a sibling worker's env, its config dir or submission, or the secrets dir, while its own
 // scratch dir and submission work. Claude is never started: the settings are the ones buildWorkerCommand generates for
-// lease A. Integration tier (spawns srt, ps and a sibling node process); macOS only, skipped without the sandbox CLI.
+// lease A. Integration tier (spawns srt, ps and a sibling node process); macOS only, skipped without the sandbox
+// CLI and in a run that is sandboxed itself.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CLAUDE_HEADLESS_TOKEN_FILE } from '../../src/core/paths.js';
+import { sandboxed } from './fixtures.js';
 import { fenceLayout, leaseCommand } from './lease-fences-fixture.js';
 
 const SRT = resolve('node_modules', '.bin', 'srt');
-const READY = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec') && existsSync(SRT);
+const READY = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec') && existsSync(SRT) && !sandboxed();
 const CANARY = `canary-${process.pid}-${Date.now().toString(36)}`;
 
 describe.skipIf(!READY)('lease isolation under the real sandbox profile (macOS Seatbelt)', () => {

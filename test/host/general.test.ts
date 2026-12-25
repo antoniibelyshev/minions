@@ -23,7 +23,7 @@ type Call = { method: string; body: Fields };
 
 let home: ReturnType<typeof withHome>;
 beforeEach(async () => {
-  home = withHome('/tmp');
+  home = withHome(true);
   await provisionPublisherToken({ token: `${BOT}:${'A'.repeat(35)}` });
   await saveRegistry({ version: 1, projects: { [SHOP]: { gitCommonDir: '/r/shop/.git', repoPath: '/r/shop', visibility: 'private' } } });
   await saveDefaults({ telegram: { owner: String(OWNER) } });

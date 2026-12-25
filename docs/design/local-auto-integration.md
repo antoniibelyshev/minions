@@ -236,7 +236,8 @@ Out of scope: a rebase or merge without a model.
   with the changed paths (the first 20, then a count); a flaky landing also gets its flaky follow-up notice. For the minions project
   only, the coordinator instruction from task-99 phase 4 changes from "after you merge" to "after an `integrated`
   notice that touches runtime, CLI or plugin code, request `upgrade --from-container`, unless one is already open"
-  (Decision 4).
+  (Decision 4). **Retired (task-211):** the coordinator requests nothing after a landing; the owner sends `/update`
+  ([guide](../guide.md#update-from-telegram)).
 - **Relation to the host gate:** the two gates are separate and both stay.
   - The integration gate runs in the container on the merged candidate **before** `main` moves. It keeps a bad
     merge off `main`.

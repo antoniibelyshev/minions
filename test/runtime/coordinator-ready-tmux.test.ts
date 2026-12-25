@@ -1,5 +1,6 @@
 // A coordinator stuck at a Claude Code startup prompt (task-261), end to end: the real wrapper and SessionStart hook in
 // a real tmux session on a private socket, with a fake claude that shows prompts and waits. No real claude or home.
+// Skipped in a sandboxed run, which has no access to tmux's socket directory.
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -14,7 +15,7 @@ import { openDb, pidAlive } from '../../src/runtime/db.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
-import { tmp } from './fixtures.js';
+import { sandboxed, tmp } from './fixtures.js';
 
 /** What the owner saw (Claude Code 2.1.357), in order. */
 const PROMPTS = ['Trust this folder? host/workspace/repo', 'Adding a new directory: host/workspace', 'Adding a new directory: host/state',
@@ -82,7 +83,7 @@ async function until(what: string, ok: () => boolean): Promise<void> {
 }
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe('a coordinator at a Claude Code startup prompt', () => {
+describe.skipIf(sandboxed())('a coordinator at a Claude Code startup prompt', () => {
   it.each([['the known prompts', PROMPTS], ['an unknown prompt', ['Zorp the frobnicator before continuing']]])('%s: shown, one alert, never answered, cleared by the owner', async (_name, prompts) => {
     const w = world({ prompts }, 1_000);
     await w.start();

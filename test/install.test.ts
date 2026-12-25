@@ -20,8 +20,8 @@ const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
   devDependencies?: Record<string, string>;
 };
 
-/** Environment without npm_* variables inherited from `npm test` / `npx` (they can change npm pack's output). */
-const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k)));
+/** Environment without npm_* variables inherited from `npm test` / `npx` (they can change npm pack's output). Its own cache: ~/.npm is closed in the agents' sandbox. */
+const cleanEnv = () => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^npm_/i.test(k))), npm_config_cache: join(tmpdir(), 'npm') });
 
 /** Files the CLI reads from the installed package root. */
 const RUNTIME_ASSETS = ['package.json', 'schema/config.schema.json', 'templates/plugin'];

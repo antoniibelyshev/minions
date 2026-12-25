@@ -415,6 +415,7 @@ minions upgrade --server
 
 It asks first, because agents will be able to read all committed history of your repository. Then it waits until the running work has finished, stops the team, writes backups into the project's `exports/` folder, copies the agents' commits into your repository (`minions/<base>` and `agent/<slug>`), creates the topic and starts the team. Your checkout and your branches do not change; finished work follows as described under [The runtime](#the-runtime). Backlog, notes, spend and history stay where they are.
 
+- **When the project is minions itself**, the installed CLI must not be a link into the checkout (`npm link`, `npm install -g <checkout>`): agents cannot read the checkout, so their `minions` command would fail. Install a packed copy first, in the checkout: `npm ci && tgz="$(MINIONS_BUILD_KIND=packed npm pack --silent | tail -n 1)" && [ -f "$tgz" ] && npm uninstall -g minions && npm install -g "./$tgz"`, then `minions upgrade --all`. Also turn the sandbox on with `minions settings set coordinator.sandbox true`.
 - If a step fails before the switch, everything is put back and the old team starts again. If the command itself was killed, look for `host/retired-workspace` in the project folder: when it exists, follow the way back below, otherwise run `minions start`.
 - The old workspace stays in `host/retired-workspace`. The command lists the files in it that were never committed.
 - A topic that was already created stays in Telegram after a failure; delete it by hand. The next try creates another.
