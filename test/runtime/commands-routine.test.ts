@@ -3,9 +3,10 @@
 // code and what `--last` and `status` read back). Nothing here spawns a process.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
+import type { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../helpers.js';
+import { runRegistered } from '../run-cli.js';
 import { tmp } from './fixtures.js';
 // Unit tier: process liveness (on macOS) runs on a fake (./fake-process-facts.ts), and the coordinator status probe
 // `tmux has-session` reads as "no session" (the coordinator is not running in these tests).
@@ -54,24 +55,10 @@ beforeAll(async () => {
 });
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
+/** What the command printed, and its exit code when that is not 0. */
 async function run(...args: string[]): Promise<string> {
-  const program = new Command();
-  program.exitOverride();
-  program.option('--json');
-  register(program);
-  const out: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process.stderr, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  // A refused command exits through handleError: record the code instead of ending the test process.
-  vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw Object.assign(new Error('exit'), { exitCode: code }); }) as never);
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-  } catch (e) {
-    const code = (e as { exitCode?: number }).exitCode;
-    if (code === undefined) throw e;
-    out.push(`\nexit ${code}`);
-  } finally { vi.restoreAllMocks(); }
-  return out.join('');
+  const { out, code } = await runRegistered(register, args);
+  return code ? `${out}\nexit ${code}` : out;
 }
 const json = async (...args: string[]) => (JSON.parse(await run('--json', ...args)) as { data: Record<string, any> }).data;
 
@@ -91,7 +78,6 @@ describe('minions sync --routine (CLI)', () => {
     }
     const r = await json('sync', '--routine');
     expect(r).toMatchObject({ ran: true, trigger: 'manual', decision: { action: 'none', why: 'routine.enabled is off' } });
-    expect(process.exitCode).toBeUndefined();
     const last = await json('sync', '--routine', '--last');
     expect(last).toMatchObject({ enabled: false, last: { at: r.at, trigger: 'manual' }, nextAt: null });
     expect(await run('sync', '--routine', '--last')).toMatch(/^routine: off \(routine\.enabled\); last pass /);

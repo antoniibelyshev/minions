@@ -1,26 +1,16 @@
 // host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project of the removed Docker runtime.
 // Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and the migration steps.
 import { readFileSync } from 'node:fs';
-import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths, volumeNames } from '../../src/core/paths.js';
 import { DOCKER_RUNTIME_REFUSED, LAST_DOCKER_VERSION, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { formatUninstall, runUninstall } from '../../src/host/uninstall.js';
 import { buildProgram } from '../../src/program.js';
+import { runProgram } from '../run-cli.js';
 import { initFromTemplate, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -66,19 +56,11 @@ describe('Docker projects are refused (INCOMPATIBLE_RUNTIME with the migration s
  * `error: <code>: <message>` with the hint) or, for commands that handle their own errors, the printed output.
  */
 async function cli(cwd: string, args: string[]): Promise<string> {
-  vi.spyOn(process, 'cwd').mockReturnValue(cwd);
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => { cmd.exitOverride().configureOutput({ writeOut: (t) => { out += t; }, writeErr: (t) => { out += t; } }); cmd.commands.forEach(capture); };
-  capture(program);
-  const w = process.stdout.write.bind(process.stdout), we = process.stderr.write.bind(process.stderr), exit = process.exit.bind(process), before = process.exitCode;
-  const sink = ((t: string | Uint8Array) => { out += String(t); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink; process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  try { await program.parseAsync(['node', 'minions', ...args]); }
-  catch (e) { const m = e as { code?: string; message: string; hint?: string }; if (m.code) out += `${m.code}: ${m.message}\n${m.hint ?? ''}`; }
-  finally { process.stdout.write = w; process.stderr.write = we; process.exit = exit; process.exitCode = before; vi.restoreAllMocks(); }
-  return out;
+  const spy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  const { out, error } = await runProgram(buildProgram(), args);
+  spy.mockRestore();
+  const e = error as { code?: string; message: string; hint?: string } | undefined;
+  return e?.code ? `${out}${e.code}: ${e.message}\n${e.hint ?? ''}` : out;
 }
 
 describe('a Docker project through the CLI', () => {

@@ -1,21 +1,10 @@
 // `minions settings --list --json` and `minions settings set <key> <value>` through the real program
 // (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). The runtime is faked as not running.
 import { existsSync, readFileSync } from 'node:fs';
-import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 // The projects are host projects: fake the runtime as not running (no tmux probe in the unit tier).
 vi.mock('../../src/host/runtime.js', async (orig) => {
   const real = await orig<typeof import('../../src/host/runtime.js')>();
@@ -25,6 +14,7 @@ vi.mock('../../src/host/runtime.js', async (orig) => {
 // This suite runs the host CLI; the dev container it may run in has /opt/minions/config (the container marker).
 
 const { buildProgram } = await import('../../src/program.js');
+const { runProgram } = await import('../run-cli.js');
 const { projectPaths } = await import('../../src/core/paths.js');
 const C = await import('../../src/host/credentials.js');
 const { initFromTemplate, withHome } = await import('./fixtures.js');
@@ -48,20 +38,7 @@ afterEach(() => {
 
 async function cli(cwd: string, args: string[]): Promise<{ out: string; code: number }> {
   vi.spyOn(process, 'cwd').mockReturnValue(cwd);
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => { cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } }); cmd.commands.forEach(capture); };
-  capture(program);
-  const w = process.stdout.write.bind(process.stdout), we = process.stderr.write.bind(process.stderr), exit = process.exit.bind(process);
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink; process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  const before = process.exitCode;
-  let code = 0;
-  try { await program.parseAsync(['node', 'minions', ...args]); code = process.exitCode === before ? 0 : Number(process.exitCode); }
-  catch (e) { code = (e as { exitCode?: number }).exitCode ?? 1; }
-  finally { process.stdout.write = w; process.stderr.write = we; process.exit = exit; process.exitCode = before; }
-  return { out, code };
+  return runProgram(buildProgram(), args);
 }
 
 const envelope = (out: string) => JSON.parse(out.trim().split('\n').at(-1)!) as { ok: boolean; data?: any; error?: { code: string; message: string } };

@@ -10,6 +10,7 @@ import { cancelWork, CONTROLS, controlsTable, formatCancel } from '../../src/run
 import { generatePlugin } from '../../src/plugin/generate.js';
 import { git } from '../../src/runtime/worktree.js';
 import { defaults } from '../helpers.js';
+import { runProgram } from '../run-cli.js';
 import { commitFile, initRepo, makeDefaultEnv, makeEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -49,7 +50,7 @@ describe('control mapping', () => {
     try {
       const commands = [...CONTROLS.filter((c) => c.argv.length).map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))), ['upgrade'], ['notify', 'pending'], ['notify', 'ack', 'k']];
       for (const argv of commands) {
-        const { out } = await runInProcess([...argv, '--json']);
+        const { out } = await runProgram(buildProgram(), [...argv, '--json']);
         const parsed = JSON.parse(out.trim().split('\n').pop()!) as { ok: boolean; error?: { code: string } };
         expect(parsed.ok, argv.join(' ')).toBe(false);
         expect(parsed.error?.code, argv.join(' ')).toBe('NOT_FOUND');
@@ -222,31 +223,3 @@ describe('an owner-cancelled task is not re-dispatched', () => {
     expect(env.backlog.status('task-1')).toBe('done');
   });
 });
-
-/** Runs the CLI in-process (host mode) and captures stdout/stderr; process.exit is trapped. */
-async function runInProcess(args: string[]): Promise<{ out: string }> {
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => {
-    cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } });
-    cmd.commands.forEach(capture);
-  };
-  capture(program);
-  const write = process.stdout.write.bind(process.stdout);
-  const writeErr = process.stderr.write.bind(process.stderr);
-  const exit = process.exit.bind(process);
-  const before = process.exitCode;
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink;
-  process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-  } catch { /* exit trapped */ } finally {
-    process.stdout.write = write;
-    process.stderr.write = writeErr;
-    process.exit = exit;
-    process.exitCode = before;
-  }
-  return { out };
-}

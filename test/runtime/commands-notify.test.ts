@@ -3,9 +3,9 @@
 // from a file (never an argument), dedup, masked errors, and cancel argument validation.
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../helpers.js';
+import { runJson } from '../run-cli.js';
 import { tmp } from './fixtures.js';
 
 const { register } = await import('../../src/runtime/commands.js');
@@ -22,24 +22,7 @@ beforeAll(() => {
 });
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
-async function run(...args: string[]): Promise<{ ok: boolean; data?: any; error?: { code: string; message: string } }> {
-  const program = new Command();
-  program.exitOverride();
-  program.option('--json');
-  register(program);
-  const out: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process.stderr, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process, 'exit').mockImplementation(((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c }); }) as typeof process.exit);
-  try {
-    await program.parseAsync(['node', 'minions', ...args, '--json']);
-  } catch (e) {
-    if ((e as { exitCode?: number }).exitCode === undefined) throw e;
-  } finally {
-    vi.restoreAllMocks();
-  }
-  return JSON.parse(out.join('').trim().split('\n').pop()!);
-}
+const run = (...args: string[]) => runJson(register, args);
 
 describe('minions notify (runtime)', () => {
   it('enqueue -> pending -> fail (masked) -> ack, with dedup on re-enqueue', async () => {

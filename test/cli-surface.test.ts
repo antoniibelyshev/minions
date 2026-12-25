@@ -11,6 +11,7 @@ import {
   ADVANCED_COMMANDS, INTERNAL_COMMANDS, PRIMARY_COMMANDS, surfaceListing, tierOf,
 } from '../src/surface.js';
 import { defaults } from './helpers.js';
+import { runProgram } from './run-cli.js';
 
 const root = join(import.meta.dirname, '..');
 const dirs: string[] = [];
@@ -36,36 +37,7 @@ async function runIn(mode: 'host', args: string[]): Promise<{ out: string; code:
   }
 }
 
-async function runHost(args: string[]): Promise<{ out: string; code: number | undefined }> {
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => {
-    cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } });
-    cmd.commands.forEach(capture);
-  };
-  capture(program);
-  const write = process.stdout.write.bind(process.stdout);
-  const writeErr = process.stderr.write.bind(process.stderr);
-  const exit = process.exit.bind(process);
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink;
-  process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  const before = process.exitCode;
-  let code: number | undefined;
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-    code = process.exitCode === before ? 0 : Number(process.exitCode);
-  } catch (err) {
-    code = (err as { exitCode?: number }).exitCode ?? 1;
-  } finally {
-    process.stdout.write = write;
-    process.stderr.write = writeErr;
-    process.exit = exit;
-    process.exitCode = before;
-  }
-  return { out, code };
-}
+const runHost = (args: string[]) => runProgram(buildProgram(), args);
 
 /** Top-level command names listed in a help text section (lines indented by exactly two spaces). */
 function listed(help: string, heading = 'Commands:'): string[] {

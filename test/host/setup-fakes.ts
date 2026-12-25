@@ -1,4 +1,4 @@
-// The fakes the `minions setup` tests share: scripted prompts, the container runtime, and the two mocked modules. Use:
+// The fakes the `minions setup` tests share: scripted prompts, the container runtime, and the two mocked modules (other host tests use `pluginMock` too). Use:
 //
 //   vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 //   vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
