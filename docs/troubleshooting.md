@@ -357,6 +357,13 @@ The unit tier runs in worker threads, without the fsync of atomic writes (`test/
 `test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and the last pruning:
 [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md).
 
+**In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests
+write only below `os.tmpdir()`; a test of Unix sockets uses `withHome(true)`, because a longer path does not fit. Skipped there:
+the topic hub's socket tests (a worker cannot open sockets; the gate runs them), and in both the coordinator's startup prompts
+in tmux and the tests that apply a Seatbelt profile themselves (profiles do not nest). After a change to the sandbox rules, the
+gate's profile or the coordinator's start, run these from a normal terminal on a Mac: `npx vitest run --project integration
+test/runtime/lease-isolation.test.ts test/runtime/gate-sandbox.test.ts test/runtime/coordinator-ready-tmux.test.ts`.
+
 A test file that reports 11-15 min and "Test timed out in 20000ms" on a Mac usually means the machine slept during the
 run: compare the time with `pmset -g log | grep 'Entering Sleep'`. The suite blocks idle sleep while it runs
 (`test/setup/keep-awake.ts`), but not a closed lid, or a run that starts in a short background wake (`DarkWake` in the log).

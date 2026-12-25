@@ -20,7 +20,7 @@ import { pendingInbox } from '../../src/runtime/session-store.js';
 import { HUB_ID_BASE } from '../../src/telegram/hub-gateway.js';
 import { projectTopic, topicAccess, topicSender } from '../../src/telegram/topic.js';
 import { LAUNCH_ENV, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
-import { withHome } from '../host/fixtures.js';
+import { unixSocketsAllowed, withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
 
 const TOKEN = `1234567:${'A'.repeat(35)}`;
@@ -32,7 +32,7 @@ const ID = '11111111-1111-4111-8111-111111111111';
 let home: ReturnType<typeof withHome>;
 let db: RuntimeDb;
 beforeEach(async () => {
-  home = withHome('/tmp'); // a socket path is short
+  home = withHome(true);
   await saveDefaults({ telegram: { owner: String(OWNER), group: String(GROUP) } });
   await saveRegistry({ version: 1, projects: { [ID]: { gitCommonDir: '/r/.git', repoPath: '/r', visibility: 'private', topicId: TOPIC } } });
   db = new RuntimeDb(join(home.root, 'minions.db'));
@@ -43,7 +43,7 @@ let uid = 100;
 const say = (message_id: number, over: object): TelegramUpdate =>
   ({ update_id: uid++, message: { message_id, from: { id: OWNER }, chat: { id: GROUP, type: 'supergroup' }, is_topic_message: true, message_thread_id: TOPIC, ...over } });
 
-describe('the gateway in a topic', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('the gateway in a topic', () => {
   it('routes, polls, saves and sends files, and answers /budget and /observe over the socket, without a token', async () => {
     const calls: { method: string; fields: Record<string, unknown> }[] = [];
     let next = 50;

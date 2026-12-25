@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import type { BacklogAdapter, CreateTaskInput, ScopeFilter, Task, TaskStatus } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { MinionsError } from '../../src/core/errors.js';
@@ -20,6 +20,10 @@ Object.assign(process.env, {
 });
 
 export const tmp = (prefix = 'minions-rt-') => mkdtempSync(join(tmpdir(), prefix));
+
+/** Whether this run is inside a Seatbelt sandbox (an agent's or the gate's): profiles do not nest. Starts a process: integration tier only. */
+export const sandboxed = (): boolean => process.platform === 'darwin'
+  && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status !== 0;
 
 /** git in `cwd`; on the in-memory fake when the test file installed it (./fake-git.ts). */
 export const gitSync = (cwd: string, ...args: string[]) => fakeGitActive() ? fakeGitSync(cwd, ...args) :

@@ -12,7 +12,7 @@ import { readHeartbeat } from '../../src/host/publisher-service.js';
 import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
 import { HUB_UPDATES, Pacer, QUEUE_MAX, SENDS_PER_MINUTE, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
 import { BotApi, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
-import { withHome } from './fixtures.js';
+import { unixSocketsAllowed, withHome } from './fixtures.js';
 
 const TOKEN = `1234567:${'A'.repeat(35)}`;
 const OWNER = 4242;
@@ -23,7 +23,7 @@ const OLD = '33333333-3333-4333-8333-333333333333'; // has a bot of its own: no 
 
 let home: ReturnType<typeof withHome>;
 beforeEach(async () => {
-  home = withHome('/tmp');
+  home = withHome(true);
   await provisionPublisherToken({ token: TOKEN });
   await saveDefaults({ telegram: { owner: String(OWNER), group: String(GROUP) } });
   const entry = (name: string) => ({ gitCommonDir: `/r/${name}/.git`, repoPath: `/r/${name}`, visibility: 'private' as const });
@@ -340,7 +340,7 @@ const ask = (project: string, path: string, body: string | Fields = {}) => new P
 });
 const isSocket = (project: string) => existsSync(socketFile(project)) && statSync(socketFile(project)).isSocket();
 
-describe('topic hub: the project sockets', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets', () => {
   let open: TopicHub | undefined;
   afterEach(async () => { await open?.close(); open = undefined; });
   const listening = async (over: Partial<TopicHubOptions> = {}) => { open = hub([], over); await open.listen(); return open; };
@@ -450,7 +450,7 @@ const client = (project: string) => new BotApi({
   }) as unknown as typeof globalThis.fetch,
 });
 
-describe('topic hub: scoped sends and files', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('topic hub: scoped sends and files', () => {
   let open: TopicHub | undefined;
   afterEach(async () => { await open?.close(); open = undefined; });
 

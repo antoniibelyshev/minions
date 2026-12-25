@@ -68,10 +68,11 @@ describe('generatePlugin', () => {
     expect(rel.some((r) => r.includes('_partials'))).toBe(false);
   });
 
-  it('passes --expected-version in every `minions backlog update` it tells the coordinator to run', async () => {
+  it('passes --expected-version in every `minions backlog update` it tells the coordinator to run, and never syncs unreviewed commits for a self-update', async () => {
     const { rel, read } = await gen();
     let seen = 0;
     for (const r of rel) {
+      expect(await read(r), r).not.toMatch(/--from-container|--sync\b|add upgrade.*minions pull/);
       for (const m of (await read(r)).matchAll(/minions backlog update [^`]*/g)) {
         seen++;
         expect(m[0], r).toContain('--expected-version <v>');
@@ -177,8 +178,7 @@ describe('generatePlugin', () => {
   });
 
   it('config changes are reflected in coordinator.md', async () => {
-    const base = defaults();
-    const a = await gen(base);
+    const [base, a] = [defaults(), await gen()];
     const coord = await a.read('coordinator.md');
     expect(coord).toContain(`At most ${base.execution.maxActiveTasks} active tasks and ${base.execution.maxEngineers} concurrent engineers`);
     expect(coord).toContain('minions pull');

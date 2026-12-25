@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { seatbeltGate } from '../../src/runtime/gate-sandbox.js';
 import { worktreeVerifier } from '../../src/runtime/verify-step.js';
-import { gitSync, initRepo, tmp } from './fixtures.js';
+import { gitSync, initRepo, sandboxed, tmp } from './fixtures.js';
 
-const READY = process.platform === 'darwin' && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0;
+const READY = process.platform === 'darwin' && !sandboxed();
 
 async function probe(gated: boolean) {
   const root = tmp('minions gate é-');
