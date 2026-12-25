@@ -104,7 +104,8 @@ expect_eq "$(git status --porcelain)" "$before" "private init leaves git status 
 
 step "doctor (host mode)"
 doc="$("$M" doctor --json || true)"  # doctor exits 1 on blocking FAIL; the checks are asserted below
-expect_eq "$(json 'd.data.checks.find(c=>c.name==="runtime").status' <<<"$doc")" warn "doctor: runtime is a warn-level check"
+# `runtime` is reported only to refuse a project of the removed Docker runtime.
+expect_eq "$(json 'd.data.checks.some(c=>c.name==="runtime")' <<<"$doc")" false "doctor: the host runtime is not refused"
 for t in tmux claude backlog git; do expect_eq "$(json "d.data.checks.find(c=>c.name===\"host.$t\").status" <<<"$doc")" ok "doctor: host.$t"; done
 expect_eq "$(json 'd.data.checks.some(c=>c.name.startsWith("docker."))' <<<"$doc")" false "doctor does not check Docker"
 # The demo is a Node project with local integration and no verification.setupCommands, so setup warns (task-136).
@@ -112,12 +113,9 @@ expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").status' <<<"$doc")" w
 expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").detail.includes("verification.setupCommands is empty")' <<<"$doc")" true "doctor: setup gap is the missing verification.setupCommands"
 expect_eq "$(json '!d.data.checks.find(c=>c.name==="setup").detail.includes("no verification commands")' <<<"$doc")" true "doctor: setup detail does not claim missing verification commands"
 
-step "start --no-attach: warning, separate workspace clone, state"
-start_err="$WORK/start.err"
-st="$("$M" start --no-attach --json 2>"$start_err")"
+step "start --no-attach: separate workspace clone, state"
+st="$("$M" start --no-attach --json)"
 expect_eq "$(json 'd.data.runtime' <<<"$st")" host "start uses the host runtime"
-grep -q 'WARNING: host runtime' "$start_err" || fail "start must print the warning"
-ok "start prints the warning"
 W="$P/host/workspace/repo"
 SHIM="$P/host/bin/minions"
 expect_eq "$(git -C "$W" rev-parse HEAD)" "$(git rev-parse HEAD)" "workspace clone at the base commit"
