@@ -33,20 +33,20 @@ import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRuntimePaths, projectPaths, publisherPaths } from '../core/paths.js';
-import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
+import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, UPGRADE_NEXT, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type BotApiOptions, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { publisherOnHub, readPublisherToken } from './credentials.js';
 import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
 import { HUB_CHAT, HUB_SERVER_CONSUMER, HubBot, hubUpdate } from './server-hub.js';
 import { HOST_GIT } from './discovery.js';
-import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, projectConfigPath, type ProjectJson } from './project.js';
+import { CLONE_LAYOUT_REFUSED, DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, projectConfigPath, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
 import { INTEGRATION_TRAILER_TASK } from '../runtime/integration.js';
 import { loadRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime, runtimeOf } from './runtime.js';
-import { exportRepo, parseEnvelope } from './transfer.js';
+import { parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { sleepPass } from './sleep.js';
 import { updatePass } from './update-pass.js';
@@ -101,7 +101,7 @@ const UpgradePromptSchema = z.object({
   nonce: z.string().regex(NONCE),
   projectId: z.string(),
   requestId: z.string(),
-  /** The request's one-line summary (`upgrade --sync …`), from the payload when it was asked. */
+  /** The request's one-line summary (`upgrade`). */
   what: z.string(),
   summary: z.string().nullable(),
   messageId: z.number().int().nullable(),
@@ -362,12 +362,12 @@ export class PublisherCore {
   }
 
   private async askUpgrade(st: PublisherState, project: PublisherProject, r: ChangeRequestView): Promise<void> {
-    const what = requestSummary({ ...upgradePayloadOf(r.payload) }, 'upgrade');
+    const what = requestSummary(r.payload);
     const prompt: UpgradePrompt = { kind: 'upgrade', nonce: this.nonce(), projectId: project.projectId, requestId: r.id, what, summary: r.reason, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
     const before = st.prompts;
     st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && p.kind === 'upgrade'));
     st.prompts.push(prompt);
-    await this.sendPrompt(st, prompt, before, upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
+    await this.sendPrompt(st, prompt, before, upgradePromptText({ project: project.name, requestId: r.id, what, next: UPGRADE_NEXT, reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
     this.log(`publisher: ${project.name}: asked about upgrade request ${r.id}`);
   }
 
@@ -463,7 +463,7 @@ export class PublisherCore {
         return;
       }
       await this.o.ops.mark(project, prompt.requestId, 'confirmed', `${OWNER_APPROVED} in Telegram; the host applies it`);
-      await done(`${name}: upgrade request ${prompt.requestId} approved. ${upgradeNext(r.payload)}`);
+      await done(`${name}: upgrade request ${prompt.requestId} approved. ${UPGRADE_NEXT}`);
       this.log(`publisher: ${name}: upgrade request ${prompt.requestId} approved`);
     } catch (e) {
       const msg = redact(e instanceof MinionsError ? e.message : String((e as Error)?.message ?? e)).slice(0, 600);
@@ -582,7 +582,7 @@ export class PublisherCore {
 const lastJson = <T>(r: RunResult) => { try { return parseEnvelope<T>(r.stdout, 'settings requests'); } catch { return null; } };
 
 /** `input` goes to the command's stdin (texts and bundles never travel as arguments). */
-export interface RuntimeHandle { exec(args: string[], input?: string): Promise<RunResult>; exportTarget: Parameters<typeof exportRepo>[1] }
+export interface RuntimeHandle { exec(args: string[], input?: string): Promise<RunResult> }
 
 /** The project's host runtime when it has been prepared; null otherwise. */
 export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: number } = {}): Promise<RuntimeHandle | null> {
@@ -590,7 +590,7 @@ export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: nu
   if (runtimeOf(project) === 'host') {
     const host = new HostRuntime(project);
     if (!(await host.prepared().catch(() => false))) return null;
-    return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
+    return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }) };
   }
   return null; // a project set up for Docker is never reached (host-only-runtime.md H3)
 }
@@ -601,33 +601,24 @@ export async function publishSettings(project: ProjectJson): Promise<{ mode: Pub
   return { mode: cfg.publish?.mode ?? 'direct', deployKey: cfg.publish?.deployKey ?? null };
 }
 
-/** Exports the agents' refs into the owner's checkout and plans publishing `sha` (null: the agents' base head). */
+/** Plans publishing `sha` (null: the head of minions/<base>). A project without the checkout layout is refused. */
 export async function preparePublish(project: ProjectJson, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }> {
+  if (runtimeOf(project) === 'host' && !project.layout) return { plan: null, tasks: [], error: CLONE_LAYOUT_REFUSED };
   const h = await runtimeHandle(project);
   if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
   await prepareHostRuntime(project);
-  const exported = project.layout ? null : await exportRepo(project, h.exportTarget);
   const target = sha ?? await headOfRef(project.repoPath, `refs/remotes/minions/${project.baseBranch}`);
   if (!target) return { plan: null, tasks: [], error: `the agents have no ${project.baseBranch} branch yet` };
   const { deployKey } = await publishSettings(project);
   const plan = await planPublish({ repo: project.repoPath, base: project.baseBranch, sha: target, deployKey });
   // The delivered/landed tasks whose head is in the outgoing range (for a /publish prompt without a request).
   const tasks: string[] = [];
-  if (!plan.refusal && !exported) {
+  if (!plan.refusal) {
     // Landed branches are deleted: the integrator's merge commits name their tasks.
     const log = await run('git', [...HOST_GIT, 'log', '--first-parent', `--format=%(trailers:key=${INTEGRATION_TRAILER_TASK},valueonly)`, target, ...(plan.from ? [`^${plan.from}`] : [])], { cwd: project.repoPath, allowFailure: true, timeoutMs: 60_000 });
     tasks.push(...new Set(log.stdout.split('\n').filter((t) => /^task-\d+(\.\d+)*$/.test(t))));
-  } else if (!plan.refusal && exported) {
-    for (const t of exported.tasks) {
-      const inRange = await gitOk(project.repoPath, ['merge-base', '--is-ancestor', t.sha, target]) && !(plan.from && await gitOk(project.repoPath, ['merge-base', '--is-ancestor', t.sha, plan.from]));
-      if (inRange) tasks.push(t.taskId);
-    }
   }
   return { plan, tasks: tasks.slice(0, 50) };
-}
-
-async function gitOk(repo: string, args: string[]): Promise<boolean> {
-  return (await run('git', [...HOST_GIT, ...args], { cwd: repo, allowFailure: true, timeoutMs: 60_000 })).code === 0;
 }
 
 async function headOfRef(repo: string, ref: string): Promise<string | null> {
@@ -664,7 +655,7 @@ export function realOps(): PublisherOps {
     async publish(p, plan, mode, text) {
       const project = await load(p);
       const { deployKey } = await publishSettings(project);
-      return publishCommit({ repo: project.repoPath, base: plan.base, sha: plan.sha, plan, mode, deployKey, ...(project.layout ? { agentsDir: hostRuntimePaths(project.projectId).workspace } : {}), ...text });
+      return publishCommit({ repo: project.repoPath, base: plan.base, sha: plan.sha, plan, mode, deployKey, agentsDir: hostRuntimePaths(project.projectId).workspace, ...text });
     },
   };
 }

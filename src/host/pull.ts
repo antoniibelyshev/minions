@@ -1,18 +1,13 @@
-// `minions pull` (docs/design/autonomy.md Decision 13): the agents' branches into refs/remotes/minions/* (exportRepo, with
-// minions/task-<id> for delivered and landed tasks), then the user's base branch fast-forwarded to minions/<base> when that
-// is a plain fast-forward of a clean checkout that has the base checked out. Anything else is reported and left alone:
-// never a merge commit, reset, checkout, stash or update of a branch that is not checked out.
+// Fast-forwards the owner's checked-out base branch for `/update` (src/host/update-pass.ts) when that is a plain
+// fast-forward of a clean checkout. Anything else is reported and left alone: never a merge commit, reset, checkout, stash
+// or update of a branch that is not checked out.
 //
-// Clean means no tracked change (modified, staged, deleted, conflicted). Untracked files (for example the owner's own
-// `.minions/` in a shared install) do not block, as they do not block `git merge --ff-only`, unless the incoming range
-// adds a path one of them occupies (untrackedInTheWay): then nothing moves and the path is named. Git would refuse that
-// merge too (and would overwrite an ignored file silently: that case is refused here as well).
-import { lstatSync } from 'node:fs';
-import { join } from 'node:path';
-import type { RunResult } from '../core/exec.js';
+// Clean means no tracked change (modified, staged, deleted, conflicted). Untracked files do not block, unless the incoming
+// range adds a path one of them occupies (untrackedInTheWay): then nothing moves and the path is named.
 import { run } from '../core/exec.js';
 import { HOST_GIT } from './discovery.js';
 import type { Runner } from '../core/exec.js';
+import { inTheWayList, untrackedInTheWay } from '../runtime/team-base.js';
 
 export interface FfFacts {
   base: string;
@@ -28,7 +23,7 @@ export interface FfFacts {
   /** Whether `from` is an ancestor of `to`, and the reverse. */
   canFastForward: boolean;
   contains: boolean;
-  /** How `to` is named in the reasons (default `minions/<base>`; the publisher names the published commit). */
+  /** How `to` is named in the reasons (default `minions/<base>`). */
   target?: string;
 }
 
@@ -51,43 +46,14 @@ export function ffDecision(f: FfFacts): FfDecision {
   return { action: 'fast-forward', reason: `${f.base} ${short(f.from)} -> ${short(f.to)}` };
 }
 
-/** `a, b, c` (the first five, then a count). */
-export const inTheWayList = (paths: string[]): string => `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`;
-
 /** Tracked changes only: `git status --porcelain --untracked-files=no` (untracked files never block a fast-forward by themselves). */
 export const TRACKED_STATUS = ['status', '--porcelain', '--untracked-files=no'];
-
-/**
- * Paths the range `from..to` adds that already exist in the working tree `dir` and are not tracked at `from`: an
- * untracked or ignored file (or directory) at an added path, or an untracked file where an added path needs a
- * directory. A fast-forward would have to overwrite them. Unreadable diff: [] (the merge itself still refuses).
- */
-export async function untrackedInTheWay(git: (args: string[]) => Promise<RunResult>, dir: string, from: string, to: string): Promise<string[]> {
-  const d = await git(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', from, to]);
-  if (d.code !== 0) return [];
-  const exists = (p: string) => { try { return lstatSync(join(dir, p)); } catch { return null; } };
-  const hits = new Set<string>();
-  for (const path of d.stdout.split('\0').filter(Boolean)) {
-    if (exists(path)) { hits.add(path); continue; }
-    const parts = path.split('/');
-    for (let i = 1; i < parts.length; i++) {
-      const parent = parts.slice(0, i).join('/');
-      const st = exists(parent);
-      if (!st) break;
-      if (st.isDirectory()) continue;
-      // A file where the range needs a directory: an obstacle unless it is tracked at `from` (the range replaces it).
-      if ((await git(['cat-file', '-e', `${from}:${parent}`])).code !== 0) hits.add(parent);
-      break;
-    }
-  }
-  return [...hits].sort();
-}
 
 export interface FfResult extends FfDecision { base: string; from: string | null; to: string | null; applied: boolean }
 
 /**
  * Reads the facts in `repo`, decides, and runs `git merge --ff-only` when it fast-forwards. `to`: the commit to move
- * to (default refs/remotes/minions/<base>, what `minions pull` fetched); `target` names it in the reasons.
+ * to (default refs/remotes/minions/<base>); `target` names it in the reasons.
  */
 export async function fastForwardBase(repo: string, base: string, runner: Runner = run, o: { to?: string; target?: string } = {}): Promise<FfResult> {
   const git = (args: string[]) => runner('git', [...HOST_GIT, ...args], { cwd: repo, allowFailure: true, timeoutMs: 120_000 });

@@ -17,8 +17,7 @@
 // - This process drives the whole pass with the new CLI as child processes, so a new CLI that cannot even start is
 //   still rolled back by the code that was running. Its cliChangeWatcher then restarts it (exit 75) after the pass. A
 //   service that stopped in the middle continues from the recorded phase; so does the next `/update`.
-// - Requests are claims: `--sync` ones (they would build the agents' commits unreviewed) are never applied here, approved
-//   or not: they stay open for the owner's `minions upgrade --from-container`. The publisher's poll does not gate the others.
+// - Requests are claims. The publisher's poll does not gate them.
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -30,7 +29,7 @@ import { run, type RunResult, type Runner } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
-import { isChangeRequestId, ownerApproved, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
+import { isChangeRequestId, ownerApproved, type ChangeRequestView } from '../runtime/change-requests.js';
 import type { StatusReport } from '../runtime/commands.js';
 import { takeFileLock } from '../runtime/db.js';
 import { backupInstalledCli } from './cli-backup.js';
@@ -107,7 +106,7 @@ export interface UpdateDeps {
   check: typeof checkCli;
   apply: typeof applyCli;
   backup: typeof backupInstalledCli;
-  /** Exports the agents' branches into refs/remotes/minions/* of `repo` (as `minions pull`); false when the runtime was never started. */
+  /** Exports the agents' branches into refs/remotes/minions/* of `repo` when they work in a private clone; false when the runtime was never started. */
   exportAgents(p: PublisherProject, repo: string): Promise<boolean>;
   now(): number;
   sleep(ms: number): Promise<void>;
@@ -308,7 +307,6 @@ async function openUpgrades(o: UpdateDeps, projects: PublisherProject[], log: Pa
       const d = parseEnvelope<{ requests?: ChangeRequestView[] }>(await readRuntime(reads, p, 'requests', exec), 'settings requests');
       for (const r of d.requests ?? []) {
         if (r.kind !== 'upgrade' || (r.status !== 'proposed' && !ownerApproved(r)) || !isChangeRequestId(r.id)) continue;
-        if (upgradePayloadOf(r.payload ?? {}).sync) continue; // the owner applies it: `minions upgrade --from-container`
         open.push({ p, exec, r });
       }
     } catch (e) { log(`host service: ${p.name}: upgrade requests not read: ${errText(e)}`); }

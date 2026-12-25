@@ -4,10 +4,8 @@
  * with `settings requests --json` (the publisher, the update pass in src/host/update-pass.ts, or the owner) and reports the outcome
  * with the hidden `settings requests mark <id> --status <s>`.
  *
- * Upgrade requests (`add upgrade --reason <text> [--sync [branch]]`): payload `{ sync }`, the branch the host's
- * upgrade first exports from the runtime workspace and fast-forwards (true: the base branch; null: no sync). Rows
- * recorded before task-144.6 carry the same value as `fromContainer` (upgradePayloadOf reads both). `minions upgrade`
- * on the host applies them.
+ * Upgrade requests (`add upgrade --reason <text>`): an empty payload. `minions upgrade` on the host applies them. Older
+ * rows whose payload names a branch sync (removed) are expired, never applied (expireSyncRequests).
  *
  * Publish requests (docs/design/autonomy.md Decision 17): `add publish --summary <text>` proposes pushing the base
  * branch at one exact SHA. The row is a claim, never an authorization: the host publisher
@@ -36,8 +34,6 @@ export const newChangeRequestId = () => `cr_${randomBytes(4).toString('hex')}`;
 export const REASON_MAX = 1000;
 export const REASON_DISPLAY_MAX = 300;
 
-/** Payload of an `upgrade` request: --sync (true: the base branch; a string: that branch; null: no sync). */
-export interface UpgradePayload { sync: string | true | null }
 /** Payload of a `publish` request: the base branch at one exact commit, and the tasks it lands (the summary is the reason). */
 export interface PublishPayload { base: string; sha: string; tasks: string[] }
 
@@ -79,12 +75,6 @@ export function publishPayloadOf(payload: Record<string, unknown>): PublishPaylo
   return { base, sha, tasks: list };
 }
 
-/** The payload of an upgrade request; rows recorded before task-144.6 name the sync `fromContainer`. */
-export function upgradePayloadOf(payload: Record<string, unknown>): UpgradePayload {
-  const v = payload.sync !== undefined ? payload.sync : payload.fromContainer;
-  return { sync: v === true || (typeof v === 'string' && BRANCH_RE.test(v)) ? v : null };
-}
-
 /** One line describing a request (control characters stripped: the row is runtime-written). */
 export function requestSummary(payload: Record<string, unknown>, kind: ChangeRequestKind = 'upgrade'): string {
   if (kind === 'publish') {
@@ -99,8 +89,7 @@ export function requestSummary(payload: Record<string, unknown>, kind: ChangeReq
     return displayText(`observation${t}${size}`);
   }
   if (kind === 'file-task') return displayText(`file-task ${String(payload.key ?? '')} for ${String(payload.project ?? '(no project)')}`);
-  const { sync } = upgradePayloadOf(payload);
-  return displayText(`upgrade${sync === true ? ' --sync' : typeof sync === 'string' ? ` --sync ${sync}` : ''}`);
+  return 'upgrade';
 }
 
 export const requestView = (r: ChangeRequestRow): ChangeRequestView => {
@@ -138,6 +127,15 @@ function cleanReason(reason: string | undefined): string | null {
 /** The requests of every kind: open ones (proposed, confirmed, failed), or every status with all. Rows of removed kinds are left out. */
 export const listChangeRequests = (db: RuntimeDb, o: { all?: boolean } = {}): ChangeRequestView[] =>
   db.changeRequests(o).filter((r) => (CHANGE_REQUEST_KINDS as readonly string[]).includes(r.kind)).map(requestView);
+
+/** Expires the open upgrade requests of an older minions that ask for a branch sync (payload `sync` or `fromContainer`). */
+export function expireSyncRequests(db: RuntimeDb): void {
+  for (const r of listChangeRequests(db)) {
+    if (r.kind !== 'upgrade' || !(r.payload.sync || r.payload.fromContainer)) continue;
+    db.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", 'asked for a branch sync, which minions no longer has; request the upgrade again', new Date().toISOString(), r.id);
+    db.addEvent('change-request', null, { id: r.id, from: r.status, to: 'expired' });
+  }
+}
 
 /** Hidden `settings requests mark <id> --status <s>`: the host reports its outcome. */
 export function markChangeRequest(db: RuntimeDb, id: string, status: string, detail?: string): ChangeRequestView {
@@ -183,7 +181,7 @@ export function parsePublishTasks(values: readonly string[]): string[] {
 
 /** What `settings requests add` records: an upgrade request, or a publish request (base and sha resolved and checked against the workspace by the caller). */
 export type RequestInput =
-  | { kind: 'upgrade'; reason?: string; sync?: string | boolean; dryRun?: boolean }
+  | { kind: 'upgrade'; reason?: string; dryRun?: boolean }
   | { kind: 'publish'; summary?: string; base: string; sha: string; tasks: readonly string[]; remoteUrl: string | null; dryRun?: boolean };
 
 /**
@@ -193,12 +191,10 @@ export type RequestInput =
  */
 export const OWNER_APPROVED = 'approved by the owner';
 export const ownerApproved = (r: { status?: unknown; detail?: unknown }) => r.status === 'confirmed' && typeof r.detail === 'string' && r.detail.startsWith(OWNER_APPROVED);
-/** The next step the owner is told: what applies an owner-approved upgrade request; the host service never syncs (Decision 25). */
-export const upgradeNext = (payload: Record<string, unknown>) => upgradePayloadOf(payload).sync
-  ? 'Run `minions upgrade --from-container` on the host to apply it.'
-  : 'The host service applies it once no worker runs; or run `minions upgrade` on the host.';
+/** The next step the owner is told: what applies an owner-approved upgrade request. */
+export const UPGRADE_NEXT = 'The host service applies it once no worker runs; or run `minions upgrade` on the host.';
 
-const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The host service applies it once no worker runs (a --sync request only the owner, with `minions upgrade --from-container` on the host).';
+const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request id and reason; never say the upgrade was done. The host service applies it once no worker runs.';
 
 /**
  * `settings requests add <kind>` in the runtime: checks the kind's payload and records it. A new request supersedes
@@ -206,15 +202,10 @@ const UPGRADE_NOTE = 'Recorded only: nothing changed. Tell the owner the request
  * and its summary is required (the owner reads it).
  */
 export function recordRequest(db: RuntimeDb, o: RequestInput): RecordResult {
-  let payload: UpgradePayload | PublishPayload;
+  let payload: PublishPayload | Record<string, never>;
   let reason: string | null;
   if (o.kind === 'upgrade') {
-    let sync: UpgradePayload['sync'] = null;
-    if (typeof o.sync === 'string') {
-      if (!BRANCH_RE.test(o.sync)) throw new MinionsError('PRECONDITION', `--sync: "${displayText(o.sync)}" is not a branch name.`);
-      sync = o.sync;
-    } else if (o.sync === true) sync = true;
-    payload = { sync };
+    payload = {};
     reason = cleanReason(o.reason);
   } else {
     if (!o.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);

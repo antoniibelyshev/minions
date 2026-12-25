@@ -1201,8 +1201,9 @@ export function register(program: Command): void {
     .action(async () => { await runHook('pre-ssh', async () => ({ sshHosts: (await getConfig()).coordinator?.sshHosts ?? [] })); exitHook(); });
   hook.command('pre-read').description('PreToolUse(Bash) hook of sandboxed sessions: a relative path read after cd is refused with the form to use')
     .action(async () => { await runHook('pre-read', async () => { throw new Error('pre-read needs no runtime context'); }); exitHook(); });
-  hook.command('permission-request').description('PermissionRequest(Bash) hook of the sandboxed terminal session: counts the prompts the read block may have caused')
-    .action(async () => { await runHook('permission-request', async () => ({ db: getDb() })); exitHook(); });
+  hook.command('permission-request').description('PermissionRequest(Bash) hook of the sandboxed terminal session: answers Yes for a command that stays in the sandbox, and counts the prompts')
+    .option('--sandbox <json>', "the session's sandbox settings (set by the generated hook command); without them no prompt is answered")
+    .action(async (o: { sandbox?: string }) => { await runHook('permission-request', async () => ({ db: getDb(), sandbox: o.sandbox })); exitHook(); });
   hook.command('pre-telegram').description('PreToolUse(Telegram tools) hook: only the coordinator itself may use them, never a subagent')
     .action(async () => { await runHook('pre-telegram', hookLoader); exitHook(); });
   hook.command('session-start').description('SessionStart hook of the terminal session: records that Claude Code got past its startup prompts')
@@ -1554,7 +1555,7 @@ export function register(program: Command): void {
     .action(action(async (out: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
       const w = await exportWorkspace(out, { base: (await getConfig()).git.baseBranch });
-      // The delivered/landed tasks' branches, so the host can name them minions/task-<id> (`minions pull`); best effort.
+      // The delivered/landed tasks' branches, so the host can name them minions/task-<id> (exportRepo); best effort.
       let tasks: TaskBranch[] = [];
       try {
         const b = await getBacklog();

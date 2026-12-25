@@ -17,7 +17,6 @@ import { saveRegistry } from '../../src/host/registry.js';
 import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
 import { hostLayout } from './launch-fixtures.js';
-import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND } from '../../src/runtime/read-block.js';
 import { tmp } from './fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
@@ -78,8 +77,7 @@ function tmuxRunner() {
 
 const group = (command: string) => ({ hooks: [expect.objectContaining({ type: 'command', command })] });
 const readBlockHooks = {
-  PreToolUse: [{ matcher: 'Bash', ...group(PRE_READ_HOOK_COMMAND) }],
-  PermissionRequest: [{ matcher: 'Bash', ...group(PERMISSION_REQUEST_HOOK_COMMAND) }],
+  PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: expect.stringContaining('minions hook permission-request --sandbox ') })] }],
 };
 /** The terminal session's hooks with and without Telegram. */
 const sessionHooks = { SessionStart: [group(READY_HOOK_COMMAND)], Stop: [group(TURN_END_HOOK_COMMAND)], Notification: [{ matcher: 'idle_prompt', ...group(TURN_END_HOOK_COMMAND) }] };

@@ -39,6 +39,9 @@ for (const name of Object.keys(process.env)) {
 // host-wide items (minions.manager, ...) have a fixed account, so a macOS run of setup overwrote the real manager
 // token, and an isolated HOME (the integration gate) made the write fail. Tests of the other stores set it themselves.
 process.env.MINIONS_CREDENTIAL_STORE = 'file';
+// The CI runners' time zone, so a test that depends on the machine's zone fails here too. Set in this file, not in the
+// npm script, so a direct `npx vitest` gets it as well; an explicit TZ wins (`TZ=America/Los_Angeles npm run test:unit`).
+process.env.TZ ??= 'UTC';
 
 /**
  * Two tiers (task-137.1), as vitest projects: `unit` (no subprocesses, git repos or network; enforced by

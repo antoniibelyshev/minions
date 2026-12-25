@@ -106,7 +106,7 @@ describe('runUpgrade on the host runtime', () => {
     const w = world({ leases: [lease('a')], timeline: [[lease('a')], []], helpers: [helper('supervisor', 101), helper('dispatcher', 102)], respawn: true });
     const r = await runUpgrade(opts(w));
     expect(r.ok).toBe(true);
-    expect(r.steps.map((s) => s.id)).toEqual(HOST_UPGRADE_STEPS.filter((id) => id !== 'sync' && id !== 'cli'));
+    expect(r.steps.map((s) => s.id)).toEqual(HOST_UPGRADE_STEPS.filter((id) => id !== 'cli'));
     expect(r.steps.every((s) => s.status === 'done')).toBe(true);
     // The helpers stop after the shim (a respawn runs the installed build) and before the resume (the drain still holds).
     expect(w.events).toEqual(['status:1', 'pause', 'status:1', 'status:0', 'files', 'secrets', 'shim', 'workspace', 'stop:supervisor:101', 'stop:dispatcher:102', 'resume', 'coordinator']);
@@ -133,15 +133,6 @@ describe('runUpgrade on the host runtime', () => {
     const w3 = world({ requests: [{ id: 'cr_0000000f', kind: 'upgrade', status: 'proposed' }], failShim: true });
     await expect(runUpgrade(opts(w3))).rejects.toThrow();
     expect([w2.requests![0]!.status, w3.requests![0]!.status]).toEqual(['proposed', 'proposed']);
-  });
-
-  it('keepSyncRequests (`upgrade --all` syncs nothing): open --sync requests are not marked applied', async () => {
-    const w = world({ requests: [
-      { id: 'cr_0000000a', kind: 'upgrade', status: 'proposed', payload: { sync: null } }, { id: 'cr_0000000b', kind: 'upgrade', status: 'proposed', payload: { sync: true } },
-      { id: 'cr_0000000c', kind: 'upgrade', status: 'failed', payload: { fromContainer: 'main' } },
-    ] });
-    expect((await runUpgrade(opts(w, { keepSyncRequests: true }))).requestsApplied).toEqual(['cr_0000000a']);
-    expect((await runUpgrade(opts(w))).requestsApplied).toEqual(['cr_0000000b', 'cr_0000000c']);
   });
 
   it('dry run explains each host step and changes nothing', async () => {

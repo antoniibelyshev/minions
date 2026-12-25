@@ -1,4 +1,4 @@
-// `minions upgrade --from-container` on the host runtime through the real program (task-7): a CLI inside the
+// `minions upgrade` on the host runtime through the real program (task-7): a CLI inside the
 // agent-writable host dirs is refused before anything is touched, the shim included. packageRoot is faked to put
 // the running CLI inside the workspace; nothing is installed, exported or started for real.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -66,7 +66,7 @@ async function cli(cwd: string, args: string[]): Promise<{ out: string; code: nu
 const envelope = (out: string) => JSON.parse(out.trim().split('\n').at(-1)!) as { ok: boolean; error?: { code: string; message: string } };
 const ok = (): RunResult => ({ code: 0, stdout: '', stderr: '' });
 
-describe('minions upgrade --from-container on the host runtime (CLI)', () => {
+describe('minions upgrade on the host runtime (CLI)', () => {
   it('refuses a CLI inside the agent-writable workspace before touching the shim', async () => {
     const repo = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
@@ -88,7 +88,7 @@ describe('minions upgrade --from-container on the host runtime (CLI)', () => {
     writeFileSync(join(fake.root, 'dist', 'cli.js'), '');
     writeFileSync(join(fake.root, 'package.json'), JSON.stringify({ name: 'minions' }));
 
-    const { out, code } = await cli(repo, ['--json', 'upgrade', '--from-container']);
+    const { out, code } = await cli(repo, ['--json', 'upgrade']);
     expect(code).not.toBe(0);
     const e = envelope(out);
     expect(e.ok).toBe(false);

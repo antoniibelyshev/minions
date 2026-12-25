@@ -1384,7 +1384,7 @@ export class Scheduler {
           message = `Approved at ${head}; queued for local integration into ${cfg.git.baseBranch} (the runtime merges, verifies and lands it; the task becomes done when it lands).`;
         } else {
           to = 'delivered'; approved = true;
-          message = `Approved at ${head}; delivered locally (fetch with minions pull)${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
+          message = `Approved at ${head}; delivered locally${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
         }
         break;
       }
@@ -1456,7 +1456,7 @@ export class Scheduler {
         'An integration is queued when a reviewer approval is recorded with delivery.merge "auto-when-eligible".');
     }
     if (!localIntegrationEnabled(this.config)) {
-      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'Fetch branches with `minions pull` on the host.');
+      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'The approved commits are on the task\'s `agent/<slug>` branch.');
     }
     return this.requeueIntegration(taskId);
   }

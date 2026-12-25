@@ -4,11 +4,10 @@
 // - The CLI the shims run executes outside the Claude Code sandbox, so it must never be a file an agent can write:
 //   the upgrade refuses when the installed CLI (or the CLI the shim would point at) resolves into the agent-writable
 //   host runtime dirs (<project>/host/workspace and <project>/host/state), and also when the global install is a
-//   link (`npm link`) into them. With --from-container the check runs before the export, so a refused upgrade
+//   link (`npm link`) into them. A refused upgrade
 //   leaves the shim as it was; prepareHostRuntime itself also refuses any shim target inside those dirs.
 //   A new CLI only ever arrives as a packed tarball (`npm pack` + `npm install -g`, src/host/upgrade-source.ts
-//   applyCli, with the CLI backup first), built from the owner's checkout after the strict fast-forward of
-//   `--from-container`; never from the agent workspace itself.
+//   applyCli, with the CLI backup first), built from the owner's checkout; never from the agent workspace itself.
 // - The shim step regenerates the minions shim (prepareHostRuntime) for the CLI that runs the step: after a
 //   reinstall that is the newly installed CLI (the upgrade is handed off to it), so agents run the new CLI next.
 // - The helpers (hostHelperControl): the supervisor_lock / dispatcher_lock holders of the project's runtime DB, read

@@ -31,8 +31,7 @@ import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
 import { rm } from 'node:fs/promises';
 import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
-import { fastForwardBase } from './pull.js';
-import { exportAdoptedGoals, goalsExportLines, type GoalsExportResult, type RuntimeExec } from './goals-export.js';
+import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
@@ -44,7 +43,7 @@ import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
 import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
-import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase, upgradeSourceMode } from './upgrade-source.js';
+import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
 import { registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
@@ -61,15 +60,14 @@ async function openProject(json: boolean, cwd: string = process.cwd()) {
 }
 
 /**
- * Goals adopted from Telegram into the owner's goals.md (docs/design/autonomy.md Decision 20), at pull and start once
+ * Goals adopted from Telegram into the owner's goals.md (docs/design/autonomy.md Decision 20), at start once
  * the runtime answers; a write is copied into the runtime (refreshDerived) before the records are marked exported.
  */
-async function exportGoals(json: boolean, project: ProjectJson, config: MinionsConfig | null, exec: RuntimeExec, opts: { print?: boolean } = {}): Promise<GoalsExportResult> {
+async function exportGoals(json: boolean, project: ProjectJson, config: MinionsConfig | null, exec: RuntimeExec): Promise<void> {
   const r = await exportAdoptedGoals(goalsSourcePath(project), exec, async () => {
     for (const w of await refreshDerived(project, config ?? (await loadEffectiveConfig(project)).config)) say(json, `warning: ${w}`);
   });
-  if (opts.print !== false) for (const l of goalsExportLines(r)) say(json, l);
-  return r;
+  for (const l of goalsExportLines(r)) say(json, l);
 }
 
 /** Writes the provisioned tokens into the mounted secrets dir; a store read failure only warns. */
@@ -284,7 +282,7 @@ async function exportStateCommand(out: string | undefined, o: { json: boolean; d
   await loadHostProject(projectId);
   if (o.dryRun) {
     emit({ dryRun: true, archive: out ? resolvePath(out) : `${projectPaths(projectId).exportsDir}/state-<time>.tar.gz`, includes: [...STATE_BACKUP_DIRS, ...STATE_BACKUP_FILES, 'minions.db (snapshot)'],
-      excludes: ['secrets and tokens', 'the Claude login', 'import/', 'exports/', 'logs/', 'cache/', 'the workspace (use `minions pull` for branches)'] }, { json: o.json });
+      excludes: ['secrets and tokens', 'the Claude login', 'import/', 'exports/', 'logs/', 'cache/', 'the workspace'] }, { json: o.json });
     return;
   }
   const { project, target } = await runningTarget(projectId);
@@ -437,7 +435,6 @@ export function register(program: Command): void {
     .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace); outside a repository: every running project, one after another')
     .option('--timeout <seconds>', `wait this long for active workers (default ${DEFAULT_UPGRADE_TIMEOUT_SEC}; 0 with --now)`)
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
-    .option('--from-container [branch]', 'first export the agents\' branches from the runtime workspace and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
@@ -445,7 +442,7 @@ export function register(program: Command): void {
     .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
-        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text> [--sync [branch]]`.');
+        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text>`.');
       }
       if (o.server) {
         if (Object.keys(o).some((k) => k !== 'server' && k !== 'dryRun')) throw new MinionsError('PRECONDITION', '--server goes with no other option of `upgrade` than --dry-run.');
@@ -466,7 +463,7 @@ export function register(program: Command): void {
       if (!r.ok) process.exitCode = 1;
     }));
 
-  type UpgradeFlags = { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean };
+  type UpgradeFlags = { timeout?: string; now?: boolean; rebuildCli?: boolean };
   /** The per-project upgrade of `project` (given explicitly; `source`: also the CLI source phase, single upgrade only). */
   async function upgradeProject(project: ProjectJson, repoPath: string, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number; source: boolean }) {
     const { json, dryRun, timeoutSec } = g;
@@ -479,29 +476,16 @@ export function register(program: Command): void {
     if (!dryRun && !(await loadRegistry()).projects[project.projectId]?.sleeping && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
     // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
     const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
-    const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
     const flags = [...(o.timeout !== undefined ? ['--timeout', String(timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
     return runUpgrade({
       source: !g.source ? undefined : () => runSourcePhase({
         dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: !!o.rebuildCli, runningRoot: packageRoot(), log: (m) => say(json, m),
         checkout,
-        sync: mode !== 'container' ? null : {
-          repo: ref.repoPath, baseBranch: project.baseBranch,
-          branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch,
-          exportRepo: async () => {
-            if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-            // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
-            // source phase. The shim is left as it is here; the transfer target creates its own dirs.
-            const problem = await hostTarget.cliProblem();
-            if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
-            return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
-          },
-        },
         agentWritable: agentWritableDirs(project.projectId),
         continueArgs: ['--json', 'upgrade', ...flags],
         rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
-      projectId: project.projectId, timeoutSec, now: o.now, dryRun, keepSyncRequests: !g.source,
+      projectId: project.projectId, timeoutSec, now: o.now, dryRun,
       host: hostTarget,
       refresh: () => refreshForUpgrade(project),
       checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
@@ -518,7 +502,7 @@ export function register(program: Command): void {
       ...realFleetDoctorOps(process.cwd()),
       source: async () => !cwdRef ? null : runSourcePhase({
         dryRun: g.dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: false, runningRoot: packageRoot(), log: (m) => say(g.json, m),
-        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null, sync: null,
+        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null,
         ...(cwdProject?.runtime === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
         continueArgs: ['--json', 'upgrade', ...flags], rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
@@ -575,46 +559,14 @@ export function register(program: Command): void {
         ...d.warnings.map((w) => `warning: ${w}`)].join('\n') });
     }));
 
-  // `minions pull` (docs/design/autonomy.md Decision 13).
-  const pull = async (json: boolean, dryRun: boolean, ffMain: boolean) => {
-    const ref = await projectForPath(process.cwd());
-    const project = await loadHostProject(ref.projectId);
-    if (dryRun) { emit({ dryRun: true, target: 'refs/remotes/minions/*', ffMain }, { json }); return; }
-    const host = new HostRuntime(project);
-    if (!(await host.prepared())) throw new MinionsError('PRECONDITION', 'The host runtime has not been started for this project.', 'Run `minions start --no-attach` first.');
-    await prepareHostRuntime(project);
-    const r = await exportRepo(project, { repoPath: ref.repoPath, target: host.transferTarget() });
-    const exec: RuntimeExec = (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
-    const ff = ffMain ? await fastForwardBase(ref.repoPath, project.baseBranch) : null;
-    const goals = await exportGoals(json, project, null, exec, { print: false });
-    const out = { ...r, ff, goals };
-    const name = (full: string) => full.replace(/^refs\/remotes\//, '');
-    emit(out, { json, human: (d: typeof out) => [
-      ...(d.changes.length ? d.changes.map((c) => `  ${name(c.ref)}: ${c.from?.slice(0, 12) ?? '(new)'} -> ${c.to?.slice(0, 12) ?? '(deleted)'}`) : ['  no ref changes']),
-      d.tasks.length ? `Delivered/landed tasks (git merge <ref>): ${d.tasks.map((t) => name(t.ref)).join(', ')}` : 'No delivered or landed task branches.',
-      d.ff ? `${project.baseBranch}: ${d.ff.applied ? `fast-forwarded (${d.ff.reason})` : `${d.ff.action === 'up-to-date' ? 'up to date' : 'not moved'}: ${d.ff.reason}`}` : `${project.baseBranch}: not touched (--no-ff-main); minions/${project.baseBranch} has the agents' base`,
-      d.ff?.applied ? 'No other local branch was modified.' : d.goals.added.length ? 'Local branches were not modified.' : 'Local branches and the working tree were not modified.',
-      ...goalsExportLines(d.goals)].join('\n') });
-  };
-
-  program.command('pull')
-    .description('Fetch the agents\' branches into refs/remotes/minions/* (delivered and landed tasks as minions/task-<id>, the agents\' base as minions/<base>), then fast-forward your base branch to it when the checkout is clean and on it')
-    .option('--no-ff-main', 'only fetch; never move the base branch')
-    .option('--dry-run', 'show what would be fetched')
-    .action(action(async (o: { ffMain: boolean }, cmd: Command) => {
-      requireMode('host');
-      const { json, dryRun } = globalOpts(cmd);
-      await pull(json, dryRun, o.ffMain);
-    }));
-
   program.command('export')
-    .description('With --state, write a state backup (fetch the agents\' branches with `minions pull`)')
+    .description('With --state, write a state backup')
     .option('--state [file]', 'write a backup of the runtime state (backlog, notes, briefs, results, runtime DB snapshot; no secrets, no Claude login) to <file> (default: <project>/exports/state-<time>.tar.gz)')
     .option('--dry-run', 'show what would be exported')
     .action(action(async (o: { state?: string | boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      if (o.state === undefined) throw new MinionsError('PRECONDITION', '`minions export` only writes a state backup (--state).', 'Fetch the agents\' branches with `minions pull` (`--no-ff-main` leaves your base branch alone).');
+      if (o.state === undefined) throw new MinionsError('PRECONDITION', '`minions export` only writes a state backup (--state).', 'Use `minions export --state [file]`.');
       return exportStateCommand(typeof o.state === 'string' ? o.state : undefined, { json, dryRun });
     }));
 

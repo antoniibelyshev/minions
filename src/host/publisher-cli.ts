@@ -194,14 +194,14 @@ export async function publishingChecks(project: ProjectJson, deps: { host?: Serv
   const out: PublishCheck[] = [];
   const remote = await remoteUrlOf(project.repoPath, deps.runner).catch(() => null);
   if (!remote) {
-    out.push({ name: 'publish', status: 'unavailable', detail: 'no git remote "origin" in your checkout: publishing is unavailable; work stays local (`minions pull`)', hint: 'Add one with `git remote add origin <url>`, then rerun `minions setup`.' });
+    out.push({ name: 'publish', status: 'unavailable', detail: 'no git remote "origin" in your checkout: publishing is unavailable; work stays local', hint: 'Add one with `git remote add origin <url>`, then rerun `minions setup`.' });
     return out;
   }
   const settings = await publishSettings(project).catch(() => ({ mode: 'direct' as const, deployKey: null }));
   const ref = await loadPublisherCredentialRef().catch(() => null);
   const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner ?? null;
   if (!ref) {
-    out.push({ name: 'publish', status: 'warn', detail: `not set up: approved work is not pushed to ${remote} (publish.mode ${settings.mode})`, hint: 'Run `minions auth publisher` (a separate bot from BotFather), or keep publishing by hand: `minions pull && git push`.' });
+    out.push({ name: 'publish', status: 'warn', detail: `not set up: approved work is not pushed to ${remote} (publish.mode ${settings.mode})`, hint: 'Run `minions auth publisher` (a separate bot from BotFather), or keep publishing by hand with `git push`.' });
     return out;
   }
   const onHub = ref.botId.startsWith('hub:'); // the hub is paired with the owner

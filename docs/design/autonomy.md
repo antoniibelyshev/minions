@@ -313,7 +313,8 @@ them.
   own tmux session on the runtime's server, not a window of `coordinator`: windows of one tmux session share the
   current window across attached clients, so two terminals would switch each other. `session:<name>` is a scope with
   no DB row, so it claims nothing and leaves notifications and topics to the primary coordinator.
-- **`minions pull` replaces `minions export`** (kept as `pull --no-ff-main`). Task refs come from the runtime (latest
+- **`minions pull` replaces `minions export`** (removed by server build 21, Decision 26: the agents work in the owner's
+  repository; it was kept as `pull --no-ff-main`). Task refs come from the runtime (latest
   lease branch, backlog status delivered or done) because a branch slug does not encode the task id reliably. The base
   only moves by `merge --ff-only` in a checkout that has it checked out and no tracked changes; everything else is
   reported, since moving a branch the user is not on, or a dirty tree, is the user's call. Untracked files (a shared
@@ -1013,7 +1014,8 @@ Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-te
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
   the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
   agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
-  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either.
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either. *Task-235 removed `--sync`
+  and `--from-container`: an old request that carries the payload is expired when the requests are listed.*
 - **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
   the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
   the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it
@@ -1201,7 +1203,8 @@ two sessions that were to decide about them. The limit reset 6 minutes later, bu
   is no repair cycle. It still counts as a claim for an owner budget set in attempts. A session's unanswered messages go
   back to its inbox, and its exit is no crash. Claude may answer several messages in one turn; they count as
   answered once the session has been silent for 10 seconds after a turn. A limit before that can deliver them twice.
-- **Shown** as `usage limit, resumes at HH:MM` in `minions status`. The owner gets one message per pause; a retry that hits
+- **Shown** as `usage limit, resumes at HH:MM (zone)` in `minions status`: the zone the notice names; for a wait without a
+  stated reset, the episode's zone, else `routine.timezone`. The owner gets one message per pause; a retry that hits
   the limit again at once without a new reset time sends none. Each stop is an event `usage-limit`.
 - **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
   reset.
