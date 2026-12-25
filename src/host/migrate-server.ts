@@ -1,9 +1,11 @@
-// `minions upgrade --server` (docs/design/minions-server.md S7), steps 1 to 4: check the project, stop its team, back up,
-// and bring the commits of its private clone into the owner's repository. Hidden until the switch exists (steps 5 to 7):
-// until then the copy is undone and the team starts again, on success as on a failure; the backups stay.
-import { existsSync } from 'node:fs';
-import { chmod, statfs } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+// `minions upgrade --server` (docs/design/minions-server.md S7): check the project, stop its team, back up, bring the
+// commits of its private clone into the owner's repository, replace the agents' workspace, create the topic and switch.
+// A failure before the switch takes every step back and starts the old team; the backups stay. After it nothing is
+// undone: docs/guide.md "Back to the old setup" is the way back.
+import { existsSync, realpathSync } from 'node:fs';
+import { chmod, rename, rm, statfs } from 'node:fs/promises';
+import { basename, join, relative } from 'node:path';
+import { BotApi } from '../../packages/telegram-channel/src/index.js';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { ensureDir } from '../core/fsutil.js';
@@ -15,18 +17,24 @@ import { gateGit, hardenedGit } from '../runtime/git-hardening.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { DB_NAME, STATE_BACKUP_DIRS } from '../runtime/state-backup.js';
 import { repoState, saveTeam, TEAM_META } from '../runtime/team-base.js';
+import { parseWorktreeList } from '../runtime/worktree.js';
 import { loadDefaults } from './auth.js';
-import { loadEffectiveConfig, type ProjectJson } from './project.js';
+import { readPublisherToken } from './credentials.js';
+import { projectJsonBytes, writeGenerated } from './install.js';
+import { createTopic } from './new-project.js';
+import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { serviceHost, serviceState } from './publisher-service.js';
-import { loadRegistry, setAutostart, setSleeping } from './registry.js';
+import { loadRegistry, setAutostart, setSleeping, topicIdOf, updateRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime } from './runtime.js';
 import { parkStep, realSleepDeps, type SleepDeps } from './sleep.js';
-import { exportRepo, exportState } from './transfer.js';
+import { exportRepo, exportState, importRepo } from './transfer.js';
 
 export interface MigrateDeps {
   host: HostRuntime;
   sleep: SleepDeps;
   serverRunning(): Promise<boolean>;
+  /** The group's bot; throws when it has no stored token. */
+  api(): Promise<Pick<BotApi, 'callRetry'>>;
   /** Why the sandbox does not work for the owner's repository; null: it does. */
   sandboxProblem(): Promise<string | null>;
   freeBytes(dir: string): Promise<number>;
@@ -40,6 +48,12 @@ export function realMigrateDeps(p: ProjectJson, o: Pick<MigrateDeps, 'confirm' |
   return {
     ...o, host, sleep: realSleepDeps(),
     serverRunning: async () => (await serviceState(serviceHost())).active === 'running',
+    async api() {
+      const cred = await readPublisherToken();
+      if (!cred) throw refuse('the bot of the group has no stored token', 'Run `minions auth publisher`.');
+      return new BotApi({ token: cred.token, errors: {
+        auth: { message: 'Telegram rejected the token of the group\'s bot.', hint: 'Store it again with `minions auth publisher`.' }, conflict: { message: 'Another process polls the bot.', hint: 'Try again.' } } });
+    },
     async sandboxProblem() {
       const env = new HostRuntime({ ...p, layout: 'checkout' }).env();
       const g = await seatbeltGate({ hardening: () => hostHardeningFromEnv(env, runtimePaths(env)) })(
@@ -63,10 +77,15 @@ async function remotesWithPassword(repo: string): Promise<string[]> {
   return [...new Set(hits.map(([key]) => key.replace(/^remote\.(.*)\.(push)?url$/, '$1')))];
 }
 
+const retiredWorkspace = (host: HostRuntime) => join(host.paths.root, 'retired-workspace');
+
 /** Step 1. Reads only. */
 async function preflight(p: ProjectJson, d: MigrateDeps): Promise<void> {
   if (p.layout) throw refuse('its agents already work in your repository');
-  if ((await loadEffectiveConfig(p)).config.coordinator?.sandbox === false) {
+  const { config } = await loadEffectiveConfig(p);
+  if (config.communication.channel === 'terminal') throw refuse('it talks only in the terminal (communication.channel), so nobody would answer in its topic', 'Run `minions settings set communication.channel auto` first.');
+  if (existsSync(retiredWorkspace(d.host))) throw refuse(`${retiredWorkspace(d.host)} exists from an earlier move`, 'See "Back to the old setup" in docs/guide.md.');
+  if (config.coordinator?.sandbox === false) {
     throw refuse('its sandbox is off (coordinator.sandbox false), so agents could reach your working tree', 'Run `minions settings set coordinator.sandbox true` first.');
   }
   const bad = await repoState(p.repoPath, p.baseBranch, p.gitCommonDir);
@@ -75,6 +94,7 @@ async function preflight(p: ProjectJson, d: MigrateDeps): Promise<void> {
   if (remotes.length) throw refuse(`the URL of remote ${remotes.join(', ')} contains a password or token, which agents could read`, 'Use a credential helper or SSH: `git remote set-url <name> <url without it>`.');
   if (!(await d.serverRunning())) throw refuse('the minions server does not run', 'Run `minions start` outside a repository, or see `minions doctor`.');
   if (!(await loadDefaults()).telegram?.group) throw refuse('no Telegram group is bound', 'Send /here in the General topic of your group.');
+  await d.api();
   if (!(await d.host.prepared()) || !existsSync(d.host.paths.repo)) throw refuse('its team was never started', 'Run `minions start --no-attach` first.');
   const sandbox = await d.sandboxProblem();
   if (sandbox) throw refuse(sandbox, 'It needs macOS with /usr/bin/sandbox-exec; run this from a normal terminal.');
@@ -157,40 +177,93 @@ export async function copyCommits(p: ProjectJson, host: HostRuntime, undo: Undo)
   return { base, shared, branches: open.map((b) => b.ref.slice('refs/heads/'.length)) };
 }
 
-export interface MigrateResult { projectId: string; dryRun: boolean; backups?: Backups; copied?: Copied; undone: boolean }
+export interface Moved { retired: string; uncommitted: string[] }
+/** Step 5: the old workspace moves aside, with the uncommitted files that are listed, and a worktree of the owner's repository replaces the clone. */
+async function replaceWorkspace(p: ProjectJson, host: HostRuntime, undo: Undo): Promise<Moved> {
+  const { workspace, repo } = host.paths, retired = retiredWorkspace(host), uncommitted: string[] = [];
+  for (const w of parseWorktreeList((await hardenedGit(repo, ['worktree', 'list', '--porcelain'], false)).stdout).filter((t) => existsSync(t.path))) {
+    const { stdout } = await hardenedGit(w.path, ['status', '--porcelain', '--no-renames'], false);
+    uncommitted.push(...stdout.split('\n').filter(Boolean).map((l) => join(relative(realpathSync(workspace), realpathSync(w.path)), l.slice(3))));
+  }
+  await rename(workspace, retired);
+  undo.push(async () => {
+    await hardenedGit(p.repoPath, ['worktree', 'remove', '--force', repo], true);
+    await rm(workspace, { recursive: true, force: true });
+    await rename(retired, workspace);
+  });
+  await ensureDir(workspace, 0o700);
+  await importRepo({ ...p, layout: 'checkout' }, { target: host.transferTarget() });
+  return { retired, uncommitted };
+}
+
+/** Step 6: the topic, then the layout, whose write is the switch. Returns the topic's link. */
+async function switchOver(p: ProjectJson, api: Pick<BotApi, 'callRetry'>, undo: Undo): Promise<string> {
+  const id = p.projectId, file = projectPaths(id).projectJson;
+  const [topicId, project] = [await topicIdOf(id), await loadProjectJson(id)];
+  undo.push(async () => {
+    if ((await loadProjectJson(id)).layout) await writeGenerated(id, file, projectJsonBytes(project));
+    if (topicId === undefined) await updateRegistry((reg) => { delete reg.projects[id]?.topicId; return reg; });
+  });
+  const link = await createTopic(api, id, basename(p.repoPath));
+  await writeGenerated(id, file, projectJsonBytes({ ...project, layout: 'checkout' }));
+  return link;
+}
+
+export interface MigrateResult { projectId: string; dryRun: boolean; backups?: Backups; copied?: Copied; moved?: Moved; topic?: string; /** What failed after the switch. */ problems?: string[] }
 
 export async function migrateToServer(p: ProjectJson, d: MigrateDeps, o: { dryRun?: boolean } = {}): Promise<MigrateResult> {
-  const id = p.projectId;
+  const id = p.projectId, name = basename(p.repoPath);
   await preflight(p, d);
-  if (o.dryRun) return { projectId: id, dryRun: true, undone: false };
+  if (o.dryRun) return { projectId: id, dryRun: true };
   if (!(await d.confirm(`Agents will be able to read all committed history of ${p.repoPath}: every branch, stash and staged file, not only ${p.baseBranch}. The team stops once its work has finished. Continue? (y/N)`))) {
     throw refuse('not confirmed', 'It asks in a terminal; `--dry-run` only checks.');
   }
+  const api = await d.api();
   const entry = (await loadRegistry()).projects[id];
   const awake = !entry?.sleeping && (!!entry?.autostart || await d.sleep.live(id));
+  const start = async () => {
+    await setAutostart(id, true);
+    const r = await d.sleep.start({ projectId: id, name, repoPath: p.repoPath });
+    if (!r.ok) throw new Error(`the team did not start (${r.detail}): run \`minions start\``);
+  };
   const undo: Undo = [];
   if (awake) undo.push(async () => {
-    await setAutostart(id, true);
-    const r = await d.sleep.start({ projectId: id, name: basename(p.repoPath), repoPath: p.repoPath });
-    if (!r.ok) throw new Error(`the team did not start (${r.detail}): run \`minions start\``);
+    // Without its workspace the old team would start from a new clone.
+    if (existsSync(retiredWorkspace(d.host))) throw new Error(`the team was not started, its workspace is still in ${retiredWorkspace(d.host)}`);
+    await start();
   });
-  let result: MigrateResult | undefined, failure: unknown;
+  let result: MigrateResult;
   try {
     await prepareHostRuntime(p);
     await stopTeam(id, d);
     d.log('Backing up…');
     const backups = await backUp(p, d.host);
     d.log('Copying the commits…');
-    result = { projectId: id, dryRun: false, backups, copied: await copyCommits(p, d.host, undo), undone: true };
-  } catch (e) { failure = e; }
-  const left: string[] = [];
-  for (const step of undo.reverse()) await step().catch((e: unknown) => left.push((e as Error)?.message ?? String(e)));
-  if (left.length) throw new MinionsError('INTERNAL', [...(failure ? [(failure as Error).message] : []), `Not everything was put back: ${left.join('; ')}`].join(' '), (failure as MinionsError | undefined)?.hint);
-  if (!result) throw failure;
+    const copied = await copyCommits(p, d.host, undo);
+    d.log('Replacing the workspace…');
+    if ((await loadRegistry()).projects[id]?.autostart || await d.sleep.live(id)) throw new MinionsError('CONFLICT', 'Not migrated: the project was woken meanwhile.');
+    const moved = await replaceWorkspace(p, d.host, undo);
+    d.log('Creating the topic…');
+    result = { projectId: id, dryRun: false, backups, copied, moved, topic: await switchOver(p, api, undo), problems: [] };
+  } catch (failure) {
+    const left: string[] = [];
+    for (const step of undo.reverse()) await step().catch((e: unknown) => left.push((e as Error)?.message ?? String(e)));
+    if (left.length) throw new MinionsError('INTERNAL', `${(failure as Error).message} Not everything was put back: ${left.join('; ')}`, (failure as MinionsError).hint);
+    throw failure;
+  }
+  // Step 7. The project has moved: a failure here is only told.
+  const tell = async () => api.callRetry('sendMessage', { chat_id: Number((await loadDefaults()).telegram?.group), message_thread_id: await topicIdOf(id),
+    text: `${name} now lives here. The old bot no longer answers.${awake ? '' : ` It is asleep: send "wake ${name}" in General.`}` });
+  for (const step of awake ? [start, tell] : [tell]) await step().catch((e: unknown) => result.problems!.push((e as Error)?.message ?? String(e)));
   return result;
 }
 
 export const formatMigrate = (r: MigrateResult): string => r.dryRun ? 'The project can move to the minions server. Nothing was changed.' : [
+  `The project lives on the minions server now: ${r.topic}`,
+  ...r.problems!.map((w) => `warning: ${w}`),
+  `Copied into your repository: ${[`minions base ${r.copied!.base.slice(0, 12)}`, ...r.copied!.branches].join(', ')}`,
   `Backups: ${Object.values(r.backups!).join(', ')}`,
-  `Copied ${[`minions base ${r.copied!.base.slice(0, 12)}`, ...r.copied!.branches].join(', ')} into your repository, then undid it: the switch to the minions server is not built yet.`,
+  `Old workspace: ${r.moved!.retired}`,
+  ...(r.moved!.uncommitted.length ? [`Files in it that were never committed: ${r.moved!.uncommitted.join(', ')}`] : []),
+  'The way back: "Back to the old setup" in docs/guide.md.',
 ].join('\n');

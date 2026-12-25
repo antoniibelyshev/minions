@@ -371,11 +371,12 @@ The gate runs the full suite while workers run theirs; see [The verification gat
 
 ## One Telegram group for every project
 
-Optional, and still being built ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there and gives every new project a topic of its own. Projects you already have keep their own bots for now.
+Optional ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there and gives every new project a topic of its own. A project you already have keeps its own bot until you [move it](#moving-a-project-onto-the-server).
 
 1. Create a Telegram group with only yourself and turn on **Topics** in its settings.
 2. Add the publisher bot (BotFather's `/setjoingroups` must allow it) and make it an administrator with **Manage Topics**; leave every other right off. Keep your own "Remain anonymous" off.
-3. Send `/here` in the General topic.
+3. In a terminal outside any repository, run `minions upgrade`, then `minions start`. If `minions doctor` asks for them, run `minions defaults set telegram.owner <id>` and `minions defaults set projects.dir <path>`.
+4. Send `/here` in the General topic.
 
 The bot checks that the group is a supergroup with Topics and that it is an administrator with `can_manage_topics`, names what is missing, or binds the group and lists your projects. It binds one group; to move, run `minions defaults unset telegram.group` on the host and send `/here` in the other group. Questions that were open in the private chat are asked again in General, except one you started with `/publish`: send that again.
 
@@ -401,7 +402,48 @@ The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `
 
 If a step fails, General says why: send the same command again and it goes on from there. Nothing that was created is deleted.
 
-`minions setup` in a terminal creates the same kind of project (worktrees of your repository and a topic) while a group is bound. A project that was set up before keeps its private clone and its own bot.
+`minions setup` in a terminal creates the same kind of project (worktrees of your repository and a topic) while a group is bound. A project that was set up before keeps its private clone and its own bot until you move it.
+
+### Moving a project onto the server
+
+Once the group is bound, run this in the project's repository, for one project at a time:
+
+```sh
+minions upgrade --server --dry-run   # only checks
+minions upgrade --server
+```
+
+It asks first, because agents will be able to read all committed history of your repository. Then it waits until the running work has finished, stops the team, writes backups into the project's `exports/` folder, copies the agents' commits into your repository (`minions/<base>` and `agent/<slug>`), creates the topic and starts the team. Your checkout and your branches do not change; finished work follows as described under [The runtime](#the-runtime). Backlog, notes, spend and history stay where they are.
+
+- If a step fails before the switch, everything is put back and the old team starts again. If the command itself was killed, look for `host/retired-workspace` in the project folder: when it exists, follow the way back below, otherwise run `minions start`.
+- The old workspace stays in `host/retired-workspace`. The command lists the files in it that were never committed.
+- A topic that was already created stays in Telegram after a failure; delete it by hand. The next try creates another.
+- The old bot no longer answers. Keep its token until you are sure that you will not go back.
+
+### Back to the old setup
+
+A project that moved can go back by hand while its `host/retired-workspace` exists. First run `minions down` in the repository and wait until `minions status` says that the project is asleep. Check out the base branch without uncommitted changes. Then run these commands there, and stop at the first one that fails. The project folder is the one that holds `host/retired-workspace`, as `minions upgrade --server` printed it; the base branch here is `main`.
+
+```sh
+P='<project folder>'
+git merge --ff-only minions/main
+[ ! -e "$P/host/workspace" ] || mv "$P/host/workspace" "$P/host/server-workspace"
+git worktree prune
+mv "$P/host/retired-workspace" "$P/host/workspace"
+[ ! -e "$P/host/workspace/worktrees" ] || mv "$P/host/workspace/worktrees" "$P/host/old-worktrees"
+git -C "$P/host/workspace/repo" worktree prune
+git -C "$P/host/workspace/repo" fetch "$PWD" '+refs/heads/agent/*:refs/heads/agent/*'
+node -e '
+  const fs = require("fs"), path = require("path"), dir = process.argv[1];
+  const edit = (file, change) => { const j = JSON.parse(fs.readFileSync(file)); change(j); fs.writeFileSync(file, JSON.stringify(j, null, 2) + "\n"); };
+  edit(path.join(dir, "project.json"), (j) => { delete j.layout; });
+  edit(path.join(dir, "..", "..", "registry.json"), (j) => { delete j.projects[path.basename(dir)].topicId; });
+' "$P"
+minions import
+minions start
+```
+
+The old bot answers again, and the work done since the move is in the old clone. Files that were not committed are in `host/server-workspace` and `host/old-worktrees`. The topic stays in the group; delete it by hand. The backups in `exports/` are not needed for this: they are for the case that the state or a repository is damaged (`minions import --state <archive>`, `git clone <bundle>`).
 
 ## Publishing
 

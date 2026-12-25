@@ -1,7 +1,8 @@
-// `minions upgrade --server` (docs/design/minions-server.md S7, steps 1 to 4) on real temporary repositories: the owner's,
+// `minions upgrade --server` (docs/design/minions-server.md S7) on real temporary repositories: the owner's,
 // and the agents' clone with landed, open and uncommitted work. Only the team's processes and the runtime CLI's
 // process boundary are fakes: the same export code runs in this process.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -11,7 +12,7 @@ vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] 
 
 import { hostRuntimePaths, projectPaths } from '../../src/core/paths.js';
 import { saveDefaults } from '../../src/host/auth.js';
-import { copyCommits, migrateToServer, type MigrateDeps } from '../../src/host/migrate-server.js';
+import { copyCommits, formatMigrate, migrateToServer, type MigrateDeps } from '../../src/host/migrate-server.js';
 import { loadProjectJson } from '../../src/host/project.js';
 import { loadRegistry, setAutostart } from '../../src/host/registry.js';
 import { HostRuntime, prepareHostRuntime } from '../../src/host/runtime.js';
@@ -52,10 +53,15 @@ async function setup() {
   const hp = hostRuntimePaths(id);
   await prepareHostRuntime(project);
   await setAutostart(id, true);
-  await saveDefaults({ telegram: { owner: '1', group: '-100' } });
+  await saveDefaults({ telegram: { owner: '1', group: '-1005' } });
   for (const d of ['backlog', 'notes', 'briefs', 'results']) mkdirSync(join(hp.state, d), { recursive: true });
   writeFileSync(join(hp.state, 'notes', 'n.md'), 'a note\n');
-  openDb(join(hp.state, 'minions.db')).close();
+  writeFileSync(join(hp.state, 'backlog', 'task-1.md'), 'a task\n');
+  const db = openDb(join(hp.state, 'minions.db'));
+  db.addEvent('worker-start', 'task-1', { usd: 1.5 });
+  db.addEvent('worker-stop', 'task-1');
+  db.setMeta('kept', 'yes');
+  db.close();
 
   git(env.root, 'clone', '-q', repo, hp.repo);
   const worktree = (name: string) => { const dir = join(hp.workspace, 'worktrees', name); git(hp.repo, 'worktree', 'add', '-q', '-b', `agent/${name}`, dir, 'main'); return dir; };
@@ -76,9 +82,11 @@ async function setup() {
     return { code: 0, stdout: JSON.stringify({ ok: true, data }), stderr: '' };
   };
   const seen: string[] = [];
+  const sent: [string, Record<string, unknown>][] = [];
   const team = { live: true, workers: 0 };
   const deps: MigrateDeps = {
     host: new HostRuntime(project, runner),
+    api: async () => ({ callRetry: async (method, body) => { sent.push([method, body]); return method === 'createForumTopic' ? { message_thread_id: 77 } : {}; } }),
     sleep: {
       live: async () => team.live,
       handle: async () => ({ exec: async (args) => ({ code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: args[1] === 'status'
@@ -90,7 +98,7 @@ async function setup() {
     confirm: async () => { seen.push('confirm'); return true; }, log: () => undefined,
     wait: async () => { seen.push('wait'); team.workers = 0; },
   };
-  return { repo, id, project, hp, deps, team, seen, dirty, old, landed, open, uncommitted, mine };
+  return { repo, id, project, hp, deps, team, seen, sent, dirty, old, landed, open, uncommitted, mine };
 }
 
 it('brings landed, open and uncommitted work into the owner\'s repository', async () => {
@@ -117,14 +125,30 @@ it('brings landed, open and uncommitted work into the owner\'s repository', asyn
   expect(refs(s.repo)).toBe(before);
 });
 
-it('waits for the work, backs up, copies, and until the switch exists puts everything back', async () => {
+/** Rows per table of the runtime DB. */
+function rows(state: string): Record<string, number> {
+  const db = openDb(join(state, 'minions.db'));
+  try {
+    return Object.fromEntries(db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .map(({ name }) => [name, db.all<{ n: number }>(`SELECT count(*) AS n FROM "${name}"`)[0]!.n]));
+  } finally { db.close(); }
+}
+/** What a project of the old layout consists of; equal before and after a migration that was taken back. */
+async function oldTeam(s: Setup) {
+  const { autostart, sleeping, topicId } = (await loadRegistry()).projects[s.id]!;
+  return { refs: [refs(s.repo), refs(s.hp.repo)], trees: [git(s.repo, 'worktree', 'list'), git(s.hp.repo, 'worktree', 'list', '--porcelain')], status: git(s.repo, 'status', '--porcelain'),
+    project: readFileSync(projectPaths(s.id).projectJson, 'utf8'), rows: rows(s.hp.state), autostart, sleeping, topicId,
+    host: readdirSync(s.hp.root), dirty: readFileSync(join(s.dirty, 'second.txt'), 'utf8'), dirtyStatus: git(s.dirty, 'status', '--porcelain') };
+}
+
+it('waits for the work, backs up, copies, switches the layout and the topic, and keeps the state', async () => {
   const s = await setup();
   s.team.workers = 1;
-  const before = [refs(s.repo), refs(s.hp.repo), git(s.repo, 'status', '--porcelain')];
+  const before = rows(s.hp.state);
   const r = await migrateToServer(s.project, s.deps);
 
   expect(s.seen).toEqual(['confirm', 'wait', 'down with 0 workers', 'start']);
-  expect(r).toMatchObject({ undone: true, copied: { base: s.landed, branches: ['agent/open', 'agent/uncommitted'] } });
+  expect(r).toMatchObject({ copied: { base: s.landed, branches: ['agent/open', 'agent/uncommitted'] }, topic: 'https://t.me/c/5/77', problems: [] });
   const { clone, owner, state } = r.backups!;
   for (const f of [clone, owner, state]) {
     expect(f.startsWith(projectPaths(s.id).exportsDir)).toBe(true);
@@ -136,20 +160,78 @@ it('waits for the work, backs up, copies, and until the switch exists puts every
   expect(heads(owner)).toContain('refs/remotes/minions/agent/gone');
   expect((await inspectStateBackup(state)).manifest.files.map((f) => f.path)).toEqual(expect.arrayContaining(['minions.db', 'notes/n.md']));
 
-  expect([refs(s.repo), refs(s.hp.repo), git(s.repo, 'status', '--porcelain')]).toEqual(before);
-  expect(readFileSync(join(s.dirty, 'second.txt'), 'utf8')).toBe('not committed\n');
-  const entry = (await loadRegistry()).projects[s.id]!;
-  expect([entry.autostart, entry.sleeping, entry.topicId]).toEqual([true, undefined, undefined]);
-  expect((await loadProjectJson(s.id)).layout).toBeUndefined();
+  // Step 5: nothing in the state is lost (the one new meta row is the team base), and the old workspace is kept.
+  expect(before).toMatchObject({ events: 2 });
+  expect(rows(s.hp.state)).toEqual({ ...before, meta: before.meta! + 1 });
+  expect(readFileSync(join(s.hp.state, 'notes', 'n.md'), 'utf8')).toBe('a note\n');
+  expect(readFileSync(join(s.hp.state, 'backlog', 'task-1.md'), 'utf8')).toBe('a task\n');
+  expect(r.moved).toEqual({ retired: join(s.hp.root, 'retired-workspace'), uncommitted: ['worktrees/uncommitted/second.txt'] });
+  expect(readFileSync(join(r.moved!.retired, 'worktrees', 'uncommitted', 'second.txt'), 'utf8')).toBe('not committed\n');
+  expect(formatMigrate(r)).toContain('worktrees/uncommitted/second.txt');
+  // The new workspace is a worktree of the owner's repository, whose checkout and main did not change.
+  expect(git(s.hp.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(git(s.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+  expect([sha(s.repo, 'main'), git(s.repo, 'status', '--porcelain')]).toEqual([s.mine, '']);
+  // Steps 6 and 7.
+  expect((await loadProjectJson(s.id)).layout).toBe('checkout');
+  expect((await loadRegistry()).projects[s.id]).toMatchObject({ topicId: 77, autostart: true });
+  expect(s.sent).toEqual([['createForumTopic', { chat_id: -1005, name: 'repo' }],
+    ['sendMessage', { chat_id: -1005, message_thread_id: 77, text: 'repo now lives here. The old bot no longer answers.' }]]);
+  await expect(migrateToServer(await loadProjectJson(s.id), s.deps)).rejects.toThrow(/already work in your repository/);
 });
 
-it('stops at a branch of the owner with the same name and another commit, and puts everything back', async () => {
+/** Each step before the switch, broken halfway where it can be. */
+const FAILURES: [string, RegExp, (s: Setup) => unknown][] = [
+  ['waiting for the work', /no answer/, (s) => { s.team.workers = 1; s.deps.wait = async () => { throw new Error('no answer'); }; }],
+  ['stopping the team', /no tmux/, (s) => { s.deps.sleep.down = async () => { throw new Error('no tmux'); }; }],
+  ['the backup', /EEXIST|ENOTDIR|not a directory/i, (s) => writeFileSync(projectPaths(s.id).exportsDir, '')],
+  ['the copy (a branch of the owner at another commit)', /another commit on agent\/uncommitted/, (s) => git(s.repo, 'branch', 'agent/uncommitted', 'main')],
+  ['a wake during the copy', /woken meanwhile/, (s) => { s.deps.log = (l) => { if (l.startsWith('Replacing')) s.team.live = true; }; }],
+  ['moving the old workspace', /EACCES/, (s) => { s.deps.log = (l) => { if (l.startsWith('Replacing')) chmodSync(s.hp.root, 0o500); }; }],
+  ['the new worktree', /worktree/, (s) => writeFileSync(join(s.repo, '.git', 'worktrees'), '')],
+  ['creating the topic', /not enough rights/, (s) => { s.deps.api = async () => ({ callRetry: async () => { throw new Error('not enough rights'); } }); }],
+  ['writing the layout', /EACCES/, (s) => { s.deps.api = async () => ({ callRetry: async () => { chmodSync(projectPaths(s.id).dir, 0o500); return { message_thread_id: 77 }; } }); }],
+];
+it.each(FAILURES)('a failure before the switch restores the old team: %s', async (_name, message, inject) => {
   const s = await setup();
-  git(s.repo, 'branch', 'agent/uncommitted', 'main');
-  const before = refs(s.repo);
-  await expect(migrateToServer(s.project, s.deps)).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringContaining('agent/uncommitted') });
-  expect(refs(s.repo)).toBe(before);
+  await inject(s);
+  const before = await oldTeam(s);
+  const e = await migrateToServer(s.project, s.deps).then(() => null, (x: unknown) => x as Error);
+  for (const d of [s.hp.root, projectPaths(s.id).dir]) chmodSync(d, 0o700);
+  expect(e?.message).toMatch(message);
+  expect(e?.message).not.toContain('Not everything was put back');
+  expect(await oldTeam(s)).toEqual(before);
   expect(s.seen.at(-1)).toBe('start');
+});
+
+it('after the switch a failed start or message is told and nothing is taken back', async () => {
+  const s = await setup();
+  s.deps.sleep.start = async () => ({ ok: false, detail: 'no tmux' });
+  const r = await migrateToServer(s.project, s.deps);
+  expect(r.problems).toEqual([expect.stringContaining('the team did not start (no tmux)')]);
+  expect((await loadProjectJson(s.id)).layout).toBe('checkout');
+  expect((await loadRegistry()).projects[s.id]).toMatchObject({ topicId: 77, autostart: true }); // the server tries again
+});
+
+it('the commands of the guide lead back to the old setup, with the work done since', async () => {
+  const s = await setup();
+  await migrateToServer(s.project, s.deps);
+  const since = commit(s.repo, 'since.txt');
+  git(s.repo, 'update-ref', 'refs/remotes/minions/main', git(s.repo, 'commit-tree', '-p', since, '-p', s.landed, '-m', 'team', `${since}^{tree}`));
+  git(s.repo, 'update-ref', 'refs/heads/agent/open', since);
+
+  const block = /### Back to the old setup[\s\S]*?```sh\n([\s\S]*?)```/.exec(readFileSync(new URL('../../docs/guide.md', import.meta.url), 'utf8'))![1]!;
+  expect(block).toContain('minions import\nminions start');
+  const script = block.replace("'<project folder>'", '"$PROJECT"').replace(/^minions .*$/gm, '');
+  execFileSync('/bin/sh', ['-e', '-c', script], { cwd: s.repo, env: { ...process.env, PROJECT: projectPaths(s.id).dir }, stdio: 'pipe' });
+
+  expect((await loadProjectJson(s.id)).layout).toBeUndefined();
+  expect((await loadRegistry()).projects[s.id]!.topicId).toBeUndefined();
+  expect(sha(s.hp.repo, 'main')).toBe(s.landed); // `minions import` fast-forwards it:
+  git(s.repo, 'merge-base', '--is-ancestor', s.landed, 'main');
+  expect(sha(s.hp.repo, 'agent/open')).toBe(since);
+  expect(git(s.hp.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  expect(readFileSync(join(s.hp.root, 'old-worktrees', 'uncommitted', 'second.txt'), 'utf8')).toBe('not committed\n');
+  expect(git(s.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
 });
 
 it('names what could not be put back, next to the cause', async () => {
@@ -166,12 +248,15 @@ it('leaves a sleeping project asleep', async () => {
   await migrateToServer(s.project, s.deps);
   expect(s.seen).not.toContain('start');
   expect((await loadRegistry()).projects[s.id]!.autostart).toBeUndefined();
+  expect(s.sent.at(-1)![1].text).toContain('It is asleep: send "wake repo" in General.');
 });
 
 type Setup = Awaited<ReturnType<typeof setup>>;
 const sandboxOff = (s: Setup) => writeFileSync(projectPaths(s.id).configLocalJson, JSON.stringify({ coordinator: { sandbox: false } }));
 const REFUSALS: [string, RegExp, (s: Setup) => unknown][] = [
   ['the sandbox is off', /sandbox is off/, sandboxOff],
+  ['it talks only in the terminal', /communication\.channel/, (s) => writeFileSync(projectPaths(s.id).configLocalJson, JSON.stringify({ communication: { channel: 'terminal' } }))],
+  ['a workspace of an earlier move', /retired-workspace exists/, (s) => mkdirSync(join(s.hp.root, 'retired-workspace'))],
   ['the sandbox does not work', /no profile/, (s) => { s.deps.sandboxProblem = async () => 'no profile'; }],
   ['a password in a remote URL', /remote up\.stream contains/, (s) => git(s.repo, 'remote', 'add', 'up.stream', 'https://me:hunter2@example.com/x.git')],
   ['a token in a push URL', /remote origin contains/, (s) => { git(s.repo, 'remote', 'add', 'origin', 'git@example.com:x.git'); git(s.repo, 'config', 'remote.origin.pushurl', 'https://hunter2@example.com/x.git'); }],
@@ -193,7 +278,7 @@ it.each(REFUSALS)('refuses before any write: %s', async (_name, message, change)
   expect(s.seen).toEqual([]);
 });
 
-it('`minions upgrade --server` in the repository runs these checks, takes no other upgrade option and stays out of the help', async () => {
+it('`minions upgrade --server` in the repository runs these checks, takes no other upgrade option and is in the help', async () => {
   const s = await setup();
   sandboxOff(s);
   vi.spyOn(process, 'cwd').mockReturnValue(s.repo);
@@ -213,7 +298,7 @@ it('`minions upgrade --server` in the repository runs these checks, takes no oth
   for (const args of [['upgrade', '--help'], ['help', 'upgrade']]) {
     const help = await cli(...args);
     expect(help).toContain('--rebuild-cli');
-    expect(help).not.toContain('--server');
+    expect(help).toContain('--server');
   }
   expect(existsSync(projectPaths(s.id).exportsDir) ? readdirSync(projectPaths(s.id).exportsDir) : []).toEqual([]);
 });

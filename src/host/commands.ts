@@ -428,7 +428,7 @@ export function register(program: Command): void {
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
-    .addOption(new Option('--server', 'move this project onto the minions server').hideHelp())
+    .option('--server', 'move this project onto the minions server: worktrees of your repository and a topic in the Telegram group (asks first; --dry-run only checks)')
     .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
@@ -437,7 +437,9 @@ export function register(program: Command): void {
       if (o.server) {
         if (Object.keys(o).some((k) => k !== 'server' && k !== 'dryRun')) throw new MinionsError('PRECONDITION', '--server goes with no other option of `upgrade` than --dry-run.');
         const project = await loadHostProject((await projectForPath(process.cwd())).projectId);
-        emit(await migrateToServer(project, realMigrateDeps(project, { confirm, log: (m) => say(json, m) }), { dryRun }), { json, human: formatMigrate });
+        const r = await migrateToServer(project, realMigrateDeps(project, { confirm, log: (m) => say(json, m) }), { dryRun });
+        emit(r, { json, human: formatMigrate });
+        if (r.problems?.length) process.exitCode = 1;
         return;
       }
       const outside = await outsideRepo();
