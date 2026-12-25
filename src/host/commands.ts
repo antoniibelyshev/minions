@@ -266,6 +266,13 @@ async function runningTarget(projectId: string): Promise<{ project: ProjectJson;
   return { project, target: host.transferTarget() };
 }
 
+export function formatStateBackup(d: Awaited<ReturnType<typeof exportState>>): string {
+  return [`State backup: ${d.archive} (${d.files} files, ${d.bytes} bytes, schema ${d.schemaVersion})`,
+    ...d.skipped.map((s) => `  skipped ${s.path}: ${s.reason}`),
+    ...(d.activeLeases ? [`warning: ${d.activeLeases} worker lease(s) were active; their in-flight work is not in the backup.`] : []),
+    `Restore with: minions import --state ${shellQuote(d.archive)}`].join('\n');
+}
+
 async function exportStateCommand(out: string | undefined, o: { json: boolean; dryRun: boolean }): Promise<void> {
   const { projectId } = await projectForPath(process.cwd());
   await loadHostProject(projectId);
@@ -276,10 +283,7 @@ async function exportStateCommand(out: string | undefined, o: { json: boolean; d
   }
   const { project, target } = await runningTarget(projectId);
   const r = await exportState(project, { out, target });
-  emit(r, { json: o.json, human: (d: typeof r) => [`State backup: ${d.archive} (${d.files} files, ${d.bytes} bytes, schema ${d.schemaVersion})`,
-    ...d.skipped.map((s) => `  skipped ${s.path}: ${s.reason}`),
-    ...(d.activeLeases ? [`warning: ${d.activeLeases} worker lease(s) were active; their in-flight work is not in the backup.`] : []),
-    `Restore with: minions import --state ${d.archive}`].join('\n') });
+  emit(r, { json: o.json, human: formatStateBackup });
 }
 
 async function importStateCommand(file: string, o: { force: boolean; json: boolean; dryRun: boolean }): Promise<void> {
