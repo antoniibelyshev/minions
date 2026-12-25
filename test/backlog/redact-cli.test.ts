@@ -30,6 +30,7 @@ describe('scrubCredentials (shared rules)', () => {
     for (const s of SECRETS) expect(r.text).not.toContain(s);
     expect(r.text).toBe('gh gh*_[REDACTED] tg [REDACTED_BOT_TOKEN] password=[REDACTED]');
     expect(r.redactions).toBe(3);
+    expect(scrub(`gh ${GH} tg ${TG} ${PW}`, '/nonexistent-home')).toBe(r.text); // the /observe bundle uses the same scrub
   });
 
   it('leaves ordinary text alone: ids, SHAs, URLs without userinfo, prose', () => {
@@ -41,11 +42,6 @@ describe('scrubCredentials (shared rules)', () => {
       'run 12:30 build 2026-11-27T10:00:00Z',
     ];
     for (const p of plain) expect(scrubCredentials(p), p).toEqual({ text: p, redactions: 0 });
-  });
-
-  it('is the same scrub the /observe bundle uses', () => {
-    const t = `gh ${GH} tg ${TG} ${PW}`;
-    expect(scrub(t, '/nonexistent-home')).toBe(scrubCredentials(t).text);
   });
 });
 
@@ -59,15 +55,10 @@ describe('backlog write paths redact before writing (in-memory backlog)', () => 
     const written = add.mock.calls[0]![1];
     for (const s of SECRETS) expect(written).not.toContain(s);
     expect(written).toBe('gh gh*_[REDACTED] tg [REDACTED_BOT_TOKEN] password=[REDACTED]');
-  });
-
-  it('note: ordinary text is written unchanged and the response has no redacted field', async () => {
-    const { task } = await create('redact-note-plain');
-    const add = vi.spyOn(MemoryBacklog.prototype, 'addNote');
+    // Ordinary text is written unchanged, with no redacted field.
     const text = 'wip at 4650b304fc931c00ef085113b05c9066a4080905, see https://example.com/a/b for task-195';
-    const r = await runCli(['backlog', 'note', task.id, '--text', text]);
-    expect(data(r.out)).toEqual({ id: task.id, noted: true });
-    expect(add.mock.calls[0]![1]).toBe(text);
+    expect(data((await runCli(['backlog', 'note', task.id, '--text', text])).out)).toEqual({ id: task.id, noted: true });
+    expect(add.mock.calls[1]![1]).toBe(text);
   });
 
   it('create and update: title, description and criteria are redacted before writing', async () => {

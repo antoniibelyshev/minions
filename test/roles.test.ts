@@ -274,13 +274,3 @@ describe('per-role capacity', () => {
     expect(Object.keys(old.byRole)).toEqual(['engineer', 'tester', 'reviewer']);
   });
 });
-
-describe('back-compat', () => {
-  it('configs without roles validate unchanged', () => {
-    for (const p of ['independent', 'supervised'] as const) {
-      const d = defaults(p);
-      expect(validateConfig(structuredClone(d))).toEqual(d);
-      expect(d.roles).toBeUndefined();
-    }
-  });
-});

@@ -2,6 +2,7 @@
 // claim could start now, from the stage machine (stagePlan), and `claim` without a role picks the stage's role.
 import { describe, expect, it, vi } from 'vitest';
 import { collectStatus, humanNext, humanStatus } from '../../src/runtime/commands.js';
+import { lastOwnerMessageAt } from '../../src/runtime/coordinator-usage.js';
 import { commitFile, makeDefaultEnv, rejection as err, result, runStage, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -331,5 +332,20 @@ describe('work next: small-task lane', () => {
     const n = await e.sched.next();
     expect(n.runnable.map((x) => `${x.taskId}:${x.role}`)).toEqual(['task-2:engineer']);
     expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-3', waitingOn: 'capacity', why: 'active task limit (2/2)' })]);
+  });
+});
+
+describe('agent ideas (task-130)', () => {
+  it('ready and changes-requested ones are claimable, not stuck, without a recorded promotion or an owner message', async () => {
+    const env = makeDefaultEnv();
+    expect(lastOwnerMessageAt(env.db)).toBeNull();
+    env.backlog.add({ id: 'task-1', provenance: 'agent-hypothesis', status: 'changes-requested' });
+    env.backlog.add({ id: 'task-2', provenance: 'agent-hypothesis', status: 'ready' });
+    const next = await env.sched.next();
+    expect(next.stuck).toEqual([]);
+    // Some may wait on capacity (the default limit is two active tasks); none is refused.
+    expect([...next.runnable, ...next.waiting].map((s) => s.taskId).sort()).toEqual(['task-1', 'task-2']);
+    for (const id of ['task-1', 'task-2']) expect((await env.sched.claim(id)).task.id).toBe(id);
+    expect(env.db.all('SELECT kind FROM events WHERE kind LIKE ?', 'auto-promote%')).toEqual([]);
   });
 });

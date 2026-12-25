@@ -259,6 +259,10 @@ describe('changes-requested capture rule', () => {
   it('a later producer that a later gate repairs to is claimed from changes-requested at its own position', async () => {
     const env = makeDefaultEnv((c) => { c.workflows = TWICE; });
     env.backlog.add({ id: 'task-1', workflow: 'twice' });
+    // The first gate repairs to the first engineer.
+    await engineer(env, 'task-1');
+    expect((await reviewer(env, 'task-1', changes)).r).toMatchObject({ to: 'changes-requested', repairCycles: 1 });
+    expect(pos(env, 'task-1')).toBe(0);
     await engineer(env, 'task-1');
     expect((await reviewer(env, 'task-1')).r).toMatchObject({ approved: false, to: 'implementing' });
     expect(pos(env, 'task-1')).toBe(2);
@@ -266,44 +270,29 @@ describe('changes-requested capture rule', () => {
     expect(second.brief.stage).toMatchObject({ workflow: 'twice', position: 2 });
     expect(second.r).toMatchObject({ to: 'reviewing' });
     const rv = await reviewer(env, 'task-1', changes);
-    expect(rv.r).toMatchObject({ to: 'changes-requested', repairCycles: 1 });
+    expect(rv.r).toMatchObject({ to: 'changes-requested', repairCycles: 2 });
     expect(pos(env, 'task-1')).toBe(2);
     expect((await env.sched.claim('task-1', 'engineer')).stage!.position).toBe(2);
-  });
-
-  it('the first gate request-changes repairs to the first engineer', async () => {
-    const env = makeDefaultEnv((c) => { c.workflows = TWICE; });
-    env.backlog.add({ id: 'task-1', workflow: 'twice' });
-    await engineer(env, 'task-1');
-    expect((await reviewer(env, 'task-1', changes)).r).toMatchObject({ to: 'changes-requested', repairCycles: 1 });
-    expect(pos(env, 'task-1')).toBe(0);
   });
 });
 
 describe('delivery evidence is for the current head', () => {
   const AFTER = { after: ['engineer', 'reviewer', 'tester'] };
 
-  it('a stage after the gate that commits: the earlier approval does not approve the new head', async () => {
+  it('a stage after the gate: when it commits, the earlier approval does not approve the new head; when it does not, it stands', async () => {
     const env = makeDefaultEnv((c) => { c.verification.reviewerRequired = false; c.workflows = AFTER; });
-    env.backlog.add({ id: 'task-1', workflow: 'after' });
-    await engineer(env, 'task-1');
-    const rv = await reviewer(env, 'task-1');
-    expect(rv.r).toMatchObject({ approved: false, to: 'testing' });
-    const t = await tester(env, 'task-1', ['test.txt']);
-    expect(t.head).not.toBe(rv.brief.expectedHead);
-    expect(t.r).toMatchObject({ valid: true, approved: false, to: 'delivered' });
-    expect(t.r.message ?? '').not.toMatch(/Approved at/);
+    for (const [id, files] of [['task-1', ['test.txt']], ['task-2', []]] as [string, string[]][]) {
+      env.backlog.add({ id, workflow: 'after' });
+      await engineer(env, id);
+      const rv = await reviewer(env, id);
+      expect(rv.r).toMatchObject({ approved: false, to: 'testing' });
+      const t = await tester(env, id, files);
+      const moved = files.length > 0;
+      expect(t.head !== rv.brief.expectedHead).toBe(moved);
+      expect(t.r).toMatchObject({ valid: true, approved: !moved, to: 'delivered' });
+      if (moved) expect(t.r.message ?? '').not.toMatch(/Approved at/); else expect(t.r.message).toContain(`Approved at ${rv.brief.expectedHead}`);
+    }
     expect(env.db.publication('task-1')).toBeUndefined();
-  });
-
-  it('a stage after the gate that does not commit: delivered with the gate approval for that same head', async () => {
-    const env = makeDefaultEnv((c) => { c.verification.reviewerRequired = false; c.workflows = AFTER; });
-    env.backlog.add({ id: 'task-1', workflow: 'after' });
-    await engineer(env, 'task-1');
-    const rv = await reviewer(env, 'task-1');
-    const t = await tester(env, 'task-1');
-    expect(t.r).toMatchObject({ approved: true, to: 'delivered' });
-    expect(t.r.message).toContain(`Approved at ${rv.brief.expectedHead}`);
   });
 
   it('an approval recorded for an old head is not reused once the branch moves (reviewer pinned to its head)', async () => {

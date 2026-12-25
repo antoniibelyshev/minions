@@ -1,6 +1,5 @@
 // task-98: workers read a task's notes through `minions backlog show <id> --json` (and the work brief);
 // listings and exports stay without notes, and long notes keep only the most recent part.
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { NOTES_MAX_CHARS, boundNotes, toTask } from '../../src/backlog/backlogmd.js';
 import { cliState, runCli as cli } from './harness.js';
@@ -24,6 +23,7 @@ describe('boundNotes / toTask notes', () => {
     expect(b).toMatch(/^\[\.\.\. \d+ earlier characters of notes omitted \.\.\.\]\n/);
     expect(b.endsWith('newest note')).toBe(true);
     expect(b).not.toContain('old note 0\n');
+    expect(toTask({ id: 'TASK-3', title: 'T', status: 'ready', implementationNotes: text }, { notes: true }).notes).toBe(b);
     // The cut lands on a line start, not mid-line.
     expect(b.split('\n')[1]).toMatch(/^(old note \d+)?$/);
   });
@@ -66,16 +66,5 @@ describe('backlog show --json returns notes (in-memory backlog)', () => {
     expect(listed.every((t) => !('notes' in t))).toBe(true);
     const exported = data<{ tasks: Record<string, unknown>[] }>((await cli(['backlog', 'export'])).out).tasks;
     expect(exported.every((t) => !('notes' in t))).toBe(true);
-  });
-
-  it('bounds long notes to the most recent part', async () => {
-    const id = data<{ task: { id: string } }>((await cli(['backlog', 'create', '--title', 'Chatty task', '--key', 'notes-2'])).out).task.id;
-    const chunk = 'x'.repeat(3000);
-    for (let i = 0; i < 4; i++) expect((await cli(['backlog', 'note', id, '--text', `note ${i}: ${chunk}`])).code).toBe(0);
-    const notes = data<{ notes: string }>((await cli(['backlog', 'show', id])).out).notes;
-    expect(notes).toMatch(/^\[\.\.\. \d+ earlier characters of notes omitted \.\.\.\]\n/);
-    expect(notes).toContain('note 3: ');
-    expect(notes).not.toContain('note 0: ');
-    expect(notes.length).toBeLessThanOrEqual(NOTES_MAX_CHARS + 60);
   });
 });

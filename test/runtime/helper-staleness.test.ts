@@ -2,12 +2,12 @@
 // loading after the CLI bundle changed on disk or after a configRevision change ends the helper (`stale`), so the
 // wrapper's watch starts it again on the installed build; a config that never loaded with unchanged code keeps the
 // old "log and retry". Unit tier: temp files only; git runs on the in-memory fake, no process identity is read.
-import { writeFileSync } from 'node:fs';
+import { copyFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runDispatcher } from '../../src/runtime/dispatcher.js';
 import { codeStamp, rawConfigRevision, staleConfigGuard } from '../../src/runtime/helper-staleness.js';
-import { makeDefaultEnv, tmp } from './fixtures.js';
+import { makeDefaultEnv, tmp, type Env } from './fixtures.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 vi.mock('../../src/runtime/runner/record.js', async (orig) => ({ ...(await orig<object>()), procIdentity: async () => null, hostIdentity: async () => null }));
 
@@ -58,22 +58,30 @@ describe('stale config guard', () => {
   });
 });
 
-describe('dispatcher: exits stale instead of looping on "pass failed"', () => {
-  function run(o: { stale: ReturnType<typeof staleConfigGuard>; configs: (() => unknown)[] }) {
+describe('dispatcher: exits instead of looping', () => {
+  function run(o: { stale?: ReturnType<typeof staleConfigGuard>; configs?: (() => unknown)[]; onSleep?: (env: Env) => void }) {
     const env = makeDefaultEnv();
     const lines: string[] = [];
+    const configs = o.configs ?? [() => structuredClone(env.config)];
     let n = 0;
     let sleeps = 0;
     const done = runDispatcher({
       db: env.db, paths: { briefs: '/nonexistent/briefs', results: '/nonexistent/results', state: '/nonexistent' },
-      config: async () => { const c = o.configs[Math.min(n++, o.configs.length - 1)]!(); return c as typeof env.config; },
+      config: async () => { const c = configs[Math.min(n++, configs.length - 1)]!(); return c as typeof env.config; },
       scheduler: async () => { throw new Error('no scheduler in this test'); },
       launch: async () => { throw new Error('nothing to launch'); }, taskStatus: async () => 'ready', notify: () => undefined,
-      lockAlive: () => false, tickMs: 1, log: (l) => lines.push(l), stale: o.stale,
-      sleep: async () => { if (++sleeps > 4) throw new Error('still looping'); },
+      lockAlive: () => false, tickMs: 1, log: (l) => lines.push(l), ...(o.stale ? { stale: o.stale } : {}),
+      sleep: async () => { o.onSleep?.(env); if (++sleeps > 4) throw new Error('still looping'); },
     });
     return { env, lines, done, sleeps: () => sleeps };
   }
+
+  it('the database file is replaced under it (state restore): exit lock-lost instead of holding the lock of a DB nobody reads', async () => {
+    const r = run({ onSleep: (env) => { renameSync(env.db.path, `${env.db.path}.pre-restore`); copyFileSync(`${env.db.path}.pre-restore`, env.db.path); } });
+    expect((await r.done).exit).toBe('lock-lost');
+    expect(r.sleeps()).toBe(1);
+    expect(r.lines.join('\n')).toMatch(/database file was replaced/);
+  });
 
   it('the config stops loading after the bundle changed: exit stale and release the lock', async () => {
     const f = files();
