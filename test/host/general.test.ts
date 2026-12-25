@@ -9,6 +9,7 @@ import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
 import { provisionPublisherToken } from '../../src/host/credentials.js';
 import { runDefaultsSet } from '../../src/host/defaults-cli.js';
 import { fileStateStore, publishPass, runPublisher, type ProjectPass, type PublisherOps } from '../../src/host/publisher.js';
+import { HUB_CHAT, HubBot } from '../../src/host/server-hub.js';
 import { saveRegistry } from '../../src/host/registry.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { withHome } from './fixtures.js';
@@ -257,6 +258,15 @@ describe('on telegram-hub', () => {
     expect(h.sent().at(-1).text).toMatch(/expired or was superseded/); // the second tap is answered, not ignored
   });
 
+  it('answers an expired tap also when a background message is sent meanwhile', async () => {
+    const sent: string[] = [];
+    const bot = new HubBot({ send: async (text) => { sent.push(text); return { id: sent.length, status: 'sent', message_ids: [] }; }, edit: async () => ({}) });
+    let tapped!: () => void;
+    const background = new Promise<void>((resolve) => { tapped = resolve; }).then(() => bot.sendMessage(HUB_CHAT, 'update finished'));
+    await bot.tap(async () => { tapped(); await background; await bot.answerCallbackQuery('1', 'This question expired.'); });
+    expect(sent).toEqual(['update finished', 'This question expired.']);
+  });
+
   it('pushes nothing on "Not now", a made-up button or a typed one', async () => {
     const h = onHub({ requests: [request()] });
     await h.run(() => [{ type: 'button', data: `pub:${'0'.repeat(24)}`, source: { id: 1002 } }, { type: 'message', text: h.tap(0).data as string }, h.tap(1)]);
@@ -273,6 +283,7 @@ describe('on telegram-hub', () => {
     const h = onHub({ requests });
     await h.run(() => []);
     expect(h.sent()).toEqual([expect.objectContaining({ buttons: [expect.any(Array)] })]);
+    expect(h.sent()[0]).not.toHaveProperty('idempotency_key'); // a question asked again is a new message with new buttons
     expect(h.edits()).toEqual([]); // its message ids mean nothing here
     expect((await fileStateStore.load()).prompts).toHaveLength(1);
   });
