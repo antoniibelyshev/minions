@@ -3,8 +3,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { runHook } from '../../src/runtime/hooks.js';
 import {
-  configDirChange, coordinatorReady, humanReady, isReady, markReady, READY_TIMEOUT_MS, recordConfigDir, START_ID_ENV, startReadyWatch, waitingNotice, waitingText, withConfigDir, wrapperLog,
+  configDirChange, coordinatorReady, humanReady, isReady, markReady, markTurnEnd, markTurnStart, parseTurnWait, TURN_STALE_MS, turnSince, turnWaitExec, READY_TIMEOUT_MS, recordConfigDir, START_ID_ENV, startReadyWatch, waitingNotice, waitingText, withConfigDir, wrapperLog,
 } from '../../src/runtime/coordinator-ready.js';
 import { openDb } from '../../src/runtime/db.js';
 import { enqueue, pending } from '../../src/runtime/outbox.js';
@@ -50,6 +51,62 @@ describe('coordinatorReady', () => {
     const text = `restarted, but ${waitingText(coordinatorReady(launched('s'), lock)!)}`;
     expect(text.length).toBeLessThanOrEqual(300);
     expect(text).toMatch(/tmux -L minions-0123456789ab attach -t coordinator$/);
+  });
+});
+
+describe('the terminal session\'s turn', () => {
+  const me = { [START_ID_ENV]: 's-2' };
+  const iso = new Date(T0).toISOString();
+
+  it('starts at the prompt, ends at Stop, and status shows it meanwhile', async () => {
+    const paths = launched('s-2');
+    expect(turnSince(paths, T0)).toBeNull(); // no marker: idle
+    await markReady(paths, me);
+    expect(await markTurnStart(paths, me, T0)).toBe(true);
+    const r = coordinatorReady(paths, lock, { now: T0 + 60_000 })!;
+    expect(r).toMatchObject({ state: 'ready', turnSince: iso });
+    expect(humanReady(r)).toEqual([`coordinator: in a turn since ${iso}`]);
+    expect(await markTurnEnd(paths, me)).toBe(true);
+    expect(humanReady(coordinatorReady(paths, lock)!)).toEqual([]);
+  });
+
+  it('a marker that is too old, of another launch or unreadable is idle; a late Stop of the old launch keeps the new marker', async () => {
+    const paths = launched('s-2');
+    await markTurnStart(paths, me, T0);
+    expect(turnSince(paths, T0 + TURN_STALE_MS - 1)).toBe(iso);
+    expect(turnSince(paths, T0 + TURN_STALE_MS)).toBeNull();
+    expect(await markTurnEnd(paths, { [START_ID_ENV]: 's-1' })).toBe(false);
+    expect(turnSince(paths, T0)).toBe(iso);
+    await markTurnStart(paths, { [START_ID_ENV]: 's-1' }, T0);
+    expect(turnSince(paths, T0)).toBeNull();
+    writeFileSync(paths.coordinatorBusy, '{');
+    expect(turnSince(paths, T0)).toBeNull();
+    expect(await markTurnStart(paths, {})).toBe(false);
+  });
+
+  it('the hooks allow with no output, also when the marker cannot be written', async () => {
+    const paths = launched('s-2');
+    vi.stubEnv('MINIONS_STATE_DIR', paths.state);
+    vi.stubEnv(START_ID_ENV, 's-2');
+    try {
+      const none = async () => { throw new Error('no context'); };
+      expect((await runHook('turn-start', none, '{}')).stdout).toBeUndefined();
+      expect(turnSince(paths)).not.toBeNull();
+      await runHook('turn-end', none, '{}');
+      expect(turnSince(paths)).toBeNull();
+      mkdirSync(join(paths.coordinatorBusy, 'x'), { recursive: true });
+      expect(await runHook('turn-start', none, '{}')).toEqual({ reason: expect.stringMatching(/^allow: internal error/) });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it('--wait takes minutes; a host command passes on only the wait\'s lines, whole', () => {
+    expect([parseTurnWait(undefined), parseTurnWait('0'), parseTurnWait('1.5')]).toEqual([undefined, 0, 90_000]);
+    for (const bad of ['', '-1', 'x']) expect(() => parseTurnWait(bad)).toThrow(/--wait must be a number of minutes/);
+    const said: string[] = [];
+    const o = turnWaitExec(1000, (l) => said.push(l));
+    o.onStderr('reaped a run\nthe terminal coord');
+    o.onStderr('inator is in a turn\nmore');
+    expect(said).toEqual(['the terminal coordinator is in a turn']);
   });
 });
 

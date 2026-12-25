@@ -130,7 +130,8 @@ Steps, in order (names as in `--json`):
    `minions doctor` has a `plugin` check for the same staleness. `secrets` materializes the stored
    tokens, `shim` regenerates the minions shim for the installed CLI.
 4. `helpers` stops the project's detached session supervisor and dispatcher (only the live lock
-   holders), `resume` (starts, before the coordinator restarts so recovery can dispatch), `coordinator`
+   holders); then the upgrade waits up to 10 minutes for the terminal coordinator's current turn (not
+   with `--now`); `resume` (starts, before the coordinator restarts so recovery can dispatch), `coordinator`
    (`minions coordinator restart --recover`, only after the drain), `helpers-check` (the helpers are
    back under a new pid). The new coordinator session reads its handoff file if one exists, runs with
    the trimmed tool set (`coordinator.disallowedTools`, `toolSearch`, `bundledSkills` to adjust) and,

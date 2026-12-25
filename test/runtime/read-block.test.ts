@@ -89,7 +89,7 @@ describe('the generated settings and prompt', () => {
     expect(commands(settings({ telegram: true }), 'PreToolUse')).toHaveLength(2);
     for (const off of [settings({ sandbox: false, readySignal: true }), settings({ host: null, readySignal: true })]) {
       expect(off.permissions).not.toHaveProperty('blockReadsOutsideWorkingDirectories');
-      expect(Object.keys(off.hooks!)).toEqual(['SessionStart']);
+      expect(Object.keys(off.hooks!)).toEqual(['UserPromptSubmit', 'SessionStart', 'Stop', 'Notification']);
     }
   });
 

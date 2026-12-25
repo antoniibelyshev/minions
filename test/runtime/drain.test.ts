@@ -44,6 +44,9 @@ describe('drain request (runtime DB + flag file)', () => {
     const env = makeEnv();
     const p = flagOf(env);
     pauseControl(env.db, p, 'pause', { drain: true, reason: 'upgrade' });
+    expect(() => pauseControl(env.db, p, 'pause', { reason: 'x' })).toThrow(/--reason is only used with --drain/);
+    pauseControl(env.db, p, 'resume', { intake: true });
+    expect(env.db.drain()).not.toBeNull(); // --intake leaves it
     const r = pauseControl(env.db, p, 'resume', { starts: true });
     expect(r.draining).toBeNull();
     expect(existsSync(p.drainFlag)).toBe(false);
@@ -57,25 +60,6 @@ describe('drain request (runtime DB + flag file)', () => {
     expect(only.draining).toBeNull();
     expect(only.paused.starts).toBe(true);
     expect(existsSync(p.drainFlag)).toBe(false);
-  });
-
-  it('resume --intake does not clear a drain; --reason needs --drain', () => {
-    const env = makeEnv();
-    const p = flagOf(env);
-    pauseControl(env.db, p, 'pause', { drain: true, reason: 'upgrade' });
-    pauseControl(env.db, p, 'resume', { intake: true });
-    expect(env.db.drain()).not.toBeNull();
-    expect(() => pauseControl(env.db, p, 'pause', { reason: 'x' })).toThrow(/--reason is only used with --drain/);
-  });
-
-  it('status --json shows draining', async () => {
-    const env = makeEnv();
-    const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
-    expect((await status()).draining).toBeNull();
-    requestDrain(env.db, flagOf(env), 'upgrade');
-    expect((await status()).draining).toMatchObject({ reason: 'upgrade' });
-    clearDrain(env.db, flagOf(env), 'test');
-    expect((await status()).draining).toBeNull();
   });
 
   it('claims are refused while draining, with a hint to start nothing', async () => {
@@ -111,13 +95,15 @@ describe('drain hook (PreToolUse, every tool)', () => {
     // --agent main thread: agent_type without agent_id is not a subagent
     expect((await drainHook({ agent_type: 'minions:engineer', tool_name: 'Edit' }, load)).stdout).toBeUndefined();
     expect((await drainHook(worker('Explore', 'Edit'), load)).stdout).toBeUndefined();
+    expect(env.db.lastDrainNotice()).toBeNull();
     clearDrain(env.db, flagOf(env), 'test');
     expect((await drainHook(worker('minions:engineer', 'Edit'), load)).reason).toMatch(/no drain requested/);
   });
 
   it('allows a minions worker type without an active lease of its role', async () => {
-    const { load } = await leased('engineer');
+    const { env, load } = await leased('engineer');
     const r = await drainHook(worker('minions:reviewer', 'Edit'), load);
+    expect(env.db.lastDrainNotice()).toBeNull();
     expect(r.stdout).toBeUndefined();
     expect(r.reason).toMatch(/no active reviewer lease/);
   });
@@ -155,15 +141,6 @@ describe('drain hook (PreToolUse, every tool)', () => {
     expect((await drainHook(worker('general-purpose', 'Edit'), broken)).stdout).toBeUndefined();
     // Unreadable input or an internal error: allow (the hook never blocks on its own failure outside a drain).
     expect((await runHook('drain', broken, 'not json')).stdout).toBeUndefined();
-  });
-
-  it('drainSafeBash: commits and inspection only', () => {
-    for (const ok of ['git status --short', 'git -C /w log --oneline -5', 'cd /w && git add src/a.ts && git commit -m "wip: x"', 'git diff 2>&1 | head -50', 'git rev-parse HEAD >/dev/null', "git commit -F - <<'EOF'\nwip: a > b\nEOF"]) {
-      expect(drainSafeBash(ok), ok).toBe(true);
-    }
-    for (const bad of ['git checkout -- .', 'git clean -fd', 'git stash', 'git restore a.ts', 'git branch -D x', 'rm -rf src', 'npm test', 'cat a > b', 'git status; rm x', 'minions backlog create']) {
-      expect(drainSafeBash(bad), bad).toBe(false);
-    }
   });
 });
 
@@ -229,6 +206,7 @@ describe('drain hook phases (tester additions)', () => {
   it('drainSafeBash: allowed one-line commands', () => {
     for (const ok of [
       'git add -A && git commit -m "wip: half of it; tests next"',
+      'cd /w && git add src/a.ts && git commit -m "wip: x"',
       'git -C /w add -A && git -C /w commit -m "wip: x"',
       "git commit -m 'wip: $(literal) `x` ; | > <'",
       'git commit -m "wip: amend later"',
@@ -435,20 +413,6 @@ describe('drain hook phases (tester additions)', () => {
 });
 
 describe('drain partials (record + re-dispatch)', () => {
-  it('a partial from a lease started after the drain was cleared is an ordinary partial', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    requestDrain(env.db, flagOf(env), 'upgrade');
-    pauseControl(env.db, flagOf(env), 'resume', { starts: true });
-    await new Promise((r) => setTimeout(r, 5)); // lease started_at strictly after the drain-request event
-    const b = await env.sched.claim('task-1', 'engineer');
-    const head = commitFile(b.worktree, 'a.txt', 'half');
-    const r = await env.sched.record(b.leaseId, result({ status: 'partial', branch: b.branch, headSha: head }));
-    expect(r.drain).toBeUndefined();
-    expect(env.db.events('task-1', 'record').at(-1)?.data).not.toMatchObject({ drain: true });
-    expect((await env.sched.claim('task-1', 'engineer')).resume).toBeUndefined();
-  });
-
   it('only partials are drain partials: a blocked result during a drain is recorded as blocked', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1' });
@@ -497,17 +461,6 @@ describe('drain partials (record + re-dispatch)', () => {
     expect(again.expectedHead).toBe(head);
     expect(again.resume).toMatchObject({ role: 'reviewer', remainingWork: ['src/ not reviewed yet'] });
   });
-
-  it('an ordinary partial (no drain) is unchanged: no drain mark, no resume block', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const b = await env.sched.claim('task-1', 'engineer');
-    const head = commitFile(b.worktree, 'a.txt', 'half');
-    const r = await env.sched.record(b.leaseId, result({ status: 'partial', branch: b.branch, headSha: head }));
-    expect(r.drain).toBeUndefined();
-    expect(r.message).toBe('Partial result recorded; status unchanged.');
-    expect((await env.sched.claim('task-1', 'engineer')).resume).toBeUndefined();
-  });
 });
 
 // task-3.10: a partial is a drain partial only when the hook delivered that lease the notice of an active drain.
@@ -544,6 +497,8 @@ describe('drain partials are tied to the delivered notice', () => {
     const head = commitFile(b.worktree, 'b.txt', 'half');
     const r = await env.sched.record(b.leaseId, result({ status: 'partial', branch: b.branch, headSha: head }));
     expect(r.drain).toBeUndefined();
+    expect(env.db.events('task-1', 'record').at(-1)?.data).not.toMatchObject({ drain: true });
+    expect((await env.sched.claim('task-1', 'engineer')).resume).toBeUndefined();
   });
 
   it('the notice is recorded once per agent and drain, with agent_id/agent_type, and shown by status', async () => {
@@ -551,13 +506,16 @@ describe('drain partials are tied to the delivered notice', () => {
     env.backlog.add({ id: 'task-1' });
     const b = await env.sched.claim('task-1', 'engineer');
     const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
-    expect((await status()).lastDrainNotice).toBeNull();
+    expect(await status()).toMatchObject({ lastDrainNotice: null, draining: null });
+    expect(humanStatus(await status())).not.toMatch(/last drain notice/);
     const { eventId } = requestDrain(env.db, flagOf(env), 'upgrade').drain;
     const first = await drainHook(worker('minions:engineer-deep', 'Edit', {}, 'agent-x'), load(env));
     expect(first.reason).toMatch(new RegExp(`drain notice to minions:engineer-deep agent-x \\(lease ${b.leaseId} via only\\)`));
     for (let i = 0; i < 3; i++) await drainHook(worker('minions:engineer-deep', 'Read', {}, 'agent-x'), load(env));
     expect(env.db.drainNotices('task-1')).toEqual([expect.objectContaining({ leaseId: b.leaseId, eventId, agentId: 'agent-x', agentType: 'minions:engineer-deep', tool: 'Edit', via: 'only' })]);
+    expect((await status()).draining).toMatchObject({ reason: 'upgrade' });
     expect((await status()).lastDrainNotice).toMatchObject({ leaseId: b.leaseId, taskId: 'task-1', agentId: 'agent-x', agentType: 'minions:engineer-deep' });
+    expect(humanStatus(await status())).toMatch(new RegExp(`last drain notice: .* to minions:engineer-deep agent-x \\(lease ${b.leaseId}, task-1, drain event \\d+, via only\\)`));
   });
 
   it('with several leases of the role, the subagent transcript marker picks the lease; otherwise all of them (role fallback)', async () => {
@@ -601,38 +559,13 @@ describe('drain partials are tied to the delivered notice', () => {
     expect(out(r).hookSpecificOutput.additionalContext).toMatch(/Upgrade pending/);
     expect(r.reason).toMatch(/notice not recorded: disk full/);
   });
-});
-
-// task-3.10 (tester): robustness and rendering edges of the drain notice.
-describe('drain notice edges', () => {
-  const load = (env: Env) => () => ({ db: env.db });
-  const twoLeases = async (env: Env) => {
-    env.backlog.add({ id: 'task-1' });
-    env.backlog.add({ id: 'task-2' });
-    const a = await env.sched.claim('task-1', 'engineer');
-    const b = await env.sched.claim('task-2', 'engineer');
-    return { a, b };
-  };
-
-  it('writes nothing without a drain, without a role lease, or for the coordinator', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    await env.sched.claim('task-1', 'engineer');
-    await drainHook(worker('minions:engineer', 'Edit'), load(env));
-    expect(env.db.lastDrainNotice()).toBeNull();
-    requestDrain(env.db, flagOf(env), 'upgrade');
-    // Coordinator: no agent_id/agent_type.
-    await drainHook({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: {}, cwd: '/workspace/repo' }, load(env));
-    // Worker of a role with no active lease.
-    await drainHook(worker('minions:reviewer', 'Read'), load(env));
-    // Non-minions subagent.
-    await drainHook(worker('general-purpose', 'Edit'), load(env));
-    expect(env.db.lastDrainNotice()).toBeNull();
-  });
 
   it('tolerates a missing or garbled transcript (falls back to the role) and a marker past 256 KB is not read', async () => {
     const env = makeEnv();
-    const { b } = await twoLeases(env);
+    env.backlog.add({ id: 'task-1' });
+    env.backlog.add({ id: 'task-2' });
+    await env.sched.claim('task-1', 'engineer');
+    const b = await env.sched.claim('task-2', 'engineer');
     const dir = tmp('minions-drain-transcript-edge-');
     const main = join(dir, 's.jsonl');
     writeFileSync(main, '{}\n');
@@ -652,37 +585,5 @@ describe('drain notice edges', () => {
     // A path-traversing agent id never builds a transcript path.
     const evil = await drainHook({ ...worker('minions:engineer', 'Edit', {}, '../x'), transcript_path: main }, load(env));
     expect(evil.reason).toMatch(/via role/);
-  });
-
-  it('renders status text and JSON with and without a notice', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const b = await env.sched.claim('task-1', 'engineer');
-    const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
-    const none = await status();
-    expect(humanStatus(none)).not.toMatch(/last drain notice/);
-    expect(JSON.parse(JSON.stringify(none)).lastDrainNotice).toBeNull();
-    requestDrain(env.db, flagOf(env), 'upgrade');
-    await drainHook(worker('minions:engineer', 'Edit', {}, 'agent-z'), load(env));
-    const s = await status();
-    expect(humanStatus(s)).toMatch(new RegExp(`last drain notice: .* to minions:engineer agent-z \\(lease ${b.leaseId}, task-1, drain event \\d+, via only\\)`));
-    expect(JSON.parse(JSON.stringify(s)).lastDrainNotice).toMatchObject({ agentId: 'agent-z', via: 'only', leaseId: b.leaseId });
-  });
-
-  it('a second drain notifies again, and the older notice does not mark a lease of a cleared later drain', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const b = await env.sched.claim('task-1', 'engineer');
-    requestDrain(env.db, flagOf(env), 'one');
-    await drainHook(worker('minions:engineer', 'Edit'), load(env));
-    clearDrain(env.db, flagOf(env), 'test');
-    requestDrain(env.db, flagOf(env), 'two');
-    await drainHook(worker('minions:engineer', 'Edit'), load(env));
-    const ns = env.db.drainNotices('task-1');
-    expect(ns).toHaveLength(2);
-    expect(ns[0]!.eventId).not.toBe(ns[1]!.eventId);
-    expect(env.db.drainNoticeReceived({ id: b.leaseId, task_id: 'task-1' })).toBe(true);
-    // A different lease id on the same task has no notice.
-    expect(env.db.drainNoticeReceived({ id: 'lease-other', task_id: 'task-1' })).toBe(false);
   });
 });

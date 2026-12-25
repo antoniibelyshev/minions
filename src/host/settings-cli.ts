@@ -13,7 +13,8 @@ import { basename } from 'node:path';
 import type { Command } from 'commander';
 import { projectOverlayText } from './control-overlay.js';
 import { action, globalOpts, requireMode, runtimeMode } from '../core/cli-helpers.js';
-import type { RunResult } from '../core/exec.js';
+import type { RunOptions, RunResult } from '../core/exec.js';
+import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { emit, redact } from '../core/output.js';
@@ -46,12 +47,12 @@ import {
 /** The runtime operations settings needs (faked in tests). */
 export interface SettingsRuntime {
   running(project: ProjectJson): Promise<boolean>;
-  exec(project: ProjectJson, args: string[]): Promise<RunResult>;
+  exec(project: ProjectJson, args: string[], opts?: RunOptions): Promise<RunResult>;
 }
 
 export const defaultSettingsRuntime: SettingsRuntime = {
   running: (p) => new HostRuntime(p).isRunning().catch(() => false),
-  exec: (p, args) => new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000 }),
+  exec: (p, args, opts) => new HostRuntime(p).exec(args, { allowFailure: true, timeoutMs: 120_000, ...opts }),
 };
 
 export interface SettingsApplyDeps {
@@ -87,7 +88,7 @@ export async function restartCoordinator(project: ProjectJson, runtime: Settings
     const env = lastJson(setup.stdout);
     return { action: 'failed', detail: `workspace setup failed: ${env?.error?.message ?? ((setup.stderr || setup.stdout).trim().split('\n').at(-1) ?? 'no output')}` };
   }
-  const r = await runtime.exec(project, ['minions', 'coordinator', 'restart', '--recover', '--json']);
+  const r = await runtime.exec(project, ['minions', 'coordinator', 'restart', '--recover', '--json'], turnWaitExec(120_000, (line) => { process.stderr.write(line + '\n'); }));
   const env = lastJson<{ action?: string; reason?: string }>(r.stdout);
   if (env?.ok) return { action: 'restarted', detail: `${env.data?.action ?? 'restarted'} (${env.data?.reason ?? ''})` };
   const msg = env?.error?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) ?? 'no output');

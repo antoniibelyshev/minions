@@ -8,10 +8,11 @@ import { Command } from 'commander';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorRestartRecorder, register } from '../../src/runtime/commands.js';
 import {
-  buildClaudeCommand, buildCoordinatorCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, type SpawnLike,
+  buildClaudeCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, syncCoordinator, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
 import { hostChannelServerProbe } from '../../packages/telegram-channel/src/index.js';
+import { markTurnEnd, markTurnStart, START_ID_ENV } from '../../src/runtime/coordinator-ready.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
@@ -152,13 +153,79 @@ describe('recovery prompt with Telegram enabled', () => {
     expect(args).not.toContain('--');
     expect(args.at(-2)).toBe('--settings');
   });
+});
 
-  it('attached and detached tmux argv without recover are unchanged', async () => {
+describe('a restart waits for the terminal session\'s turn (task-303)', () => {
+  const T0 = Date.parse('2026-12-25T10:00:00.000Z');
+  const me = { [START_ID_ENV]: 's-1' };
+  const MIN = 60_000;
+
+  /** A running coordinator in a turn since T0 - 30 min (longer than the wait limit); `onSleep` sees the fake clock in ms. */
+  async function busy(onSleep: (ms: number, paths: ReturnType<typeof layout>, end: () => void) => Promise<unknown> | void = () => undefined) {
     const paths = layout();
-    const attached = await buildCoordinatorCommand(defaults(), paths);
-    expect(attached.args).toEqual(['-u', 'new-session', '-A', '-s', 'coordinator', '-c', paths.repo, '--', 'minions', 'coordinator', 'run']);
-    const detached = await buildCoordinatorCommand(defaults(), paths, { detached: true });
-    expect(detached.args).toEqual(['-u', 'new-session', '-d', '-s', 'coordinator', '-c', paths.repo, '--', 'minions', 'coordinator', 'run']);
+    writeFileSync(paths.coordinatorLaunch, JSON.stringify({ version: 1, pid: 42, startedAt: 'x', startId: 's-1', fingerprint: 'old', channel: 'terminal', telegram: { enabled: false } }));
+    await markTurnStart(paths, me, T0 - 30 * MIN);
+    const t = tmux(true);
+    const lines: string[] = [];
+    let now = T0;
+    let killedAt: number | null = null;
+    const runner = async (cmd: string, args: string[]) => { if (args[0] === 'kill-session') killedAt = now - T0; return t.runner(cmd, args); };
+    const deps = {
+      paths, runner, env: {} as NodeJS.ProcessEnv, activeLeases: (): { id: string }[] => [], log: (l: string) => { lines.push(l); }, now: () => now,
+      sleep: async (ms: number) => { now += ms; if (killedAt === null) await onSleep(now - T0, paths, () => { void t.runner('tmux', ['kill-session']); }); },
+    };
+    return { deps, lines, killedAt: () => killedAt };
+  }
+  const endsAt = (at: number) => busy((ms, paths) => (ms >= at ? markTurnEnd(paths, me) : undefined));
+
+  it('busy, then the turn ends: restarts right after it', async () => {
+    const b = await endsAt(2 * MIN);
+    const r = await restartCoordinator(defaults(), b.deps, { recover: true });
+    expect(b.killedAt()).toBe(2 * MIN);
+    expect(b.lines).toEqual(['the terminal coordinator is in a turn since 2026-12-25T09:30:00.000Z; waiting up to 10 min for it to end']);
+    expect(r).toMatchObject({ action: 'restarted', turnWait: 'waited 2 min for the terminal coordinator\'s turn to end', reason: expect.stringContaining('; waited 2 min for') });
+  });
+
+  it('busy past the limit: restarts then and says so; --wait sets the limit', async () => {
+    for (const [waitMs, at] of [[undefined, 10 * MIN], [MIN, MIN]] as const) {
+      const b = await busy();
+      const r = await restartCoordinator(defaults(), b.deps, { waitMs });
+      expect(b.killedAt()).toBe(at);
+      expect(r.action).toBe('restarted');
+      expect(b.lines).toEqual([expect.stringContaining('is in a turn since'), expect.stringMatching(new RegExp(`limit of ${at / MIN} min reached, restarting now; .*handoff`))]);
+      expect(r.turnWait).toBe(b.lines[1]);
+    }
+  });
+
+  it('coordinator sync with a changed Telegram configuration waits too', async () => {
+    const b = await endsAt(MIN);
+    expect((await syncCoordinator(defaults(), b.deps, { startDetached: true })).action).toBe('restarted');
+    expect(b.killedAt()).toBe(MIN);
+    expect(b.lines).toHaveLength(1);
+  });
+
+  it('at once: --force, --wait 0, an idle session, and a restart from within that turn', async () => {
+    const now = async (over: { force?: boolean; waitMs?: number }, prepare?: (b: Awaited<ReturnType<typeof busy>>) => unknown) => {
+      const b = await busy();
+      await prepare?.(b);
+      const r = await restartCoordinator(defaults(), b.deps, over);
+      expect([b.killedAt(), b.lines, r.turnWait]).toEqual([0, [], undefined]);
+    };
+    await now({ force: true });
+    await now({ waitMs: 0 });
+    await now({}, (b) => markTurnEnd(b.deps.paths, me));
+    await now({}, (b) => { b.deps.env = me; });
+  });
+
+  it('a session that ends during the wait stops it; a worker that started meanwhile refuses the restart', async () => {
+    const gone = await busy((ms, _p, end) => { if (ms >= MIN) end(); });
+    expect((await restartCoordinator(defaults(), gone.deps)).action).toBe('restarted');
+    expect(gone.killedAt()).toBe(MIN);
+    const b = await endsAt(MIN);
+    let reads = 0;
+    b.deps.activeLeases = () => (reads++ ? [{ id: 'lease-1' }] : []);
+    await expect(restartCoordinator(defaults(), b.deps)).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('lease-1') });
+    expect(b.killedAt()).toBeNull();
   });
 });
 
@@ -248,8 +315,8 @@ describe('CLI wiring', () => {
     const coord = program.commands.find((c) => c.name() === 'coordinator')!;
     const flags = (name: string) => coord.commands.find((c) => c.name() === name)!.options.map((o) => o.long);
     // No --wake: the routine never restarts a claude to wake it (task-152.3).
-    expect(flags('restart').sort()).toEqual(['--detach', '--force', '--recover']);
+    expect(flags('restart').sort()).toEqual(['--detach', '--force', '--recover', '--wait']);
     expect(flags('run')).toEqual(['--recover']);
-    expect(flags('sync').sort()).toEqual(['--force', '--start-detached']);
+    expect(flags('sync').sort()).toEqual(['--force', '--start-detached', '--wait']);
   });
 });

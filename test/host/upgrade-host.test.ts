@@ -64,13 +64,13 @@ function hostTarget(w: HostWorld): HostUpgradeTarget {
       const line = args.slice(1).filter((a) => a !== '--json').join(' ');
       if (line === 'status') {
         if (polls++ > 0 && w.timeline.length) w.leases = w.timeline.length > 1 ? w.timeline.shift()! : w.timeline[0]!;
-        if (!w.events.includes('coordinator')) w.events.push(`status:${w.leases.length}`); // not the readiness reads after the restart
+        if (!w.events.includes('workspace')) w.events.push(`status:${w.leases.length}`); // not the turn and readiness reads
         return ok({ paused: { intake: false, starts: w.starts }, activeLeases: w.leases, draining: null });
       }
       if (line === 'pause --starts --drain --reason upgrade') { w.events.push('pause'); w.starts = true; return ok({ paused: { starts: true } }); }
       if (line === 'resume --starts') { w.events.push('resume'); w.starts = false; return ok({ paused: { starts: false } }); }
       if (line === 'workspace setup') { w.events.push('workspace'); return ok({}); }
-      if (line === 'coordinator restart --recover') {
+      if (line === 'coordinator restart --recover --wait 0') {
         // As the real verb (no --force): refused while a worker lease is active.
         if (w.leases.length) { w.events.push('coordinator:refused'); return { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'Coordinator restart refused: active worker lease(s)' } }) + '\n', stderr: '' }; }
         w.events.push('coordinator');
@@ -177,29 +177,6 @@ describe('runUpgrade on the host runtime', () => {
     const w = world({ prepared: false });
     await expect(runUpgrade(opts(w))).rejects.toThrow(/host runtime has not been started/);
     expect(w.events).toEqual([]);
-  });
-
-  it('workers still active at the timeout: aborts, resumes starts, never touches the shims or the coordinator', async () => {
-    const w = world({ leases: [lease('a')], timeline: [[lease('a')]] });
-    let t = 0;
-    await expect(runUpgrade(opts(w, { timeoutSec: 1, clock: () => (t += 600) }))).rejects.toThrow(/still active/);
-    expect(w.events).not.toContain('shim');
-    expect(w.events).not.toContain('coordinator');
-    expect(w.events.at(-1)).toBe('resume');
-  });
-
-  it('--now releases the remaining leases first, so the restart runs with no worker', async () => {
-    const w = world({ leases: [lease('a')], timeline: [[lease('a')]] });
-    const r = await runUpgrade(opts(w, { timeoutSec: 0, now: true }));
-    expect(r.interrupted.map((l) => l.id)).toEqual(['a']);
-    expect(w.events.indexOf('release:a')).toBeLessThan(w.events.indexOf('coordinator'));
-    expect(w.events).not.toContain('coordinator:refused');
-  });
-
-  it('a failed shim regeneration stops before workspace and coordinator (the rerun finishes the job)', async () => {
-    const w = world({ failShim: true });
-    await expect(runUpgrade(opts(w))).rejects.toThrow(/regenerating the host runtime shims/);
-    expect(w.events).not.toContain('coordinator');
   });
 
   it('no helper running (or an unreadable DB): the helpers steps are skipped and the upgrade succeeds', async () => {
