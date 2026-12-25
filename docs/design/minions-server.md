@@ -1034,6 +1034,8 @@ The coordinator runs the live parts.
 - S7 steps 5 to 7: everything step 5 lists is kept and row counts of the runtime DB match.
 - A failure injected at each step before the switch restores the old team.
 - The guide has the owner's steps and the manual way back.
+- Built in `src/host/migrate-server.ts`. The write of `layout` is the switch; until then the topic id is taken back too, but a
+  created topic stays in Telegram. A project with `communication.channel terminal` is refused: nobody would answer in its topic.
 
 **17. Migrate mailmind and chess-bot.** Depends: 13, 14, 16. Size: no code, about 40 lines of record here. The owner
 runs the command; the coordinator observes.
