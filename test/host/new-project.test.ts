@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/plugin/generate.js', async () => {
   const { mkdir, writeFile } = await import('node:fs/promises');
@@ -11,14 +11,18 @@ vi.mock('../../src/plugin/generate.js', async () => {
 });
 
 const { loadDefaults, saveDefaults } = await import('../../src/host/auth.js');
-const { loadCredentialRefs, provisionPublisherToken } = await import('../../src/host/credentials.js');
+const { loadCredentialRefs, provisionPublisherToken, readTelegramToken } = await import('../../src/host/credentials.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { runInit } = await import('../../src/host/install.js');
 const { GOALS_QUESTION, newProject } = await import('../../src/host/new-project.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { runSetup } = await import('../../src/host/setup.js');
+const { projectPaths } = await import('../../src/core/paths.js');
 const { git, makeRepo, withHome } = await import('./fixtures.js');
+const { scripted } = await import('./setup-fakes.js');
+const { runProgram } = await import('../run-cli.js');
+const { buildProgram } = await import('../../src/program.js');
 
 let env: ReturnType<typeof withHome>;
 let projects: string;
@@ -156,7 +160,7 @@ it('projects.dir is ~/projects unless set, stored absolute, and never inside the
 });
 
 /** `minions setup --yes` with a fake runtime, host service and Telegram. */
-async function setup(path: string, refuseTopic = false) {
+async function setup(path: string, refuseTopic = false, extra: Partial<Parameters<typeof runSetup>[0]> = {}) {
   const calls: string[] = [];
   const r = await runSetup({
     path, mode: 'independent', visibility: 'private', yes: true,
@@ -169,6 +173,7 @@ async function setup(path: string, refuseTopic = false) {
       kind: async () => 'host', containerRunning: async () => false, start: async () => undefined, repoPresent: async () => true,
       importRepo: async () => { throw new Error('unused'); }, launchCoordinator: async () => ({ action: 'started' }), attachCommand: () => 'attach',
     },
+    ...extra,
   });
   return { calls, telegram: r.steps.find((s) => s.id === 'telegram')! };
 }
@@ -215,7 +220,7 @@ it('with the server on telegram-hub the project gets a hub topic of its own, onc
     g.fail = 'start';
     expect((await g.send('blog')).told).toEqual([expect.stringMatching(/not finished: .*no tmux/)]);
     g.fail = '';
-    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/^blog is ready: the topic blog in your chat with the hub's bot/)]);
+    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/^blog is ready: a topic of its own in your chat with the hub's bot/)]);
   } finally { vi.unstubAllGlobals(); }
   const { entry, project } = await only();
   expect(entry).toMatchObject({ autostart: true });
@@ -223,4 +228,96 @@ it('with the server on telegram-hub the project gets a hub topic of its own, onc
   expect(project.layout).toBe('checkout');
   expect((await loadCredentialRefs(project.projectId)).telegram?.botId).toMatch(/^hub:/);
   expect(added).toHaveLength(1);
+});
+
+/** `minions auth telegram --hub <args>` in `repo`: the exit code and output. */
+async function authHub(repo: string, ...args: string[]) {
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(repo);
+  try { return await runProgram(buildProgram(), ['--json', 'auth', 'telegram', '--hub', ...args]); } finally { cwd.mockRestore(); }
+}
+
+/** A telegram-hub that knows a project by its path, as the real one: the same path returns the project it already is. */
+async function fakeHub(projects: Record<string, string> = {}) {
+  const dir = join(env.root, 'hub');
+  mkdirSync(join(dir, 'keys'), { recursive: true });
+  const key = (name: string) => `thub_${name.replaceAll('-', '_').padEnd(32, '0')}`;
+  const write = (name: string) => writeFileSync(join(dir, 'keys', `${name}.key`), `${key(name)}\n`);
+  writeFileSync(join(dir, 'keys', '_admin.key'), 'admin\n');
+  Object.values(projects).forEach(write);
+  vi.stubEnv('TELEGRAM_HUB_DIR', dir);
+  vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
+    if (String(url).endsWith('/admin/projects')) {
+      const { name, path } = JSON.parse(String(init.body)) as { name: string; path: string };
+      const created = !projects[path];
+      if (created) write(projects[path] = name);
+      return Response.json({ name: projects[path], created });
+    }
+    const auth = new Headers(init.headers).get('authorization');
+    return Response.json({ name: Object.values(projects).find((n) => auth === `Bearer ${key(n)}`), bot: 'hub_bot', paired: true });
+  });
+  await saveDefaults({ ...await loadDefaults(), telegram: undefined });
+  await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
+  /** The key the only minions project stores. */
+  const stored = async () => {
+    const id = Object.keys((await loadRegistry()).projects)[0]!;
+    return (await loadCredentialRefs(id)).telegram ? readTelegramToken(id) : null;
+  };
+  return { projects, key, stored };
+}
+
+describe('a repository that already is a hub project of an app', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  // With the folder's name too: the name alone does not tell that the path was taken.
+  it.each(['mailmind', 'repo'])('setup without a terminal refuses (the app is "%s"), and registers the team under --hub-project', async (app) => {
+    const repo = makeRepo(env.root);
+    const hub = await fakeHub({ [repo]: app });
+    expect((await setup(repo)).telegram).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`already has the project "${app}".*consumer.*--hub-project <name>`)) });
+    expect(await hub.stored()).toBeNull();
+    expect((await setup(repo, false, { hubProject: 'repo-minions' })).telegram).toMatchObject({ status: 'done', detail: expect.stringContaining('the topic repo-minions') });
+    const [id] = Object.keys((await loadRegistry()).projects);
+    expect(hub.projects).toEqual({ [repo]: app, [projectPaths(id!).dir]: 'repo-minions' });
+    expect(await hub.stored()).toBe(hub.key('repo-minions'));
+    expect((await setup(repo)).telegram.status).toBe('kept'); // a rerun needs no name
+  });
+
+  it('setup in a terminal asks for the name', async () => {
+    const repo = makeRepo(env.root);
+    const hub = await fakeHub({ [repo]: 'mailmind' });
+    const s = scripted({ 'Name of the team\'s own': 'mail-team' });
+    expect((await setup(repo, false, { yes: false, io: s.io })).telegram.status).toBe('done');
+    expect(s.info.join('\n')).toContain('already has the project "mailmind"');
+    expect(await hub.stored()).toBe(hub.key('mail-team'));
+  });
+
+  it('new project says how to connect it, and goes on after that', async () => {
+    const repo = makeRepo(env.root, 'blog');
+    const hub = await fakeHub({ [repo]: 'mailmind' });
+    const g = general(true);
+    expect((await g.send(`blog ${repo}`)).told).toEqual([expect.stringMatching(/^blog is not finished: .*"mailmind".*consumer.*minions auth telegram --hub --hub-project <name>/)]);
+    expect([await hub.stored(), g.starts]).toEqual([null, []]);
+    expect(await authHub(repo, '--hub-project', 'blog-team')).toMatchObject({ code: 0 });
+    expect((await g.send(`blog ${repo}`)).told).toEqual([expect.stringMatching(/^blog is ready/)]);
+    expect(await hub.stored()).toBe(hub.key('blog-team'));
+  });
+
+  it('auth telegram --hub refuses it, registers a fresh path, and reuses the project of the same team', async () => {
+    const repo = makeRepo(env.root);
+    await runInit({ path: repo, mode: 'independent', visibility: 'private', yes: true });
+    const hub = await fakeHub({ [repo]: 'mailmind' });
+    const refused = await authHub(repo);
+    expect(refused.code).not.toBe(0);
+    expect(refused.out).toMatch(/already has the project \\"mailmind\\".*--hub-project <name>/s);
+    expect(await hub.stored()).toBeNull();
+    delete hub.projects[repo]; // fresh
+    for (const _ of ['registered', 'reused']) {
+      expect(await authHub(repo)).toMatchObject({ code: 0 });
+      expect([hub.projects[repo], await hub.stored()]).toEqual(['repo', hub.key('repo')]);
+    }
+  });
+});
+
+it('setup refuses --hub-project before any write while the server is not on telegram-hub', async () => {
+  await expect(setup(makeRepo(env.root), false, { hubProject: 'x' })).rejects.toMatchObject({ code: 'PRECONDITION' });
+  expect((await loadRegistry()).projects).toEqual({});
 });

@@ -2,8 +2,10 @@
 // The hub is an in-memory stand-in behind `fetch`; it keeps an event until it is acknowledged, like the real one.
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { redact } from '../../src/core/output.js';
+import { projectPaths } from '../../src/core/paths.js';
+import { connectTeam } from '../../src/host/new-project.js';
 import { HOST_SECRET_DIRS, readMountedToken } from '../../src/runtime/coordinator.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { deliverDue, routeInbound, runGateway, type GatewayDeps } from '../../src/runtime/gateway.js';
@@ -140,6 +142,21 @@ describe('connecting a project', () => {
   it('keeps a port that is not the default one with the key', async () => {
     setUp('{"port":5000}');
     expect((await connect()).credential).toBe(`${KEY}:5000`);
+  });
+  it('for a team, refuses a project already at the path, unless the team stores its key; a chosen name gets the team\'s own path', async () => {
+    setUp();
+    vi.stubEnv('TELEGRAM_HUB_DIR', state).stubEnv('MINIONS_HOME', join(state, 'home')).stubGlobal('fetch', hub.fetch);
+    onTestFinished(() => { vi.unstubAllGlobals().unstubAllEnvs(); });
+    const [id, team] = ['11111111-1111-4111-8111-111111111111', (botId?: string, name = 'demo') => connectHubProject({ name, path: '/repo/demo', team: { botId } })];
+    const refused = { code: 'CONFLICT', message: expect.stringMatching(/"demo" at \/repo\/demo.*consumer/), hint: expect.stringContaining('--hub-project <name>') };
+    expect((await team()).credential).toBe(KEY); // fresh
+    await connectTeam({ projectId: id, repoPath: '/repo/app', name: 'app', hubProject: 'demo' });
+    expect(hub.calls.at(-2)!.body).toEqual({ name: 'demo', path: projectPaths(id).dir });
+    hub.on = (c) => (c.path === 'admin/projects' ? { status: 200, body: { name: 'demo', created: false } } : undefined);
+    expect((await team(checkTelegramCredential(KEY).botId)).credential).toBe(KEY); // the team's own
+    for (const other of [undefined, 'hub:00000000']) await expect(team(other)).rejects.toMatchObject(refused);
+    hub.on = (c) => (c.path === 'admin/projects' ? { status: 200, body: { name: 'demo' } } : undefined); // only the name tells
+    await expect(team(undefined, 'other')).rejects.toMatchObject(refused);
   });
   it('says what to do when the hub is not set up or not running', async () => {
     await expect(connect()).rejects.toMatchObject({ hint: 'Run `telegram-hub setup` first.' });

@@ -1,4 +1,4 @@
-import { botLabel, connectHubProject, hubDir } from '../telegram/hub-client.js';
+import { botLabel, hubDir } from '../telegram/hub-client.js';
 import { basename, join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Option, type Command } from 'commander';
@@ -21,7 +21,7 @@ import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
-import { projectOnHub } from './new-project.js';
+import { connectTeam, projectOnHub } from './new-project.js';
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
@@ -354,12 +354,13 @@ export function register(program: Command): void {
     .option('-y, --yes', 'non-interactive: accept defaults (optional integrations off unless a token is piped)')
     .option('--dry-run', 'show what setup would do without writing, prompting for secrets, or starting anything')
     .option('--telegram-token-stdin', 'read the Telegram bot token from the first line of piped stdin')
+    .option('--hub-project <name>', 'while the minions server is on telegram-hub: register the team under this name, as a hub project of its own')
     // Same semantics as `minions init` (install.sh passes init options through to setup).
     .option('--config <file>', 'use a validated config file instead of the init wizard (skips the questions it covers)')
     .option('--attach', 'attach this repository to the project id in .minions/config.json')
     .option('--new-identity', 'create a new project identity for this repository')
     .option('--no-attach-coordinator', 'do not offer to attach the coordinator at the end')
-    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; config?: string; attach?: boolean; newIdentity?: boolean; attachCoordinator: boolean }, cmd: Command) => {
+    .action(action(async (path: string | undefined, o: { mode?: Mode; private?: boolean; shared?: boolean; yes?: boolean; dryRun?: boolean; telegramTokenStdin?: boolean; hubProject?: string; config?: string; attach?: boolean; newIdentity?: boolean; attachCoordinator: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (o.private && o.shared) throw new MinionsError('INVALID_CONFIG', '--private and --shared are mutually exclusive.');
@@ -377,7 +378,7 @@ export function register(program: Command): void {
       try {
         const r = await runSetup({
           path: target, mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
-          yes: !interactive, dryRun: o.dryRun, io, tokens, runtime: setupRuntime(json, target),
+          yes: !interactive, dryRun: o.dryRun, io, tokens, hubProject: o.hubProject, runtime: setupRuntime(json, target),
           configFile: o.config ? resolvePath(o.config) : undefined, attach: o.attach, newIdentity: o.newIdentity,
         });
         emit(r, { json, human: formatSetup });
@@ -616,11 +617,13 @@ export function register(program: Command): void {
     .option('--stdin', 'read the token from piped stdin instead of the terminal prompt')
     .option('--verify', 'check the token with the Telegram Bot API (getMe) before storing it')
     .option('--hub', 'use the telegram-hub service of this machine (one bot for every project) instead of a bot of its own')
+    .option('--hub-project <name>', 'with --hub: register the team under this name, as a hub project of its own (when the repository already is one, such as an app\'s)')
     .option('--remove', 'delete the stored token and its reference')
     .option('--dry-run', 'show the guidance and storage location without prompting')
-    .action(action(async (o: { stdin?: boolean; verify?: boolean; hub?: boolean; remove?: boolean }, cmd: Command) => {
+    .action(action(async (o: { stdin?: boolean; verify?: boolean; hub?: boolean; hubProject?: string; remove?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
+      if (o.hubProject !== undefined && !o.hub) throw new MinionsError('PRECONDITION', '--hub-project goes with --hub.');
       const ref = await projectForPath(process.cwd());
       const project = await loadHostProject(ref.projectId);
       // The host runtime reads the token at the next start: nothing is applied to a running runtime here.
@@ -632,8 +635,8 @@ export function register(program: Command): void {
       }
       if (o.hub) {
         if (o.stdin || o.verify) throw new MinionsError('PRECONDITION', '--hub takes the key from telegram-hub: it does not go with --stdin or --verify.');
-        if (dryRun) { emit({ projectId: project.projectId, dryRun: true, hub: hubDir() }, { json, human: () => `Would register ${ref.repoPath} with telegram-hub (${hubDir()}) and store its key in place of a bot token.` }); return; }
-        const h = await connectHubProject({ name: basename(ref.repoPath), path: ref.repoPath });
+        if (dryRun) { emit({ projectId: project.projectId, dryRun: true, hub: hubDir() }, { json, human: () => `Would register ${ref.repoPath} with telegram-hub (${hubDir()})${o.hubProject === undefined ? '' : ` as ${o.hubProject}`} and store its key in place of a bot token.` }); return; }
+        const h = await connectTeam({ projectId: project.projectId, repoPath: ref.repoPath, name: basename(ref.repoPath), hubProject: o.hubProject });
         const r = await provisionTelegramToken({ projectId: project.projectId, token: h.credential, repoPath: ref.repoPath });
         const channel = await offerAutoChannel(project, { interactive: !json && !!process.stdin.isTTY, confirm: confirmDefaultYes });
         emit({ ...r, hubProject: h.project, bot: h.bot, paired: h.paired, appliedToRunningContainer: false, channel: { switchedToAuto: channel.switched, hint: channel.hint } }, { json, human: () => [

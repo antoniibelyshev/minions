@@ -13,7 +13,7 @@ import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
-import { hostRoot } from '../core/paths.js';
+import { hostRoot, projectPaths } from '../core/paths.js';
 import { repoState } from '../runtime/team-base.js';
 import { expandHome, loadDefaults, projectsDir } from './auth.js';
 import { connectHubProject } from '../telegram/hub-client.js';
@@ -37,15 +37,26 @@ const words = (e: unknown) => displayText(redact([(e as Error)?.message ?? Strin
 /** Whether the project talks through telegram-hub. */
 export const projectOnHub = async (projectId: string): Promise<boolean> => !!(await loadCredentialRefs(projectId)).telegram?.botId.startsWith('hub:');
 
+/**
+ * Registers the team with telegram-hub: by its repository, or under `hubProject`, a name the owner chose. The hub knows a
+ * project by its path, so a chosen name goes with the team's own directory: the repository's path may be an app's.
+ */
+export async function connectTeam(o: { projectId: string; repoPath: string; name: string; hubProject?: string }): ReturnType<typeof connectHubProject> {
+  const team = { botId: (await loadCredentialRefs(o.projectId)).telegram?.botId };
+  return connectHubProject(o.hubProject === undefined ? { name: o.name, path: o.repoPath, team } : { name: o.hubProject, path: projectPaths(o.projectId).dir, team });
+}
+
 /** The project's topic, created unless it has one, and where it is: in the bound group, or on telegram-hub (`api` null). */
-export async function createTopic(api: Pick<BotApi, 'callRetry'> | null, projectId: string, name: string): Promise<string> {
+export async function createTopic(api: Pick<BotApi, 'callRetry'> | null, projectId: string, name: string, hubProject?: string): Promise<string> {
   if (!api) {
     // A topic left from the group is given up with the new key (provisionTelegramToken).
     if (!(await projectOnHub(projectId)) || await topicIdOf(projectId) !== undefined) {
       const repoPath = (await loadRegistry()).projects[projectId]!.repoPath;
-      await provisionTelegramToken({ projectId, repoPath, token: (await connectHubProject({ name, path: repoPath })).credential });
+      const h = await connectTeam({ projectId, repoPath, name, hubProject });
+      await provisionTelegramToken({ projectId, repoPath, token: h.credential });
+      return `the topic ${h.project} in your chat with the hub's bot`;
     }
-    return `the topic ${name} in your chat with the hub's bot`;
+    return 'a topic of its own in your chat with the hub\'s bot'; // whose name on the hub may not be `name`
   }
   const group = (await loadDefaults()).telegram?.group;
   if (!group) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
