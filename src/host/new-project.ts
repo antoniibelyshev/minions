@@ -18,7 +18,7 @@ import { repoState } from '../runtime/team-base.js';
 import { expandHome, loadDefaults, projectsDir } from './auth.js';
 import { connectHubProject } from '../telegram/hub-client.js';
 import { loadCredentialRefs, provisionTelegramToken, publisherOnHub } from './credentials.js';
-import { discover } from './discovery.js';
+import { discover, remoteUrlProblem } from './discovery.js';
 import { runInit } from './install.js';
 import type { BackgroundQueue } from './publisher.js';
 import { gitCommonDir, loadRegistry, repoRoot, setAutostart, setTopic, topicIdOf } from './registry.js';
@@ -79,6 +79,8 @@ async function check(name: string, given?: string): Promise<{ path: string; resu
     if (bad) throw refuse(`${bad.message}.`, bad.state === 'no-branch' ? 'It needs that branch with at least one commit.' : bad.hint);
     const root = await repoRoot(path);
     if (root !== path) throw refuse(`${path} is a folder inside the repository ${root}.`, 'Send the path of the repository itself.');
+    const remote = await remoteUrlProblem(path);
+    if (remote) throw refuse(`${remote.message}.`, remote.hint);
     commonDir = await gitCommonDir(path);
   }
   for (const e of Object.values((await loadRegistry()).projects)) {
