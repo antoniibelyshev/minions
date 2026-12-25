@@ -692,6 +692,8 @@ minions auth publisher --hub       # once per Mac: registers the server as "flee
 
 Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key. `minions upgrade --server` then needs no group, only that the project itself is on the hub.
 
+The server then no longer serves a Telegram group, so the command first moves every project that has a topic there to the hub, and names it: restart its team if it is running. If one cannot move, the server is not switched; a project whose folder is missing is skipped with a warning. `minions doctor` reports a project that still uses the group; `minions auth telegram --hub` in its repository moves it.
+
 What you receive (the same on every channel). By default the coordinator reports at the feature level:
 
 - acknowledgements of new goals
