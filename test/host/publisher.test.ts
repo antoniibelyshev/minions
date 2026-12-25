@@ -59,7 +59,7 @@ function harness(o: { requests?: ChangeRequestView[] | null; plan?: (sha: string
   let n = 0;
   const core = new PublisherCore({ bot, ownerId: OWNER, ops, state, nonce: () => (++n).toString(16).padStart(24, '0') });
   return {
-    core, sent, edits, answers, marks, published, prepared,
+    core, bot, sent, edits, answers, marks, published, prepared,
     state: () => st,
     setRequests: (r: ChangeRequestView[] | null) => { requests = r; },
   };
@@ -218,6 +218,28 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     expect(up.keyboard).toEqual([[{ text: 'Approve', callback_data: callbackData('pub', n) }, { text: 'Not now', callback_data: callbackData('not', n) }]]);
     expect(h.state().prompts.map((p) => p.kind)).toEqual(['upgrade', 'publish']);
     expect(h.prepared).toEqual([SHA]); // an upgrade request plans no push
+  });
+
+  it.each([['publish', request()], ['upgrade', upgrade()]] as const)('a %s question whose send failed is asked again on the next pass, exactly once', async (kind, r) => {
+    const h = harness({ requests: [r] });
+    const send = vi.spyOn(h.bot, 'sendMessage').mockRejectedValueOnce(new Error('hub is down'));
+    await h.core.scan();
+    expect(h.state().prompts).toEqual([]);
+    expect(h.core.lastErrors.get(project.projectId)).toBe('hub is down');
+    for (let i = 0; i < 3; i++) await h.core.scan();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(h.sent).toHaveLength(1);
+    expect(h.state().prompts).toMatchObject([{ kind, requestId: r.id, status: 'asked', messageId: 101 }]);
+  });
+
+  it('/publish whose re-ask failed to send leaves the question to the next pass', async () => {
+    const h = harness();
+    await h.core.scan();
+    vi.spyOn(h.bot, 'sendMessage').mockRejectedValueOnce(new Error('hub is down'));
+    await expect(h.core.handleUpdate(message('/publish shop'))).rejects.toThrow('hub is down');
+    await h.core.scan();
+    expect(h.sent).toHaveLength(2);
+    expect(h.state().prompts).toMatchObject([{ requestId: 'cr_0000000a', status: 'asked', messageId: 102 }]);
   });
 
   it('approve marks the upgrade request confirmed by the owner and runs nothing else', async () => {
