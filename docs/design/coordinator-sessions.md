@@ -153,6 +153,9 @@ Re-checked for this revision. Changes against the first version (main @ a062a51)
      `--permission-mode`, `--output-format stream-json`;
    - no `--channels`;
    - an env allowlist (no `TELEGRAM_*`) plus `MINIONS_SESSION=<key>`, which the hooks use to scope themselves.
+   - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, and session notes without the session's id, so the sessions share one cached
+     prompt prefix (task-290.1). The supervisor ends each message to a task or thread session with
+     `(this session: <key>)` instead, which survives a resume and a compacted context.
 
    The task-96 live-run rule "refuse while a lease is active" applies to ad-hoc live runs only, not to the
    supervisor. Both share the builder, and the policy check stays in the entry point.

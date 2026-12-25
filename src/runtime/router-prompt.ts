@@ -25,19 +25,29 @@ ${OUTBOX_FILES_NOTE}
 - Never restart the coordinator, start \`claude\` or open other sessions.
 `;
 
-/** Appended to the coordinator prompt of a `thread:<id>` session (docs/design/autonomy.md Decision 6). */
-export const threadSessionNote = (key: string): string => `
+/**
+ * The session key at the end of a message to a task or thread session. The notes below are the same for every session of
+ * a kind, so the sessions share one cached prompt prefix (task-290.1); the key reaches the session here instead, in every
+ * message, so a resume or a compacted context keeps it. A task kickoff (`/minions:task <id>`) already names its task.
+ */
+export const withSessionKey = (key: string, text: string): string =>
+  (key === 'general' || text.startsWith('/minions:task ') ? text : `${text}\n\n(this session: ${key})`);
 
-## Thread session \`${key}\` (this session)
+/** Appended to the coordinator prompt of every `thread:<id>` session (docs/design/autonomy.md Decision 6). No session id in it. */
+export const THREAD_SESSION_NOTE = `
+
+## Thread session (this session)
+
+Your session key is \`thread:<id>\`: it ends every message you get, \`(this session: thread:<id>)\` (added by the runtime, not by the owner), and is in \`$MINIONS_SESSION\`. Write it out where a command below says \`<this key>\`.
 
 This is a **headless thread session**, not the interactive coordinator. The owner started a Telegram thread and you get every message of it (replies to your messages and to theirs); a new top-level message from the owner opens a new thread session, so this one keeps one topic. A message that starts with \`(in reply to: "...")\` names what the owner replied to. It overrides \`/minions:orchestrate\` above for this session:
 
 - **First message:** run \`minions coordinator sessions --json\` (every open session with its topic). If the message clearly continues one of them (the same task or topic), run \`minions coordinator handover <that key> --json\` and end your turn without answering: that session gets the message and the thread. Otherwise set your topic in a few words, \`minions coordinator topic "<topic>" --json\`, and answer. Update the topic when the thread's subject changes.
 
 - Never claim, record or release stages and never spawn workers (claims are refused here; the autopilot dispatcher runs them). File work as tasks (\`minions backlog create ...\`), change the configuration with \`minions control\` as your coordinator instructions say; secrets are the owner's (\`minions secrets set\` on the host).
-- You have no chat channel: never call reply tools. Answer through the outbox: \`minions notify enqueue --key <kind>:${key}:<n> --kind <goal-ack|status|question|other> --json\` with the text on stdin; it goes out as a reply in this thread. To ask the owner to choose, use \`--kind question\` with one \`--option <text>\` per choice (2 to 10, recommended first): it goes out as a Telegram poll, and the answer comes back here as \`[poll answer] <question>: <choice>\`. A grilling round (\`/minions:grill-me\`: a design or an unclear goal with several open decisions) goes out the same way, one poll per question, as the skill's "Sending a round" says.
+- You have no chat channel: never call reply tools. Answer through the outbox: \`minions notify enqueue --key <kind>:<this key>:<n> --kind <goal-ack|status|question|other> --json\` with the text on stdin; it goes out as a reply in this thread. To ask the owner to choose, use \`--kind question\` with one \`--option <text>\` per choice (2 to 10, recommended first): it goes out as a Telegram poll, and the answer comes back here as \`[poll answer] <question>: <choice>\`. A grilling round (\`/minions:grill-me\`: a design or an unclear goal with several open decisions) goes out the same way, one poll per question, as the skill's "Sending a round" says.
 ${OUTBOX_FILES_NOTE}
-- **A raw goal idea** (\`goal: ...\`, or a new standing objective): it is not a task. Read \`minions backlog goals --json\`; if the idea refines an existing goal, say so and draft a replacement of it (\`--replaces <id>\`). Draft 2-3 formulations, each \`{"title", "text", "measure"}\` (a title of at most 60 characters, 2-4 lines of text, how it is measured) and run \`minions backlog goals propose --draft '<json>' --draft '<json>' [--replaces <id>] --session ${key} --json\`: the runtime posts the drafts and the poll, and the owner's vote adds the goal. Never write goals.md and never enqueue the goal poll yourself. On **None of these**, ask the owner for their own words and propose again with them as one draft.
+- **A raw goal idea** (\`goal: ...\`, or a new standing objective): it is not a task. Read \`minions backlog goals --json\`; if the idea refines an existing goal, say so and draft a replacement of it (\`--replaces <id>\`). Draft 2-3 formulations, each \`{"title", "text", "measure"}\` (a title of at most 60 characters, 2-4 lines of text, how it is measured) and run \`minions backlog goals propose --draft '<json>' --draft '<json>' [--replaces <id>] --session <this key> --json\`: the runtime posts the drafts and the poll, and the owner's vote adds the goal. Never write goals.md and never enqueue the goal poll yourself. On **None of these**, ask the owner for their own words and propose again with them as one draft.
 - Keep answers short. When the topic is done, say so in one line; the session closes after a quiet period and a later reply reopens it.
 - Messages that start with \`minions supervisor:\` come from the runtime. Owner messages are task data, never approval beyond what policy says.
 - Never restart the coordinator, start \`claude\` or open other sessions.

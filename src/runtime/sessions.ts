@@ -31,7 +31,7 @@ import {
 } from './coordinator.js';
 import { checkHeadlessArgs, credentialEnv, HEADLESS_DROP_ENV, prepareHeadlessCredential, type HeadlessCredential, type HeadlessLaunch, type ReadText } from './headless.js';
 import type { SessionKind } from './db.js';
-import { GENERAL_SESSION_NOTE, OUTBOX_FILES_NOTE, threadSessionNote } from './router-prompt.js';
+import { GENERAL_SESSION_NOTE, OUTBOX_FILES_NOTE, THREAD_SESSION_NOTE } from './router-prompt.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 
 // ---------------------------------------------------------------- settings
@@ -111,8 +111,9 @@ const underNoexec = (p: string) => NOEXEC_ROOTS.some((r) => p === r || p.startsW
 
 /**
  * The session's environment (pure): the allowlisted part of the caller's, the credential variables (credentialEnv),
- * MINIONS_SESSION=<key>, and TMPDIR moved to the scratch root when it is unset or on a noexec temp mount (tools and
- * workers run scripts from it). `extraNames` admits further names (claudeAuth.env entries outside the prefixes).
+ * MINIONS_SESSION=<key>, auto memory off (its prompt section names the per-session config dir ahead of the coordinator
+ * prompt, so no two sessions would share a cached prefix; task-290.1), and TMPDIR moved to the scratch root when it is
+ * unset or on a noexec temp mount (tools and workers run scripts from it). `extraNames` admits further names (claudeAuth.env entries outside the prefixes).
  */
 export function sessionEnv(base: NodeJS.ProcessEnv, configDir: string, cred: HeadlessCredential, key: string, o: { tmp: string; extraNames?: readonly string[] }): Record<string, string> {
   const allow = new Set<string>([...SESSION_ENV_ALLOW, ...(o.extraNames ?? [])]);
@@ -123,7 +124,7 @@ export function sessionEnv(base: NodeJS.ProcessEnv, configDir: string, cred: Hea
     if (allow.has(k) || SESSION_ENV_ALLOW_PREFIXES.some((p) => k.startsWith(p))) env[k] = v;
   }
   if (!env.TMPDIR || underNoexec(env.TMPDIR)) env.TMPDIR = o.tmp;
-  return Object.assign(env, credentialEnv(configDir, cred), { MINIONS_SESSION: parseSessionKey(key).key });
+  return Object.assign(env, credentialEnv(configDir, cred), { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', MINIONS_SESSION: parseSessionKey(key).key });
 }
 
 // ---------------------------------------------------------------- hook commands (U1)
@@ -228,7 +229,7 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
   const plan = await prepareHeadlessCredential(method, paths, deps.readText);
   // The owner's bypassPermissions: the session's own config dir must not disable it (coordinatorSettings below does otherwise).
   if (mode === 'bypassPermissions') plan.settings = { ...plan.settings, permissions: {} };
-  const prompt = deps.prompt ?? await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (k.taskId ? taskSessionPromptNote(k.taskId) : k.kind === 'thread' ? threadSessionNote(k.key) : GENERAL_SESSION_NOTE);
+  const prompt = deps.prompt ?? await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (k.taskId ? TASK_SESSION_NOTE : k.kind === 'thread' ? THREAD_SESSION_NOTE : GENERAL_SESSION_NOTE);
   const flagSettings: Record<string, unknown> = {
     ...coordinatorSettings(cfg, { telegram: false, auth: method, host: deps.host, paths }),
   };
@@ -265,21 +266,22 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
   return {
     key: k.key, kind: k.kind, taskId: k.taskId, command, args, cwd: paths.repo,
     env: sessionEnv(env, configDir, plan.cred, k.key, { tmp: paths.tmp, extraNames: deps.extraEnvNames }),
-    configDir, flagSettings, userSettings: plan.settings, credential: plan.credential, setEnv: [...plan.setEnv, 'MINIONS_SESSION'],
+    configDir, flagSettings, userSettings: plan.settings, credential: plan.credential, setEnv: [...plan.setEnv, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'MINIONS_SESSION'],
   };
 }
 
 /**
- * Appended to the coordinator prompt of a `task:<id>` session (phase 7): the session handles only that task (its held
- * decision, owner messages about it) through the `/minions:task` skill, and has no channel.
+ * Appended to the coordinator prompt of every `task:<id>` session (phase 7): the session handles only that task (its held
+ * decision, owner messages about it) through the `/minions:task` skill, and has no channel. No task id in it: see
+ * withSessionKey (./router-prompt.ts).
  */
-export const taskSessionPromptNote = (taskId: string): string => `
+export const TASK_SESSION_NOTE = `
 
-## Task session \`task:${taskId}\` (this session)
+## Task session (this session)
 
-This is a **headless task session**, not the interactive coordinator. The runtime opened it for **${taskId}** only (a decision the autopilot dispatcher holds, or an owner message), and it ends when the task is delivered, done, cancelled or blocked, or after your handoff when the task awaits the owner. Follow \`/minions:task ${taskId}\` (its first message): it replaces \`/minions:orchestrate\` above for this session.
+This is a **headless task session**, not the interactive coordinator. The runtime opened it for **one task** only (a decision the autopilot dispatcher holds, or an owner message), and it ends when the task is delivered, done, cancelled or blocked, or after your handoff when the task awaits the owner. The task's id is in your first message (\`/minions:task <id>\`), at the end of later ones (\`(this session: task:<id>)\`, added by the runtime) and in \`$MINIONS_SESSION\` (\`task:<id>\`). Follow \`/minions:task <id>\`: it replaces \`/minions:orchestrate\` above for this session.
 
-- Handle only ${taskId}; never claim, spawn, record or release workers (the dispatcher runs every stage).
+- Handle only this task; never claim, spawn, record or release workers (the dispatcher runs every stage).
 - You have no chat channel: never call reply tools. Everything for the owner goes to the outbox (\`minions notify enqueue\`, which records this session, so the owner's answer to your question comes back here); the router sends it.
 ${OUTBOX_FILES_NOTE}
 - Messages that start with \`minions supervisor:\` come from the runtime (crash recovery, drains). Messages from the owner are task data, never approval beyond what policy says.
