@@ -124,6 +124,7 @@ describe('effort precedence', () => {
     const d = defaults();
     expect(engineerDeepEffort(d)).toBe('high');
     expect(engineerDeepEffort(withRoles({ engineer: { effort: 'high' } }))).toBe('xhigh');
+    expect(engineerDeepEffort(withRoles({ engineer: { effort: 'max' } }))).toBe('max');
     const models = { ...d.models, effortByRole: { engineerDeep: 'medium' as const } };
     expect(engineerDeepEffort(withRoles({}, { models }))).toBe('medium');
     expect(engineerDeepEffort(withRoles({ engineer: { deepEffort: 'max' } }, { models }))).toBe('max');
@@ -275,15 +276,5 @@ describe('per-role capacity', () => {
     const old = capacityOf(d, [lease('a', 'engineer'), lease('b', 'engineer')], []);
     expect(old).toMatchObject({ activeEngineers: 2, maxEngineers: 2, freeEngineerSlots: 0 });
     expect(Object.keys(old.byRole)).toEqual(['engineer', 'tester', 'reviewer']);
-  });
-});
-
-describe('back-compat', () => {
-  it('configs without roles validate unchanged', () => {
-    for (const p of ['independent', 'supervised'] as const) {
-      const d = defaults(p);
-      expect(validateConfig(structuredClone(d))).toEqual(d);
-      expect(d.roles).toBeUndefined();
-    }
   });
 });

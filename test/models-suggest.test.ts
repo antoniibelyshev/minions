@@ -34,24 +34,17 @@ describe('suggestModel risk rules', () => {
   it('risk:high: the strongest allowed alias and the deep variant when the role has one', () => {
     expect(suggestModel(cfg(), producer({ labels: ['risk:high'] }))).toEqual({ model: 'opus', agentModel: 'opus', deep: true, rule: 'risk-high' });
     expect(suggestModel(cfg(), gate({ labels: ['risk:high'] }))).toEqual({ model: 'opus', agentModel: 'opus', deep: false, rule: 'risk-high' });
-  });
-
-  it('a repair after a failed attempt: the strongest allowed alias and the deep variant', () => {
+    expect(suggestModel(cfg(), gate({ labels: ['risk:low', 'risk:high'] }))).toMatchObject({ model: 'opus', rule: 'risk-high' }); // wins over risk:low
+    // A repair after a failed attempt does the same.
     expect(suggestModel(cfg(), producer({ repairAfterFailure: true }))).toEqual({ model: 'opus', agentModel: 'opus', deep: true, rule: 'repair-after-failure' });
   });
 
   it('risk:low: the cheapest allowed alias for gates and verifiers, the default for producers', () => {
     expect(suggestModel(cfg(), gate({ labels: ['risk:low'] }))).toEqual({ model: 'haiku', agentModel: 'haiku', deep: false, rule: 'risk-low' });
     expect(suggestModel(cfg(), gate({ contract: 'verifier', labels: ['risk:low'] }))).toMatchObject({ model: 'haiku', rule: 'risk-low' });
-    expect(suggestModel(cfg(), producer({ labels: ['risk:low'] }))).toMatchObject({ model: 'sonnet', rule: 'default', deep: false });
-  });
-
-  it('an all-hinted workflow counts as risk:low for an unhinted gate or verifier (e.g. the inserted tester)', () => {
+    // An all-hinted workflow counts as risk:low for an unhinted gate or verifier (e.g. the inserted tester).
     expect(suggestModel(cfg(), gate({ contract: 'verifier', allHinted: true }))).toMatchObject({ model: 'haiku', rule: 'risk-low' });
-  });
-
-  it('risk:high wins over risk:low', () => {
-    expect(suggestModel(cfg(), gate({ labels: ['risk:low', 'risk:high'] }))).toMatchObject({ model: 'opus', rule: 'risk-high' });
+    expect(suggestModel(cfg(), producer({ labels: ['risk:low'] }))).toMatchObject({ model: 'sonnet', rule: 'default', deep: false });
   });
 
   it('only allowed tiered aliases are picked; without one the default stays', () => {

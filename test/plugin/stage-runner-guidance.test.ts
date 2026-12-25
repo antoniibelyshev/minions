@@ -1,22 +1,11 @@
 // The coordinator never dispatches (docs/design/autonomy.md Decision 10): the autopilot runs every stage, the
 // coordinator handles its holds and owns the backlog and the config.
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
-import { generatePlugin } from '../../src/plugin/generate.js';
 import { defaults } from '../helpers.js';
+import { pluginRenderer } from './render.js';
 
-const dirs: string[] = [];
-afterAll(async () => { await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))); });
-
-async function gen(cfg: MinionsConfig = defaults()) {
-  const out = await mkdtemp(join(tmpdir(), 'minions-plugin-next-'));
-  dirs.push(out);
-  await generatePlugin(cfg, out);
-  return (rel: string) => readFile(join(out, rel), 'utf8');
-}
+const { reader: gen } = pluginRenderer();
 
 const withWorkflows = (): MinionsConfig => {
   const c = defaults() as MinionsConfig & { roles?: unknown; workflows?: unknown };

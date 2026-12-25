@@ -1,7 +1,7 @@
 import { copyFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { projectPaths } from '../../src/core/paths.js';
 import { MinionsError } from '../../src/core/errors.js';
 import type { ProjectJson } from '../../src/host/project.js';
@@ -11,7 +11,7 @@ import { buildProgram } from '../../src/program.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup, restoreStateBackup } from '../../src/runtime/state-backup.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const project: ProjectJson = {
@@ -62,9 +62,7 @@ function seedRuntime(root: string): void {
 }
 
 describe('minions export --state / import --state (host side)', () => {
-  let env: ReturnType<typeof withHome>;
-  beforeEach(() => { env = withHome(); });
-  afterEach(() => env.cleanup());
+  const env = homeEachTest();
 
   it('backs up one runtime and restores it into a fresh one', async () => {
     const src = fakeRuntime(join(env.root, 'src'));

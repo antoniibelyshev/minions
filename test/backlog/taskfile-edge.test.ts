@@ -167,10 +167,6 @@ x
 `;
 
 describe('task file parser: plain scalars outside the summary cross-check', () => {
-  it('accepts plain list items that js-yaml reads as the same string', () => {
-    for (const v of ['docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b']) expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
-  });
-
   // Regression (task-24.1 QA): documentation and dependencies are not in the `task list` summary, so the
   // cross-check cannot catch these. Backlog.md (js-yaml) resolves them to a number, a Date, a mapping or a
   // comment-stripped string, so `task view` reports e.g. "80", "Infinity", "[object Object]", "TASK-1".
@@ -195,7 +191,7 @@ describe('task file parser: plain scalars outside the summary cross-check', () =
   });
 
   it('accepts conservative plain items and quoted forms, decoding js-yaml \\U escapes', () => {
-    for (const v of ['task-1.2', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
+    for (const v of ['docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b', 'task-1.2', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
       expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
     expect(parseTaskFile(doc('TASK-3 \t'))?.documentation).toEqual(['TASK-3']);
     expect(parseTaskFile(doc("'1:20'"))?.documentation).toEqual(['1:20']);

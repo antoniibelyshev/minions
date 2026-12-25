@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSyn
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { afterEach, beforeEach, vi } from 'vitest';
 import { fromTemplate } from '../repo-template.js';
 import { writeGitRepo } from './fs-git.js';
 
@@ -42,6 +43,20 @@ export function withHome(relative = false): { home: string; root: string; cleanu
   process.env.MINIONS_HOME = relative ? 'home' : home;
   if (relative) process.chdir(root);
   return { home, root, cleanup: () => { if (relative) process.chdir(cwd); if (prev === undefined) delete process.env.MINIONS_HOME; else process.env.MINIONS_HOME = prev; rmSync(root, { recursive: true, force: true }); } };
+}
+
+/** withHome around every test of the calling scope; `fileStore` keeps credentials in files instead of the OS store. */
+export function homeEachTest(o: { fileStore?: boolean } = {}): { home: string; root: string } {
+  const env = { home: '', root: '' };
+  let cleanup: () => void;
+  beforeEach(() => {
+    const h = withHome();
+    cleanup = h.cleanup;
+    Object.assign(env, { home: h.home, root: h.root });
+    if (o.fileStore) vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
+  });
+  afterEach(() => { if (o.fileStore) vi.unstubAllEnvs(); cleanup(); });
+  return env;
 }
 
 /** Whether this process may open Unix sockets: the agents' sandbox refuses all of them, the verification gate does not. */

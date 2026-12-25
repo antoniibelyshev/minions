@@ -17,7 +17,6 @@ import { setBudget } from '../../src/runtime/spend.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { recordSent } from '../../src/runtime/router.js';
 import { pendingInbox } from '../../src/runtime/session-store.js';
-import { PRIMARY_COMMANDS } from '../../src/surface.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -190,18 +189,13 @@ describe('observation: request kind and the gateway', () => {
     await routeInbound(d, { content: '/observe --task task-7', meta: { chat_id: '1', message_id: '705' } });
     expect(sent.slice(2).map((m) => m.text)).not.toContain(OBSERVE_USAGE);
     expect(listChangeRequests(db)).toHaveLength(2);
-  });
-
-  it('/observe --task task-N without text files the task bundle with the "task observation" text', async () => {
-    const { d, sent } = gateway();
-    await routeInbound(d, { content: '/observe --task task-7', meta: { chat_id: '1', message_id: '710' } });
-    const [req] = listChangeRequests(db);
-    expect(req).toMatchObject({ kind: 'observation', payload: { taskId: 'task-7' }, reason: TASK_OBSERVATION_TEXT });
-    const bundle = req!.payload.bundle as string;
-    expect(bundle).toContain(`Observation: ${TASK_OBSERVATION_TEXT}`);
-    expect(bundle).toContain('Task task-7: Fix the stuck hold');
-    expect(bundle).not.toContain('## Tasks that need attention');
-    expect(sent[0]!.text).toBe(`Observation queued as ${req!.id} (task-7); the host files it into the intake project.`);
+    // --task without text files the task bundle with the "task observation" text.
+    const req = listChangeRequests(db).find((r) => r.payload.taskId === 'task-7')!;
+    expect(req.reason).toBe(TASK_OBSERVATION_TEXT);
+    expect(req.payload.bundle).toContain('Task task-7: Fix the stuck hold');
+    expect(req.payload.bundle).not.toContain('## Tasks that need attention');
+    expect(sent[3]!.text).toBe(`Observation queued as ${req.id} (task-7); the host files it into the intake project.`);
+    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('observe');
   });
 
   it('observation requests are listed with the other kinds and never supersede each other', () => {
@@ -216,11 +210,6 @@ describe('observation: request kind and the gateway', () => {
     const text = formatRequests(list);
     expect(text).toContain(`${a.id}  proposed`);
     expect(text).toContain('observation on task-7 (3 KB bundle)  reason: "first"');
-  });
-
-  it('adds /observe to the gateway menu, not to the primary CLI commands', () => {
-    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('observe');
-    expect(PRIMARY_COMMANDS).toEqual(['setup', 'start', 'status', 'settings', 'upgrade', 'down', 'uninstall']);
   });
 });
 

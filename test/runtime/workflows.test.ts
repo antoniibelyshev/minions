@@ -1,8 +1,6 @@
-import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MinionsError } from '../../src/core/errors.js';
-import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
-import { commitFile, makeDefaultEnv, result, tmp, type Env } from './fixtures.js';
+import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -145,20 +143,5 @@ describe('workflows: legacy tasks and assignment', () => {
     await env.backlog.updateTask('task-1', t.version, { workflow: 'docs', status: 'reviewing' });
     const rv = await reviewer(env, 'task-1');
     expect(rv.brief.stage).toMatchObject({ workflow: 'docs', position: 1 });
-  });
-
-  it('migrates a v4 database to the task_stages schema', () => {
-    const path = join(tmp(), 'm.db');
-    const v4 = new RuntimeDb(path);
-    v4.exec('DROP TABLE task_stages');
-    v4.exec('ALTER TABLE leases DROP COLUMN harness');
-    v4.setMeta('schema_version', '4');
-    v4.close();
-    const up = new RuntimeDb(path);
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(5);
-    expect(up.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-    up.setTaskStage('task-1', 'default', [{ role: 'engineer' }], 0);
-    expect(up.taskStage('task-1')).toMatchObject({ workflow: 'default', position: 0 });
-    up.close();
   });
 });

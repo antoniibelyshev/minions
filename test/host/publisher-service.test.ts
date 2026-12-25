@@ -22,14 +22,12 @@ import { projectTopic } from '../../src/telegram/topic.js';
 import { pushAuthFacts, isSshUrl } from '../../src/host/publish.js';
 import { saveDefaults } from '../../src/host/auth.js';
 import { runRegistered } from '../run-cli.js';
-import { withHome } from './fixtures.js';
+import { homeEachTest } from './fixtures.js';
 
 const PUB_TOKEN = `1234567:${'A'.repeat(35)}`;
 const COORD_TOKEN = `7654321:${'B'.repeat(35)}`;
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+const home = homeEachTest();
 
 function fakeHost(platform: NodeJS.Platform, answers: (cmd: string, args: string[]) => Partial<RunResult> = () => ({})) {
   const calls: string[] = [];
@@ -161,17 +159,6 @@ describe('publisher token', () => {
     expect(await loadPublisherCredentialRef()).toBeNull();
   });
 
-  it('the service process waits (heartbeat says why) without a token, and leaves the lock when it stops', async () => {
-    const { runPublisher } = await import('../../src/host/publisher.js');
-    const { readHeartbeat } = await import('../../src/host/publisher-service.js');
-    const ac = new AbortController();
-    const code = await runPublisher({ signal: ac.signal, log: () => undefined, cliChanged: () => false, sleep: async () => { ac.abort(); } });
-    expect(code).toBe(0);
-    expect(await readHeartbeat()).toMatchObject({ state: 'waiting', detail: expect.stringMatching(/no publisher bot token/), botId: null });
-    expect(existsSync(publisherPaths().lock)).toBe(false);
-    expect(await runPublisher({ log: () => undefined, cliChanged: () => true })).toBe(75);
-  });
-
   it('without a remote or a token: installs, visits every project each minute with publishing off, and says so once', async () => {
     // A registered project with no git remote, no publisher token: the unit is installed all the same.
     const { host, calls } = fakeHost('darwin', (cmd, args) => (args[0] === 'print' ? { code: 113 } : {}));
@@ -196,7 +183,9 @@ describe('publisher token', () => {
     expect(visits).toEqual(['local-only:true', 'second:true', 'local-only:true', 'second:true', 'local-only:true', 'second:true']);
     expect(logs.filter((l) => /publishing is off/.test(l))).toEqual(['host service: publishing is off: no publisher bot token (`minions auth publisher`)']);
     expect(logs.filter((l) => !/publishing is off/.test(l)).every((l) => /boom pass failed: boom/.test(l))).toBe(true);
-    expect(await readHeartbeat()).toMatchObject({ state: 'waiting', detail: expect.stringMatching(/no publisher bot token/) });
+    expect(await readHeartbeat()).toMatchObject({ state: 'waiting', detail: expect.stringMatching(/no publisher bot token/), botId: null });
+    expect(existsSync(publisherPaths().lock)).toBe(false); // gone when it stops
+    expect(await runPublisher({ log: () => undefined, cliChanged: () => true })).toBe(75);
   });
 
   it.each([['a bot of its own', PUB_TOKEN, '`minions auth publisher`'], ['telegram-hub', `thub_${'k'.repeat(32)}`, '`minions auth publisher --hub`']])('doctor hints the command of %s', async (_name, token, command) => {

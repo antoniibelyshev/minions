@@ -1,13 +1,13 @@
 // CLI wiring of the routine pass (task-68.2): `minions sync --routine [--trigger] [--force] [--last]` through the real
 // commander program, the runtime DB and the routine event, with the scheduler and the detached restart stubbed (routine.test.ts covers the pass logic; this covers the flags, the deps the CLI builds, the exit
 // code and what `--last` and `status` read back). Nothing here spawns a process.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runRegistered } from '../run-cli.js';
-import { tmp } from './fixtures.js';
 // Unit tier: process liveness (on macOS) runs on a fake (./fake-process-facts.ts), and the coordinator status probe
 // `tmux has-session` reads as "no session" (the coordinator is not running in these tests).
 vi.mock('../../src/core/exec.js', async (orig) => {
@@ -35,24 +35,14 @@ vi.mock('../../src/runtime/coordinator.js', async (orig) => ({
 // The CLI caches its config per process (each clock pass is a fresh process): reload the module after a change.
 let register: (p: Command) => void;
 
-let root = '';
-let state = '';
+const { state, config } = cliState();
 async function writeConfig(routine?: Record<string, unknown>) {
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ ...defaults('independent'), ...(routine ? { routine } : {}) }));
+  writeFileSync(config, JSON.stringify({ ...defaults('independent'), ...(routine ? { routine } : {}) }));
   vi.resetModules();
   register = (await import('../../src/runtime/commands.js')).register;
 }
 
-beforeAll(async () => {
-  root = tmp();
-  state = join(root, 'state');
-  mkdirSync(state, { recursive: true });
-  process.env.MINIONS_RUNTIME = 'host';
-  process.env.MINIONS_STATE_DIR = state;
-  process.env.MINIONS_CONFIG = join(root, 'config.json');
-  process.env.MINIONS_WORKSPACE = join(root, 'workspace');
-  await writeConfig();
-});
+beforeAll(() => writeConfig());
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
 /** What the command printed, and its exit code when that is not 0. */

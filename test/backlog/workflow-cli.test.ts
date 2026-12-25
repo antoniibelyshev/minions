@@ -1,32 +1,16 @@
 // `minions backlog create|update --workflow` in runtime mode (temp state, in-memory backlog): configured names only,
 // the name lands in the meta block, and a workflow change is refused while the task has an active lease.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runCli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-wfcli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify({ ...defaults(), workflows: { docs: ['engineer', 'reviewer'] } }));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
+cliState({ ...defaults(), workflows: { docs: ['engineer', 'reviewer'] } });
 
 const cli = runCli;
 const body = (out: string) => JSON.parse(out) as { ok: boolean; data?: Record<string, unknown> & { task?: Record<string, unknown> }; error?: { code: string; message: string } };

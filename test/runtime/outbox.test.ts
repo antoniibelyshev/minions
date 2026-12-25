@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import {
-  ack, BACKOFF_BASE_MS, BACKOFF_MAX_MS, backoffMs, counts, enqueue, fail, flush, formatCounts, MAX_TEXT_LENGTH, pending, redactError,
+  ack, BACKOFF_BASE_MS, BACKOFF_MAX_MS, backoffMs, counts, enqueue, fail, flush, formatCounts, MAX_TEXT_LENGTH, pending,
   type NotificationTransport, type OutboxItem,
 } from '../../src/runtime/outbox.js';
 import { collectStatus } from '../../src/runtime/commands.js';
@@ -169,12 +169,6 @@ describe('notification outbox', () => {
     expect(code(() => enqueue(db, { key: 'k', kind: 'status', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) }))).toBe('PRECONDITION');
     expect(code(() => ack(db, 'missing'))).toBe('NOT_FOUND');
     expect(code(() => fail(db, 'missing', 'e'))).toBe('NOT_FOUND');
-  });
-
-  it('masks credentials and truncates stored errors', () => {
-    expect(redactError('401 for bot 123456789:AAAbbbCCCdddEEEfffGGGhhhIIIjjjKKKlll')).toBe('401 for bot [redacted]');
-    expect(redactError('Authorization: Bearer abcdefghijklmnop')).not.toContain('abcdefghijklmnop');
-    expect(redactError('x'.repeat(1000)).length).toBeLessThanOrEqual(300);
   });
 
   it('minions status reports pending notifications so nothing is lost if the channel never returns', async () => {

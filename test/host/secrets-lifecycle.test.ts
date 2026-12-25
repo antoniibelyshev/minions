@@ -1,25 +1,19 @@
 // Lifecycle of the plaintext container copies of the credentials: failed up, stale copies, mount check.
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 import { CONTAINER, projectPaths } from '../../src/core/paths.js';
 import * as C from '../../src/host/credentials.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { runInit } from '../../src/host/install.js';
-import { makeRepo, withHome } from './fixtures.js';
+import { makeRepo, homeEachTest } from './fixtures.js';
 
 type RunResult = import('../../src/core/exec.js').RunResult;
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const TOKEN = 'sk-proj-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
 
-let env: ReturnType<typeof withHome>;
-let prev: string | undefined;
-beforeEach(() => { env = withHome(); prev = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prev === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prev;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
 
 async function plant(projectId: string) {
   await mkdir(projectPaths(projectId).secretsDir, { recursive: true });

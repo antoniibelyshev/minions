@@ -1,24 +1,18 @@
 // Owner-only modes of the host-provisioned secret files (docs/design/host-only-runtime.md A7): dir 0700, files 0600.
 import { lstatSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { projectPaths } from '../../src/core/paths.js';
 import { writeKeyFile } from '../../src/host/auth.js';
 import { authPlan } from '../../src/host/auth-cli.js';
 import { materializeSecrets, provisionCodexKey } from '../../src/host/credentials.js';
 import { prepareSecretsDir } from '../../src/host/secrets-access.js';
-import { makeRepo, withHome } from './fixtures.js';
+import { makeRepo, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const TOKEN = 'sk-proj-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
 
 describe('secrets directory modes', () => {
-  let env: ReturnType<typeof withHome>;
-  let prevStore: string | undefined;
-  beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-  afterEach(() => {
-    if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-    env.cleanup();
-  });
+  const env = homeEachTest({ fileStore: true });
   const mode = (p: string) => statSync(p).mode & 0o777;
 
   it('dir 0700, token and key files 0600', async () => {

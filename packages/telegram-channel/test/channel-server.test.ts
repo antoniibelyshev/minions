@@ -4,13 +4,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BotApi, type TelegramUpdate } from '../src/bot-api.js';
 import {
   acquireChannelLock, channelBotErrors, ChannelServer, coordinatorEligible, NOT_ACTIVE, OTHER_POLLER, readChannelToken, serveStdio, type ChannelProc,
 } from '../src/channel/server.js';
 import { DEFAULT_HINTS, resolveConfig, type ChannelConfigInput } from '../src/config.js';
+import { mcpClient } from './mcp-client.js';
 
 const TOKEN = '123456789:AAHfaketokenfaketokenfaketoken_-1234';
 const BOT_ID = '123456789';
@@ -151,41 +151,13 @@ const dm = (update_id: number, text: string, o: { from?: number; reply?: Telegra
   },
 });
 
-/** The fake MCP client: writes requests to the server's stdin, collects every line it writes to stdout. */
-function mcpClient(s: ChannelServer) {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const lines: any[] = [];
-  let buf = '';
-  output.on('data', (d: Buffer) => {
-    buf += d.toString();
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
-  });
-  const done = serveStdio(s, input, output);
-  let id = 0;
-  const request = async (method: string, params?: unknown) => {
-    const myId = ++id;
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: myId, method, ...(params ? { params } : {}) }) + '\n');
-    for (let t = 0; t < 200; t++) {
-      const r = lines.find((l) => l.id === myId);
-      if (r) return r;
-      await new Promise((res) => setTimeout(res, 2));
-    }
-    throw new Error(`no answer to ${method}`);
-  };
-  const notify = (method: string) => { input.write(JSON.stringify({ jsonrpc: '2.0', method }) + '\n'); };
-  const close = async () => { input.end(); await done; };
-  return { request, notify, close, lines, notifications: () => lines.filter((l) => l.method === 'notifications/claude/channel') };
-}
-
 describe('main message flow', () => {
   it('handshake, inbound owner message, reply with reply_to and ref, then the owner replying to that message gets reply_to_ref', async () => {
     ownerAccess();
     const bot = fakeBot([[dm(1, 'deploy?')]]);
     const { s } = server(bot);
     expect(await s.activate()).toEqual({ active: true });
-    const c = mcpClient(s);
+    const c = mcpClient((i, o) => serveStdio(s, i, o));
     const init = await c.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
     expect(init.result.capabilities.experimental).toEqual({ 'claude/channel': {} });
     expect(init.result.serverInfo.name).toBe('minions-telegram');
@@ -219,7 +191,7 @@ describe('main message flow', () => {
 
   it('refuses a reply to a chat that is not allowlisted, and an unknown method gets -32601', async () => {
     const { s } = await active();
-    const c = mcpClient(s);
+    const c = mcpClient((i, o) => serveStdio(s, i, o));
     const r = await c.request('tools/call', { name: 'reply', arguments: { text: 'hi', chat_id: '777' } });
     expect(r.result.isError).toBe(true);
     expect(r.result.content[0].text).toMatch(/not allowlisted/);
@@ -228,13 +200,14 @@ describe('main message flow', () => {
   });
 
   it('drops strangers and groups under allowlist; under pairing a stranger gets a code that lands in access.json', async () => {
-    const { s, bot, seen } = await active([[dm(1, 'hi', { from: 777 }), dm(2, 'hi group', { type: 'group' })]]);
+    const { s, bot, seen } = await active([[dm(1, 'hi', { from: 777 }), dm(2, 'hi group', { type: 'group' }),
+      dm(10, '/start', { from: STRANGER }), dm(11, '/status', { from: STRANGER }), dm(12, '/help@SomeBot', { from: STRANGER })]]);
     await s.pollOnce();
     expect(seen).toEqual([]);
     expect(bot.sends()).toEqual([]);
 
     writeAccess({ dmPolicy: 'pairing', allowFrom: [String(OWNER)], groups: {}, pending: {} });
-    bot.queue.push([dm(3, 'let me in', { from: 777 })]);
+    bot.queue.push([dm(13, 'let me in', { from: 777 })]);
     await s.pollOnce();
     expect(seen).toEqual([]);
     expect(bot.sends()[0]!.body).toMatchObject({ chat_id: 777, text: expect.stringContaining('abc123') });
@@ -366,7 +339,7 @@ describe('polls and threaded replies (autonomy.md Decision 5)', () => {
 
   it('poll sends a non-anonymous sendPoll; the owner\'s vote and its retraction become notifications; close_poll stops it', async () => {
     const { s, bot, logs } = await active();
-    const c = mcpClient(s);
+    const c = mcpClient((i, o) => serveStdio(s, i, o));
     expect(JSON.stringify((await c.request('initialize', {})).result.instructions)).toMatch(/poll answer/);
     const r = await c.request('tools/call', { name: 'poll', arguments: { question: 'Ship which?', options: ['A', 'B', 'C'], multiple: true, reply_to: '77', ref: 'task-9' } });
     expect(JSON.parse(r.result.content[0].text)).toEqual({ poll_id: 'poll-100', message_id: 100 });
@@ -411,12 +384,6 @@ describe('polls and threaded replies (autonomy.md Decision 5)', () => {
     await again.activate();
     await again.callTool('reply', { text: 'after restart' });
     expect(bot.sends().at(-1)!.body.reply_parameters).toEqual({ message_id: 1002, allow_sending_without_reply: true });
-  });
-
-  it('reply without any inbound message sends no reply_parameters', async () => {
-    const { s, bot } = await active();
-    await s.callTool('reply', { text: 'hello' });
-    expect(bot.sends().at(-1)!.body.reply_parameters).toBeUndefined();
   });
 });
 
@@ -715,17 +682,6 @@ describe('owner photos and documents (task-176)', () => {
     expect(existsSync(join(dir, 'inbox')) ? readdirSync(join(dir, 'inbox')) : []).toEqual([]);
   });
 
-  it('voice, audio, video and stickers keep their placeholders and are not downloaded', async () => {
-    ownerAccess();
-    const bot = fakeBot([[
-      media(1, { voice: { file_id: 'v' } }), media(2, { audio: { file_id: 'a', file_name: 'a.mp3' } }),
-      media(3, { video: { file_id: 'vid' } }), media(4, { sticker: { file_id: 's' } }),
-    ]]);
-    const { s } = server(bot);
-    expect((await poll(s)).map((n) => n.content)).toEqual(['(voice message)', '(audio)', '(video)', '(sticker)']);
-    expect(bot.calls.filter((c) => c.method === 'getFile' || c.method === 'file')).toEqual([]);
-  });
-
   it('prunes the inbox to the newest 200 files and drops files older than 7 days on each download', async () => {
     ownerAccess();
     const inbox = join(dir, 'inbox');
@@ -805,6 +761,7 @@ describe('reply tool: Bot API errors become tool errors, the channel stays up', 
     expect(r.content[0]!.text).not.toContain('AAHfaketoken');
     expect(s.status.active).toBe(true);
     expect((await s.callTool('reply', { text: 'again' })).content[0]!.text).toBe('sent (id: 100)');
+    expect(bot.sends().at(-1)!.body.reply_parameters).toBeUndefined(); // no inbound message to reply to
   });
 
   it('a 429 on sendMessage is waited out once and sent; a second 429 is an error', async () => {
@@ -861,13 +818,6 @@ describe('access.json failure modes and edits', () => {
     expect(bot.sends()).toEqual([]);
     expect(JSON.parse(readFileSync(join(dir, 'access.json'), 'utf8')).pending).toEqual({});
     expect(seen.map((n) => [n.content, n.meta.edited])).toEqual([['(edited) fixed typo', 'true'], ['(edited) /status', 'true']]);
-  });
-
-  it('bot commands from a stranger under allowlist get no answer', async () => {
-    const { s, bot, seen } = await active([[dm(1, '/start', { from: STRANGER }), dm(2, '/status', { from: STRANGER }), dm(3, '/help@SomeBot', { from: STRANGER })]]);
-    await s.pollOnce();
-    expect(seen).toEqual([]);
-    expect(bot.sends()).toEqual([]);
   });
 });
 

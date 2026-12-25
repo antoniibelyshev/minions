@@ -4,32 +4,19 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { humanGoalsList } from '../../src/backlog/commands.js';
 import { openDb } from '../../src/runtime/db.js';
 import { readGoalsState } from '../../src/runtime/goals.js';
 import { recordIdle, type IdleState } from '../../src/runtime/idle.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runCli as cli } from './harness.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-goals-cli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
+const { state } = cliState();
 
 type View = { present: boolean; path: string; goals: { id: string; status: string; fileStatus: string; measure: string | null; body: string }[]; counts: Record<string, number>; exhausted: unknown; retro: { due: boolean; doneSince: number; last?: { at: string } | null } | null; idle: Idle | null };
 type Idle = { since: string; minutes: Record<string, number>; intervals: { startedAt: string; endedAt: string | null; reason: string; minutes: number }[] };

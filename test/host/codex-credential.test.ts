@@ -1,30 +1,25 @@
 // task-14.6: the `codex` credential kind (an OpenAI API key for Codex process workers, agent-runtimes D5).
-import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
 import * as C from '../../src/host/credentials.js';
 import { CONTAINER, projectPaths } from '../../src/core/paths.js';
-import { makeRepo, withHome } from './fixtures.js';
+import { makeRepo, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const KEY = 'sk-proj-AbcdefghijklmnopqrstuvwxyzABCDEF0123456789';
 const KEY2 = 'sk-proj-Rotatedrotatedrotatedrotated9876543210';
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
 
 describe('codex credential kind', () => {
   it('checks the key shape without echoing it', () => {
-    expect(C.checkOpenAiKeyFormat(`  ${KEY}\n`).token).toBe(KEY);
+    for (const ok of [`  ${KEY}\r\n`, `${KEY}\n\n`]) expect(C.checkOpenAiKeyFormat(ok).token).toBe(KEY);
     for (const bad of ['', 'not-a-key', 'sk-short', `sk-${'a'.repeat(30)} x`, `"${KEY}"`]) {
       let msg = '';
-      try { C.checkOpenAiKeyFormat(bad); } catch (e) { msg = (e as Error).message; }
+      try { C.checkOpenAiKeyFormat(bad); } catch (e) { msg = `${(e as Error).message} ${(e as { hint?: string }).hint ?? ''}`; }
       expect(msg).not.toBe('');
       expect(msg).not.toContain(KEY);
+      if (bad) expect(msg).not.toContain(bad);
     }
     expect(C.codexKeyGuidance().join('\n')).toMatch(/CODEX_API_KEY, never as an argument/);
     expect(C.CREDENTIAL_KINDS.map((k) => k.name)).toEqual(['telegram', 'codex', 'claude']);
@@ -56,8 +51,11 @@ describe('codex credential kind', () => {
     const s = await C.codexCredentialStatus(ID);
     expect(s).toMatchObject({ state: 'invalid', detail: expect.stringMatching(/not an OpenAI API key/) });
 
-    await C.removeCodexKey(ID);
+    expect(await C.removeCodexKey(ID)).toEqual({ removed: true, backend: 'file' });
+    expect([file, mounted].filter((f) => existsSync(f))).toEqual([]);
     expect((await C.codexCredentialStatus(ID)).state).toBe('missing');
+    expect((await C.loadCredentialRefs(ID)).codex).toBeUndefined();
+    expect(await C.removeCodexKey(ID)).toEqual({ removed: false, backend: null });
     expect(JSON.stringify(s)).not.toMatch(/sk-proj/);
   });
 

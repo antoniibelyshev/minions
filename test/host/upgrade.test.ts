@@ -9,7 +9,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { checkPlugin, pluginMismatch, refreshDerived, runInit } from '../../src/host/install.js';
 import { loadEffectiveConfig, loadProjectJson } from '../../src/host/project.js';
 import { STATUS_RETRY_MS, UPGRADE_RELEASE_REASON, formatUpgrade, inheritedPause, runUpgrade, upgradeTimeout, type HostUpgradeTarget, type InterruptHooks, type LeaseInfo, type UpgradeMarker, type UpgradeOptions } from '../../src/host/upgrade.js';
-import { makeRepo, withHome } from './fixtures.js';
+import { makeRepo, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ATTACH = 'tmux -L minions-0123456789ab attach -t coordinator';
@@ -17,9 +17,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 const env = (data: unknown) => ok(JSON.stringify({ ok: true, data }) + '\n');
 type Exec = (args: string[], o?: RunOptions) => Promise<RunResult>;
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+const home = homeEachTest();
 
 interface World {
   paused: { intake: boolean; starts: boolean };
@@ -257,6 +255,7 @@ describe('runUpgrade', () => {
     expect(r.ok).toBe(true);
     expect(h2.events).not.toContain('pause');
     expect(h2.events).toContain('resume');
+    expect(r.steps.find((s) => s.id === 'pause')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/unfinished upgrade/) });
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
   });
@@ -278,21 +277,6 @@ describe('runUpgrade: interruption and recovery', () => {
   const writeMarker = (m: Record<string, unknown> = { pausedStarts: true, at: MARKER_AT, eventId: 7 }) => { mkdirSync(projectPaths(ID).dir, { recursive: true }); writeFileSync(markerFile(), JSON.stringify(m)); };
   /** The runtime state an upgrade killed after its pause leaves: starts paused by event 7, the marker's event. */
   const ourPause = () => ({ paused: { intake: false, starts: true }, startsChange: { id: 7, at: '2026-01-01T00:00:01.000Z', value: true }, lastEvent: 7 });
-
-  it('a run killed mid-drain leaves its pause and marker; the rerun finishes the drain and resumes starts', async () => {
-    // State left by a SIGINT/SIGTERM during the wait: starts paused by the upgrade, marker on disk, lease active.
-    const a = lease('l1', 'task-1');
-    writeMarker();
-    const w = world({ ...ourPause(), leases: [a], leaseTimeline: [[a], []] });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(r.steps.find((s) => s.id === 'pause')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/unfinished upgrade/) });
-    expect(h.events).not.toContain('pause');
-    expect(h.events.slice(-2)).toEqual(['resume', 'coordinator']);
-    expect(w.paused.starts).toBe(false);
-    expect(existsSync(markerFile())).toBe(false);
-  });
 
   it('a rerun after a killed run that times out again still resumes the inherited pause', async () => {
     const a = lease('l1', 'task-1');

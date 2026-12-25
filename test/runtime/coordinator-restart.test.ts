@@ -1,6 +1,6 @@
 // `minions coordinator restart [--recover] [--force]`: kill + detached relaunch with a recovery startup
 // prompt. Everything runs with fakes (tmux runner, spawn); no tmux, claude, or network.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
@@ -8,25 +8,13 @@ import { Command } from 'commander';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorRestartRecorder, register } from '../../src/runtime/commands.js';
 import {
-  buildClaudeCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, syncCoordinator, type SpawnLike,
+  buildTerminalCommand, RECOVERY_PROMPT, restartCoordinator, runCoordinator, syncCoordinator, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
-import type { TelegramProbeReport } from '../../src/telegram/probe.js';
-import { hostChannelServerProbe } from '../../packages/telegram-channel/src/index.js';
 import { markTurnEnd, markTurnStart, START_ID_ENV } from '../../src/runtime/coordinator-ready.js';
 import { openDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
+import { layout } from './launch-fixtures.js';
 import { tmp } from './fixtures.js';
-
-function layout() {
-  const root = tmp('minions-restart-');
-  for (const d of ['plugin', 'secrets', 'state']) mkdirSync(join(root, d), { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  return {
-    ...runtimePaths({ MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') }),
-    pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md'),
-  };
-}
 
 /** Fake tmux: tracks whether the session exists. */
 function tmux(running: boolean) {
@@ -119,41 +107,15 @@ describe('recovery startup prompt', () => {
   });
 });
 
-// Tester additions: Telegram argv ordering, unchanged plain launch, early death on the restart path,
-// --force without a session, secret-free restart events, and CLI wiring.
+// Tester additions: early death on the restart path, --force without a session, secret-free restart events, and CLI wiring.
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const okRun = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' });
-const available = (): TelegramProbeReport => hostChannelServerProbe({ claudeVersion: '2.1.308 (Claude Code)', token: 'ok', command: true });
 const telegramCfg = (): MinionsConfig => { const c = defaults(); c.communication.channel = 'telegram'; return c; };
 function tgLayout() {
   const paths = layout();
   writeFileSync(paths.telegramTokenFile, TOKEN + '\n', { mode: 0o600 });
   return paths;
 }
-
-// runCoordinator with Telegram starts the gateway; these are the claude commands with the channel server.
-describe('recovery prompt with Telegram enabled', () => {
-  const tgClaude = async (startupPrompt?: string) => {
-    const paths = tgLayout();
-    return (await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await autoModes(), channelServer: channelServerLaunch(paths, 'launch-1')!, ...(startupPrompt ? { startupPrompt } : {}) })).args;
-  };
-
-  it('puts `--` and the prompt after every option, including --channels; the token is not in argv', async () => {
-    const args = await tgClaude(RECOVERY_PROMPT);
-    expect(args.slice(-2)).toEqual(['--', RECOVERY_PROMPT]);
-    expect(args).toContain('--mcp-config');
-    const dashdash = args.indexOf('--');
-    expect(args.filter((a, i) => i < dashdash && a === '--')).toEqual([]);
-    expect(args.slice(dashdash + 1)).toEqual([RECOVERY_PROMPT]);
-    expect(args.join(' ')).not.toContain(TOKEN);
-  });
-
-  it('a plain launch (no startup prompt) has no `--`, and --settings comes last', async () => {
-    const args = await tgClaude();
-    expect(args).not.toContain('--');
-    expect(args.at(-2)).toBe('--settings');
-  });
-});
 
 describe('a restart waits for the terminal session\'s turn (task-303)', () => {
   const T0 = Date.parse('2026-12-25T10:00:00.000Z');

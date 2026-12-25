@@ -1,24 +1,13 @@
 // task-14.7 (agent-runtimes D8): with a role on a process harness, coordinator.md and the orchestrate skill say what
 // its holds mean (the dispatcher runs it through `minions work run`, docs/design/autonomy.md Decision 10). The text is
 // rendered only when a role runs on a process harness, so Claude-only prompts stay as they were.
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { validateConfig } from '../../src/config/resolve.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
-import { generatePlugin } from '../../src/plugin/generate.js';
 import { defaults } from '../helpers.js';
+import { pluginRenderer } from './render.js';
 
-const dirs: string[] = [];
-afterAll(async () => { await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))); });
-
-async function gen(cfg: MinionsConfig) {
-  const out = await mkdtemp(join(tmpdir(), 'minions-plugin-harness-'));
-  dirs.push(out);
-  await generatePlugin(cfg, out);
-  return (rel: string) => readFile(join(out, rel), 'utf8');
-}
+const { reader: gen } = pluginRenderer();
 
 /** The phase 1 (b) pilot as setup writes it: a codex-reviewer gate after the Claude reviewer. */
 const pilot = (): MinionsConfig => {

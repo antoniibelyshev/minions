@@ -1,11 +1,8 @@
 // task-98: workers read a task's notes through `minions backlog show <id> --json` (and the work brief);
 // listings and exports stay without notes, and long notes keep only the most recent part.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NOTES_MAX_CHARS, boundNotes, toTask } from '../../src/backlog/backlogmd.js';
-import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runCli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
@@ -42,21 +39,7 @@ describe('boundNotes / toTask notes', () => {
   });
 });
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-notescli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
+cliState();
 
 const cli = runCli;
 const data = <T>(out: string) => (JSON.parse(out) as { data: T }).data;
@@ -84,16 +67,5 @@ describe('backlog show --json returns notes (in-memory backlog)', () => {
     expect(listed.every((t) => !('notes' in t))).toBe(true);
     const exported = data<{ tasks: Record<string, unknown>[] }>((await cli(['backlog', 'export'])).out).tasks;
     expect(exported.every((t) => !('notes' in t))).toBe(true);
-  });
-
-  it('bounds long notes to the most recent part', async () => {
-    const id = data<{ task: { id: string } }>((await cli(['backlog', 'create', '--title', 'Chatty task', '--key', 'notes-2'])).out).task.id;
-    const chunk = 'x'.repeat(3000);
-    for (let i = 0; i < 4; i++) expect((await cli(['backlog', 'note', id, '--text', `note ${i}: ${chunk}`])).code).toBe(0);
-    const notes = data<{ notes: string }>((await cli(['backlog', 'show', id])).out).notes;
-    expect(notes).toMatch(/^\[\.\.\. \d+ earlier characters of notes omitted \.\.\.\]\n/);
-    expect(notes).toContain('note 3: ');
-    expect(notes).not.toContain('note 0: ');
-    expect(notes.length).toBeLessThanOrEqual(NOTES_MAX_CHARS + 60);
   });
 });

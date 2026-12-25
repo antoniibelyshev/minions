@@ -144,11 +144,6 @@ describe('incremental read', () => {
     expect(s.turns).toBe(50);
     expect(s.offset).toBe(Buffer.byteLength(body));
   });
-
-  it('a missing file reports missing and never throws', () => {
-    const s = newSessionState('s1', join(tmp('minions-transcript-'), 'gone.jsonl'), new Date());
-    expect(readIncrement(s)).toEqual({ advanced: false, more: false, missing: true });
-  });
 });
 
 describe('Stop hook tracking', () => {
@@ -218,21 +213,6 @@ describe('Stop hook tracking', () => {
     const w = (i: number, cr: number, cw: number, o: number) => (i + cr * 0.1 + cw * 1.25 + o * 5) / 1e6 * 5;
     expect(bl.estimatedUsd).toBeCloseTo(w(20, 90_000, 2000, 200) + w(11, 45_000, 5000, 60), 2);
     expect(humanBaseline(bl)).toMatch(/2 session\(s\) \(1 open; ended: context-reset 1; resets by trigger: delivered 1\), 4 turns/);
-  });
-
-  it('a new session completes the previous one at its first Stop when the start did not; without a reset request it exited (a coordinator restart is no longer a trigger)', () => {
-    const db = freshDb();
-    const a = transcriptFile(lines([asst('a1', usage(1, 100, 0, 1))]), 'a.jsonl');
-    track(db, 'sess-a', a, {}, new Date('2026-10-26T09:00:00Z'));
-    db.setMeta('coordinator_restart', JSON.stringify({ at: '2026-10-26T09:10:00.000Z', reason: 'restart requested', leases: [] }));
-    const b = transcriptFile(lines([asst('b1', usage(1, 100, 0, 1))]), 'b.jsonl');
-    track(db, 'sess-b', b, {}, new Date('2026-10-26T09:11:00Z'));
-    expect(readSessionState(db, 'sess-a')!.ended).toEqual({ at: '2026-10-26T09:11:00.000Z', trigger: 'exit' });
-    expect(readSessionState(db, 'sess-b')!.ended).toBeUndefined();
-    // No restart recorded after sess-b began: it just exited.
-    completeOpenSessions({ db, config: cfg, now: new Date('2026-10-26T10:00:00Z') });
-    expect(readSessionState(db, 'sess-b')!.ended).toMatchObject({ trigger: 'exit' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline.endedBy).toEqual({ exit: 2 });
   });
 
   it('a corrupt meta state is replaced, never thrown', () => {

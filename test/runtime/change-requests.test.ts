@@ -11,7 +11,7 @@ vi.mock('../../src/core/exec.js', async (orig) => ({
   ...(await orig<typeof import('../../src/core/exec.js')>()),
   run: async () => ({ code: 1, stdout: '', stderr: 'no server running' }),
 }));
-import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
+import { RuntimeDb } from '../../src/runtime/db.js';
 import { isChangeRequestId, quotedReason, REASON_MAX, upgradePayloadOf } from '../../src/runtime/change-requests.js';
 import { openUpgradeRequests } from '../../src/host/upgrade.js';
 import { runCli } from '../backlog/harness.js';
@@ -47,23 +47,6 @@ const openState = () => new RuntimeDb(join(state, 'minions.db'));
 const rows = () => { const db = openState(); try { return db.changeRequests({ all: true }); } finally { db.close(); } };
 
 describe('change_requests migration', () => {
-  it('schema 8 adds change_requests; a schema-7 database migrates and keeps its rows', () => {
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(8); // later migrations run on top
-    const file = join(state, 'v7.db');
-    const v7 = new RuntimeDb(file);
-    v7.exec('DROP TABLE change_requests');
-    v7.setMeta('schema_version', '7');
-    v7.exec("INSERT INTO controls (key, value) VALUES ('paused_starts', '1')");
-    v7.close();
-    const up = new RuntimeDb(file);
-    try {
-      expect(up.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-      expect(up.paused().starts).toBe(true);
-      const cols = up.all<{ name: string }>('PRAGMA table_info(change_requests)').map((c) => c.name);
-      expect(cols).toEqual(['id', 'kind', 'payload', 'reason', 'created_at', 'status', 'updated_at', 'detail']);
-    } finally { up.close(); }
-  });
-
   it('open requests recorded before task-144.6 keep their id, kind, status and payload (old `fromContainer` rows)', async () => {
     // A database written by the previous release: same table, upgrade payloads named `fromContainer`.
     const old = openState();

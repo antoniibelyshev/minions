@@ -1,36 +1,18 @@
 // task-130: no auto-promotion caps. The coordinator's own ideas (agent-hypothesis) go to ready through
 // `minions backlog update|create` with no owner message on record (runtime mode, temp state, an in-memory backlog
 // in place of Backlog.md).
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runCli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-let state: string;
+const { state } = cliState();
 let db: RuntimeDb;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-own-ideas-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  const cfg = defaults();
-  cfg.communication.channel = 'telegram';
-  writeFileSync(config, JSON.stringify(cfg));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-  db = new RuntimeDb(join(state, 'minions.db'));
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
+beforeAll(() => { db = new RuntimeDb(join(state, 'minions.db')); });
 
 const cli = runCli;
 
@@ -57,18 +39,13 @@ describe('backlog update|create on agent ideas: no caps', () => {
     expect(db.all('SELECT kind FROM events WHERE kind LIKE ?', 'auto-promote%')).toEqual([]);
   });
 
-  it('creates an agent idea directly as ready', async () => {
-    const r = await cli(['backlog', 'create', '--title', 'Direct', '--provenance', 'agent-hypothesis', '--status', 'ready', '--key', 'idea-direct']);
-    expect(r.code, r.out).toBe(0);
-    expect((await show((r.body.data as { task: { id: string } }).task.id)).status).toBe('ready');
-  });
-
-  it('--owner-approved is still accepted, as a no-op', async () => {
+  it('creates an agent idea directly as ready; --owner-approved is still accepted, as a no-op', async () => {
     const id = await create('idea-owner');
     const r = await toReady(id, ['--owner-approved']);
     expect(r.code, r.out).toBe(0);
     expect((await show(id)).status).toBe('ready');
-    const c = await cli(['backlog', 'create', '--title', 'Owner flag', '--provenance', 'agent-hypothesis', '--status', 'ready', '--owner-approved', '--key', 'idea-owner-create']);
-    expect(c.code, c.out).toBe(0);
+    for (const flag of [[], ['--owner-approved']]) {
+      expect((await show(await create(`idea-direct-${flag.length}`, ['--status', 'ready', ...flag]))).status).toBe('ready');
+    }
   });
 });

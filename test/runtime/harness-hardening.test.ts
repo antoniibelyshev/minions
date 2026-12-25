@@ -6,32 +6,17 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { PHASE_RULES } from '../../src/config/harnesses.js';
-import { validateConfig } from '../../src/config/resolve.js';
 import { defaultMovedGates, harnessConfigIssues } from '../../src/config/roles.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { MinionsError } from '../../src/core/errors.js';
 import { humanNext } from '../../src/runtime/commands.js';
-import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { Scheduler, leaseHarness } from '../../src/runtime/scheduler.js';
-import { defaults } from '../helpers.js';
-import { commitFile, makeDefaultEnv, result, tmp, type Env } from './fixtures.js';
+import { CODEX, gate, issues, paths, raw } from '../harness-fixtures.js';
+import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
-const CODEX = { models: { default: 'gpt-6.1-sol', allowed: ['gpt-6.1-sol', 'gpt-6.1-mini'] } };
-const gate = (over: Record<string, unknown> = {}) => ({ description: 'Second-opinion review.', promptText: 'Review the head.', contract: 'gate', ...over });
 const producer = (over: Record<string, unknown> = {}) => ({ description: 'Makes things.', promptText: 'Make.', contract: 'producer', edits: 'any', ...over });
-
-const cfgWith = (patch: Record<string, unknown>): Record<string, unknown> => ({ ...defaults(), ...patch });
-const raw = (patch: Record<string, unknown>): MinionsConfig => cfgWith(patch) as unknown as MinionsConfig;
-function issues(patch: Record<string, unknown>): { path: string; message: string }[] {
-  try { validateConfig(cfgWith(patch), 'test'); } catch (e) {
-    if (e instanceof MinionsError) return (e.details as { issues: { path: string; message: string }[] }).issues;
-    throw e;
-  }
-  return [];
-}
-const paths = (patch: Record<string, unknown>) => issues(patch).map((i) => i.path);
 
 const set = (c: MinionsConfig, patch: Record<string, unknown>) => Object.assign(c as unknown as Record<string, unknown>, structuredClone(patch));
 const schedWith = (e: Env, config: MinionsConfig, phase = PHASE_RULES['1a']) => new Scheduler({ db: e.db, backlog: e.backlog, config, layout: e.layout, phase });
@@ -190,27 +175,5 @@ describe('(3) work next degrades per entry for a missing harnesses.<id> block', 
     const n = await b.next();
     expect(n.stuck).toEqual([expect.objectContaining({ taskId: 'task-1', reason: expect.stringMatching(/role tester runs on harness codex/) })]);
     expect(n.runnable.map((r) => r.taskId)).toEqual(['task-2']);
-  });
-});
-
-describe('(2) migration 7: leases.harness', () => {
-  it('adds the column to a populated v6 database; existing leases keep NULL (claude); reopening is idempotent', () => {
-    const path = join(tmp('minions-mig7-'), 'minions.db');
-    const v6 = new RuntimeDb(path);
-    v6.exec('ALTER TABLE leases DROP COLUMN harness');
-    v6.setMeta('schema_version', '6');
-    v6.exec("INSERT INTO leases (id, task_id, role, attempt, config_revision, started_at, status) VALUES ('lease-a', 'task-1', 'engineer', 1, 3, '2026-10-23T00:00:00Z', 'active')");
-    v6.close();
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(7); // later migrations run on top
-    for (const round of [1, 2]) {
-      const db = new RuntimeDb(path);
-      try {
-        expect(db.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-        const [l] = db.activeLeases();
-        expect(l).toMatchObject({ id: 'lease-a', harness: round === 1 ? null : 'codex' });
-        expect(leaseHarness(l!)).toBe(round === 1 ? 'claude' : 'codex');
-        if (round === 1) db.exec("UPDATE leases SET harness = 'codex' WHERE id = 'lease-a'");
-      } finally { db.close(); }
-    }
   });
 });

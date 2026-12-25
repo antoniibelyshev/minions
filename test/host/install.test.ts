@@ -1,6 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { commitAll, fsStatus } from './fs-git.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
@@ -25,11 +25,9 @@ const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry, saveRegistry } = await import('../../src/host/registry.js');
 const { takeFileLock } = await import('../../src/runtime/db.js');
 const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
-const { git, makeRepo, withHome } = await import('./fixtures.js');
+const { git, makeRepo, homeEachTest } = await import('./fixtures.js');
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const init = (path: string, extra: Partial<Parameters<typeof runInit>[0]> = {}) =>
   runInit({ mode: 'independent', path, yes: true, ...extra });

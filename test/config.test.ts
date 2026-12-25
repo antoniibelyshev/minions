@@ -141,10 +141,12 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
 });
 
 describe('validation', () => {
-  it('rejects unknown fields with dotted path', () => {
+  it('rejects unknown fields and wrong types with dotted path and layer', () => {
     const e = fail(() => resolve({ defaults: defaults(), project: { execution: { maxWorkers: 3 } } }));
     expect(e.code).toBe('INVALID_CONFIG');
     expect(e.message).toContain('execution.maxWorkers: unknown field');
+    const wrongType = fail(() => resolve({ defaults: defaults(), local: { execution: { maxActiveTasks: 'four' } } })).message;
+    expect(wrongType).toMatch(/local configuration[\s\S]*execution\.maxActiveTasks/);
   });
 
   it('rejects model ids and base branches that could inject into frontmatter or git argv', () => {
@@ -167,12 +169,6 @@ describe('validation', () => {
       expect(resolve({ defaults: d, project: { communication: { progress } } }).config.communication.progress).toBe(progress);
     }
     expect(fail(() => resolve({ defaults: d, project: { communication: { progress: 'stages' } } })).message).toContain('communication.progress');
-  });
-
-  it('rejects wrong types with dotted path', () => {
-    const e = fail(() => resolve({ defaults: defaults(), local: { execution: { maxActiveTasks: 'four' } } }));
-    expect(e.message).toContain('execution.maxActiveTasks');
-    expect(e.message).toContain('local configuration');
   });
 
   it.each([
@@ -241,25 +237,22 @@ describe('models.effort and models.coordinator', async () => {
   const { defaults: d } = await import('./helpers.js');
   const base = () => { const c = d(); c.models = { ...c.models, default: 'claude-opus-5-5', allowed: ['claude-opus-5-5', 'sonnet', 'opus', 'haiku'] }; return c; };
 
-  it('accepts a full model id, effort levels and an allowed coordinator model', () => {
+  const models = (over: object = {}) => validateConfig({ ...base(), models: { ...base().models, ...over } }, 'x').models;
+
+  it('accepts a full model id, effort levels (also per role, all keys optional) and an allowed coordinator model', () => {
     for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
-      expect(validateConfig({ ...base(), models: { ...base().models, effort, coordinator: 'claude-opus-5-5' } }, 'x').models).toMatchObject({ effort, coordinator: 'claude-opus-5-5' });
+      expect(models({ effort, coordinator: 'claude-opus-5-5' })).toMatchObject({ effort, coordinator: 'claude-opus-5-5' });
     }
-    expect(validateConfig(base(), 'x').models.effort).toBeUndefined();
+    const effortByRole = { engineer: 'low', engineerDeep: 'high', tester: 'medium', reviewer: 'medium', coordinator: 'medium' };
+    expect(models({ effortByRole }).effortByRole).toEqual(effortByRole);
+    expect(models({ effortByRole: {} }).effortByRole).toEqual({});
+    expect([models().effort, models().effortByRole]).toEqual([undefined, undefined]);
   });
 
-  it('accepts per-role effort (all keys optional) and rejects unknown roles or levels', () => {
-    const roles = { engineer: 'low', engineerDeep: 'high', tester: 'medium', reviewer: 'medium', coordinator: 'medium' } as const;
-    expect(validateConfig({ ...base(), models: { ...base().models, effort: 'medium', effortByRole: roles } }, 'x').models.effortByRole).toEqual(roles);
-    expect(validateConfig({ ...base(), models: { ...base().models, effortByRole: {} } }, 'x').models.effortByRole).toEqual({});
-    expect(validateConfig(base(), 'x').models.effortByRole).toBeUndefined();
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effortByRole: { planner: 'low' } } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effortByRole: { engineer: 'tiny' } } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-  });
-
-  it('rejects unknown effort levels and a coordinator model outside models.allowed', () => {
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effort: 'extreme' } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => validateConfig({ ...base(), models: { ...base().models, coordinator: 'gpt-x' } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  it('rejects unknown effort levels and roles, and a coordinator model outside models.allowed', () => {
+    for (const bad of [{ effort: 'extreme' }, { effortByRole: { planner: 'low' } }, { effortByRole: { engineer: 'tiny' } }, { coordinator: 'gpt-x' }]) {
+      expect(() => models(bad), JSON.stringify(bad)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    }
   });
 
   it("this repository's .minions/config.json validates (Opus 5.5 workers at medium effort)", async () => {

@@ -2,7 +2,7 @@
 // trigger and the woken flag of the coordinator usage tracking, the last owner message time the Stop hook records,
 // the baseline's wake count, the routine.* settings and the status routine line. Temp dirs and fakes only: no
 // tmux, no claude, no child processes.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { KEY_CLASSES } from '../../src/config/setting-classes.js';
@@ -14,10 +14,10 @@ import {
   completeOpenSessions, LAST_OWNER_MESSAGE_META, lastOwnerMessageAt, noteResetRequest, readSessionState, trackCoordinatorUsage,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { ROUTINE_EVENT } from '../../src/runtime/routine.js';
 import { humanBaseline, spendReport } from '../../src/runtime/spend.js';
 import { defaults } from '../helpers.js';
+import { layout } from './launch-fixtures.js';
 import { makeEnv, tmp } from './fixtures.js';
 // Unit tier: git and (on macOS) process liveness run on fakes (./fake-git.ts, ./fake-process-facts.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -32,16 +32,6 @@ const WAKE_PROMPT = '/minions:orchestrate wake';
 const terminalCfg = () => { const c = defaults(); c.communication.channel = 'terminal'; return c; };
 const autoModes = async () => ['acceptEdits', 'auto'];
 const noSignals = { on() { return this; }, removeListener() { return this; } };
-
-function layout() {
-  const root = tmp('minions-clock-');
-  for (const d of ['plugin', 'secrets', 'state']) mkdirSync(join(root, d), { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  return {
-    ...runtimePaths({ MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') }),
-    pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md'),
-  };
-}
 
 function fakeSpawn(order: string[], during?: () => void) {
   const calls: string[][] = [];

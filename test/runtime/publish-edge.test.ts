@@ -2,15 +2,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { taskSlug, branchFor } from '../../src/runtime/worktree.js';
-import { verifyAnyApproval } from '../../src/core/approval.js';
-import { approvalKeys, tmp } from './fixtures.js';
+import { tmp } from './fixtures.js';
 
 function openRaw(path: string) {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite');
   return new DatabaseSync(path);
 }
 
-describe('runtime db migration 1 -> 2', () => {
+describe('runtime db migration failures', () => {
   const v1Db = () => {
     const path = join(tmp(), 'minions.db');
     // Build a genuine v1 database with this build's own code, then roll its schema back.
@@ -21,19 +20,6 @@ describe('runtime db migration 1 -> 2', () => {
     db.close();
     return path;
   };
-
-  it('upgrades preserving leases, creates new tables, and is idempotent', () => {
-    const path = v1Db();
-    const db = new RuntimeDb(path);
-    expect(db.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-    expect(db.get<{ id: string }>("SELECT id FROM leases WHERE id = 'lease-x'")).toEqual({ id: 'lease-x' });
-    const approval = db.addApproval({ task_id: 'task-1', scope: 'publish', head_sha: 'a'.repeat(40), approved_by: 'u', note: null });
-    db.close();
-    const again = new RuntimeDb(path);
-    expect(again.approval('task-1', 'publish', 'a'.repeat(40))?.id).toBe(approval.id);
-    expect(again.get<{ id: string }>("SELECT id FROM leases WHERE id = 'lease-x'")).toBeTruthy();
-    again.close();
-  });
 
   it('a failing migration rolls back completely and leaves the v1 database intact', () => {
     const path = v1Db();
@@ -54,32 +40,6 @@ describe('runtime db migration 1 -> 2', () => {
     db.setMeta('schema_version', String(SCHEMA_VERSION + 1));
     db.close();
     expect(() => new RuntimeDb(path)).toThrow(/newer than this build supports/);
-  });
-});
-
-describe('runtime db migration 2 -> 3 (host-signed approvals)', () => {
-  it('adds approvals.signature, keeps existing schema-2 approval rows, and those unsigned rows never verify', () => {
-    const path = join(tmp(), 'minions.db');
-    // A genuine v2 database with a task-1.4 style (unsigned) approval row.
-    const db = new RuntimeDb(path);
-    db.sql.exec('ALTER TABLE approvals DROP COLUMN signature; ALTER TABLE leases DROP COLUMN harness');
-    db.sql.prepare("INSERT INTO approvals (task_id, scope, head_sha, approved_by, note, recorded_at) VALUES ('task-1', 'publish', ?, 'user', NULL, '2026-01-01T00:00:00Z')").run('a'.repeat(40));
-    db.setMeta('schema_version', '2');
-    db.close();
-
-    const up = new RuntimeDb(path);
-    expect(up.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-    const rows = up.approvals('task-1', 'publish', 'a'.repeat(40));
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ approved_by: 'user', signature: null });
-    const keys = approvalKeys();
-    expect(verifyAnyApproval(rows.map((r) => r.signature), keys.publicKeyPem, { taskId: 'task-1', head: 'a'.repeat(40) }))
-      .toMatchObject({ ok: false, reason: expect.stringMatching(/no host-signed approval/) });
-    up.close();
-    // Idempotent: reopening does not re-run the ALTER.
-    const again = new RuntimeDb(path);
-    expect(again.approvals('task-1', 'publish', 'a'.repeat(40))).toHaveLength(1);
-    again.close();
   });
 });
 

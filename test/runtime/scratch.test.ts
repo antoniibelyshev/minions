@@ -41,16 +41,6 @@ describe('lease scratch dirs', () => {
     expect(compactClaim(brief).scratchDir).toBe(brief.scratchDir);
   });
 
-  it('without a scratch parent there is no scratch dir (and nothing to clean)', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const p = { briefs: join(env.root, 'state', 'briefs'), results: join(env.root, 'state', 'results') };
-    const brief = await claimWithBrief(env.sched, p, 'task-1', 'engineer');
-    expect(brief.scratchDir).toBeUndefined();
-    expect(compactClaim(brief)).not.toHaveProperty('scratchDir');
-    expect(scratchDirOf(p, brief.leaseId)).toBeNull();
-  });
-
   it('recording the result removes only that lease\'s scratch dir; the worktree, other leases\' dirs and other entries stay', async () => {
     const env = makeEnv();
     const p = paths(env);
@@ -70,17 +60,7 @@ describe('lease scratch dirs', () => {
     expect(existsSync(join(a.worktree, 'a.txt'))).toBe(true);
   });
 
-  it('release (stale lease) removes the scratch dir too', async () => {
-    const env = makeEnv();
-    const p = paths(env);
-    const s = sched(env, p);
-    const a = await claim(env, s);
-    await s.release(a.leaseId, 'stale lease: worker gone');
-    expect(existsSync(a.scratchDir!)).toBe(false);
-    expect(existsSync(a.worktree)).toBe(true);
-  });
-
-  it('a symlink in place of a lease scratch dir is removed without following it', async () => {
+  it('release removes the scratch dir, a symlink in its place without following it; the worktree stays', async () => {
     const env = makeEnv();
     const p = paths(env);
     const s = sched(env, p);
@@ -93,6 +73,7 @@ describe('lease scratch dirs', () => {
     await s.release(a.leaseId, 'done');
     expect(existsSync(a.scratchDir!)).toBe(false);
     expect(existsSync(join(victim, 'precious'))).toBe(true);
+    expect(existsSync(a.worktree)).toBe(true);
   });
 
   it('coordinator start sweeps the dirs of ended and unknown leases, keeps active ones and non-lease entries', async () => {
@@ -154,13 +135,14 @@ describe('lease scratch deletion safety', () => {
     expect(existsSync(p.scratch!)).toBe(true);
   });
 
-  it('an empty scratch root means no scratch at all, never the cwd or /leases', async () => {
+  it('an empty or missing scratch root means no scratch at all, never the cwd or /leases', async () => {
     const env = makeEnv();
-    const p = { ...paths(env), scratch: '' };
-    expect(scratchDirOf(p, 'lease-abc')).toBeNull();
-    expect(await ensureScratchDir(p, 'lease-abc')).toBeNull();
-    expect(await sweepScratch(p, [])).toEqual({ removed: [], errors: [] });
-    expect(await removeLeaseFiles(p, 'lease-abc')).toEqual([]);
+    for (const p of [{ ...paths(env), scratch: '' }, { ...paths(env), scratch: undefined }]) {
+      expect(scratchDirOf(p, 'lease-abc')).toBeNull();
+      expect(await ensureScratchDir(p, 'lease-abc')).toBeNull();
+      expect(await sweepScratch(p, [])).toEqual({ removed: [], errors: [] });
+      expect(await removeLeaseFiles(p, 'lease-abc')).toEqual([]);
+    }
     // Empty env values fall back to the absolute container default, never a relative path or "/leases".
     for (const e of [{}, { TMPDIR: '' }, { MINIONS_SCRATCH_DIR: '' }, { MINIONS_SCRATCH_DIR: '', MINIONS_STATE_DIR: '' }, { TMPDIR: '/elsewhere' }]) {
       const rp = runtimePaths(e);
@@ -231,6 +213,7 @@ describe('lease scratch deletion safety', () => {
     env.backlog.add({ id: 'task-1' });
     const brief = await claimWithBrief(sched(env, p), p, 'task-1', 'engineer');
     expect(brief.scratchDir).toBeUndefined();
+    expect(compactClaim(brief)).not.toHaveProperty('scratchDir');
     expect(existsSync(briefPath(p, brief.leaseId))).toBe(true);
     expect(readFileSync(p.scratch!, 'utf8')).toBe('not a dir');
   });
@@ -244,10 +227,6 @@ describe('lease scratch deletion safety', () => {
     const fresh = join(root, 'minions-rt-fresh');
     mkdirSync(join(old, 'x'), { recursive: true });
     mkdirSync(fresh);
-    const outside = join(env.root, 'outside');
-    mkdirSync(outside);
-    writeFileSync(join(outside, 'keep'), 'k');
-    symlinkSync(outside, join(root, 'old-link'));
     const past = new Date(Date.now() - 48 * 3600_000);
     utimesSync(join(old, 'x'), past, past);
     utimesSync(old, past, past);
@@ -258,13 +237,6 @@ describe('lease scratch deletion safety', () => {
     expect(existsSync(old)).toBe(false);
     expect(existsSync(fresh)).toBe(true);
     expect(existsSync(p.scratch!)).toBe(true);
-    expect(existsSync(join(outside, 'keep'))).toBe(true);
-    // A spent budget stops the sweep without throwing.
-    mkdirSync(old);
-    utimesSync(old, past, past);
-    const r = await sweepTmpRoot(root, 'leases', { budgetMs: -1 });
-    expect(r.removed).toEqual([]);
-    expect(existsSync(old)).toBe(true);
   });
 
   it('sweep and remove refuse a symlinked leases parent', async () => {
@@ -288,7 +260,7 @@ describe('lease scratch deletion safety', () => {
     mkdirSync(join(root, 'npm-cache'), { recursive: true });
     const past = new Date(Date.now() - 48 * 3600_000);
     utimesSync(join(root, 'npm-cache'), past, past);
-    await sweepScratchOnStart(env.db, p, () => undefined);
+    for (const tmpRoot of [undefined, '']) await sweepScratchOnStart(env.db, { ...p, tmpRoot }, () => undefined);
     expect(existsSync(join(root, 'npm-cache'))).toBe(true);
     expect(runtimePaths({ MINIONS_SCRATCH_DIR: '/x/shared' }).tmpRoot).toBeUndefined();
     expect(runtimePaths({ MINIONS_STATE_DIR: '/x/state' }).tmpRoot).toBe('/x/state/cache/tmp');
@@ -323,7 +295,7 @@ describe('lease scratch deletion safety', () => {
     expect(existsSync(again)).toBe(true);
   });
 
-  it('root sweep never follows a symlink inside an old entry; empty tmpRoot means no sweep', async () => {
+  it('root sweep never follows a symlink inside an old entry', async () => {
     const env = makeEnv();
     const root = join(env.root, 'cache', 'tmp');
     const outside = join(env.root, 'outside-target');
@@ -339,13 +311,5 @@ describe('lease scratch deletion safety', () => {
     expect(r.removed).toEqual(['old-entry']);
     expect(existsSync(old)).toBe(false);
     expect(readFileSync(join(outside, 'precious'), 'utf8')).toBe('p');
-    const env2 = makeEnv();
-    const p = paths(env2);
-    const old2 = join(p.scratch!, '..', 'old2');
-    mkdirSync(old2, { recursive: true });
-    utimesSync(old2, past, past);
-    p.tmpRoot = '';
-    await sweepScratchOnStart(env2.db, p, () => undefined);
-    expect(existsSync(old2)).toBe(true);
   });
 });

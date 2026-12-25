@@ -1,7 +1,7 @@
 // host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project set up for Docker.
 // Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and the migration steps.
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 import { writeJson } from '../../src/core/fsutil.js';
@@ -11,7 +11,7 @@ import { runDoctor } from '../../src/host/doctor.js';
 import { formatUninstall, runUninstall } from '../../src/host/uninstall.js';
 import { buildProgram } from '../../src/program.js';
 import { runProgram } from '../run-cli.js';
-import { initFromTemplate, withHome } from './fixtures.js';
+import { initFromTemplate, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 /** The last Docker-capable commit: later ones refuse Docker projects and have no `minions runtime set`. */
@@ -22,9 +22,7 @@ const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
   ...(runtime ? { runtime } : {}),
 });
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+const home = homeEachTest();
 
 describe('Docker projects are refused (INCOMPATIBLE_RUNTIME with the migration steps)', () => {
   it('runtime missing or "docker" refuses; only an explicit "host" passes', () => {

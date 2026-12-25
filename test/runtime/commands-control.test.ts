@@ -1,33 +1,21 @@
 // CLI wiring of process experiments: `minions control set --experiment ...` and `control experiments` through the real
 // commander program and the runtime DB (experiments.test.ts covers the rules). Nothing here spawns a process.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Command } from 'commander';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { MinionsError } from '../../src/core/errors.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { defaults } from '../helpers.js';
+import { cliState } from '../cli-state.js';
 import { runRegistered } from '../run-cli.js';
-import { tmp } from './fixtures.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => ({
   ...(await orig<object>()),
   openBacklog: () => ({ getTask: async (id: string) => { if (id !== 'task-7') throw new MinionsError('NOT_FOUND', `no ${id}`); return { id }; } }),
 }));
 
+cliState();
 let register: (p: Command) => void;
-beforeAll(async () => {
-  const root = tmp();
-  mkdirSync(join(root, 'state'), { recursive: true });
-  writeFileSync(join(root, 'config.json'), JSON.stringify(defaults('independent')));
-  vi.stubEnv('MINIONS_RUNTIME', 'host');
-  vi.stubEnv('MINIONS_STATE_DIR', join(root, 'state'));
-  vi.stubEnv('MINIONS_CONFIG', join(root, 'config.json'));
-  vi.stubEnv('MINIONS_WORKSPACE', join(root, 'workspace'));
-  register = (await import('../../src/runtime/commands.js')).register;
-});
-afterAll(() => { vi.unstubAllEnvs(); });
+beforeAll(async () => { register = (await import('../../src/runtime/commands.js')).register; });
 
 const run = async (...args: string[]) => (await runRegistered(register, ['--json', ...args])).out;
 

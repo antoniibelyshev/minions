@@ -1,6 +1,6 @@
 // Task-6: the host runtime coordinator launch with the minions Telegram channel server. Fakes only (spawn,
 // claude --version, shim); no tmux, claude, Telegram or network.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -8,7 +8,6 @@ import {
   buildClaudeCommand, channelServerLaunch, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, PRINT_LAUNCH_ID, printChannelServer, runCoordinator,
   TELEGRAM_HOOK_COMMAND, TELEGRAM_TOKEN_ENV, type LaunchRecord, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../packages/telegram-channel/src/channel/launch.js';
 import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/channel/server.js';
 import { preTelegramHook } from '../../src/runtime/hooks.js';
@@ -17,26 +16,11 @@ import { resolveChannel } from '../../src/telegram/channel.js';
 import { loadAccessFile, runAccessCommand } from '../../packages/telegram-channel/src/channel/access-cli.js';
 import { gate } from '../../packages/telegram-channel/src/channel/core.js';
 import { defaults } from '../helpers.js';
+import { hostLayout } from '../runtime/launch-fixtures.js';
 import { tmp } from '../runtime/fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const saved = { ...process.env };
-
-function hostLayout(token: string | null = TOKEN) {
-  const root = tmp('minions-host-tg-');
-  const project = join(root, 'projects', 'p1');
-  const env = {
-    MINIONS_RUNTIME: 'host', MINIONS_HOME: root, MINIONS_PROJECT_DIR: project,
-    MINIONS_WORKSPACE: join(project, 'host', 'workspace'), MINIONS_STATE_DIR: join(project, 'host', 'state'), MINIONS_SECRETS_DIR: join(project, 'host', 'secrets'),
-  };
-  for (const d of [env.MINIONS_WORKSPACE, env.MINIONS_STATE_DIR, env.MINIONS_SECRETS_DIR, join(project, 'host', 'bin'), join(root, 'plugin')]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  if (token !== null) writeFileSync(join(env.MINIONS_SECRETS_DIR, 'telegram-bot-token'), token + '\n', { mode: 0o600 });
-  for (const k of Object.keys(process.env)) if (k.startsWith('MINIONS_') || k === 'TELEGRAM_STATE_DIR' || k === 'CLAUDE_CONFIG_DIR') delete process.env[k];
-  Object.assign(process.env, env);
-  const paths = { ...runtimePaths(process.env), pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md') };
-  return { root, project, paths };
-}
 
 const telegramCfg = (channel: MinionsConfig['communication']['channel'] = 'telegram'): MinionsConfig => { const c = defaults(); c.communication.channel = channel; return c; };
 const modes = async () => ['acceptEdits', 'auto', 'bypassPermissions', 'default', 'dontAsk', 'plan'];
@@ -55,30 +39,10 @@ const settingsOf = (args: string[]) => JSON.parse(argAfter(args, '--settings')) 
 
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); });
 
-describe('host coordinator launch with coordinator sessions: the gateway', () => {
-  it('runs `minions telegram gateway` in place of a router claude, with the channel env and no token', async () => {
-    const { paths } = hostLayout();
-    const { calls, spawn } = fakeSpawn();
-    const cfg = telegramCfg();
-    const code = await runCoordinator(cfg, {
-      paths, spawn, permissionModes: modes, env: { PATH: '/usr/bin', [TELEGRAM_TOKEN_ENV]: TOKEN }, log: () => undefined,
-      claudeVersion: async () => '2.1.308 (Claude Code)', exists: () => true, newLaunchId: () => 'launch-gw',
-    });
-    expect(code).toBe(0);
-    const { cmd, args, env } = calls[0]!;
-    expect(cmd).toBe(paths.minionsShim);
-    expect(args).toEqual(['telegram', 'gateway']);
-    expect(env).toMatchObject({ [LAUNCH_ENV]: 'launch-gw', [TOKEN_FILE_ENV]: paths.telegramTokenFile, TELEGRAM_STATE_DIR: paths.telegramStateDir });
-    expect(env).not.toHaveProperty(TELEGRAM_TOKEN_ENV);
-    expect(env).not.toHaveProperty('MINIONS_SESSION');
-    expect((JSON.parse(readFileSync(paths.coordinatorLaunch, 'utf8')) as LaunchRecord).launchId).toBe('launch-gw');
-  });
-});
-
 describe('host coordinator launch with the minions channel server', () => {
-  // runCoordinator with Telegram starts the gateway (above); this is the claude command with the channel server.
+  // runCoordinator with Telegram starts the gateway (test/runtime/interactive.test.ts); this is the claude command with the channel server.
   it('builds claude with only our MCP server and the dev channel flag; the token is never in argv', async () => {
-    const { paths } = hostLayout();
+    const paths = hostLayout(TOKEN);
     const { args } = await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await modes(), channelServer: channelServerLaunch(paths, 'launch-abc')! });
     expect(JSON.stringify(args)).not.toContain(TOKEN);
     // Only our server, next to --strict-mcp-config; the plugin's --channels is not used.
@@ -106,7 +70,7 @@ describe('host coordinator launch with the minions channel server', () => {
       [{ claudeVersion: async () => { throw new Error('must not run'); }, exists: () => true }, null, /bot token is not provisioned/],
     ];
     for (const [deps, token, reason] of cases) {
-      const { paths } = hostLayout(token);
+      const paths = hostLayout(token);
       const { calls, spawn } = fakeSpawn();
       const logs: string[] = [];
       await runCoordinator(telegramCfg(), { ...deps, paths, spawn, permissionModes: modes, env: {}, log: (l) => logs.push(l) });
@@ -123,7 +87,7 @@ describe('host coordinator launch with the minions channel server', () => {
   });
 
   it('--print-command on the host: placeholder launch id instead of an INTERNAL error', async () => {
-    const { paths } = hostLayout();
+    const paths = hostLayout(TOKEN);
     const c = await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await modes(), channelServer: printChannelServer(paths) });
     expect(argAfter(c.args, '--mcp-config')).toContain(PRINT_LAUNCH_ID);
     expect(JSON.stringify(c.args)).not.toContain(TOKEN);
@@ -132,7 +96,7 @@ describe('host coordinator launch with the minions channel server', () => {
   });
 
   it('sandboxed commands cannot read the token file or the channel state dir', () => {
-    const { paths } = hostLayout();
+    const paths = hostLayout(TOKEN);
     const h = hostHardeningFromEnv(process.env, paths);
     const s = hostSettings(h);
     const sandbox = s.sandbox as { filesystem: { denyRead: string[] } };

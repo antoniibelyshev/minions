@@ -186,7 +186,8 @@ describe('state restore guards', () => {
     const dst = freshTarget();
     const d = openDb(dst.p.db); d.setMeta('coordinator_lock', JSON.stringify({ pid: 4242, session: 's', acquiredAt: 'x' })); d.close();
     await expect(restoreStateBackup(dst.p, file, { alive: (pid) => pid === 4242 })).rejects.toMatchObject({ code: 'CONFLICT', details: { coordinatorPid: 4242 } });
-    await expect(restoreStateBackup(dst.p, file, { alive: () => false })).resolves.toMatchObject({ forced: false });
+    await expect(restoreStateBackup(dst.p, file, { alive: () => false })).resolves.toMatchObject({ forced: false, preservedLockPid: null });
+    expect(rows(dst.p.db).lock).toBeNull(); // nor is its lock row carried over
   });
 
   it('refuses while a live session supervisor or dispatcher holds its lock (they would keep the replaced DB)', async () => {
@@ -372,14 +373,15 @@ describe('state backup: minions secret file names (task-20.1)', () => {
     const src = seed();
     const names = ['notes/telegram-bot-token', 'briefs/sub/github-token', 'results/anthropic-api-key', 'backlog/approval-signing-key'];
     for (const n of names) put(join(src.p.state, n), 'not-a-mounted-value\n');
-    put(join(src.p.notes, 'github-token-rotation.md'), 'a note about rotating the token\n'); // a similar name is still archived
+    const similar = ['notes/github-token-rotation.md', 'notes/github-token.md', 'notes/my-github-token', 'notes/telegram-bot-token-notes.txt']; // still archived
+    for (const n of similar) put(join(src.p.state, n), 'a note about rotating the token\n');
     const file = join(tmp('minions-state-out-'), 'state.tar.gz');
     const r = await createStateBackup(src.p, file);
     src.db.close();
     for (const n of names) expect(r.skipped).toContainEqual({ path: n, reason: 'secret-like name' });
     const paths = readTar(gunzipSync(readFileSync(file))).map((e) => e.path);
     for (const n of names) expect(paths).not.toContain(n);
-    expect(paths).toContain('notes/github-token-rotation.md');
+    expect(paths).toEqual(expect.arrayContaining(similar));
   });
 });
 
@@ -401,15 +403,6 @@ describe('state restore: coordinator lock, restored leases, pre-restore pruning 
         expect.objectContaining({ forced: true, preservedLockPid: 4242, restoredActiveLeases: [] }),
       ]);
     } finally { after.close(); }
-  });
-
-  it('a dead holder\'s lock row is not carried over', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
-    const d = openDb(dst.p.db); d.setMeta('coordinator_lock', JSON.stringify({ pid: 4242, session: 'coordinator', acquiredAt: 'x' })); d.close();
-    const r = await restoreStateBackup(dst.p, file, { alive: () => false });
-    expect(r.preservedLockPid).toBeNull();
-    expect(rows(dst.p.db).lock).toBeNull();
   });
 
   it('reports the backup\'s active leases; releaseRestoredLeases ends them (DB fallback without a scheduler)', async () => {

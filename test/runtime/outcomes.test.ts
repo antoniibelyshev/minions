@@ -225,17 +225,7 @@ describe('aggregates since the last retrospective', () => {
     expect(outcomesStatus(d, null).sinceRetro.count).toBe(4);
   });
 
-  it('minions status carries the outcomes block (since the goals retro) and prints its line', async () => {
-    const env = makeDbEnv();
-    three(env.db);
-    const goals = { ...goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []) };
-    const s = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog, goals: () => goals });
-    expect(s.outcomes?.recent).toHaveLength(4);
-    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0 });
-    expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
-  });
-
-  it('minions status counts only the outcomes after the retro recorded in goals.json (the CLI passes no backlog to the goals view)', async () => {
+  it('minions status carries the outcomes block and its line: only the outcomes after the retro recorded in goals.json (the CLI passes no backlog to the goals view)', async () => {
     const env = makeDbEnv();
     three(env.db);
     const state = join(env.root, 'state');
@@ -243,7 +233,9 @@ describe('aggregates since the last retrospective', () => {
     expect(before.outcomes?.sinceRetro.count).toBe(4);
     await writeGoalsState(state, { ...readGoalsState(state), retro: { at: iso(50), done: 0, summary: 'r' } });
     const s = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog, goals: () => goalsView('## Elo\n', readGoalsState(state), undefined) });
-    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
+    expect(s.outcomes?.recent).toHaveLength(4);
+    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0 });
+    expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
     const noGoals = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog });
     expect(noGoals.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
   });
