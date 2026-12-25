@@ -94,7 +94,7 @@ async function preflight(p: ProjectJson, d: MigrateDeps): Promise<void> {
   if (bad) throw refuse(bad.message, bad.hint);
   const remotes = await remotesWithPassword(p.repoPath);
   if (remotes.length) throw refuse(`the URL of remote ${remotes.join(', ')} contains a password or token, which agents could read`, 'Use a credential helper or SSH: `git remote set-url <name> <url without it>`.');
-  if (!(await d.serverRunning())) throw refuse('the minions server does not run', 'Run `minions start` outside a repository, or see `minions doctor`.');
+  if (!(await d.serverRunning())) throw refuse('the minions server does not run', 'Run `minions start` outside a repository, or see `minions doctor` there.');
   if (await publisherOnHub()) {
     if (!(await projectOnHub(p.projectId))) throw refuse('it is not connected to telegram-hub, which the server uses', 'Run `minions auth telegram --hub` first.');
   } else if (!(await loadDefaults()).telegram?.group) throw refuse('no Telegram group is bound', 'Send /here in the General topic of your group.');

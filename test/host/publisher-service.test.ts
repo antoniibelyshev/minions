@@ -13,8 +13,9 @@ import {
   systemdUnit, takePublisherLock, writeHeartbeat, type ServiceHost,
 } from '../../src/host/publisher-service.js';
 import type { ProjectJson } from '../../src/host/project.js';
-import { publishingChecks } from '../../src/host/publisher-cli.js';
+import { publishingChecks, serverChecks } from '../../src/host/publisher-cli.js';
 import { pushAuthFacts, isSshUrl } from '../../src/host/publish.js';
+import { saveDefaults } from '../../src/host/auth.js';
 import { withHome } from './fixtures.js';
 
 const PUB_TOKEN = `1234567:${'A'.repeat(35)}`;
@@ -166,6 +167,50 @@ describe('publisher token', () => {
     const project = { projectId: '66666666-6666-4666-8666-666666666666', repoPath: '/r/app' } as ProjectJson;
     const checks = await publishingChecks(project, { host, runner: host.runner });
     for (const name of ['publish.service', 'publish.auth']) expect(checks.find((c) => c.name === name)?.hint).toContain(command);
+  });
+
+  describe('doctor: the host-wide minions server', () => {
+    const NOW = Date.parse('2026-12-25T12:00:00Z');
+    const beat = (at: string) => writeHeartbeat({ version: 1, pid: 1, startedAt: at, at, state: 'running', detail: '', botId: null, sshAuthSock: false, projects: {} });
+    const running = () => fakeHost('darwin', (_cmd, args) => (args[0] === 'print' ? { stdout: '\tstate = running\n\tpid = 42\n' } : {})).host;
+    const statuses = async (host: ServiceHost) => Object.fromEntries((await serverChecks(host, NOW)).map((c) => [c.name.replace('server.', ''), c.status]));
+
+    it('not installed: nothing warns, and the service manager is not asked', async () => {
+      const { host, calls } = fakeHost('darwin');
+      const checks = await serverChecks(host, NOW);
+      expect(checks.map((c) => [c.name, c.status])).toEqual(['service', 'heartbeat', 'credential', 'mode'].map((n) => [`server.${n}`, 'unavailable']));
+      expect(checks[0]).toMatchObject({ detail: 'not installed', hint: expect.stringContaining('minions start') });
+      expect(calls).toEqual([]);
+    });
+
+    it('installed: warns without a heartbeat, with an old one, without an owner, and when stopped or the token is gone', async () => {
+      const host = running();
+      await provisionPublisherToken({ token: PUB_TOKEN });
+      await installPublisherService(host);
+      expect(await statuses(host)).toEqual({ service: 'ok', heartbeat: 'warn', credential: 'ok', mode: 'warn' });
+      await beat('2026-12-25T11:00:00Z');
+      expect((await serverChecks(host, NOW))[1]).toMatchObject({ status: 'warn', detail: expect.stringContaining('60 min ago') });
+      const ref = readFileSync(publisherPaths().credentialJson, 'utf8');
+      await removePublisherToken();
+      writeFileSync(publisherPaths().credentialJson, ref);
+      const stopped = fakeHost('darwin', () => ({ code: 113 })).host;
+      expect(await statuses(stopped)).toMatchObject({ service: 'warn', credential: 'warn' });
+    });
+
+    it.each([
+      ['a group', PUB_TOKEN, { owner: '77', group: '-10042' }, 'own bot; owner 77; group -10042'],
+      ['telegram-hub', `thub_${'k'.repeat(32)}`, undefined, 'telegram-hub (topic "fleet")'],
+    ])('healthy with %s; the token is not printed', async (_name, token, telegram, mode) => {
+      const host = running();
+      await provisionPublisherToken({ token });
+      await saveDefaults({ telegram });
+      await installPublisherService(host);
+      await beat('2026-12-25T11:59:00Z');
+      expect(await statuses(host)).toEqual({ service: 'ok', heartbeat: 'ok', credential: 'ok', mode: 'ok' });
+      const checks = await serverChecks(host, NOW);
+      expect(checks[3]!.detail).toBe(mode);
+      expect(JSON.stringify(checks)).not.toContain(token);
+    });
   });
 
   it('push credentials as the service sees them', () => {
