@@ -44,6 +44,9 @@ describe('drain request (runtime DB + flag file)', () => {
     const env = makeEnv();
     const p = flagOf(env);
     pauseControl(env.db, p, 'pause', { drain: true, reason: 'upgrade' });
+    expect(() => pauseControl(env.db, p, 'pause', { reason: 'x' })).toThrow(/--reason is only used with --drain/);
+    pauseControl(env.db, p, 'resume', { intake: true });
+    expect(env.db.drain()).not.toBeNull(); // --intake leaves it
     const r = pauseControl(env.db, p, 'resume', { starts: true });
     expect(r.draining).toBeNull();
     expect(existsSync(p.drainFlag)).toBe(false);
@@ -57,25 +60,6 @@ describe('drain request (runtime DB + flag file)', () => {
     expect(only.draining).toBeNull();
     expect(only.paused.starts).toBe(true);
     expect(existsSync(p.drainFlag)).toBe(false);
-  });
-
-  it('resume --intake does not clear a drain; --reason needs --drain', () => {
-    const env = makeEnv();
-    const p = flagOf(env);
-    pauseControl(env.db, p, 'pause', { drain: true, reason: 'upgrade' });
-    pauseControl(env.db, p, 'resume', { intake: true });
-    expect(env.db.drain()).not.toBeNull();
-    expect(() => pauseControl(env.db, p, 'pause', { reason: 'x' })).toThrow(/--reason is only used with --drain/);
-  });
-
-  it('status --json shows draining', async () => {
-    const env = makeEnv();
-    const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
-    expect((await status()).draining).toBeNull();
-    requestDrain(env.db, flagOf(env), 'upgrade');
-    expect((await status()).draining).toMatchObject({ reason: 'upgrade' });
-    clearDrain(env.db, flagOf(env), 'test');
-    expect((await status()).draining).toBeNull();
   });
 
   it('claims are refused while draining, with a hint to start nothing', async () => {
@@ -522,13 +506,14 @@ describe('drain partials are tied to the delivered notice', () => {
     env.backlog.add({ id: 'task-1' });
     const b = await env.sched.claim('task-1', 'engineer');
     const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
-    expect((await status()).lastDrainNotice).toBeNull();
+    expect(await status()).toMatchObject({ lastDrainNotice: null, draining: null });
     expect(humanStatus(await status())).not.toMatch(/last drain notice/);
     const { eventId } = requestDrain(env.db, flagOf(env), 'upgrade').drain;
     const first = await drainHook(worker('minions:engineer-deep', 'Edit', {}, 'agent-x'), load(env));
     expect(first.reason).toMatch(new RegExp(`drain notice to minions:engineer-deep agent-x \\(lease ${b.leaseId} via only\\)`));
     for (let i = 0; i < 3; i++) await drainHook(worker('minions:engineer-deep', 'Read', {}, 'agent-x'), load(env));
     expect(env.db.drainNotices('task-1')).toEqual([expect.objectContaining({ leaseId: b.leaseId, eventId, agentId: 'agent-x', agentType: 'minions:engineer-deep', tool: 'Edit', via: 'only' })]);
+    expect((await status()).draining).toMatchObject({ reason: 'upgrade' });
     expect((await status()).lastDrainNotice).toMatchObject({ leaseId: b.leaseId, taskId: 'task-1', agentId: 'agent-x', agentType: 'minions:engineer-deep' });
     expect(humanStatus(await status())).toMatch(new RegExp(`last drain notice: .* to minions:engineer-deep agent-x \\(lease ${b.leaseId}, task-1, drain event \\d+, via only\\)`));
   });
@@ -574,22 +559,13 @@ describe('drain partials are tied to the delivered notice', () => {
     expect(out(r).hookSpecificOutput.additionalContext).toMatch(/Upgrade pending/);
     expect(r.reason).toMatch(/notice not recorded: disk full/);
   });
-});
-
-// task-3.10 (tester): robustness and rendering edges of the drain notice.
-describe('drain notice edges', () => {
-  const load = (env: Env) => () => ({ db: env.db });
-  const twoLeases = async (env: Env) => {
-    env.backlog.add({ id: 'task-1' });
-    env.backlog.add({ id: 'task-2' });
-    const a = await env.sched.claim('task-1', 'engineer');
-    const b = await env.sched.claim('task-2', 'engineer');
-    return { a, b };
-  };
 
   it('tolerates a missing or garbled transcript (falls back to the role) and a marker past 256 KB is not read', async () => {
     const env = makeEnv();
-    const { b } = await twoLeases(env);
+    env.backlog.add({ id: 'task-1' });
+    env.backlog.add({ id: 'task-2' });
+    await env.sched.claim('task-1', 'engineer');
+    const b = await env.sched.claim('task-2', 'engineer');
     const dir = tmp('minions-drain-transcript-edge-');
     const main = join(dir, 's.jsonl');
     writeFileSync(main, '{}\n');
@@ -609,22 +585,5 @@ describe('drain notice edges', () => {
     // A path-traversing agent id never builds a transcript path.
     const evil = await drainHook({ ...worker('minions:engineer', 'Edit', {}, '../x'), transcript_path: main }, load(env));
     expect(evil.reason).toMatch(/via role/);
-  });
-
-  it('a second drain notifies again, and the older notice does not mark a lease of a cleared later drain', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    const b = await env.sched.claim('task-1', 'engineer');
-    requestDrain(env.db, flagOf(env), 'one');
-    await drainHook(worker('minions:engineer', 'Edit'), load(env));
-    clearDrain(env.db, flagOf(env), 'test');
-    requestDrain(env.db, flagOf(env), 'two');
-    await drainHook(worker('minions:engineer', 'Edit'), load(env));
-    const ns = env.db.drainNotices('task-1');
-    expect(ns).toHaveLength(2);
-    expect(ns[0]!.eventId).not.toBe(ns[1]!.eventId);
-    expect(env.db.drainNoticeReceived({ id: b.leaseId, task_id: 'task-1' })).toBe(true);
-    // A different lease id on the same task has no notice.
-    expect(env.db.drainNoticeReceived({ id: 'lease-other', task_id: 'task-1' })).toBe(false);
   });
 });

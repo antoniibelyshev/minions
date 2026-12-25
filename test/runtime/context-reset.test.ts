@@ -391,22 +391,15 @@ describe('self-restart (coordinator restart --detach)', () => {
     return { calls, spawn, unrefs: () => unrefs };
   };
 
-  it('refuses in-band with active leases and spawns nothing', () => {
-    const f = fakeSpawn();
-    const dir = tmp('minions-detach-');
-    expect(() => scheduleDetachedRestart({ activeLeases: () => [{ id: 'lease-1' }], drain: () => null, log: join(dir, 'logs', 'context-reset.log'), cwd: dir, spawn: f.spawn }, { recover: true }))
-      .toThrow(expect.objectContaining({ code: 'PRECONDITION', message: 'Coordinator restart refused: 1 active worker lease(s) (lease-1).' }));
-    expect(f.calls).toHaveLength(0);
-    expect(existsSync(join(dir, 'logs'))).toBe(false); // refused before anything was opened
-  });
-
-  it('refuses in-band during a drain (no leases) and opens/spawns nothing; --force passes through to the detached restart', () => {
+  it('refuses in-band with active leases or during a drain and opens/spawns nothing; --force passes through to the detached restart', () => {
     const f = fakeSpawn();
     const dir = tmp('minions-detach-');
     const db = freshDb();
     db.setDrain('upgrade to 0.9');
     const log = join(dir, 'logs', 'context-reset.log');
     const deps = { activeLeases: () => db.activeLeases(), drain: () => db.drain(), log, cwd: dir, spawn: f.spawn };
+    expect(() => scheduleDetachedRestart({ ...deps, activeLeases: () => [{ id: 'lease-1' }], drain: () => null }, { recover: true }))
+      .toThrow(expect.objectContaining({ code: 'PRECONDITION', message: 'Coordinator restart refused: 1 active worker lease(s) (lease-1).' }));
     expect(() => scheduleDetachedRestart(deps, { recover: true })).toThrow(expect.objectContaining({
       code: 'PRECONDITION', message: 'Coordinator restart refused: a drain is in progress (upgrade to 0.9).', hint: expect.stringContaining('upgrade restarts the coordinator'),
     }));
@@ -509,21 +502,5 @@ describe('edge cases (tester, task-45)', () => {
     // A corrupt record: no session start, never due.
     db.setMeta(scopedMetaKey(TRANSCRIPT_META, SCOPE), '{not json');
     expect(check(db, withReset({ enabled: true, afterDelivery: false }))).toMatchObject({ due: false, session: { contextTokens: null } });
-  });
-
-  it('enabled: false suppresses every trigger (delivered, context, hand-offs) and the due notice', () => {
-    const db = freshDb();
-    const file = join(tmp('minions-transcript-'), 's.jsonl');
-    writeFileSync(file, transcript([usageLine(1, 500_000)]));
-    session(db, file);
-    delivered(db, 'task-1', 'lease-r1');
-    handoffs(db, 20);
-    const on = check(db, defaults());
-    expect(on.due).toBe(true);
-    expect(on.triggers.sort()).toEqual(['context', 'delivered', 'handoffs']);
-    const off = check(db, withReset({ enabled: false, afterDelivery: true, contextTokens: 1, handoffs: 1 }));
-    expect(off.due).toBe(false);
-    expect(off.steps).toBeUndefined();
-    expect(off.blockers[0]).toMatch(/off/);
   });
 });

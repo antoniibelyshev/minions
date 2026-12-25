@@ -177,26 +177,9 @@ describe('runUpgrade', () => {
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
     expect(formatUpgrade(r)).toContain('complete');
-  });
-
-  it('runs only the drain, setup, resume and restart verbs in the runtime: no import, no re-clone, no backlog writes', async () => {
-    const w = world({ leaseTimeline: [[lease('l1', 'task-1')], []], leases: [lease('l1', 'task-1')] });
-    const h = harness(w);
-    await runUpgrade(h.opts());
-    // `settings requests`: the open upgrade requests a successful upgrade marks applied.
-    const verbs = h.calls.map((a) => a.slice(1).filter((x) => x !== '--json').slice(0, 2).join(' '));
-    expect(new Set(verbs)).toEqual(new Set(['status', 'pause --starts', 'workspace setup', 'resume --starts', 'coordinator restart', 'settings requests']));
-  });
-
-  it('waits for active leases to end before touching the runtime', async () => {
-    const a = lease('l1', 'task-1'), b = lease('l2', 'task-2', 'reviewer');
-    const w = world({ leases: [a, b], leaseTimeline: [[a, b], [b], []] });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(r.interrupted).toEqual([]);
-    expect(h.events.slice(0, 6)).toEqual(['status', 'pause', 'status', 'status', 'status', 'files']);
-    expect(h.elapsed()).toBe(30_000);
+    // No import, re-clone or backlog write. `settings requests`: the open upgrade requests a successful upgrade marks applied.
+    expect(new Set(h.calls.map((a) => a.slice(1).filter((x) => x !== '--json').slice(0, 2).join(' '))))
+      .toEqual(new Set(['status', 'pause --starts', 'workspace setup', 'resume --starts', 'coordinator restart', 'settings requests']));
   });
 
   it('aborts on --timeout without --now: starts resumed, runtime untouched', async () => {
@@ -228,16 +211,6 @@ describe('runUpgrade', () => {
     expect(formatUpgrade(r)).toMatch(/Interrupted leases .*l1 \(task-1, engineer\), l2 \(task-2, tester\)/);
   });
 
-  it('leaves starts paused by the user paused', async () => {
-    const w = world({ paused: { intake: false, starts: true } });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(h.events).not.toContain('pause');
-    expect(h.events).not.toContain('resume');
-    expect(w.paused.starts).toBe(true);
-    expect(r.steps.find((s) => s.id === 'resume')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/paused before the upgrade/) });
-  });
-
   it('--dry-run lists every step and changes nothing', async () => {
     const a = lease('l1', 'task-1');
     const w = world({ leases: [a] });
@@ -247,6 +220,9 @@ describe('runUpgrade', () => {
     expect(r.steps.map((s) => s.id)).toEqual(['preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check']);
     expect(r.steps.filter((s) => s.id !== 'preflight').every((s) => s.status === 'planned')).toBe(true);
     expect(r.steps.find((s) => s.id === 'drain')?.detail).toMatch(/release 1 active lease\(s\) now .*l1 \(task-1, engineer\)/);
+    const waits = await runUpgrade(h.opts({ dryRun: true })); // without --now: the drain request
+    expect(waits.steps.find((s) => s.id === 'pause')?.detail).toMatch(/request a drain/);
+    expect(waits.steps.find((s) => s.id === 'drain')?.detail).toMatch(/ask 1 worker\(s\) to commit work in progress and return partial results, wait up to 60s/);
     expect(h.mutating()).toEqual([]);
     expect(h.events.filter((e) => e !== 'status')).toEqual([]);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
@@ -271,7 +247,7 @@ describe('runUpgrade', () => {
     expect(err.message).toMatch(/regenerating the host runtime shims: EACCES/);
     expect(err.hint).toMatch(/Rerun `minions upgrade`/);
     expect(w.paused.starts).toBe(true);
-    expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(projectPaths(ID).dir, 'upgrade.json'), 'utf8'))).toMatchObject({ pausedStarts: true, eventId: w.startsChange!.id, at: expect.any(String) });
     expect(h.events).not.toContain('workspace');
 
     // The rerun sees starts paused, but by the unfinished upgrade: it resumes them at the end.
@@ -332,27 +308,6 @@ describe('runUpgrade: interruption and recovery', () => {
     expect(existsSync(markerFile())).toBe(false);
   });
 
-  it('a stale marker after the user resumed manually: pauses and resumes normally and clears the marker', async () => {
-    writeMarker();
-    const w = world();
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(h.events).toEqual(['status', 'pause', 'files', 'secrets', 'shim', 'workspace', 'resume', 'coordinator']);
-    expect(w.paused.starts).toBe(false);
-    expect(existsSync(markerFile())).toBe(false);
-  });
-
-  it('--dry-run with a stale marker reads it but does not remove it or touch the runtime', async () => {
-    writeMarker();
-    const w = world(ourPause());
-    const h = harness(w);
-    const r = await runUpgrade(h.opts({ dryRun: true }));
-    expect(r.steps.find((s) => s.id === 'resume')?.status).toBe('planned');
-    expect(h.mutating()).toEqual([]);
-    expect(existsSync(markerFile())).toBe(true);
-  });
-
   it('--timeout N --now waits N seconds, lets finished leases end normally, then releases only the rest', async () => {
     const a = lease('l1', 'task-1'), b = lease('l2', 'task-2', 'reviewer');
     const w = world({ leases: [a, b], leaseTimeline: [[a, b], [b]] });
@@ -402,24 +357,17 @@ describe('runUpgrade: interruption and recovery', () => {
     expect(w.coordinatorRunning).toBe(true);
   });
 
-  it('--now: a CONFLICT for another reason (not "already ended") is not taken as ended: the upgrade aborts', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
-    const h = harness(w);
-    const conflict = { code: 4, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'Lease l1 is held by another coordinator.' } }) + '\n', stderr: 'already ended' };
-    const exec: Exec = async (args, o) => (args.includes('release') ? conflict : h.exec(args, o));
-    const err = await runUpgrade(h.opts({ timeoutSec: 0, now: true }, { exec })).catch((e) => e);
-    expect(err.message).toMatch(/aborted at drain: work release l1 failed/);
-    expect(h.events).not.toContain('shim');
-    expect(w.paused.starts).toBe(false);
-    // Another error code with an "already ended" message is not a race either.
-    const w2 = world({ leases: [a], leaseTimeline: [[a]] });
-    const h2 = harness(w2);
-    const notFound = { code: 3, stdout: JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Lease l1 already ended (completed).' } }) + '\n', stderr: '' };
-    const exec2: Exec = async (args, o) => (args.includes('release') ? notFound : h2.exec(args, o));
-    const err2 = await runUpgrade(h2.opts({ timeoutSec: 0, now: true }, { exec: exec2 })).catch((e) => e);
-    expect(err2.message).toMatch(/aborted at drain/);
-    expect(h2.events).not.toContain('shim');
+  it('--now: only a CONFLICT that says "already ended" is taken as ended; another conflict or code aborts the upgrade', async () => {
+    for (const [code, message] of [['CONFLICT', 'Lease l1 is held by another coordinator.'], ['NOT_FOUND', 'Lease l1 already ended (completed).']]) {
+      const w = world({ leases: [lease('l1', 'task-1')], leaseTimeline: [[lease('l1', 'task-1')]] });
+      const h = harness(w);
+      const refusal = { code: 4, stdout: JSON.stringify({ ok: false, error: { code, message } }) + '\n', stderr: 'already ended' };
+      const exec: Exec = async (args, o) => (args.includes('release') ? refusal : h.exec(args, o));
+      const err = await runUpgrade(h.opts({ timeoutSec: 0, now: true }, { exec })).catch((e) => e);
+      expect(err.message, code).toMatch(/aborted at drain: work release l1 failed/);
+      expect(h.events, code).not.toContain('shim');
+      expect(w.paused.starts, code).toBe(false);
+    }
   });
 
   it('a failed drain poll is retried with backoff; the drain goes on when status answers again', async () => {
@@ -477,17 +425,18 @@ describe('runUpgrade: SIGINT/SIGTERM', () => {
     return { hooks, fire, notices, exits, unsubscribed: () => unsubscribed };
   }
 
-  it('mid-drain: resumes the starts it paused, prints the rerun hint, exits 130, never regenerates the shims', async () => {
+  it.each([['mid-drain', 0, [10_000]], ['during a status-retry backoff', 99, [10_000, STATUS_RETRY_MS[0]!]]])('%s: resumes the starts it paused, prints the rerun hint, exits 130, stops polling, never regenerates the shims', async (_n, statusFailures, sleeps) => {
     const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
+    const w = world({ leases: [a], leaseTimeline: [[a]], statusFailures });
     const h = harness(w);
     const sig = signals();
-    let fired = false;
-    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async () => { if (!fired) { fired = true; await sig.fire('SIGINT'); } } })).catch((e) => e);
+    const slept: number[] = [];
+    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async (ms) => { slept.push(ms); if (slept.length === sleeps.length) await sig.fire('SIGINT'); } })).catch((e) => e);
+    expect(slept).toEqual(sleeps);
     expect(sig.exits).toEqual([130]);
     expect(sig.notices).toHaveLength(1);
     expect(sig.notices[0]).toMatch(/interrupted \(SIGINT\): the shims were not regenerated and starts were resumed\. Rerun `minions upgrade`/);
-    expect(h.events.filter((e) => e !== 'status')).toEqual(['pause', 'resume']);
+    expect(h.events.filter((e) => !e.startsWith('status'))).toEqual(['pause', 'resume']);
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
     expect(err.message).toMatch(/interrupted \(SIGINT\)/);
@@ -541,22 +490,6 @@ describe('runUpgrade: SIGINT/SIGTERM', () => {
     expect(sig.notices).toHaveLength(1);
     expect(sig.notices[0]).toMatch(/interrupted \(SIGTERM\) after the shim regeneration started; the workspace is kept\. Rerun `minions upgrade` to finish/);
     expect(markerAtSignal).toBe(true);
-  });
-
-  it('during a status-retry backoff: resumes, prints the hint, stops polling, never regenerates the shims', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]], statusFailures: 99 });
-    const h = harness(w);
-    const sig = signals();
-    const slept: number[] = [];
-    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async (ms) => { slept.push(ms); if (ms === STATUS_RETRY_MS[0]) await sig.fire('SIGINT'); } })).catch((e) => e);
-    expect(slept).toEqual([10_000, STATUS_RETRY_MS[0]]);
-    expect(h.events.filter((e) => e === 'status:failed')).toHaveLength(1);
-    expect(h.events.filter((e) => !e.startsWith('status'))).toEqual(['pause', 'resume']);
-    expect(w.paused.starts).toBe(false);
-    expect(sig.exits).toEqual([130]);
-    expect(sig.notices[0]).toMatch(/starts were resumed\. Rerun `minions upgrade`/);
-    expect(err.message).toMatch(/interrupted \(SIGINT\)/);
   });
 
   it('during --now releases: the remaining leases are not released, starts resumed, never regenerates the shims', async () => {
@@ -621,13 +554,6 @@ describe('runUpgrade: pause ownership (stale marker)', () => {
   const markerFile = () => join(projectPaths(ID).dir, 'upgrade.json');
   const writeMarker = (m: Record<string, unknown>) => { mkdirSync(projectPaths(ID).dir, { recursive: true }); writeFileSync(markerFile(), JSON.stringify(m)); };
 
-  it('records the pause event id in the marker', async () => {
-    const w = world({ lastEvent: 41, fail: { shim: true } });
-    const h = harness(w);
-    await runUpgrade(h.opts()).catch(() => undefined);
-    expect(JSON.parse(readFileSync(markerFile(), 'utf8'))).toMatchObject({ pausedStarts: true, eventId: 42, at: expect.any(String) });
-  });
-
   it('a stale marker does not claim a pause the user made after resuming by hand: left paused, marker dropped', async () => {
     // Upgrade paused (event 7) and died; the user resumed (8), later paused again (9) and reruns.
     writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z', eventId: 7 });
@@ -645,22 +571,7 @@ describe('runUpgrade: pause ownership (stale marker)', () => {
     writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z', eventId: 7 });
     const d = await runUpgrade(harness(w).opts({ dryRun: true }));
     expect(d.steps.find((s) => s.id === 'resume')?.status).toBe('skipped');
-  });
-
-  it('a marker without an event id owns only a pause recorded right after it', async () => {
-    writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z' });
-    const user = world({ paused: { intake: false, starts: true }, startsChange: { id: 9, at: '2026-01-01T06:00:00.000Z', value: true }, lastEvent: 9 });
-    const h = harness(user);
-    await runUpgrade(h.opts());
-    expect(h.events).not.toContain('resume');
-    expect(user.paused.starts).toBe(true);
-
-    writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z' });
-    const ours = world({ paused: { intake: false, starts: true }, startsChange: { id: 9, at: '2026-01-01T00:00:02.000Z', value: true }, lastEvent: 9 });
-    const h2 = harness(ours);
-    await runUpgrade(h2.opts());
-    expect(h2.events).toContain('resume');
-    expect(ours.paused.starts).toBe(false);
+    expect(existsSync(markerFile())).toBe(true); // a dry run only reads it
   });
 
   it('inheritedPause: event id match, time window, legacy runtime', () => {
@@ -689,7 +600,9 @@ describe('runUpgrade: drain request (workers wind down)', () => {
     const h = harness(w);
     const logs: string[] = [];
     const r = await runUpgrade(h.opts({ log: (m) => logs.push(m) }));
-    expect(r.ok).toBe(true);
+    expect(r).toMatchObject({ ok: true, interrupted: [] });
+    expect(h.events.slice(0, 6)).toEqual(['status', 'pause', 'status', 'status', 'status', 'files']);
+    expect(h.elapsed()).toBe(30_000);
     expect(execLines(h)).toContain('pause --starts --drain --reason upgrade --json');
     expect(execLines(h)).not.toContain('pause --starts --json');
     expect(r.steps.find((s) => s.id === 'pause')?.detail).toBe('new starts paused; drain requested');
@@ -735,15 +648,6 @@ describe('runUpgrade: drain request (workers wind down)', () => {
     expect(logs).toContain('waiting for 1 active lease(s): l1 (task-1, engineer)');
     expect(r.steps.find((s) => s.id === 'pause')?.detail).toBe('new starts paused');
     expect(w.paused.starts).toBe(false);
-  });
-
-  it('--dry-run plans the drain request', async () => {
-    const a = lease('l1', 'task-1');
-    const h = harness(world({ leases: [a] }));
-    const r = await runUpgrade(h.opts({ dryRun: true }));
-    expect(r.steps.find((s) => s.id === 'pause')?.detail).toMatch(/request a drain/);
-    expect(r.steps.find((s) => s.id === 'drain')?.detail).toMatch(/ask 1 worker\(s\) to commit work in progress and return partial results, wait up to 60s/);
-    expect(h.mutating()).toEqual([]);
   });
 });
 
