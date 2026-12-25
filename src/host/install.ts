@@ -161,8 +161,8 @@ function sharedReadme(): string {
 This directory holds the shared [minions](https://github.com/) configuration for this repository.
 
 - \`config.json\` — project configuration (mode, policy, limits). Commit it to share the setup.
-- Runtime state, backlog, credentials, and Claude login live in per-project Docker volumes on
-  each developer's machine, never in this directory.
+- Runtime state, backlog, credentials, and Claude login live on each developer's machine,
+  never in this directory.
 
 Run \`minions init\` after cloning to attach to this configuration, then \`minions start\`.
 Personal values (git identity) are kept on the host, not here.
@@ -346,6 +346,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
       const explicit = d.path === repoPaths(repoPath).configJson && sharedConfigDesired && (identity.replacesSharedId || opts.configFile || reconfigure);
       action = explicit ? 'update' : 'conflict';
       note = explicit ? 'explicitly requested (--new-identity/--config/reconfigure)' : 'exists and is not owned by minions; not overwritten';
+      // Committed next to the shared config, possibly by another minions version with another template text.
+      if (sharedExists && d.path === repoPaths(repoPath).readme) { action = 'keep'; note = 'existing README of the shared configuration; left unchanged'; }
     } else if (recorded === cur) action = 'update';
     else { action = 'drift'; note = 'edited since generation; left unchanged — reconcile manually (or delete it and rerun init)'; }
     writes.push({ path: d.path, action, inRepo: d.inRepo, sha256: want, ...(note ? { note } : {}) });
