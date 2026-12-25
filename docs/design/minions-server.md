@@ -1091,10 +1091,13 @@ change becomes its own task.
 - The option, its request payload, the sync step of `upgrade` and the docs are gone; an old stored request with the
   payload is expired, not applied.
 - `update` still works; `scripts/e2e-host.sh` no longer uses the option.
+- Built: `expireSyncRequests()` in `change-requests.ts` runs when the runtime lists its requests, the one read behind the
+  publisher's poll, the update pass and `minions upgrade`. `add upgrade --sync` went with the payload it recorded.
 
 **23. Remove the sync code behind it.** Depends: 22. Size: src 120, tests 190.
 - `syncFromContainer`, its fast-forward helpers and their tests are gone; the CLI refresh half of `upgrade-source.ts`
   is unchanged.
+- Built: as written. `fastForwardBase` and `untrackedInTheWay` stay; `/update` and the team base still use them.
 
 **24. Remove `--server`: the switch.** Depends: 20. Size: src 80, tests 230.
 - The option and the switch half of `migrate-server.ts` are gone.

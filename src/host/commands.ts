@@ -43,7 +43,7 @@ import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
 import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
-import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase, upgradeSourceMode } from './upgrade-source.js';
+import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
 import { registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
@@ -427,7 +427,6 @@ export function register(program: Command): void {
     .description('Upgrade the host runtime (plugin and shims) to the installed minions (drains workers, keeps the workspace); outside a repository: every running project, one after another')
     .option('--timeout <seconds>', `wait this long for active workers (default ${DEFAULT_UPGRADE_TIMEOUT_SEC}; 0 with --now)`)
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
-    .option('--from-container [branch]', 'first export the agents\' branches from the runtime workspace and fast-forward <branch> (default: the base branch) to minions/<base>; strict fast-forward on a clean tree only')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
@@ -435,7 +434,7 @@ export function register(program: Command): void {
     .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
-        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text> [--sync [branch]]`.');
+        throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text>`.');
       }
       if (o.server) {
         if (Object.keys(o).some((k) => k !== 'server' && k !== 'dryRun')) throw new MinionsError('PRECONDITION', '--server goes with no other option of `upgrade` than --dry-run.');
@@ -456,7 +455,7 @@ export function register(program: Command): void {
       if (!r.ok) process.exitCode = 1;
     }));
 
-  type UpgradeFlags = { timeout?: string; now?: boolean; fromContainer?: string | boolean; rebuildCli?: boolean };
+  type UpgradeFlags = { timeout?: string; now?: boolean; rebuildCli?: boolean };
   /** The per-project upgrade of `project` (given explicitly; `source`: also the CLI source phase, single upgrade only). */
   async function upgradeProject(project: ProjectJson, repoPath: string, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number; source: boolean }) {
     const { json, dryRun, timeoutSec } = g;
@@ -469,29 +468,16 @@ export function register(program: Command): void {
     if (!dryRun && !(await loadRegistry()).projects[project.projectId]?.sleeping && await ownCoordinatorRunning(project.projectId, undefined, project).catch(() => false)) await setAutostart(project.projectId, true);
     // The rest of the upgrade, as run again by the new CLI after a reinstall (or by the user after a stop).
     const checkout = isMinionsCheckout(ref.repoPath) ? ref.repoPath : null;
-    const mode = upgradeSourceMode({ fromContainer: o.fromContainer !== undefined, checkout });
     const flags = [...(o.timeout !== undefined ? ['--timeout', String(timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
     return runUpgrade({
       source: !g.source ? undefined : () => runSourcePhase({
         dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: !!o.rebuildCli, runningRoot: packageRoot(), log: (m) => say(json, m),
         checkout,
-        sync: mode !== 'container' ? null : {
-          repo: ref.repoPath, baseBranch: project.baseBranch,
-          branch: typeof o.fromContainer === 'string' ? o.fromContainer : project.baseBranch,
-          exportRepo: async () => {
-            if (!(await hostRt.prepared())) throw new MinionsError('PRECONDITION', '--from-container needs the host runtime started (it exports from it).', 'Run `minions start --no-attach`, or upgrade without --from-container.');
-            // Refuse before touching anything (the shim included): the preflight in runUpgrade only runs after this
-            // source phase. The shim is left as it is here; the transfer target creates its own dirs.
-            const problem = await hostTarget.cliProblem();
-            if (problem) throw new MinionsError('PRECONDITION', `Upgrade not started: ${problem}.`);
-            return exportRepo(project, { repoPath: ref.repoPath, target: hostRt.transferTarget() });
-          },
-        },
         agentWritable: agentWritableDirs(project.projectId),
         continueArgs: ['--json', 'upgrade', ...flags],
         rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),
-      projectId: project.projectId, timeoutSec, now: o.now, dryRun, keepSyncRequests: !g.source,
+      projectId: project.projectId, timeoutSec, now: o.now, dryRun,
       host: hostTarget,
       refresh: () => refreshForUpgrade(project),
       checkPlugin: async () => pluginMismatch(await checkPlugin(project, (await loadEffectiveConfig(project)).config)),
@@ -508,7 +494,7 @@ export function register(program: Command): void {
       ...realFleetDoctorOps(process.cwd()),
       source: async () => !cwdRef ? null : runSourcePhase({
         dryRun: g.dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: false, runningRoot: packageRoot(), log: (m) => say(g.json, m),
-        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null, sync: null,
+        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null,
         ...(cwdProject?.runtime === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
         continueArgs: ['--json', 'upgrade', ...flags], rerun: ['minions', 'upgrade', ...flags].join(' '),
       }),

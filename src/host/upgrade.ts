@@ -23,8 +23,7 @@
 // - The drain tolerates a few failed status polls (backoff), and a --now release answered with CONFLICT
 //   "already ended" means the lease finished on its own.
 // - Never re-clones the workspace: the repository clone, worktrees, Backlog.md tasks and runtime DB stay in place.
-// - Before all of that, the optional source phase (src/host/upgrade-source.ts) runs: --from-container exports the
-//   agents' branches from the runtime workspace and fast-forwards a host branch to the agents' base branch, and an
+// - Before all of that, the optional source phase (src/host/upgrade-source.ts) runs: an
 //   installed CLI that differs from the project's minions checkout is rebuilt/reinstalled (the rest then runs on the
 //   new CLI) or the exact command is printed and the upgrade stops before any runtime step.
 // - The `shim` step regenerates the minions shim for the installed CLI (prepareHostRuntime). The preflight refuses a
@@ -52,9 +51,9 @@ import { projectPaths } from '../core/paths.js';
 import type { RunOptions, RunResult } from '../core/exec.js';
 import { materializeSecrets } from './credentials.js';
 import { parseEnvelope } from './transfer.js';
-import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from './upgrade-source.js';
+import type { CliCheck, SourcePhase, SourceStep, SourceStop } from './upgrade-source.js';
 import type { StatusAllProject } from './status-all.js';
-import { isChangeRequestId, ownerApproved, upgradePayloadOf } from '../runtime/change-requests.js';
+import { isChangeRequestId, ownerApproved } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
 import { pollTurnEnd, READY_TIMEOUT_MS, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 
@@ -68,9 +67,9 @@ export function upgradeTimeout(raw: string | undefined, now: boolean): number {
 }
 export const UPGRADE_RELEASE_REASON = 'interrupted by minions upgrade --now (runtime upgraded); re-dispatch on recovery';
 
-export type UpgradeStepId = 'sync' | 'cli' | 'preflight' | 'pause' | 'drain' | 'files' | 'secrets' | 'shim' | 'workspace' | 'helpers' | 'resume' | 'coordinator' | 'helpers-check';
+export type UpgradeStepId = 'cli' | 'preflight' | 'pause' | 'drain' | 'files' | 'secrets' | 'shim' | 'workspace' | 'helpers' | 'resume' | 'coordinator' | 'helpers-check';
 /** The steps of an upgrade (the detached helpers are stopped before the resume and checked after the coordinator restart). */
-export const HOST_UPGRADE_STEPS: readonly UpgradeStepId[] = ['sync', 'cli', 'preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check'];
+export const HOST_UPGRADE_STEPS: readonly UpgradeStepId[] = ['cli', 'preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check'];
 
 /** A detached runtime helper of the host runtime: the live holder of its lock in the runtime DB. */
 export type { HelperKind };
@@ -120,8 +119,7 @@ export interface UpgradeResult {
   /** Leases released by --now (their tasks are re-dispatched by the coordinator's recovery). */
   interrupted: LeaseInfo[];
   coordinator: { action?: string; running?: boolean; reason?: string; turnWait?: string } | null;
-  /** Source phase (present when it ran): the --from-container fast-forward and the installed-CLI check. */
-  sync?: SyncResult | null;
+  /** Source phase (present when it ran): the installed-CLI check. */
   cli?: CliCheck | null;
   /** The upgrade stopped before the runtime steps: run `command`, then `rerun`. */
   stopped?: SourceStop | null;
@@ -158,10 +156,8 @@ export interface UpgradeOptions {
   pollMs?: number;
   /** How long `helpers-check` waits for the stopped helpers to come back (default DEFAULT_HELPER_WAIT_MS). */
   helperWaitMs?: number;
-  /** Source phase run first (--from-container sync and the CLI check); see src/host/upgrade-source.ts. */
+  /** Source phase run first (the CLI check); see src/host/upgrade-source.ts. */
   source?: () => Promise<SourcePhase<UpgradeResult>>;
-  /** Leaves open `--sync` requests alone instead of marking them applied (`upgrade --all`, which never syncs). */
-  keepSyncRequests?: boolean;
   /** SIGINT/SIGTERM handling during the runtime steps (default: the process signals). */
   interrupt?: InterruptHooks;
 }
@@ -260,13 +256,13 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
   if (opts.source) {
     const s = await opts.source();
     steps.push(...s.steps);
-    result.sync = s.sync; result.cli = s.cli; result.stopped = s.stop;
+    result.cli = s.cli; result.stopped = s.stop;
     if (!s.ok) result.ok = false;
     if (s.stop) { result.ok = false; return result; }
     if (s.continued) {
       // The continued CLI re-checks itself: its "matches" cli step repeats what this one just did.
-      const rest = s.continued.steps.filter((x) => !(x.id === 'cli' && x.status === 'skipped') && !(x.id === 'sync' && x.status === 'skipped'));
-      return { ...s.continued, steps: [...steps, ...rest], sync: s.sync, cli: s.cli, stopped: s.continued.stopped ?? null, continued: true };
+      const rest = s.continued.steps.filter((x) => !(x.id === 'cli' && x.status === 'skipped'));
+      return { ...s.continued, steps: [...steps, ...rest], cli: s.cli, stopped: s.continued.stopped ?? null, continued: true };
     }
   }
 
@@ -605,7 +601,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     });
     await helpersCheck(host.helpers, stopped, restarted);
     if (result.ok) {
-      const applied = await closeOpenRequests(exec, new Date(clock()).toISOString(), opts.keepSyncRequests).catch((e: unknown) => { log(`warning: upgrade requests not marked applied: ${errMsg(e)}`); return []; });
+      const applied = await closeOpenRequests(exec, new Date(clock()).toISOString()).catch((e: unknown) => { log(`warning: upgrade requests not marked applied: ${errMsg(e)}`); return []; });
       if (applied.length) { result.requestsApplied = applied; log(`requests: marked ${applied.join(', ')} applied`); }
     }
     return result;
@@ -620,10 +616,10 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
  * After a successful upgrade: the runtime's open upgrade requests (proposed, failed, or confirmed by the owner's
  * approval; recorded by the coordinator with `settings requests add upgrade`) are covered by it, so they are marked
  * `applied`. A request the host service took (confirmed with its own detail) reports its own outcome: left
- * alone. `keepSync`: `--sync` requests stay open (the upgrade synced nothing). Best effort.
+ * alone. Best effort.
  */
-export async function closeOpenRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, at: string, keepSync = false): Promise<string[]> {
-  const ids = await openUpgradeRequests(exec, keepSync);
+export async function closeOpenRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, at: string): Promise<string[]> {
+  const ids = await openUpgradeRequests(exec);
   const done: string[] = [];
   for (const id of ids) {
     const m = await exec(['minions', 'settings', 'requests', 'mark', id, '--status', 'applied', '--detail', `applied by \`minions upgrade\` on the host at ${at}`, '--json'], { allowFailure: true, timeoutMs: 60_000 });
@@ -633,13 +629,12 @@ export async function closeOpenRequests(exec: (args: string[], o: RunOptions) =>
 }
 
 /** The runtime's open upgrade requests (proposed, failed or owner-approved), the ones a successful upgrade marks `applied`. */
-export async function openUpgradeRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>, keepSync = false): Promise<string[]> {
+export async function openUpgradeRequests(exec: (args: string[], o: RunOptions) => Promise<RunResult>): Promise<string[]> {
   const r = await exec(['minions', 'settings', 'requests', '--json'], { allowFailure: true, timeoutMs: 60_000 });
   if (r.code !== 0) throw new MinionsError('INTERNAL', `settings requests failed: ${lastLine(r)}`);
-  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown; detail?: unknown; payload?: Record<string, unknown> }[] }>(r.stdout, 'settings requests');
+  const d = parseEnvelope<{ requests?: { id?: unknown; kind?: unknown; status?: unknown; detail?: unknown }[] }>(r.stdout, 'settings requests');
   return (Array.isArray(d.requests) ? d.requests : [])
-    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed' || ownerApproved(q)) && typeof q.id === 'string' && isChangeRequestId(q.id)
-      && !(keepSync && upgradePayloadOf(q.payload ?? {}).sync))
+    .filter((q) => q.kind === 'upgrade' && (q.status === 'proposed' || q.status === 'failed' || ownerApproved(q)) && typeof q.id === 'string' && isChangeRequestId(q.id))
     .map((q) => q.id as string);
 }
 
@@ -675,7 +670,7 @@ export interface FleetUpgradeOps {
   projects(): Promise<StatusAllProject[]>;
   exists(path: string): Promise<boolean>;
   currentProjectId(): Promise<string | null>;
-  /** The CLI source phase (no --from-container sync, no rebuild), run once before any project; null: none. */
+  /** The CLI source phase (no rebuild), run once before any project; null: none. */
   source(): Promise<SourcePhase<unknown> | null>;
   /** The project's runtime is running (a stopped one is skipped, never started). */
   running(p: StatusAllProject): Promise<boolean>;
@@ -686,12 +681,11 @@ export interface FleetUpgradeOps {
   log?: (msg: string) => void;
 }
 
-/** The source-phase flags belong to one checkout: refused for the whole fleet. */
-export function refuseFleetFlags(o: { fromContainer?: unknown; rebuildCli?: boolean }): void {
-  const bad = [o.fromContainer !== undefined ? '--from-container' : null, o.rebuildCli ? '--rebuild-cli' : null].filter(Boolean);
-  if (bad.length) {
-    throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not available for every project at once (they belong to one checkout).`,
-      'Run `minions upgrade` with them in that repository first, then `minions upgrade` outside a repository.');
+/** --rebuild-cli belongs to one checkout: refused for the whole fleet. */
+export function refuseFleetFlags(o: { rebuildCli?: boolean }): void {
+  if (o.rebuildCli) {
+    throw new MinionsError('PRECONDITION', '--rebuild-cli: not available for every project at once (it belongs to one checkout).',
+      'Run `minions upgrade` with it in that repository first, then `minions upgrade` outside a repository.');
   }
 }
 

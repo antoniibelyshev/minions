@@ -689,7 +689,7 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
           refresh: async () => { order.push('files'); return refreshDerived(project, config); },
           checkPlugin: async () => pluginMismatch(await checkPlugin(project, config)),
         }));
-        return { steps: [{ id: 'cli', status: 'done', detail: 'rebuilt' }], ok: true, sync: null, cli: null, stop: null, continued };
+        return { steps: [{ id: 'cli', status: 'done', detail: 'rebuilt' }], ok: true, cli: null, stop: null, continued };
       },
     }));
     expect(order).toEqual(['cli: rebuilt', 'files']);

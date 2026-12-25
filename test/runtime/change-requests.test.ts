@@ -22,7 +22,7 @@ vi.mock('../../src/core/exec.js', async (orig) => ({
 }));
 import { RuntimeDb } from '../../src/runtime/db.js';
 import {
-  isChangeRequestId, parsePublishTasks, publishPayloadOf, quotedReason, REASON_MAX, recordRequest, requestSummary, upgradePayloadOf,
+  isChangeRequestId, parsePublishTasks, publishPayloadOf, quotedReason, REASON_MAX, recordRequest, requestSummary,
 } from '../../src/runtime/change-requests.js';
 import { openUpgradeRequests } from '../../src/host/upgrade.js';
 import { runCli } from '../backlog/harness.js';
@@ -60,35 +60,32 @@ const openState = () => new RuntimeDb(join(state, 'minions.db'));
 const rows = () => { const db = openState(); try { return db.changeRequests({ all: true }); } finally { db.close(); } };
 
 describe('change_requests rows', () => {
-  it('open requests recorded before task-144.6 keep their id, kind, status and payload (old `fromContainer` rows)', async () => {
-    // A database written by the previous release: same table, upgrade payloads named `fromContainer`.
+  it('listing expires the open upgrade requests of an older minions that ask for a branch sync; others keep their status', async () => {
     const old = openState();
     try {
-      const ins = (id: string, kind: string, payload: string, status: string, reason: string | null) => old.exec(
-        'INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        id, kind, payload, reason, '2026-11-01T00:00:00.000Z', status, '2026-11-01T00:00:00.000Z');
-      ins('cr_0000a001', 'upgrade', '{"fromContainer":"release/1.2"}', 'proposed', 'old sync');
-      ins('cr_0000a002', 'publish', JSON.stringify({ base: 'main', sha: 'a'.repeat(40), tasks: ['task-1'] }), 'failed', 'old publish');
-      ins('cr_0000a003', 'upgrade', '{"fromContainer":true}', 'applied', null);
+      const ins = (id: string, kind: string, payload: unknown, status: string, detail: string | null = null) => old.exec(
+        'INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        id, kind, JSON.stringify(payload), 'r', '2026-11-01T00:00:00.000Z', status, '2026-11-01T00:00:00.000Z', detail);
+      ins('cr_0000a001', 'upgrade', { fromContainer: 'release/1.2' }, 'proposed');
+      ins('cr_0000a002', 'upgrade', { sync: true }, 'confirmed', 'approved by the owner in Telegram');
+      ins('cr_0000a003', 'upgrade', { sync: 'main' }, 'failed');
+      ins('cr_0000a004', 'upgrade', { fromContainer: true }, 'applied', 'done');
+      ins('cr_0000a005', 'upgrade', { sync: null }, 'proposed');
+      ins('cr_0000a006', 'publish', { base: 'main', sha: HEAD, tasks: [] }, 'proposed');
     } finally { old.close(); }
-    const list = (await cli(['settings', 'requests', '--all'])).env.data.requests as { id: string; kind: string; status: string; payload: unknown; summary: string }[];
-    const byId = Object.fromEntries(list.map((r) => [r.id, r]));
-    expect(byId.cr_0000a001).toMatchObject({ kind: 'upgrade', status: 'proposed', reason: 'old sync', payload: { fromContainer: 'release/1.2' }, summary: 'upgrade --sync release/1.2' });
-    expect(byId.cr_0000a002).toMatchObject({ kind: 'publish', status: 'failed', payload: { base: 'main', sha: 'a'.repeat(40), tasks: ['task-1'] } });
-    expect(byId.cr_0000a003).toMatchObject({ kind: 'upgrade', status: 'applied', summary: 'upgrade --sync' });
-    expect(upgradePayloadOf({ fromContainer: true })).toEqual({ sync: true });
-    expect(upgradePayloadOf({ sync: 'main', fromContainer: true })).toEqual({ sync: 'main' });
-    expect(upgradePayloadOf({ fromContainer: '--evil' })).toEqual({ sync: null });
-    // A new upgrade request supersedes the old open one, as before.
-    const next = await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'new']);
-    expect(next.env.data.expired).toEqual(['cr_0000a001']);
+    // The publisher, the update pass and `minions upgrade` read this list: they never see a sync request to ask about or apply.
+    const open = (await cli(['settings', 'requests'])).env.data.requests as { id: string }[];
+    expect(open.map((r) => r.id)).toEqual(['cr_0000a005', 'cr_0000a006']);
+    expect(rows().map((r) => r.status)).toEqual(['expired', 'expired', 'expired', 'applied', 'proposed', 'proposed']);
+    expect(rows()[0]!.detail).toMatch(/request the upgrade again/);
+    expect(rows()[3]!.detail).toBe('done');
   });
 
   it('a newer request expires the open one; status transitions are checked', () => {
     const db = new RuntimeDb(':memory:');
     try {
-      db.addChangeRequest({ id: 'cr_00000001', kind: 'upgrade', payload: { sync: null }, reason: 'a' });
-      const r = db.addChangeRequest({ id: 'cr_00000002', kind: 'upgrade', payload: { sync: true }, reason: 'b' });
+      db.addChangeRequest({ id: 'cr_00000001', kind: 'upgrade', payload: {}, reason: 'a' });
+      const r = db.addChangeRequest({ id: 'cr_00000002', kind: 'upgrade', payload: {}, reason: 'b' });
       expect(r.expired).toEqual(['cr_00000001']);
       expect(db.changeRequest('cr_00000001')).toMatchObject({ status: 'expired', detail: 'superseded by cr_00000002' });
       expect(db.changeRequests().map((x) => x.id)).toEqual(['cr_00000002']);
@@ -105,7 +102,7 @@ describe('change_requests rows', () => {
       expect(() => db.setChangeRequestStatus('cr_00000002', 'proposed')).toThrow(/is applied; it cannot become proposed/);
       expect(() => db.setChangeRequestStatus('cr_99999999', 'applied')).toThrow(/No change request/);
       // An owner-approved request (confirmed) taken by an executor records the taker's detail.
-      db.addChangeRequest({ id: 'cr_00000004', kind: 'upgrade', payload: { sync: true }, reason: null });
+      db.addChangeRequest({ id: 'cr_00000004', kind: 'upgrade', payload: {}, reason: null });
       db.setChangeRequestStatus('cr_00000004', 'confirmed', 'approved by the owner in Telegram');
       expect(db.setChangeRequestStatus('cr_00000004', 'confirmed', 'taken by the host self-update script')).toMatchObject({ status: 'confirmed', detail: 'taken by the host self-update script' });
       expect(db.setChangeRequestStatus('cr_00000004', 'confirmed').detail).toBe('taken by the host self-update script');
@@ -122,20 +119,16 @@ describe('change_requests rows', () => {
 });
 
 describe('settings requests add upgrade (runtime)', () => {
-  it('records an upgrade request with --sync [branch]; publish options and the removed in-runtime upgrade are refused', async () => {
+  it('records an upgrade request; --sync, publish options and the removed in-runtime upgrade are refused', async () => {
     const plain = await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'new minions release']);
     expect(plain.code).toBe(0);
     expect(plain.env.data).toMatchObject({ recorded: true, applied: false, dryRun: false });
     expect(isChangeRequestId(plain.env.data.request.id)).toBe(true);
-    expect(plain.env.data.request).toMatchObject({ kind: 'upgrade', status: 'proposed', reason: 'new minions release', payload: { sync: null }, summary: 'upgrade' });
+    expect(plain.env.data.request).toMatchObject({ kind: 'upgrade', status: 'proposed', reason: 'new minions release', payload: {}, summary: 'upgrade' });
     expect(plain.env.data.message).toMatch(/recorded \(proposed, not applied\)/);
-    const fc = await cli(['settings', 'requests', 'add', 'upgrade', '--sync', '--reason', 'sync']);
-    expect(fc.env.data.request.payload).toEqual({ sync: true });
-    expect(fc.env.data.expired).toEqual([plain.env.data.request.id]);
-    const fcb = await cli(['settings', 'requests', 'add', 'upgrade', '--sync', 'release/1.2', '--reason', 'sync']);
-    expect(fcb.env.data.request).toMatchObject({ payload: { sync: 'release/1.2' }, summary: 'upgrade --sync release/1.2' });
-    expect((await cli(['settings', 'requests', 'add', 'upgrade', '--sync', '--evil', '--reason', 'x'])).env.ok).toBe(false);
-    expect((await cli(['settings', 'requests', 'add', 'upgrade', '--sync', 'bad..name'])).env.ok).toBe(false);
+    const next = await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'newer']);
+    expect(next.env.data.expired).toEqual([plain.env.data.request.id]);
+    expect((await cli(['settings', 'requests', 'add', 'upgrade', '--sync'])).env.ok).toBe(false);
     for (const flag of [['--summary', 's'], ['--task', 'task-1'], ['--sha', 'a'.repeat(40)]]) {
       const r = await cli(['settings', 'requests', 'add', 'upgrade', ...flag]);
       expect(r.env.error!.code, flag.join(' ')).toBe('PRECONDITION');
@@ -150,7 +143,7 @@ describe('settings requests add upgrade (runtime)', () => {
   });
 
   it('--dry-run records nothing; reasons are optional, capped and shown quoted and cut', async () => {
-    const dry = await cli(['settings', 'requests', 'add', 'upgrade', '--sync', '--reason', 'r', '--dry-run']);
+    const dry = await cli(['settings', 'requests', 'add', 'upgrade', '--reason', 'r', '--dry-run']);
     expect(dry.env.data).toMatchObject({ recorded: false, applied: false, dryRun: true, request: null });
     expect(dry.env.data.message).toMatch(/dry run: would record/);
     expect(rows()).toHaveLength(0);
@@ -198,7 +191,7 @@ describe('settings requests (runtime)', () => {
   it('status lists the open requests', async () => {
     const { humanStatus } = await import('../../src/runtime/commands.js');
     expect((await cli(['status'])).env.data.changeRequests).toEqual({ open: 0, items: [] });
-    const id = (await cli(['settings', 'requests', 'add', 'upgrade', '--sync'])).env.data.request.id as string;
+    const id = (await cli(['settings', 'requests', 'add', 'upgrade'])).env.data.request.id as string;
     const st = (await cli(['status'])).env.data;
     expect(st.changeRequests).toEqual({ open: 1, items: [expect.objectContaining({ id, kind: 'upgrade', status: 'proposed' })] });
     const text = humanStatus(st);
@@ -234,9 +227,7 @@ describe('settings requests add publish (runtime)', () => {
 
   it('needs a summary, refuses upgrade options, and a dry run records nothing', async () => {
     expect((await cli(['settings', 'requests', 'add', 'publish'])).env.error?.message).toMatch(/--summary is required/);
-    for (const flag of [['--reason', 'r'], ['--sync']]) {
-      expect((await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', ...flag])).env.error?.message).toMatch(/not an option of a publish request/);
-    }
+    expect((await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--reason', 'r'])).env.error?.message).toMatch(/not an option of a publish request/);
     const dry = await cli(['settings', 'requests', 'add', 'publish', '--summary', 's', '--dry-run']);
     expect(dry.env.data).toMatchObject({ recorded: false, dryRun: true });
     expect(rows()).toHaveLength(0);

@@ -203,7 +203,7 @@ describe('publisher: who may press, and what a press publishes', () => {
 });
 
 describe('publisher: upgrade requests (one approval path for both kinds)', () => {
-  const upgrade = (over: Partial<ChangeRequestView> = {}): ChangeRequestView => request({ id: 'cr_0000000u', kind: 'upgrade', payload: { sync: true }, reason: 'new minions release', summary: 'upgrade --sync', ...over });
+  const upgrade = (over: Partial<ChangeRequestView> = {}): ChangeRequestView => request({ id: 'cr_0000000u', kind: 'upgrade', payload: {}, reason: 'new minions release', summary: 'upgrade', ...over });
   const nonceOf = (h: ReturnType<typeof harness>, kind: string) => h.state().prompts.find((p) => (p.kind ?? 'publish') === kind)!.nonce;
 
   it('asks about an open upgrade request next to a publish request, with the same poll; neither replaces the other', async () => {
@@ -212,7 +212,7 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     await h.core.scan();
     expect(h.sent).toHaveLength(2);
     const up = h.sent.find((s) => s.text.startsWith('Upgrade shop?'))!;
-    expect(up.text).toContain('(upgrade --sync)');
+    expect(up.text).toContain('(upgrade)');
     expect(up.text).toContain('Coordinator\'s reason: "new minions release"');
     const n = nonceOf(h, 'upgrade');
     expect(up.keyboard).toEqual([[{ text: 'Approve', callback_data: callbackData('pub', n) }, { text: 'Not now', callback_data: callbackData('not', n) }]]);
@@ -249,7 +249,7 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     expect(h.marks).toEqual([['cr_0000000u', 'confirmed', expect.stringMatching(/^approved by the owner in Telegram/)]]);
     expect(h.published).toEqual([]);
     expect(h.prepared).toEqual([]);
-    expect(h.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u approved\. Run `minions upgrade --from-container` on the host/);
+    expect(h.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u approved\. The host service applies it once no worker runs/);
     expect(h.state().prompts).toEqual([]);
     expect(h.state().handled).toContain(`${project.projectId}/cr_0000000u`);
     await h.core.scan(); // confirmed: not asked again
@@ -270,7 +270,7 @@ describe('publisher: upgrade requests (one approval path for both kinds)', () =>
     expect(t.marks).toEqual([]);
     expect(t.edits.at(-1)!.text).toMatch(/superseded, taken or closed before the press/);
     // The update pass applied it while the question was open: "Not now" must not claim it was cancelled.
-    const late = harness({ requests: [upgrade({ payload: { sync: null } })] });
+    const late = harness({ requests: [upgrade()] });
     await late.core.scan();
     expect(late.sent[0]!.text).toContain('The host service applies it once no worker runs');
     late.setRequests([]);

@@ -49,9 +49,8 @@ function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { current
 }
 
 describe('upgrade --all', () => {
-  it('refuses the source-phase flags with --all (they belong to one checkout)', () => {
-    expect(() => refuseFleetFlags({ fromContainer: true })).toThrow(/--from-container: not available for every project at once \(they belong to one checkout\)/);
-    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true })).toThrow(/--from-container, --rebuild-cli: not available for every project/);
+  it('refuses --rebuild-cli with --all (it belongs to one checkout)', () => {
+    expect(() => refuseFleetFlags({ rebuildCli: true })).toThrow(/--rebuild-cli: not available for every project at once \(it belongs to one checkout\)/);
     expect(() => refuseFleetFlags({})).not.toThrow();
   });
 
@@ -137,7 +136,7 @@ describe('upgrade --all', () => {
 
   it('a source phase that stops touches no project and fails the run; --rebuild-cli is never suggested together with --all', async () => {
     const source: SourcePhase<unknown> = {
-      steps: [{ id: 'cli', status: 'failed', detail: 'checkout ahead' }], ok: false, sync: null, cli: null, continued: null,
+      steps: [{ id: 'cli', status: 'failed', detail: 'checkout ahead' }], ok: false, cli: null, continued: null,
       stop: { reason: 'checkout ahead', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all --timeout 60 --now --rebuild-cli' },
     };
     const { f, calls } = ops([proj('a', 'alpha')], { a: result('a') }, { source });
