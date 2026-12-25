@@ -141,12 +141,6 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
 });
 
 describe('validation', () => {
-  it('rejects unknown fields with dotted path', () => {
-    const e = fail(() => resolve({ defaults: defaults(), project: { execution: { maxWorkers: 3 } } }));
-    expect(e.code).toBe('INVALID_CONFIG');
-    expect(e.message).toContain('execution.maxWorkers: unknown field');
-  });
-
   it('rejects model ids and base branches that could inject into frontmatter or git argv', () => {
     const d = defaults();
     for (const m of ['sonnet\ntools: Agent', 'opus # x']) {
@@ -169,19 +163,15 @@ describe('validation', () => {
     expect(fail(() => resolve({ defaults: d, project: { communication: { progress: 'stages' } } })).message).toContain('communication.progress');
   });
 
-  it('rejects wrong types with dotted path', () => {
-    const e = fail(() => resolve({ defaults: defaults(), local: { execution: { maxActiveTasks: 'four' } } }));
-    expect(e.message).toContain('execution.maxActiveTasks');
-    expect(e.message).toContain('local configuration');
-  });
-
   it.each([
-    [{ execution: { maxEngineers: 4 } }, 'execution.maxEngineers'],
-    [{ models: { default: 'gpt' } }, 'models.default'],
-  ])('rejects conflicting settings %j', (project, path) => {
-    const e = fail(() => resolve({ defaults: defaults(), project }));
+    ['an unknown field', { project: { execution: { maxWorkers: 3 } } }, ['execution.maxWorkers: unknown field']],
+    ['a wrong type', { local: { execution: { maxActiveTasks: 'four' } } }, ['execution.maxActiveTasks', 'local configuration']],
+    ['more engineers than tasks', { project: { execution: { maxEngineers: 4 } } }, ['execution.maxEngineers']],
+    ['a default model outside the allowed ones', { project: { models: { default: 'gpt' } } }, ['models.default']],
+  ])('rejects %s with its dotted path', (_name, layers, texts) => {
+    const e = fail(() => resolve({ defaults: defaults(), ...layers }));
     expect(e.code).toBe('INVALID_CONFIG');
-    expect(e.message).toContain(path);
+    for (const text of texts) expect(e.message).toContain(text);
   });
 });
 
@@ -236,10 +226,8 @@ describe('layering and provenance', () => {
   });
 });
 
-describe('models.effort and models.coordinator', async () => {
-  const { validateConfig } = await import('../src/config/resolve.js');
-  const { defaults: d } = await import('./helpers.js');
-  const base = () => { const c = d(); c.models = { ...c.models, default: 'claude-opus-5-5', allowed: ['claude-opus-5-5', 'sonnet', 'opus', 'haiku'] }; return c; };
+describe('models.effort and models.coordinator', () => {
+  const base = () => { const c = defaults(); c.models = { ...c.models, default: 'claude-opus-5-5', allowed: ['claude-opus-5-5', 'sonnet', 'opus', 'haiku'] }; return c; };
 
   it('accepts a full model id, effort levels and an allowed coordinator model', () => {
     for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
@@ -248,22 +236,20 @@ describe('models.effort and models.coordinator', async () => {
     expect(validateConfig(base(), 'x').models.effort).toBeUndefined();
   });
 
-  it('accepts per-role effort (all keys optional) and rejects unknown roles or levels', () => {
+  it('accepts per-role effort (all keys optional)', () => {
     const roles = { engineer: 'low', engineerDeep: 'high', tester: 'medium', reviewer: 'medium', coordinator: 'medium' } as const;
     expect(validateConfig({ ...base(), models: { ...base().models, effort: 'medium', effortByRole: roles } }, 'x').models.effortByRole).toEqual(roles);
     expect(validateConfig({ ...base(), models: { ...base().models, effortByRole: {} } }, 'x').models.effortByRole).toEqual({});
     expect(validateConfig(base(), 'x').models.effortByRole).toBeUndefined();
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effortByRole: { planner: 'low' } } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effortByRole: { engineer: 'tiny' } } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
-  it('rejects unknown effort levels and a coordinator model outside models.allowed', () => {
-    expect(() => validateConfig({ ...base(), models: { ...base().models, effort: 'extreme' } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(() => validateConfig({ ...base(), models: { ...base().models, coordinator: 'gpt-x' } }, 'x')).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  it('rejects unknown effort levels or roles and a coordinator model outside models.allowed', () => {
+    for (const bad of [{ effort: 'extreme' }, { effortByRole: { planner: 'low' } }, { effortByRole: { engineer: 'tiny' } }, { coordinator: 'gpt-x' }]) {
+      expect(fail(() => validateConfig({ ...base(), models: { ...base().models, ...bad } }, 'x')).code, JSON.stringify(bad)).toBe('INVALID_CONFIG');
+    }
   });
 
-  it("this repository's .minions/config.json validates (Opus 5.5 workers at medium effort)", async () => {
-    const { readFileSync } = await import('node:fs');
+  it("this repository's .minions/config.json validates (Opus 5.5 workers at medium effort)", () => {
     const raw = JSON.parse(readFileSync(new URL('../.minions/config.json', import.meta.url), 'utf8'));
     const cfg = validateConfig({ ...raw, git: { ...raw.git, identity: { name: 'x', email: 'x@example.com' } } }, '.minions/config.json');
     expect(cfg.models).toMatchObject({ default: 'claude-opus-5-5', effort: 'medium', selection: 'coordinator' });

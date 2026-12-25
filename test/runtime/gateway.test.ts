@@ -200,13 +200,9 @@ describe('gateway: /budget', () => {
     expect(parseBudgetCommand('/budget day 1.5m tokens')).toEqual({ kind: 'set-tokens', key: 'dailyTokens', tokens: 1_500_000 });
     expect(parseBudgetCommand('/budget task 500k')).toEqual({ kind: 'set-tokens', key: 'taskTokens', tokens: 500_000 });
     expect(parseBudgetCommand('/budget task 4000000 tokens')).toEqual({ kind: 'set-tokens', key: 'taskTokens', tokens: 4_000_000 });
-    expect(parseBudgetCommand('/budget task 0 tokens')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget task 5 dollars')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget day 1 2 3')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget task 0')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget task -3')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget week 5')).toMatchObject({ kind: 'usage' });
-    expect(parseBudgetCommand('/budget day')).toMatchObject({ kind: 'usage' });
+    for (const bad of ['/budget task 0 tokens', '/budget task 5 dollars', '/budget day 1 2 3', '/budget task 0', '/budget task -3', '/budget week 5', '/budget day']) {
+      expect(parseBudgetCommand(bad), bad).toMatchObject({ kind: 'usage' });
+    }
     expect(parseBudgetCommand('/budgets')).toBeNull();
     expect(parseBudgetCommand('raise the /budget day 50')).toBeNull();
     expect(parseBudgetCommand('(edited) /budget day 50')).toBeNull();
