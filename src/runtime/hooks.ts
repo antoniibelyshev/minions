@@ -13,6 +13,7 @@ import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
 import { ack, pending } from './outbox.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
+import { maybeReadBlockPrompt, recordReadBlockPrompt, relativeReadAfterCd, relativeReadHint } from './read-block.js';
 import type { DispatchHold } from './dispatch-state.js';
 import { hookScope } from './session-scope.js';
 import { sessionStopGuard } from './session-stop.js';
@@ -497,6 +498,28 @@ export function preSshHook(input: unknown, hosts: readonly string[]): HookOutput
     + `For example: \`ssh ${host} 'nvidia-smi 2>&1 | head -20'\`. Rewrite the call and run it again.`);
 }
 
+// ---------------------------------------------------------------- the read block (PreToolUse and PermissionRequest, Bash)
+
+const bashCommand = (input: unknown): string | null =>
+  (isObj(input) && isObj(input.tool_input) && typeof input.tool_input.command === 'string' ? input.tool_input.command : null);
+
+/** Sandboxed sessions and workers: a relative path read after `cd` is denied with a hint instead of ending in a prompt (read-block.ts). */
+export function preReadHook(input: unknown): HookOutput {
+  const command = bashCommand(input);
+  if (command === null) return deny('minions pre-read hook got no Bash command; refusing the call.');
+  const hit = relativeReadAfterCd(command);
+  return hit ? deny(relativeReadHint(hit)) : { reason: 'allow: no relative read after a directory change' };
+}
+
+/** The sandboxed terminal session is about to ask about a Bash call: counts it when the read block may be why. Never decides. */
+export async function permissionRequestHook(input: unknown, load: PermissionRequestLoader): Promise<HookOutput> {
+  const command = bashCommand(input);
+  if (command === null || !maybeReadBlockPrompt(command)) return { reason: 'prompt: not counted' };
+  recordReadBlockPrompt((await load()).db);
+  return { reason: `prompt: counted for the read block: ${command.slice(0, 500)}` };
+}
+export type PermissionRequestLoader = () => Promise<{ db: RuntimeDb }>;
+
 // ---------------------------------------------------------------- pre-file (PreToolUse, file tools)
 
 /** File tools that write, each with the input fields that hold its target path. */
@@ -911,7 +934,7 @@ async function readStdin(timeoutMs = 5000): Promise<string> {
   });
 }
 
-export type HookKind = 'session-start' | 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain' | 'prompt';
+export type HookKind = 'session-start' | 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'pre-read' | 'permission-request' | 'drain' | 'prompt';
 
 /** Set by the dispatcher in a headless worker's environment (docs/design/autonomy.md Decision 1). */
 export const WORKER_LEASE_ENV = 'MINIONS_WORKER_LEASE';
@@ -930,10 +953,10 @@ export function asWorkerInput(input: unknown, env: NodeJS.ProcessEnv = process.e
 }
 
 /** Hooks that allow on unreadable input or an internal error (the others fail closed). */
-const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt' || kind === 'session-start';
+const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt' || kind === 'session-start' || kind === 'permission-request';
 
 /** Entry point for `minions hook stop|pre-agent|pre-telegram|drain`: reads stdin, prints the decision, never throws, exits 0. */
-export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader, stdinText?: string): Promise<HookOutput> {
+export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader | PermissionRequestLoader, stdinText?: string): Promise<HookOutput> {
   let out: HookOutput;
   try {
     const text = stdinText ?? (await readStdin());
@@ -946,6 +969,7 @@ export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | S
       if (kind !== 'stop') input = asWorkerInput(input);
       out = kind === 'session-start' ? { reason: `allow: ${await markReady(runtimePaths()) ? 'coordinator ready' : 'not a coordinator launch'}` }
         : kind === 'prompt' ? await promptNoticesHook(load as NoticesLoader) : kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
+        : kind === 'pre-read' ? preReadHook(input) : kind === 'permission-request' ? await permissionRequestHook(input, load as PermissionRequestLoader)
         : kind === 'pre-ssh' ? preSshHook(input, (await (load as SshLoader)()).sshHosts)
         : kind === 'stop' ? await stopHook(input, load as HookLoader) : preAgentHook(input);
     }

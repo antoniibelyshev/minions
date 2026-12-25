@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { HOOK_SETTINGS_TIMEOUT_S, HOOK_WRAPPER_TIMEOUT_S, TELEGRAM_HOOK_COMMAND } from '../../src/runtime/coordinator.js';
 import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { PRE_BASH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND } from '../../src/runtime/hooks.js';
+import { PRE_READ_HOOK_COMMAND } from '../../src/runtime/read-block.js';
 import { FAKE_MINIONS, hasCoreutilsTimeout, runHookCommand, withHangGuard } from '../helpers.js';
 
 // Tester (task-2.5): adversarial probes of the shell wrappers around the fail-closed PreToolUse hooks.
@@ -193,5 +194,16 @@ describe('pre-bash shell filter: MINIONS_SECRETS_DIR expansion (task-114)', () =
   it('forwards the call to minions (none installed here: exit 2, fails closed)', () => {
     const call = bash('cat "$MINIONS_SECRETS_DIR/github-token"', { ...sub, cwd: process.cwd() });
     expect(runHookCommand(PRE_BASH_HOOK_COMMAND, null, JSON.stringify(call)).status).toBe(2);
+  });
+});
+
+describe('pre-read shell entry (task-302)', () => {
+  it('starts node only for a call that names cd or pushd, and then blocks when minions is missing, crashes or hangs', () => {
+    const run = (command: string, minions: string | null, entry = PRE_READ_HOOK_COMMAND) => runHookCommand(entry, minions, JSON.stringify(bash(command)));
+    expect(run('npm test', null)).toMatchObject({ status: 0, stdout: '' });
+    for (const command of ['cd x && cat a', 'cd\tx && cat a', 'pushd x']) expect(run(command, null).status, command).toBe(2);
+    expect(run('cd x && cat a', FAKE_MINIONS.crash).status).toBe(2);
+    expect(run('cd x && cat a', '#!/bin/sh\nsleep 30\n', withHangGuard(PRE_READ_HOOK_COMMAND, { guard: 'perl', seconds: 1 })).status).toBe(2);
+    expect(JSON.parse(run('cd x && cat a', FAKE_MINIONS.deny).stdout).hookSpecificOutput.permissionDecision).toBe('deny');
   });
 });
