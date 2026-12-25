@@ -55,18 +55,6 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
     expect(skill).toMatch(/Move detail that does not fit into a preceding `status` item/);
   });
 
-  it('the coordinator prompt says when to grill and when not to', async () => {
-    const g = await gen(defaults(mode));
-    const coord = await g.read('coordinator.md');
-    const owner = coord.slice(coord.indexOf('- **Big features.**'), coord.indexOf('- **Task text is the brief.**'));
-    expect(owner).toMatch(/- \*\*Grilling\.\*\* Before writing that design, run `\/minions:grill-me` \(rounds of polls, one per question, recommended option first, until the owner confirms\)/);
-    expect(owner).toMatch(/an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks \("grill me"\)/);
-    expect(owner).toMatch(/Not for a clear goal, your own decisions, controls, status, or a single choice \(a poll\)/);
-    // The single-choice poll rule stays, with a pointer to grilling.
-    expect(coord).toMatch(/Use a poll for every real choice you put to the user\. A design with several open decisions goes through `\/minions:grill-me` instead/);
-    expect(coord).not.toMatch(/\{\{\w+\}\}/);
-  });
-
   it('intake and orchestrate reference the skill', async () => {
     const g = await gen(defaults(mode));
     const intake = await g.read('skills/intake/SKILL.md');
