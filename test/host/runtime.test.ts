@@ -118,11 +118,12 @@ describe('runtime selection is host-controlled', () => {
     const repo = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true });
     const text = formatInit(r);
-    // The deferred-features list names containers on purpose; every other line is runtime-specific.
-    const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|companion containers/.test(l));
+    // The communication line names `minions auth telegram` on purpose.
+    const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|^Communication:/.test(l));
     expect(own.join('\n')).not.toMatch(/container|BotFather|minions auth telegram|DM your bot|pair/i);
+    expect(r.plan.unavailable.features).toContain('companion services'); // still deferred, still reported
     expect(text).toContain('Claude authorization: login: your Claude Code login on this Mac');
-    expect(text).toMatch(/Communication: auto \(terminal: the host runtime has no Telegram\)/);
+    expect(text).toMatch(/Communication: auto \(Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal\)/);
     expect(r.plan.writes.map((w) => w.path)).not.toContain(projectPaths(r.plan.projectId).composeYaml);
     // applied: no compose.yaml, no Telegram next steps
     const applied = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });

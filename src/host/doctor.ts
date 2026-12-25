@@ -341,7 +341,7 @@ export async function runDoctor(opts: {
   add('node', nodeVersionOk(process.version) ? 'ok' : 'fail', `host Node ${process.version} (requires >= 22.13)`,
     nodeVersionOk(process.version) ? undefined : 'Install Node 22.13 or newer.');
 
-  // A project of the removed Docker runtime is refused (host-only-runtime.md H3); its read-only checks still run.
+  // A project set up for Docker is refused (host-only-runtime.md H3); its read-only checks still run.
   const pre = await projectForPath(opts.cwd).then((r) => loadProjectJson(r.projectId)).catch(() => null);
   const hostMode = !!pre && runtimeOf(pre) === 'host';
   if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));

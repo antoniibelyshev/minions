@@ -157,7 +157,7 @@ export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> 
   const exported = opts.dryRun ? null : (await opts.exportRepo()).changes;
   const r = await fastForwardHost(git, {
     repo: opts.repo, branch, target, label: '--from-container', reflog: 'minions upgrade --from-container: fast-forward', rerun: 'minions upgrade --from-container', dryRun: !!opts.dryRun,
-    missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the container state.' : `The container has no ${opts.baseBranch} branch to take.`,
+    missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the runtime state.' : `The runtime has no ${opts.baseBranch} branch to take.`,
   });
   return { source: 'container', ...r, exported };
 }
@@ -346,7 +346,7 @@ export function spawnCli(cliPath: string, args: string[]): Promise<RunResult> {
  */
 async function logRange(s: SyncResult, repo: string, runner: Runner, log: (m: string) => void): Promise<void> {
   if (!s.from || !s.to) return;
-  log(`cli: not built in this run; review the commits fetched from the container (${short(s.from)}..${short(s.to)}):`);
+  log(`cli: not built in this run; review the commits fetched from the runtime (${short(s.from)}..${short(s.to)}):`);
   const r = await runner('git', [...HOST_GIT, 'log', '--oneline', '--no-decorate', '-n', '20', `${s.from}..${s.to}`], { cwd: repo, allowFailure: true, timeoutMs: 60_000 })
     .catch(() => null);
   const lines = r && r.code === 0 ? r.stdout.split('\n').filter(Boolean) : [];
@@ -432,7 +432,7 @@ export async function runSourcePhase<C>(opts: SourcePhaseOptions): Promise<Sourc
   if (moved || !opts.rebuildCli) {
     const s = out.sync;
     const why = moved
-      ? `${c.reason}; the checkout ${dryRun ? 'would be' : 'was just'} fast-forwarded to commits from the container (${s!.from?.slice(0, 12) ?? '?'}..${s!.to?.slice(0, 12) ?? '?'}), which are not built in the same run: review them (git diff --stat ${s!.from ?? ''} ${s!.to ?? ''}), then rerun with --rebuild-cli or run the command yourself`
+      ? `${c.reason}; the checkout ${dryRun ? 'would be' : 'was just'} fast-forwarded to commits from the runtime (${s!.from?.slice(0, 12) ?? '?'}..${s!.to?.slice(0, 12) ?? '?'}), which are not built in the same run: review them (git diff --stat ${s!.from ?? ''} ${s!.to ?? ''}), then rerun with --rebuild-cli or run the command yourself`
       : `${c.reason}; rebuilding runs the checkout's npm scripts and build on this host and installs the result globally: review the checkout, then rerun with --rebuild-cli or run the command yourself`;
     out.ok = false;
     if (dryRun) { push({ id: 'cli', status: 'planned', detail: `would stop: ${why}` }); return out; } // the real run would stop here

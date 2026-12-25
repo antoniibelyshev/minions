@@ -89,7 +89,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     const { out, code } = await run(['help', '--all']);
     expect(code).toBe(0);
     expect(listed(out, 'Advanced commands:')).toEqual([...ADVANCED_COMMANDS]);
-    expect(listed(out, 'Internal commands (used by the coordinator, agents and the container):')).toEqual([...INTERNAL_COMMANDS]);
+    expect(listed(out, 'Internal commands (used by the coordinator, agents and the runtime):')).toEqual([...INTERNAL_COMMANDS]);
     expect(out.indexOf('Commands:')).toBeLessThan(out.indexOf('Advanced commands:'));
     expect(out).not.toContain('git-credential');
     expect(out).not.toContain('minions help --all` for advanced');

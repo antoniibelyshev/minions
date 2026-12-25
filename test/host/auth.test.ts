@@ -91,11 +91,10 @@ describe('schema', () => {
 });
 
 describe('login method wording', () => {
-  it('names the container /login on Docker and the host\'s own Claude Code login on the host runtime', async () => {
+  it('names the host\'s own Claude Code login', async () => {
     const login = { method: 'login' } as const;
-    expect(auth.describeSource(login)).toMatch(/inside the container/);
-    expect(auth.describeSource(login, 'host')).toMatch(/your Claude Code login on this Mac/);
-    expect(auth.describeSource(login, 'host')).not.toMatch(/container/);
+    expect(auth.describeSource(login)).toMatch(/your Claude Code login on this Mac/);
+    expect(auth.describeSource(login)).not.toMatch(/container/);
     const { hostAuthChecks } = await import('../../src/host/doctor.js');
     const lines: string[] = [];
     await hostAuthChecks('p', login, (name, _s, detail) => { lines.push(`${name}: ${detail}`); });

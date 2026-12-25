@@ -1,4 +1,4 @@
-// host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project of the removed Docker runtime.
+// host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project set up for Docker.
 // Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and the migration steps.
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,7 +35,7 @@ describe('Docker projects are refused (INCOMPATIBLE_RUNTIME with the migration s
       expect(err).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', message: DOCKER_RUNTIME_REFUSED });
       const hint = (err as { hint: string }).hint;
       expect(hint).toMatch(new RegExp(`^Move it to the host runtime .*npm install -g minions@${LAST_DOCKER_VERSION.replace(/\./g, '\\.')}`));
-      for (const step of ['minions pause --drain', 'minions pull', 'minions export --state', 'minions down', 'minions runtime set host --yes',
+      for (const step of ['minions pause --drain', 'minions pull', 'minions export --state', 'minions down', 'switch the project to the host runtime (the command is in docs/design/host-only-runtime.md',
         'minions start --no-attach', 'minions import --state <archive>', 'minions resume', 'minions upgrade']) expect(hint).toContain(step);
       expect(hint).toContain(`docker volume rm ${Object.values(volumeNames(ID)).join(' ')}`);
     }

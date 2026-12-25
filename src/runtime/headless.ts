@@ -36,7 +36,7 @@ export type ReadText = (path: string) => Promise<string>;
 const defaultRead: ReadText = (p) => readFile(p, 'utf8');
 
 const SETUP_HINT = 'On the host: run `claude setup-token`, then `minions auth set login --headless-token` (the token is prompted without echo, or '
-  + 'piped with --stdin). A running container sees it at once; otherwise run `minions start`.';
+  + 'piped with --stdin). A running runtime sees it at once; otherwise run `minions start`.';
 
 /**
  * The credential of a headless run for this runtime's auth method (MINIONS_AUTH_METHOD, set by the host). The login

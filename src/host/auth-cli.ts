@@ -128,7 +128,7 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, headless: Head
     notes.push('Like the other mounted secrets it is readable by processes in the container; the worker hooks refuse tool calls that name the secrets dir.');
   }
   if (isKeyAuth(a)) {
-    notes.push('The key is readable by any process in the container (all agents share it).');
+    notes.push('The key is readable by any process in the runtime (all agents share it).');
     if (a.method === 'helper') notes.push('The helper command runs on the host with your user rights; it is stored only in host-side configuration.');
   }
   if (projectId) notes.push('`minions start` applies the new settings.');
@@ -294,7 +294,7 @@ export function formatAuthShow(r: AuthShowResult): string {
 export async function runAuthRefresh(deps: AuthDeps): Promise<{ projectId: string; method: string; refreshed: boolean; refreshedAt?: string; secretFile?: string; note?: string }> {
   const { projectId } = await projectForPath(deps.cwd);
   const a = authOf(await loadHostProject(projectId));
-  if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login inside the container)' };
+  if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login in Claude Code)' };
   const r = await refreshKey(projectId, a, { runner: deps.runner, env: deps.env });
   return { projectId, method: a.method, refreshed: true, ...r };
 }
@@ -309,7 +309,7 @@ export function registerAuth(program: Command, confirm: (plan: string) => Promis
   const auth = program.command('auth').description('Claude authorization (show/set/refresh), host-held Telegram/Codex credentials for this project, and the host-wide publisher bot');
 
   auth.command('show')
-    .description('Show the method, source, container env (masked) and secret file status; never the key')
+    .description('Show the method, source, runtime env (masked) and secret file status; never the key')
     .option('--global', 'show the global default for new projects')
     .action(action(async (o: { global?: boolean }, cmd: Command) => {
       requireMode('host');
@@ -342,10 +342,10 @@ export function registerAuth(program: Command, confirm: (plan: string) => Promis
         d.dryRun ? 'Dry run: nothing was changed.' : 'Saved.',
         ...(d.provisioned ? [`Key provisioned at ${d.provisioned.refreshedAt} (value not shown).`] : []),
         ...(d.removedKeyFile ? ['Removed the previously provisioned key file.'] : []),
-        ...(d.headless?.stored ? [`Stored the headless Claude token (${d.headless.kind}, value not shown) in ${d.headless.backend}; headless runs get it as ${d.headless.envName}. ${d.headless.appliedToRunningContainer ? `Updated ${CONTAINER.claudeHeadlessTokenFile} in the running container.` : d.headless.restartRequired ? 'The running container has no secrets mount; run `minions start` to recreate it.' : `It is mounted at ${CONTAINER.claudeHeadlessTokenFile} on the next \`minions start\`.`}`] : []),
+        ...(d.headless?.stored ? [`Stored the headless Claude token (${d.headless.kind}, value not shown) in ${d.headless.backend}; headless runs get it as ${d.headless.envName}. ${d.headless.appliedToRunningContainer ? `Updated ${CONTAINER.claudeHeadlessTokenFile} in the running runtime.` : d.headless.restartRequired ? 'The running runtime does not have it yet; run `minions start`.' : `It is mounted at ${CONTAINER.claudeHeadlessTokenFile} on the next \`minions start\`.`}`] : []),
         ...(d.headless && !d.headless.stored ? [d.headless.removed ? 'Removed the headless Claude token.' : 'No headless Claude token was stored.'] : []),
         ...d.warnings.map((w) => `warning: ${w}`),
-        ...(!d.dryRun && d.plan.scope === 'project' ? ['Run `minions start` to apply it to the container.'] : []),
+        ...(!d.dryRun && d.plan.scope === 'project' ? ['Run `minions start` to apply it to the runtime.'] : []),
       ].join('\n') });
     }));
 

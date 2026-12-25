@@ -1,6 +1,6 @@
 // `minions uninstall`: removes only manifest files unchanged since generation; keeps the host runtime data
-// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project of the removed
-// Docker runtime is not stopped; its data volume names are printed (host-only-runtime.md H3).
+// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project set up for
+// Docker is not stopped; its data volume names are printed (host-only-runtime.md H3).
 import { readdir, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
@@ -29,7 +29,7 @@ export interface UninstallResult {
   dryRun: boolean;
   removed: string[];
   kept: { path: string; reason: string }[];
-  /** Docker volumes of a project of the removed Docker runtime (never deleted here; printed for `docker volume rm`). */
+  /** Docker volumes of a project set up for Docker (never deleted here; printed for `docker volume rm`). */
   volumesKept: string[];
   runtime: 'docker' | 'host';
   /** Host runtime workspace/state (<project>/host): kept unless --delete-data. */

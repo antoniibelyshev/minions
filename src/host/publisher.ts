@@ -589,7 +589,7 @@ export async function runtimeHandle(project: ProjectJson, opts: { timeoutMs?: nu
     if (!(await host.prepared().catch(() => false))) return null;
     return { exec: (args, input) => host.exec(args, { allowFailure: true, timeoutMs, input }), exportTarget: { repoPath: project.repoPath, target: host.transferTarget() } };
   }
-  return null; // a project of the removed Docker runtime is never reached (host-only-runtime.md H3)
+  return null; // a project set up for Docker is never reached (host-only-runtime.md H3)
 }
 
 /** Project config for publishing: mode and deploy key from the host's project and local config (never the overlay). */

@@ -1604,7 +1604,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
         : await stopStuckCoordinator(deps.lock, stuck, { proc: deps.proc, alive: deps.lockAlive, sleep: deps.sleep, termWaitMs: deps.stuckTermWaitMs, killWaitMs: deps.stuckKillWaitMs });
       if (!r.released) {
         throw new MinionsError('CONFLICT', `The previous coordinator (pid ${stuck}) did not exit after the restart's tmux kill-session${r.signalled.length ? ` and ${r.signalled.join(', ')}` : ''}${r.verified ? '' : '; it could not be verified as this project\'s coordinator wrapper, so it was not signalled'}. The coordinator was not relaunched, and no coordinator session is running.`,
-          'Inspect it in the container (`ps -ef`). `minions down` then `minions start` restarts the container with a fresh coordinator.', { pid: stuck, signalled: r.signalled });
+          'Inspect it (`ps -ef`). `minions down` then `minions start` restarts the runtime with a fresh coordinator.', { pid: stuck, signalled: r.signalled });
       }
       reason += `; the previous coordinator (pid ${stuck}) did not exit in time and was stopped (${r.signalled.join(', ') || 'it exited meanwhile'})`;
     }
@@ -1755,7 +1755,7 @@ export async function probeRuntime(cfg?: Pick<MinionsConfig, 'models' | 'coordin
   if (help.code !== 0 || missing.length) {
     throw new MinionsError('INCOMPATIBLE_RUNTIME',
       `Claude Code ${ver.stdout.trim()} does not support required flags: ${missing.join(', ') || '(claude --help failed)'}.`,
-      'Use the Claude Code version pinned by the minions image (see docs/compatibility.md).');
+      'Use the Claude Code version minions is tested with (see docs/compatibility.md).');
   }
   const tmux = await exec('tmux', ['-V'], { allowFailure: true, timeoutMs: 10_000 });
   if (tmux.code !== 0) {
