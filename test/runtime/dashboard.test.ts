@@ -1,13 +1,13 @@
 // `minions status --dashboard`: the model from a fixture DB, both layouts of the renderer, and the CLI wiring.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Task, TaskStatus } from '../../src/backlog/types.js';
 import { collectDashboard, formatDuration, renderDashboard, type DashboardModel } from '../../src/runtime/dashboard.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { writeHolds, type HoldKind } from '../../src/runtime/dispatch-state.js';
 import { defaults } from '../helpers.js';
+import { runRegistered } from '../run-cli.js';
 import { FakeBacklog, tmp } from './fixtures.js';
 
 // Unit tier: no subprocess for the plain status report.
@@ -193,17 +193,7 @@ describe('renderDashboard', () => {
 describe('minions status --dashboard', () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); delegated.mockClear(); });
 
-  async function run(...args: string[]): Promise<string> {
-    const program = new Command().exitOverride().option('--json');
-    register(program);
-    let out = '';
-    const sink = (s: string | Uint8Array) => { out += String(s); return true; };
-    vi.spyOn(process.stdout, 'write').mockImplementation(sink);
-    vi.spyOn(process.stderr, 'write').mockImplementation(sink);
-    vi.spyOn(process, 'exit').mockImplementation((() => { throw new Error('exit'); }) as typeof process.exit);
-    try { await program.parseAsync(['node', 'minions', 'status', ...args]); } catch (e) { if ((e as Error).message !== 'exit') throw e; } finally { vi.restoreAllMocks(); }
-    return out;
-  }
+  const run = async (...args: string[]) => (await runRegistered(register, ['status', ...args])).out;
 
   it('prints the dashboard or, with --json, the model; plain status keeps its report', async () => {
     const root = tmp('minions-dashboard-cli-');

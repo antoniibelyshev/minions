@@ -158,11 +158,12 @@ export async function publishingChecks(project: ProjectJson, deps: { host?: Serv
     return out;
   }
   const onHub = ref.botId.startsWith('hub:'); // the hub is paired with the owner
+  const authCommand = `minions auth publisher${onHub ? ' --hub' : ''}`; // without --hub it asks for a bot token
   out.push({ name: 'publish', status: owner || onHub ? 'ok' : 'warn', detail: `publisher ${botLabel(ref.botId)} (${backendLabel(ref.backend)}); owner ${owner ?? '(unset)'}; publish.mode ${settings.mode}; remote ${remote}`,
     ...(owner || onHub ? {} : { hint: 'Set your numeric Telegram user id: `minions defaults set telegram.owner <id>`; until then the publisher accepts no one.' }) });
   const host = deps.host ?? serviceHost({ runner: deps.runner });
   const svc = await serviceState(host);
-  out.push({ name: 'publish.service', status: svc.active === 'running' ? 'ok' : 'warn', detail: svc.detail, ...(svc.active === 'running' ? {} : { hint: 'Run `minions auth publisher` again to (re)install and start it.' }) });
+  out.push({ name: 'publish.service', status: svc.active === 'running' ? 'ok' : 'warn', detail: svc.detail, ...(svc.active === 'running' ? {} : { hint: `Run \`${authCommand}\` again to (re)install and start it.` }) });
   const hb = await readHeartbeat();
   if (!hb) {
     out.push({ name: 'publish.auth', status: 'warn', detail: 'the publisher has not reported yet (no heartbeat)', hint: 'Check the service log: <MINIONS_HOME>/publisher/publisher.log (macOS) or `journalctl --user -u minions-publisher` (Linux).' });
@@ -171,7 +172,7 @@ export async function publishingChecks(project: ProjectJson, deps: { host?: Serv
   if (hb.state !== 'running') out.push({ name: 'publish.process', status: 'warn', detail: `publisher ${hb.state}: ${hb.detail} (at ${hb.at})` });
   const facts = hb.projects[project.projectId]?.auth ?? pushAuthFacts(remote, { SSH_AUTH_SOCK: hb.sshAuthSock ? 'set' : undefined }, settings.deployKey);
   out.push({ name: 'publish.auth', status: facts.ok ? 'ok' : 'warn', detail: `as the publisher service sees it: ${facts.detail}`,
-    ...(facts.ok ? {} : { hint: 'Under launchd/systemd the service may not see your ssh-agent: load your key into the session agent, rerun `minions auth publisher` from a shell whose SSH_AUTH_SOCK is a stable socket, or set a repo-scoped deploy key: `minions settings set publish.deployKey <absolute path>`.' }) });
+    ...(facts.ok ? {} : { hint: `Under launchd/systemd the service may not see your ssh-agent: load your key into the session agent, rerun \`${authCommand}\` from a shell whose SSH_AUTH_SOCK is a stable socket, or set a repo-scoped deploy key: \`minions settings set publish.deployKey <absolute path>\`.` }) });
   const last = hb.projects[project.projectId]?.lastError;
   if (last) out.push({ name: 'publish.last', status: 'warn', detail: `last problem: ${last}` });
   return out;

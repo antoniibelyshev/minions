@@ -263,8 +263,8 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       step({ id: 'telegram', status: 'failed', detail: `no Telegram topic: ${errFix(e, 'could not create it')}`, later: `Run ${cmds.setup} again.` });
     }
   } else if (hostRuntime) {
-    step({ id: 'telegram', status: 'skipped', detail: `the host runtime has no Telegram (no user plugins or MCP servers); the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
-      later: `Telegram needs the Docker runtime: ${cmds.inRepo('minions runtime set docker')}.` });
+    step({ id: 'telegram', status: 'skipped', detail: `setup asks for no bot token; without a stored one the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
+      later: `Set up Telegram with ${cmds.inRepo('minions auth telegram')} (a bot of its own) or ${cmds.inRepo('minions auth telegram --hub')} (this machine's telegram-hub).` });
   } else {
     if (interactive) say('  Optional: talk to the coordinator from your phone through a Telegram bot of your own; without it you use the terminal.');
     type TgAction = 'keep' | 'change' | 'disable' | 'setup' | 'reuse' | 'skip';
@@ -460,7 +460,7 @@ function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJso
   // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
   if (init.plan.runtime === 'host') {
     if (topic) would('telegram', 'would create the project\'s Telegram topic');
-    else steps.push({ id: 'telegram', status: 'skipped', detail: 'the host runtime has no Telegram; the coordinator runs in the terminal' });
+    else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
     would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
     would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
     would('container', 'would prepare the host runtime (no Docker; agents run as your macOS user)');

@@ -157,8 +157,8 @@ describe('minions setup', () => {
     expect(rt.calls).toEqual([]);
     expect(existsSync(env.home) ? allFiles(env.home) : []).toEqual([]);
     expect(existsSync(repoPaths(repo).dir)).toBe(false);
-    // init writes the host runtime, which has no Telegram step; every other step is planned.
-    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/host runtime has no Telegram/) });
+    // init writes the host runtime, whose setup asks for no bot token; every other step is planned.
+    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/setup asks for no bot token/) });
     expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);
     expect(formatSetup(r)).not.toMatch(/BotFather|inside the container|minions auth telegram/);
     expect(r.pairing).toEqual([]);
@@ -181,12 +181,12 @@ describe('minions setup', () => {
     expect(r.steps.some((s) => s.id === 'coordinator')).toBe(false);
   });
 
-  it('host runtime: Telegram is skipped (no plugins there) and the steps name the host runtime', async () => {
+  it('host runtime: Telegram is skipped, naming `minions auth telegram`, and the steps name the host runtime', async () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     rt.runtime.kind = async () => 'host';
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN } });
-    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('host runtime has no Telegram') });
+    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('setup asks for no bot token'), later: expect.stringMatching(/minions auth telegram`.*minions auth telegram --hub`/) });
     expect(await readTelegramToken(r.projectId)).toBeNull();
     expect(r.pairing).toEqual([]);
   });

@@ -1,6 +1,5 @@
 // `minions defaults show|set|unset` (host only): <MINIONS_HOME>/defaults.json, the answers `minions init` takes instead
-// of asking. Claude authorization reuses `minions auth set --global` (buildAuth); the runtime default stays with
-// `minions runtime set --global`.
+// of asking. Claude authorization reuses `minions auth set --global` (buildAuth); the runtime default is only shown.
 import { basename } from 'node:path';
 import { Argument, type Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
@@ -63,12 +62,12 @@ export function formatDefaults(v: DefaultsView): string {
   return [
     `Defaults for new projects (${v.path}):`,
     `  auth            ${show(v.auth)}`,
-    `  runtime         ${show(v.runtime)}  (\`minions runtime set --global\`)`,
+    `  runtime         ${show(v.runtime)}`,
     `  git.name        ${show(v.git.name)}`,
     `  git.email       ${show(v.git.email)}`,
     `  telegram.owner  ${show(v.telegram.owner)}`,
-    `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group)`,
-    `  projects.dir    ${v.projects.dir}  (\`new project\` in the group's General)`,
+    `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group; not needed on telegram-hub)`,
+    `  projects.dir    ${v.projects.dir}  (\`new project\` in the server's telegram-hub topic, or in the group's General)`,
     `  intake          ${show(v.intake)}  (\`minions defaults intake here\`)`,
   ].join('\n');
 }

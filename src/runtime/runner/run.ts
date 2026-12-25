@@ -102,7 +102,7 @@ export async function assertRunAllowed(leaseId: string, deps: RunnerDeps): Promi
   const { db, config } = deps;
   const callerEnv = deps.callerEnv ?? process.env;
   if (callerEnv.MINIONS_WORKER_LEASE) throw deny('A worker cannot start workers (MINIONS_WORKER_LEASE is set).');
-  if (callerEnv.MINIONS_RUNTIME === 'host') throw new MinionsError('PRECONDITION', 'Process harnesses run only in the Docker runtime; the host runtime refuses them.', 'Switch with `minions runtime set docker`.');
+  if (callerEnv.MINIONS_RUNTIME === 'host') throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
   const active = db.activeLeases();
   const cwd = deps.callerCwd ?? process.cwd();
   if (active.some((l) => l.worktree && inside(l.worktree, cwd))) throw deny('`minions work run` is refused from inside a lease worktree (a worker cannot start workers).', 'Run it from the coordinator.');

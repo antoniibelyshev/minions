@@ -924,7 +924,7 @@ export function register(program: Command): void {
     .action(action(async (o: { refresh?: boolean }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'Process harnesses run only in the Docker runtime; the host runtime refuses them.', 'Switch with `minions runtime set docker`.');
+        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
       }
       const paths = runtimePaths();
       const c = containerPaths();
@@ -943,7 +943,7 @@ export function register(program: Command): void {
     .action(action(async (leaseId: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
       if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'Process harnesses run only in the Docker runtime; the host runtime refuses them.', 'Switch with `minions runtime set docker`.');
+        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
       }
       const paths = runtimePaths();
       const c = containerPaths();

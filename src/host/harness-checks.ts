@@ -60,6 +60,6 @@ export function harnessChecks(view: HarnessView, probe: WorkProbeReport | { erro
 /** When the probe cannot run: host runtime (D9: container only), container down, or Docker unavailable. */
 export function harnessSkipChecks(view: HarnessView, why: 'host-runtime' | 'not-running' | 'no-docker'): Check[] {
   return view.processHarnesses.map((id): Check => why === 'host-runtime'
-    ? { name: `harness.${id}`, status: 'fail', detail: 'process harnesses run only in the Docker runtime (the host runtime refuses them)', hint: 'Switch with `minions runtime set docker`, or set the roles back to the claude harness.' }
+    ? { name: `harness.${id}`, status: 'fail', detail: 'the host runtime refuses process harnesses', hint: 'Set the roles back to the claude harness with `minions settings` (Agents).' }
     : { name: `harness.${id}`, status: 'warn', detail: why === 'not-running' ? 'skipped: container not running' : 'skipped: Docker unavailable' });
 }

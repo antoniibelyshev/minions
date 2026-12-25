@@ -335,27 +335,35 @@ export class PublisherCore {
     }
   }
 
+  /** Sends a prompt just added to `st`. If that fails, `before` is restored, so the next pass asks again (as in scanApprovals). */
+  private async sendPrompt(st: PublisherState, prompt: Prompt, before: Prompt[], text: string, kb: InlineKeyboard): Promise<void> {
+    // Saved before sending: a press can never arrive for a prompt this process does not know.
+    await this.state.save(st);
+    try { prompt.messageId = await this.say(text, kb); }
+    catch (e) { st.prompts = before; await this.state.save(st); throw e; }
+  }
+
   private async ask(st: PublisherState, project: PublisherProject, plan: PublishPlan, o: { requestId: string | null; tasks: string[]; summary: string | null }): Promise<void> {
     const mode = await this.o.ops.mode(project);
     const nonce = this.nonce();
     const text = promptText({ project: project.name, base: plan.base, sha: plan.sha, commits: plan.commits, tasks: o.tasks, mode, summary: o.summary, subjects: plan.subjects, remoteUrl: plan.remoteUrl });
     const prompt: PublishPrompt = { kind: 'publish', nonce, projectId: project.projectId, requestId: o.requestId, base: plan.base, sha: plan.sha, mode, commits: plan.commits, tasks: o.tasks,
       summary: o.summary, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
-    // Saved before sending: a press can never arrive for a prompt this process does not know. A newer prompt replaces the asked one of its kind.
+    // A newer prompt replaces the asked one of its kind.
+    const before = st.prompts;
     st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && kindOf(p) === 'publish'));
     st.prompts.push(prompt);
-    await this.state.save(st);
-    prompt.messageId = await this.say(text, keyboard(nonce));
+    await this.sendPrompt(st, prompt, before, text, keyboard(nonce));
     this.log(`publisher: ${project.name}: asked about ${plan.sha} (${o.requestId ?? '/publish'})`);
   }
 
   private async askUpgrade(st: PublisherState, project: PublisherProject, r: ChangeRequestView): Promise<void> {
     const what = requestSummary({ ...upgradePayloadOf(r.payload) }, 'upgrade');
     const prompt: UpgradePrompt = { kind: 'upgrade', nonce: this.nonce(), projectId: project.projectId, requestId: r.id, what, summary: r.reason, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
+    const before = st.prompts;
     st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && p.kind === 'upgrade'));
     st.prompts.push(prompt);
-    await this.state.save(st);
-    prompt.messageId = await this.say(upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
+    await this.sendPrompt(st, prompt, before, upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
     this.log(`publisher: ${project.name}: asked about upgrade request ${r.id}`);
   }
 
@@ -553,8 +561,7 @@ export class PublisherCore {
       const text = promptText({ project: project.name, base: open.base, sha: open.sha, commits: open.commits, tasks: open.tasks, mode: open.mode, summary: open.summary, subjects: [], remoteUrl: null });
       if (open.messageId !== null) await this.edit(open.messageId, `${project.name}: asked again below.`);
       open.nonce = nonce;
-      await this.state.save(st);
-      open.messageId = await this.say(text, keyboard(nonce));
+      await this.sendPrompt(st, open, st.prompts.filter((p) => p !== open), text, keyboard(nonce));
       await this.state.save(st);
       return;
     }

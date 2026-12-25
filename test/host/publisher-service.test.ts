@@ -11,10 +11,11 @@ import {
 } from '../../src/host/credentials.js';
 import {
   installPublisherService, launchdPlist, publisherProgram, removePublisherService, serviceEnvironment, serviceHost, serviceState, stableAgentSocket,
-  systemdUnit, takePublisherLock, type ServiceHost,
+  systemdUnit, takePublisherLock, writeHeartbeat, type ServiceHost,
 } from '../../src/host/publisher-service.js';
 import { telegramCredentialCheck } from '../../src/host/doctor.js';
-import { enablePublishing } from '../../src/host/publisher-cli.js';
+import type { ProjectJson } from '../../src/host/project.js';
+import { enablePublishing, publishingChecks } from '../../src/host/publisher-cli.js';
 import { loadRegistry, saveRegistry, setTopic } from '../../src/host/registry.js';
 import { projectTopic } from '../../src/telegram/topic.js';
 import { pushAuthFacts, isSshUrl } from '../../src/host/publish.js';
@@ -160,6 +161,15 @@ describe('publisher token', () => {
     expect(logs.filter((l) => /publishing is off/.test(l))).toEqual(['host service: publishing is off: no publisher bot token (`minions auth publisher`)']);
     expect(logs.filter((l) => !/publishing is off/.test(l)).every((l) => /boom pass failed: boom/.test(l))).toBe(true);
     expect(await readHeartbeat()).toMatchObject({ state: 'waiting', detail: expect.stringMatching(/no publisher bot token/) });
+  });
+
+  it.each([['a bot of its own', PUB_TOKEN, '`minions auth publisher`'], ['telegram-hub', `thub_${'k'.repeat(32)}`, '`minions auth publisher --hub`']])('doctor hints the command of %s', async (_name, token, command) => {
+    await provisionPublisherToken({ token });
+    await writeHeartbeat({ version: 1, pid: 1, startedAt: 'now', at: 'now', state: 'running', detail: '', botId: null, sshAuthSock: false, projects: {} });
+    const { host } = fakeHost('darwin', (cmd) => (cmd === 'git' ? { stdout: 'git@example.com:me/app.git\n' } : {}));
+    const project = { projectId: '66666666-6666-4666-8666-666666666666', repoPath: '/r/app' } as ProjectJson;
+    const checks = await publishingChecks(project, { host, runner: host.runner });
+    for (const name of ['publish.service', 'publish.auth']) expect(checks.find((c) => c.name === name)?.hint).toContain(command);
   });
 
   it('push credentials as the service sees them', () => {

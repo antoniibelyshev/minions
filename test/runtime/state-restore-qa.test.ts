@@ -4,7 +4,6 @@
 // listed as skipped in the manifest while similar names are archived, and repeated restores keep 3 copies.
 import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { register } from '../../src/runtime/commands.js';
 import { openDb, type RuntimeDb } from '../../src/runtime/db.js';
@@ -12,6 +11,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { createStateBackup, parseStateBackup, PRE_RESTORE_KEEP } from '../../src/runtime/state-backup.js';
 import { readFileSync } from 'node:fs';
 import { defaults } from '../helpers.js';
+import { runJson } from '../run-cli.js';
 import { tmp } from './fixtures.js';
 // Unit tier: git and (on macOS) process liveness run on fakes (./fake-git.ts, ./fake-process-facts.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -31,20 +31,7 @@ beforeAll(() => {
 });
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
-async function run(...args: string[]): Promise<{ ok: boolean; data?: any; error?: { code: string; message: string; hint?: string; details?: any } }> {
-  const program = new Command();
-  program.exitOverride();
-  program.option('--json');
-  register(program);
-  const out: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process.stderr, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process, 'exit').mockImplementation(((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c }); }) as typeof process.exit);
-  try { await program.parseAsync(['node', 'minions', ...args, '--json']); } catch (e) {
-    if ((e as { exitCode?: number }).exitCode === undefined) throw e;
-  } finally { vi.restoreAllMocks(); }
-  return JSON.parse(out.join('').trim().split('\n').pop()!);
-}
+const run = (...args: string[]) => runJson(register, args);
 
 const insertLease = (d: RuntimeDb, id: string, task: string) =>
   d.exec(`INSERT INTO leases (id, task_id, role, attempt, config_revision, started_at, status) VALUES (?, ?, 'engineer', 1, 3, '2026-10-23T00:00:00Z', 'active')`, id, task);

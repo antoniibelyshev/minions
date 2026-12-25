@@ -6,18 +6,7 @@ import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import type { WorkProbeReport } from '../../src/runtime/sandbox/probe.js';
 import type { SelfTestReport } from '../../src/runtime/sandbox/selftest.js';
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), 'coordinator\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 /** Until task-14.2 adds `harnesses` to the schema, a test injects it into the loaded effective config. */
 const injected: { harnesses?: unknown; roles?: Record<string, unknown> } = {};
@@ -90,8 +79,8 @@ describe('harnessChecks', () => {
     expect(parseWorkProbe({ code: 0, stdout: JSON.stringify({ ok: true, data: report() }), stderr: '' })).toEqual(report());
   });
 
-  it('skips: host runtime fails (process harnesses need Docker), container down or Docker missing warns', () => {
-    expect(harnessSkipChecks(view, 'host-runtime')[0]).toMatchObject({ status: 'fail', detail: expect.stringContaining('only in the Docker runtime') });
+  it('skips: host runtime fails (it refuses process harnesses), container down or Docker missing warns', () => {
+    expect(harnessSkipChecks(view, 'host-runtime')[0]).toMatchObject({ status: 'fail', detail: 'the host runtime refuses process harnesses', hint: expect.stringContaining('minions settings') });
     expect(harnessSkipChecks(view, 'not-running')[0]).toMatchObject({ status: 'warn', detail: 'skipped: container not running' });
     expect(harnessSkipChecks(view, 'no-docker')[0]).toMatchObject({ status: 'warn', detail: 'skipped: Docker unavailable' });
   });
