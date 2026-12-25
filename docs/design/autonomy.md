@@ -1310,3 +1310,17 @@ mode, because the launch loads no user settings (`--setting-sources=`).
 - **The bypass warning** is skipped only when the project is in `bypassPermissions` and the owner accepted it for good in
   their own user settings (`skipDangerousModePermissionPrompt: true`). minions never sets that itself.
 - **A failure changes nothing:** without a readable `.claude.json`, or when its lock stays taken, Claude Code asks as before.
+
+## Decision 33. The minions server on telegram-hub (owner request, 2026-12-25)
+
+Status: **built (src/host/server-hub.ts).** Amends Decision 17, which gave the publisher a bot of its own. The owner already
+runs telegram-hub, with one bot for every project, and wants no second bot and no group.
+
+- **What still protects a push.** Decision 17's separate bot kept its token from the agents. On the hub three things do that:
+  the server has its own key, in the same host-only store; the sandbox denies `~/.telegram-hub` and that store; and the hub
+  delivers a tap only to the project that sent the button. The nonce, the stored commit and the second check before the
+  push are unchanged.
+- **Who the owner is.** The hub accepts one paired Telegram account, so `telegram.owner` is not needed.
+- **What is weaker.** An agent outside the sandbox (`coordinator.sandbox false`) could read the server's key and reword a
+  question, though not press its button. Such an agent already acts as the owner's user (Decision 31).
+- **Opt-in.** A bot of its own and a bound group work as before.

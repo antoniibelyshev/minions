@@ -240,6 +240,18 @@ package, outside `src/`: about +60. The per-project bot code this replaces goes 
 3. Keep the package's own poller, lock and pairing? *Recommended: yes*, for the standalone plugin. Minions stops using
    them after the last migration.
 
+### The server on telegram-hub
+
+Built (autonomy.md Decision 33). `minions auth publisher --hub` stores a telegram-hub key in the publisher's slot. The server
+is then the hub project `fleet`, and the hub does what this section describes: it polls the one bot, and splits topics.
+
+- `src/host/server-hub.ts` turns the publisher's messages, edits and buttons into hub calls, and hub events into the updates
+  `PublisherCore` and `handleGeneral` already read. Neither has a second version. `topic-hub.ts` does not run.
+- A project on the hub has its own hub key and no `topicId`; `layout: "checkout"` alone marks it as the server's.
+- `new project`, `minions setup` and `minions upgrade --server` accept "the server is on the hub" where they need a bound
+  group. The first two register the project with the hub; the migration requires that it is registered.
+- An event is acknowledged before it is handled, so a crash can lose a tap but never repeat one. The owner taps again.
+
 ## S3. Agents work from the owner's checkout
 
 **Problem today.** Agents work in a private clone. The owner needs `minions pull` to see their commits, and hand-made
@@ -676,7 +688,7 @@ minions last.
 
 `--server` is a temporary option of an existing command; the last task deletes it.
 
-1. **Preflight, no writes.** The server runs, a group is bound, the repository passes the
+1. **Preflight, no writes.** The server runs, a group is bound (or the server and the project use telegram-hub), the repository passes the
    [checks](#unsafe-states), the sandbox probe passes, and there is room for the backup.
 2. **Pause and wait** for workers, jobs and the integrator, as sleep does. Then stop the team.
 3. **Back up** into `<project>/exports/`: the existing `export --state` archive, plus a git bundle of all refs of the

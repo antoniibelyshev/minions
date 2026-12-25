@@ -37,6 +37,9 @@ export const GENERAL_HELP = [
   'Questions about publishing, upgrades and merges arrive here. To talk to a project, write in its topic.',
 ].join('\n');
 
+/** The same list on telegram-hub: there is no group to check. */
+const HUB_HELP = GENERAL_HELP.replace('Commands in General,', 'Commands in this topic,').replace(/^\/here.*\n/m, '');
+
 const HERE = /^\/here(?:@\w+)?$/i;
 const UPDATE = /^\/?update(?:@\w+)?$/i;
 
@@ -94,8 +97,8 @@ async function sleepOrWake(name: string, arg: string, o: { core: PublisherCore; 
   return name === 'sleep' ? sleepFromGeneral(project, d) : wakeFromGeneral(project, d, o.queue, (text) => o.core.notify(text));
 }
 
-/** One message of the owner in General of the bound group. An edit or a message without text is not a command. */
-export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; queue: BackgroundQueue; api: Pick<BotApi, 'callRetry'>; here: () => Promise<string> }): Promise<void> {
+/** One message of the owner in General of the bound group, or in the server's topic on telegram-hub (`api` null). An edit or a message without text is not a command. */
+export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore; queue: BackgroundQueue; api: Pick<BotApi, 'callRetry'> | null; here?: () => Promise<string> }): Promise<void> {
   const text = u.message?.text?.trim();
   if (!text) return;
   const create = /^\/?new(?:@\w+)?\s+project(?:\s+(.*))?$/is.exec(text);
@@ -107,5 +110,5 @@ export async function handleGeneral(u: TelegramUpdate, o: { core: PublisherCore;
   if (UPDATE.test(text)) {
     return o.core.notify(await updateFromGeneral(await realOps().projects()).catch((e: unknown) => `The update was not recorded: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`));
   }
-  await o.core.notify(redact(name ? await status(arg.trim()) : HERE.test(text) ? await o.here() : GENERAL_HELP));
+  await o.core.notify(redact(name ? await status(arg.trim()) : o.here && HERE.test(text) ? await o.here() : o.api ? GENERAL_HELP : HUB_HELP));
 }

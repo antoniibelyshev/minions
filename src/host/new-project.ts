@@ -16,6 +16,8 @@ import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
 import { repoState } from '../runtime/team-base.js';
 import { expandHome, loadDefaults, projectsDir } from './auth.js';
+import { connectHubProject } from '../telegram/hub-client.js';
+import { loadCredentialRefs, provisionTelegramToken, publisherOnHub } from './credentials.js';
 import { discover } from './discovery.js';
 import { runInit } from './install.js';
 import type { BackgroundQueue } from './publisher.js';
@@ -32,8 +34,18 @@ const recordFile = (name: string) => join(hostRoot(), 'service', 'new', `${name}
 const refuse = (message: string, hint?: string) => new MinionsError('PRECONDITION', message, hint);
 const words = (e: unknown) => displayText(redact([(e as Error)?.message ?? String(e), (e as MinionsError)?.hint].filter(Boolean).join(' ')).slice(0, 600));
 
-/** The project's topic in the bound group, created unless it has one; its link. */
-export async function createTopic(api: Pick<BotApi, 'callRetry'>, projectId: string, name: string): Promise<string> {
+/** Whether the project talks through telegram-hub. */
+export const projectOnHub = async (projectId: string): Promise<boolean> => !!(await loadCredentialRefs(projectId)).telegram?.botId.startsWith('hub:');
+
+/** The project's topic, created unless it has one, and where it is: in the bound group, or on telegram-hub (`api` null). */
+export async function createTopic(api: Pick<BotApi, 'callRetry'> | null, projectId: string, name: string): Promise<string> {
+  if (!api) {
+    if (!(await projectOnHub(projectId))) {
+      const repoPath = (await loadRegistry()).projects[projectId]!.repoPath;
+      await provisionTelegramToken({ projectId, repoPath, token: (await connectHubProject({ name, path: repoPath })).credential });
+    }
+    return `the topic ${name} in your chat with the hub's bot`;
+  }
   const group = (await loadDefaults()).telegram?.group;
   if (!group) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
   let topicId = await topicIdOf(projectId);
@@ -51,7 +63,7 @@ async function check(name: string, given?: string): Promise<{ path: string; resu
   const d = await loadDefaults();
   const missing = [...(d.claudeAuth ? [] : ['auth login']), ...(d.git?.name ? [] : ['git.name <name>']), ...(d.git?.email ? [] : ['git.email <email>'])];
   if (missing.length) throw refuse(`Something is not set. On the host, run ${missing.map((m) => `\`minions defaults set ${m}\``).join(' and ')}.`);
-  if (!d.telegram?.group) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
+  if (!d.telegram?.group && !(await publisherOnHub())) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
 
   const asked = given === undefined ? join(projectsDir(d), name) : expandHome(given);
   if (!isAbsolute(asked)) throw refuse('The path must start with / or ~/.');
@@ -81,7 +93,7 @@ async function check(name: string, given?: string): Promise<{ path: string; resu
   return { path, resume };
 }
 
-type Tools = { api: Pick<BotApi, 'callRetry'>; deps: Pick<SleepDeps, 'start' | 'handle'> };
+type Tools = { api: Pick<BotApi, 'callRetry'> | null; deps: Pick<SleepDeps, 'start' | 'handle'> };
 /** The steps after the check, in the design's order; returns the topic's link. */
 async function create(name: string, path: string, isNew: boolean, o: Tools): Promise<string> {
   await ensureDir(join(hostRoot(), 'service'), 0o700);

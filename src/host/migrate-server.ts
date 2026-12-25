@@ -19,9 +19,10 @@ import { DB_NAME, STATE_BACKUP_DIRS } from '../runtime/state-backup.js';
 import { repoState, saveTeam, TEAM_META } from '../runtime/team-base.js';
 import { parseWorktreeList } from '../runtime/worktree.js';
 import { loadDefaults } from './auth.js';
-import { readPublisherToken } from './credentials.js';
+import { publisherOnHub, readPublisherToken, readTelegramToken } from './credentials.js';
+import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
 import { projectJsonBytes, writeGenerated } from './install.js';
-import { createTopic } from './new-project.js';
+import { createTopic, projectOnHub } from './new-project.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { serviceHost, serviceState } from './publisher-service.js';
 import { loadRegistry, setAutostart, setSleeping, topicIdOf, updateRegistry } from './registry.js';
@@ -33,8 +34,8 @@ export interface MigrateDeps {
   host: HostRuntime;
   sleep: SleepDeps;
   serverRunning(): Promise<boolean>;
-  /** The group's bot; throws when it has no stored token. */
-  api(): Promise<Pick<BotApi, 'callRetry'>>;
+  /** The group's bot, or null when the server uses telegram-hub; throws when it has no stored token. */
+  api(): Promise<Pick<BotApi, 'callRetry'> | null>;
   /** Why the sandbox does not work for the owner's repository; null: it does. */
   sandboxProblem(): Promise<string | null>;
   freeBytes(dir: string): Promise<number>;
@@ -51,6 +52,7 @@ export function realMigrateDeps(p: ProjectJson, o: Pick<MigrateDeps, 'confirm' |
     async api() {
       const cred = await readPublisherToken();
       if (!cred) throw refuse('the bot of the group has no stored token', 'Run `minions auth publisher`.');
+      if (parseHubCredential(cred.token)) return null;
       return new BotApi({ token: cred.token, errors: {
         auth: { message: 'Telegram rejected the token of the group\'s bot.', hint: 'Store it again with `minions auth publisher`.' }, conflict: { message: 'Another process polls the bot.', hint: 'Try again.' } } });
     },
@@ -93,7 +95,9 @@ async function preflight(p: ProjectJson, d: MigrateDeps): Promise<void> {
   const remotes = await remotesWithPassword(p.repoPath);
   if (remotes.length) throw refuse(`the URL of remote ${remotes.join(', ')} contains a password or token, which agents could read`, 'Use a credential helper or SSH: `git remote set-url <name> <url without it>`.');
   if (!(await d.serverRunning())) throw refuse('the minions server does not run', 'Run `minions start` outside a repository, or see `minions doctor`.');
-  if (!(await loadDefaults()).telegram?.group) throw refuse('no Telegram group is bound', 'Send /here in the General topic of your group.');
+  if (await publisherOnHub()) {
+    if (!(await projectOnHub(p.projectId))) throw refuse('it is not connected to telegram-hub, which the server uses', 'Run `minions auth telegram --hub` first.');
+  } else if (!(await loadDefaults()).telegram?.group) throw refuse('no Telegram group is bound', 'Send /here in the General topic of your group.');
   await d.api();
   if (!(await d.host.prepared()) || !existsSync(d.host.paths.repo)) throw refuse('its team was never started', 'Run `minions start --no-attach` first.');
   const sandbox = await d.sandboxProblem();
@@ -197,7 +201,7 @@ async function replaceWorkspace(p: ProjectJson, host: HostRuntime, undo: Undo): 
 }
 
 /** Step 6: the topic, then the layout, whose write is the switch. Returns the topic's link. */
-async function switchOver(p: ProjectJson, api: Pick<BotApi, 'callRetry'>, undo: Undo): Promise<string> {
+async function switchOver(p: ProjectJson, api: Pick<BotApi, 'callRetry'> | null, undo: Undo): Promise<string> {
   const id = p.projectId, file = projectPaths(id).projectJson;
   const [topicId, project] = [await topicIdOf(id), await loadProjectJson(id)];
   undo.push(async () => {
@@ -252,8 +256,17 @@ export async function migrateToServer(p: ProjectJson, d: MigrateDeps, o: { dryRu
     throw failure;
   }
   // Step 7. The project has moved: a failure here is only told.
-  const tell = async () => api.callRetry('sendMessage', { chat_id: Number((await loadDefaults()).telegram?.group), message_thread_id: await topicIdOf(id),
-    text: `${name} now lives here. The old bot no longer answers.${awake ? '' : ` It is asleep: send "wake ${name}" in General.`}` });
+  const asleep = awake ? '' : ` It is asleep: send "wake ${name}" ${api ? 'in General' : 'to the server\'s topic'}.`;
+  const tell = async () => {
+    if (!api) {
+      const hub = parseHubCredential(await readTelegramToken(id) ?? '');
+      if (!hub) throw new Error('its telegram-hub key could not be read');
+      await new HubClient(hub).send(`${name} runs on the minions server now.${asleep}`);
+      return;
+    }
+    await api.callRetry('sendMessage', { chat_id: Number((await loadDefaults()).telegram?.group), message_thread_id: await topicIdOf(id),
+      text: `${name} now lives here. The old bot no longer answers.${asleep}` });
+  };
   for (const step of awake ? [start, tell] : [tell]) await step().catch((e: unknown) => result.problems!.push((e as Error)?.message ?? String(e)));
   return result;
 }

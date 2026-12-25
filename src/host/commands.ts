@@ -21,6 +21,7 @@ import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
+import { projectOnHub } from './new-project.js';
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
@@ -110,7 +111,8 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
     },
     async launchCoordinator() {
       // Without a topic the session starts when the user attaches (`minions start`).
-      const topic = await topicIdOf(up().project.projectId) !== undefined;
+      const { projectId, layout } = up().project;
+      const topic = await topicIdOf(projectId) !== undefined || (!!layout && await projectOnHub(projectId));
       const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);

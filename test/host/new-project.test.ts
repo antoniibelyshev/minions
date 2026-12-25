@@ -11,7 +11,7 @@ vi.mock('../../src/plugin/generate.js', async () => {
 });
 
 const { loadDefaults, saveDefaults } = await import('../../src/host/auth.js');
-const { provisionPublisherToken } = await import('../../src/host/credentials.js');
+const { loadCredentialRefs, provisionPublisherToken } = await import('../../src/host/credentials.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { runInit } = await import('../../src/host/install.js');
 const { GOALS_QUESTION, newProject } = await import('../../src/host/new-project.js');
@@ -32,7 +32,7 @@ beforeEach(async () => {
 afterEach(() => { vi.unstubAllEnvs(); env.cleanup(); });
 
 /** General with a fake Telegram and team; `fail` names the step that fails. */
-function general() {
+function general(onHub = false) {
   const s = { fail: '', topics: [] as unknown[], starts: [] as string[], asked: [] as string[] };
   const send = async (args: string) => {
     const jobs: (() => Promise<void>)[] = [];
@@ -40,7 +40,7 @@ function general() {
     const answer = await newProject(args, {
       queue: { add: (job) => { jobs.push(job); }, busy: () => jobs.length > 0 },
       tell: async (t) => { told.push(t); },
-      api: { callRetry: async (method, body) => {
+      api: onHub ? null : { callRetry: async (method, body) => {
         if (s.fail === 'topic') throw new Error('Bad Request: not enough rights');
         s.topics.push([method, body]);
         return { message_thread_id: 77 };
@@ -195,4 +195,32 @@ it('setup keeps the old kind without a group, and for a project that already has
     const { entry, project } = await only();
     expect([entry.topicId, entry.autostart, project.layout]).toEqual([undefined, undefined, undefined]);
   }
+});
+
+it('with the server on telegram-hub the project gets a hub topic of its own, once', async () => {
+  const hub = join(env.root, 'hub');
+  mkdirSync(join(hub, 'keys'), { recursive: true });
+  writeFileSync(join(hub, 'keys', '_admin.key'), 'admin\n');
+  writeFileSync(join(hub, 'keys', 'blog.key'), `thub_${'b'.repeat(32)}\n`);
+  vi.stubEnv('TELEGRAM_HUB_DIR', hub);
+  const added: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
+    if (String(url).endsWith('/admin/projects')) added.push(JSON.parse(String(init.body)));
+    return Response.json({ name: 'blog', created: true, bot: 'hub_bot', paired: true });
+  });
+  try {
+    await saveDefaults({ ...await loadDefaults(), telegram: undefined });
+    await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
+    const g = general(true);
+    g.fail = 'start';
+    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/not finished: .*no tmux/)]);
+    g.fail = '';
+    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/^blog is ready: the topic blog in your chat with the hub's bot/)]);
+  } finally { vi.unstubAllGlobals(); }
+  const { entry, project } = await only();
+  expect(entry).toMatchObject({ autostart: true });
+  expect(entry).not.toHaveProperty('topicId');
+  expect(project.layout).toBe('checkout');
+  expect((await loadCredentialRefs(project.projectId)).telegram?.botId).toMatch(/^hub:/);
+  expect(added).toHaveLength(1);
 });

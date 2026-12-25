@@ -35,7 +35,9 @@ import { hostRuntimePaths, publisherPaths } from '../core/paths.js';
 import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type BotApiOptions, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
-import { readPublisherToken } from './credentials.js';
+import { publisherOnHub, readPublisherToken } from './credentials.js';
+import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
+import { HUB_CHAT, HUB_SERVER_CONSUMER, HubBot, hubUpdate } from './server-hub.js';
 import { HOST_GIT } from './discovery.js';
 import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
@@ -218,7 +220,7 @@ export function findProject<P extends { projectId: string; name: string }>(proje
 export interface PublisherCoreOptions {
   bot: PublisherBot;
   ownerId: number;
-  /** Where questions go and presses count: the bound group (its General topic); default the owner's private chat. */
+  /** Where questions go and presses count: the bound group (its General topic), or HUB_CHAT on telegram-hub; default the owner's private chat. */
   chat?: number;
   ops: PublisherOps;
   /** Merge approvals: signing and the runtime (tests fake them). */
@@ -829,7 +831,8 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
       let credError: string | null = null;
       const cred = await readPublisherToken().catch((e: unknown) => { credError = redact((e as Error).message); return null; });
       const { owner, group } = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram ?? {};
-      if (!cred || !owner) {
+      const onHub = !!cred && !!parseHubCredential(cred.token); // paired there: no owner id needed
+      if (!cred || (!owner && !onHub)) {
         const why = credError ?? (!cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)');
         // One line per start (and per change of reason), never one per minute.
         if (offLogged !== why) { log(`host service: publishing is off: ${why}`); offLogged = why; }
@@ -840,7 +843,7 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
       }
       offLogged = null;
       const ended = new AbortController();
-      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: Number(owner), group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, queue, cliChanged, beat }).finally(() => ended.abort());
+      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: owner ? Number(owner) : -1, group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, queue, cliChanged, beat }).finally(() => ended.abort());
       if (code !== null) return code;
     }
   } finally { release(); }
@@ -852,6 +855,7 @@ async function serve(o: {
   token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
   ops: PublisherOps; passes: readonly ProjectPass[]; queue: BackgroundQueue; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
+  if (parseHubCredential(o.token)) return serveOnHub(o);
   const problem = o.group === null ? null : socketPathProblem();
   if (problem) { o.log(`publisher: not started: ${problem}`); await o.beat('error', problem, o.botId); return 1; }
   const bot: BotApiOptions = {
@@ -910,6 +914,47 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
       failures++;
       o.log(`publisher: ${redact(err.message ?? String(e))}`);
       await o.sleep(Math.min(retryAfterMs(e) ?? 5000 * failures, 120_000), o.signal);
+    }
+  }
+}
+
+/** The same loop on telegram-hub: the hub owns the bot and the topics, so nothing is routed here (server-hub.ts). */
+async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null> {
+  const hub = new HubClient({ ...parseHubCredential(o.token)!, consumer: HUB_SERVER_CONSUMER, fetch: o.fetch as typeof fetch | undefined });
+  const bot = new HubBot(hub);
+  const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: HUB_CHAT, ops: o.ops, log: o.log });
+  await core.moveQuestions();
+  let nextScan = 0;
+  let failures = 0;
+  let menu = false;
+  o.log('publisher: serving on telegram-hub');
+  for (;;) {
+    if (o.signal?.aborted) return 0;
+    if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
+    if (!(await publisherOnHub())) return null; // another credential was stored
+    try {
+      // Also while the hub is down: the teams are started and watched from here.
+      if (Date.now() >= nextScan) {
+        await runProjectPasses(await o.ops.projects(), o.passes, { publisher: core, log: o.log, queue: o.queue });
+        nextScan = Date.now() + POLL_REQUESTS_MS;
+        await o.beat('running', 'telegram-hub', o.botId, await authFacts(core, o.ops));
+      }
+      if (!menu) { await hub.setCommands(GENERAL_MENU); menu = true; }
+      for (const e of await hub.events(LONG_POLL_SECS, o.signal)) {
+        await hub.ack([e.id]); // before handling: a crash never replays a tap
+        const u = hubUpdate(e, o.ownerId);
+        if (!u) continue;
+        await (u.callback_query ? bot.tap(() => core.handleUpdate(u)) : handleGeneral(u, { core, queue: o.queue, api: null }))
+          .catch((err: unknown) => o.log(`publisher: hub event ${e.id}: ${redact((err as Error).message)}`));
+      }
+      failures = 0;
+    } catch (e) {
+      if (o.signal?.aborted) return 0;
+      const err = e as MinionsError;
+      o.log(`publisher: ${redact(err.message ?? String(e))}`);
+      if (err.code === 'AUTH_REQUIRED') { await o.beat('error', `${err.message} Run \`minions auth publisher --hub\` again.`, o.botId); await o.sleep(300_000, o.signal); return null; }
+      if (err.code === 'CONFLICT') await o.beat('conflict', err.message, o.botId);
+      await o.sleep(Math.min(5000 * ++failures, 60_000), o.signal);
     }
   }
 }

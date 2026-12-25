@@ -192,3 +192,96 @@ describe('publish questions', () => {
     expect(s.published).toEqual([SHA]);
   });
 });
+
+describe('on telegram-hub', () => {
+  const KEY = `thub_${'k'.repeat(32)}`;
+  type Ev = Record<string, unknown> & { type: string };
+  /** The service against a hub that keeps an event until it is acknowledged; a batch may be made from what was sent. */
+  function onHub(over: { requests?: ChangeRequestView[]; refuse?: (path: string) => number | undefined } = {}) {
+    const calls: { at: string; body: any }[] = [];
+    const published: string[] = [];
+    const plan = { base: 'main', sha: SHA, remote: 'origin', remoteUrl: 'git@example.com:o/shop.git', from: null, commits: 2, subjects: [], files: 1, hits: [], refusal: null };
+    const ops: PublisherOps = {
+      projects: async () => [{ projectId: SHOP, name: 'shop', repoPath: '/r/shop', baseBranch: 'main' }],
+      requests: async () => over.requests ?? [],
+      mark: async (_p, id, status) => { for (const r of over.requests ?? []) if (r.id === id) r.status = status; },
+      prepare: async () => ({ plan, tasks: [] }), mode: async () => 'direct',
+      publish: async (_p, pl) => { published.push(pl.sha); return { mode: 'direct', base: 'main', sha: pl.sha, ref: 'refs/heads/main', prUrl: null, checkout: null }; },
+    };
+    let n = 0;
+    const run = async (...batches: (() => Ev[])[]) => {
+      const ac = new AbortController();
+      const logs: string[] = [];
+      let waiting: Ev[] = [];
+      const fetch = (async (url: string | URL, init: RequestInit = {}) => {
+        const path = new URL(url).pathname.replace('/v1/', '');
+        const at = `${init.method ?? 'GET'} ${path}`;
+        expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${KEY}`);
+        const status = over.refuse?.(path);
+        if (status) return Response.json({ error: { code: 'AUTH_REQUIRED', message: 'unknown project key' } }, { status });
+        if (path === 'events') {
+          const next = batches.shift();
+          if (!next) ac.abort();
+          waiting = (next?.() ?? []).map((e) => ({ id: ++n, ts: '2026-12-25T10:00:00Z', message_id: n, ...e }));
+          return Response.json({ events: waiting });
+        }
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
+        calls.push({ at, body });
+        return Response.json(path === 'messages' ? { id: ++n + 1000, status: 'sent', message_ids: [n] } : {});
+      }) as typeof globalThis.fetch;
+      const code = await runPublisher({ fetch, ops, passes: [publishPass], signal: ac.signal, log: (l) => logs.push(l), cliChanged: () => false, sleep: async () => { ac.abort(); } });
+      return { code, logs };
+    };
+    const sent = () => calls.filter((c) => c.at === 'POST messages').map((c) => c.body);
+    const edits = () => calls.filter((c) => c.at.startsWith('PATCH messages/'));
+    const tap = (button: number): Ev => ({ type: 'button', data: sent().find((m) => m.buttons).buttons[0][button].data, source: { id: 1002 } });
+    return { calls, published, run, sent, edits, tap };
+  }
+  const request = (): ChangeRequestView => ({ id: 'cr_00000001', kind: 'publish', status: 'proposed', payload: { base: 'main', sha: SHA, tasks: [] }, reason: 'ready' }) as unknown as ChangeRequestView;
+  beforeEach(async () => { await provisionPublisherToken({ token: KEY }); await saveDefaults({}); }); // neither an owner id nor a group
+
+  it('answers the fleet commands, in and outside the topic, and offers no /here', async () => {
+    const h = onHub();
+    await h.run(() => [{ type: 'message', text: 'help' }, { type: 'command', name: 'here', args: '' }, { type: 'command', name: 'publish', args: '' }, { type: 'poll_answer' }]);
+    expect(h.sent().map((m) => m.text)).toEqual([expect.stringMatching(/^Commands in this topic/), expect.stringMatching(/^Commands in this topic/), expect.stringMatching(/shop/)]);
+    expect(h.sent()[0].text).not.toContain('/here');
+    expect(h.calls.filter((c) => c.at === 'PUT commands')).toHaveLength(1);
+    expect(h.calls.filter((c) => c.at === 'POST events/ack')).toHaveLength(4);
+  });
+
+  it('pushes the commit of the question on a tap, once', async () => {
+    const requests = [request()];
+    const h = onHub({ requests });
+    const { logs } = await h.run(() => [h.tap(0)], () => [h.tap(0)]);
+    expect(h.published, logs.join('\n')).toEqual([SHA]);
+    expect(requests[0]!.status).toBe('applied');
+    expect(h.edits().at(-1)!.body).toMatchObject({ text: expect.stringMatching(/published/), buttons: [] });
+    expect(h.sent().at(-1).text).toMatch(/expired or was superseded/); // the second tap is answered, not ignored
+  });
+
+  it('pushes nothing on "Not now", a made-up button or a typed one', async () => {
+    const h = onHub({ requests: [request()] });
+    await h.run(() => [{ type: 'button', data: `pub:${'0'.repeat(24)}`, source: { id: 1002 } }, { type: 'message', text: h.tap(0).data as string }, h.tap(1)]);
+    expect(h.published).toEqual([]);
+    expect(h.edits().at(-1)!.body.text).toMatch(/not published/);
+  });
+
+  it('asks again on the hub what was open in the chat of the bot before', async () => {
+    await provisionPublisherToken({ token: `${BOT}:${'A'.repeat(35)}` });
+    await saveDefaults({ telegram: { owner: String(OWNER) } });
+    const requests = [request()];
+    await service({ requests }).run([]);
+    await provisionPublisherToken({ token: KEY });
+    const h = onHub({ requests });
+    await h.run(() => []);
+    expect(h.sent()).toEqual([expect.objectContaining({ buttons: [expect.any(Array)] })]);
+    expect(h.edits()).toEqual([]); // its message ids mean nothing here
+    expect((await fileStateStore.load()).prompts).toHaveLength(1);
+  });
+
+  it('says what to run when the hub no longer knows the key', async () => {
+    const { logs } = await onHub({ refuse: () => 401 }).run(() => []);
+    expect(logs.join('\n')).toMatch(/unknown project key/);
+    expect(readFileSync(join(home.root, 'home', 'publisher', 'heartbeat.json'), 'utf8')).toMatch(/minions auth publisher --hub/);
+  });
+});

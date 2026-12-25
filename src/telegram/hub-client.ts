@@ -39,9 +39,12 @@ export interface HubEvent {
   name?: string; args?: string;
   poll_id?: string; question?: string; option_ids?: number[]; options?: string[];
   send_id?: number; error?: string;
+  /** A tap: what the button carried, and the hub's id of its message. */
+  data?: string; source?: { id: number };
 }
+export interface HubButton { text: string; data: string }
 export interface HubSent { id: number; status: 'sent' | 'queued' | 'sending' | 'failed' | 'deleted'; message_ids: number[]; error?: string; poll_id?: string }
-export interface HubSendOptions { reply_to?: number; idempotency_key?: string; wait?: number }
+export interface HubSendOptions { reply_to?: number; idempotency_key?: string; wait?: number; format?: 'markdown' | 'plain'; buttons?: HubButton[][] }
 
 /** `status` is the HTTP status; undefined when the hub could not be reached. */
 export class HubRequestError extends MinionsError {
@@ -81,6 +84,7 @@ export class HubClient {
   }
   poll(o: HubSendOptions & { question: string; options: string[]; multiple?: boolean }): Promise<HubSent> { return this.request('POST', 'polls', { json: o }); }
   closePoll(id: number): Promise<unknown> { return this.request('POST', `polls/${id}/close`, { json: {} }); }
+  edit(id: number, o: { text: string; format?: 'markdown' | 'plain'; buttons?: HubButton[][] }): Promise<unknown> { return this.request('PATCH', `messages/${id}`, { json: o }); }
   get(id: number): Promise<HubSent> { return this.request('GET', `messages/${id}`); }
   project(): Promise<{ name: string; bot: string | null; paired: boolean }> { return this.request('GET', 'project', { timeoutMs: 5000 }); }
   setCommands(commands: { command: string; description: string }[]): Promise<unknown> { return this.request('PUT', 'commands', { json: { commands } }); }

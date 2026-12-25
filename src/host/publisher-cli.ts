@@ -1,6 +1,10 @@
 // `minions auth publisher` and the publishing step of `minions setup` (docs/design/autonomy.md Decision 17): store the
 // host-wide publisher bot token and install (or restart) the publisher service; doctor's publishing checks.
 import type { Command } from 'commander';
+import { botLabel, connectHubProject, hubDir } from '../telegram/hub-client.js';
+import { ensureDir } from '../core/fsutil.js';
+import { publisherPaths } from '../core/paths.js';
+import { HUB_SERVER_PROJECT } from './server-hub.js';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
@@ -41,11 +45,17 @@ export async function enablePublishing(token: string, o: { verify?: boolean } & 
   const service = await installPublisherService(o.host ?? serviceHost(), { restart: true });
   const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner ?? null;
   const warnings = [...r.warnings, ...service.warnings];
-  if (!owner) warnings.push('no Telegram owner id is set, so the publisher accepts no one yet: `minions defaults set telegram.owner <your numeric Telegram user id>` (ask @userinfobot)');
+  if (!owner && !r.botId.startsWith('hub:')) warnings.push('no Telegram owner id is set, so the publisher accepts no one yet: `minions defaults set telegram.owner <your numeric Telegram user id>` (ask @userinfobot)');
   return { token: r, service, owner, warnings };
 }
 
 export function formatEnable(r: EnablePublishingResult): string {
+  if (r.token.botId.startsWith('hub:')) return [
+    `The minions server uses telegram-hub; its key is in ${backendLabel(r.token.backend)}.`,
+    `Server: ${r.service.action}${r.service.path ? ` (${r.service.path})` : ''}.`,
+    ...r.warnings.map((w) => `warning: ${w}`),
+    `Its topic is "${HUB_SERVER_PROJECT}", in your chat with the hub's bot. Send help in it for the commands (from outside it: /${HUB_SERVER_PROJECT} help); publish questions arrive there too.`,
+  ].join('\n');
   return [
     `Stored the publisher bot token for bot ${r.token.botId} in ${backendLabel(r.token.backend)}.`,
     r.token.verification ? `Verification: ${r.token.verification.status} - ${r.token.verification.detail}` : 'Not checked with Telegram (pass --verify to call getMe).',
@@ -67,9 +77,10 @@ export function registerAuthPublisher(auth: Command, io: AuthPublisherIO): Comma
     .description('Store the host-wide publisher bot token (Telegram-approved publishing; prompted without echo) and install the publisher service')
     .option('--stdin', 'read the token from piped stdin instead of the terminal prompt')
     .option('--verify', 'check the token with the Telegram Bot API (getMe) before storing it')
+    .option('--hub', 'use the telegram-hub service of this machine instead of a bot of its own')
     .option('--remove', 'delete the stored token and remove the publisher service')
     .option('--dry-run', 'show the guidance and what would be installed')
-    .action(action(async (o: { stdin?: boolean; verify?: boolean; remove?: boolean }, cmd: Command) => {
+    .action(action(async (o: { stdin?: boolean; verify?: boolean; hub?: boolean; remove?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       if (o.remove) {
@@ -77,6 +88,17 @@ export function registerAuthPublisher(auth: Command, io: AuthPublisherIO): Comma
         const service = await removePublisherService(serviceHost());
         const token = await removePublisherToken();
         emit({ token, service }, { json, human: () => `${token.removed ? `Removed the publisher bot token (${token.backend}).` : 'No publisher bot token was stored.'} Publisher service: ${service.action}.` });
+        return;
+      }
+      if (o.hub) {
+        if (o.stdin || o.verify) throw new MinionsError('PRECONDITION', '--hub takes the key from telegram-hub: it does not go with --stdin or --verify.');
+        if (dryRun) { emit({ dryRun: true, hub: hubDir() }, { json, human: () => `Would register the minions server as "${HUB_SERVER_PROJECT}" with telegram-hub (${hubDir()}), store its key in place of a bot token and install the service.` }); return; }
+        const path = publisherPaths().dir;
+        await ensureDir(path, 0o700);
+        const h = await connectHubProject({ name: HUB_SERVER_PROJECT, path });
+        const r = await enablePublishing(h.credential);
+        if (!h.paired) r.warnings.push('telegram-hub is not paired with your Telegram account yet: run `telegram-hub setup`');
+        emit(r, { json, human: formatEnable });
         return;
       }
       const guidance = publisherBotGuidance();
@@ -113,8 +135,9 @@ export async function publishingChecks(project: ProjectJson, deps: { host?: Serv
     out.push({ name: 'publish', status: 'warn', detail: `not set up: approved work is not pushed to ${remote} (publish.mode ${settings.mode})`, hint: 'Run `minions auth publisher` (a separate bot from BotFather), or keep publishing by hand: `minions pull && git push`.' });
     return out;
   }
-  out.push({ name: 'publish', status: owner ? 'ok' : 'warn', detail: `publisher bot ${ref.botId} (${backendLabel(ref.backend)}); owner ${owner ?? '(unset)'}; publish.mode ${settings.mode}; remote ${remote}`,
-    ...(owner ? {} : { hint: 'Set your numeric Telegram user id: `minions defaults set telegram.owner <id>`; until then the publisher accepts no one.' }) });
+  const onHub = ref.botId.startsWith('hub:'); // the hub is paired with the owner
+  out.push({ name: 'publish', status: owner || onHub ? 'ok' : 'warn', detail: `publisher ${botLabel(ref.botId)} (${backendLabel(ref.backend)}); owner ${owner ?? '(unset)'}; publish.mode ${settings.mode}; remote ${remote}`,
+    ...(owner || onHub ? {} : { hint: 'Set your numeric Telegram user id: `minions defaults set telegram.owner <id>`; until then the publisher accepts no one.' }) });
   const host = deps.host ?? serviceHost({ runner: deps.runner });
   const svc = await serviceState(host);
   out.push({ name: 'publish.service', status: svc.active === 'running' ? 'ok' : 'warn', detail: svc.detail, ...(svc.active === 'running' ? {} : { hint: 'Run `minions auth publisher` again to (re)install and start it.' }) });

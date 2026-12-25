@@ -682,7 +682,13 @@ minions down && minions start
 
 There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe`, `/dashboard` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
 
-The publisher's bot stays separate, because the hub's bot is reachable from every project.
+The minions server can use the same bot, instead of a publisher bot and a group:
+
+```sh
+minions auth publisher --hub       # once per Mac: registers the server as "fleet" and starts it
+```
+
+Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key. `minions upgrade --server` then needs no group, only that the project itself is on the hub.
 
 What you receive (the same on every channel). By default the coordinator reports at the feature level:
 

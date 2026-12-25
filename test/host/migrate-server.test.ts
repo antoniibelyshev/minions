@@ -12,6 +12,7 @@ vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] 
 
 import { hostRuntimePaths, projectPaths } from '../../src/core/paths.js';
 import { saveDefaults } from '../../src/host/auth.js';
+import { provisionPublisherToken, provisionTelegramToken } from '../../src/host/credentials.js';
 import { copyCommits, formatMigrate, migrateToServer, type MigrateDeps } from '../../src/host/migrate-server.js';
 import { loadProjectJson } from '../../src/host/project.js';
 import { loadRegistry, setAutostart } from '../../src/host/registry.js';
@@ -304,4 +305,26 @@ it('`minions upgrade --server` in the repository runs these checks, takes no oth
     expect(help).toContain('--server');
   }
   expect(existsSync(projectPaths(s.id).exportsDir) ? readdirSync(projectPaths(s.id).exportsDir) : []).toEqual([]);
+});
+
+it('moves a project of telegram-hub when the server is there too: no group and no topic id, and its own topic is told', async () => {
+  const s = await setup();
+  await saveDefaults({});
+  await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
+  s.deps.api = async () => null;
+  await expect(migrateToServer(s.project, s.deps)).rejects.toThrow(/not connected to telegram-hub/);
+  expect(s.seen).toEqual([]);
+
+  const key = `thub_${'p'.repeat(32)}`;
+  await provisionTelegramToken({ projectId: s.id, repoPath: s.repo, token: key });
+  const told: unknown[] = [];
+  vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+    told.push([new Headers(init.headers).get('authorization'), JSON.parse(String(init.body)).text]);
+    return Response.json({ id: 1, status: 'sent', message_ids: [1] });
+  });
+  try { await migrateToServer(s.project, s.deps); } finally { vi.unstubAllGlobals(); }
+  expect((await loadProjectJson(s.id)).layout).toBe('checkout');
+  expect((await loadRegistry()).projects[s.id]).not.toHaveProperty('topicId');
+  expect(told).toEqual([[`Bearer ${key}`, expect.stringMatching(/runs on the minions server now/)]]);
+  expect(s.seen).toEqual(['confirm', 'down with 0 workers', 'start']);
 });
