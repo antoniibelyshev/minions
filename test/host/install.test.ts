@@ -44,6 +44,9 @@ function listFiles(dir: string): string[] {
   return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
 }
 
+/** Program and argv of the recorded runner calls, without the env: its PATH may hold a checkout path that names docker. */
+const commandsOf = (calls: unknown[][]) => calls.map((c) => c.slice(0, 2));
+
 describe('init', () => {
   it('is idempotent on rerun (no writes, same manifest)', async () => {
     const repo = makeRepo(env.root);
@@ -221,7 +224,7 @@ describe('init', () => {
     expect(existsSync(paths.composeYaml)).toBe(false);
     expect(existsSync(paths.configJson)).toBe(true);
     expect(u.volumesKept).toEqual([]); // a host project has no Docker volumes
-    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker'); // no compose down (host-only-runtime.md B9)
+    expect(JSON.stringify(commandsOf(runner.mock.calls))).not.toContain('docker'); // no compose down (host-only-runtime.md B9)
     expect(formatUninstall(u)).not.toMatch(/Container|docker volume rm/);
     expect((await loadRegistry()).projects[r.plan.projectId]).toBeUndefined();
     expect(fsStatus(repo).join('\n')).toBe('');
@@ -239,6 +242,6 @@ describe('init', () => {
     const u = await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
     expect(existsSync(runtimeDir)).toBe(false);
     expect(u.volumesKept).toEqual([]);
-    expect(JSON.stringify(runner.mock.calls)).not.toContain('docker');
+    expect(JSON.stringify(commandsOf(runner.mock.calls))).not.toContain('docker');
   });
 });

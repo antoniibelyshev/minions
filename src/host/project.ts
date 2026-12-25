@@ -9,7 +9,7 @@ import { projectPaths, repoPaths, volumeNames } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { ClaudeAuthSchema } from './auth.js';
 
-/** Fields of the removed Docker runtime that a project.json of an earlier minions holds: dropped on read, never written. */
+/** Docker settings that a project.json of an earlier minions holds: dropped on read, never written. */
 const DOCKER_FIELDS = ['imageTag', 'container'] as const;
 const withoutDockerFields = (v: unknown) => {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return v;
@@ -35,7 +35,7 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
   claudeAuth: ClaudeAuthSchema.optional(),
   /**
    * Agent runtime (host-only, like claudeAuth; docs/design/host-only-runtime.md H2): `init` writes "host", the only
-   * runtime. Absent or "docker" = a project set up for the removed Docker runtime, which requireHostProject refuses.
+   * runtime. Absent or "docker" = a project set up for Docker (no longer supported), which requireHostProject refuses.
    */
   runtime: z.enum(['docker', 'host']).optional(),
   /** "checkout": the agents work from the owner's repository and land on minions/<base> (docs/design/minions-server.md). Absent: the private clone. */
@@ -45,14 +45,14 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
 }).strict());
 export type ProjectJson = z.infer<typeof ProjectJsonSchema>;
 
-/** "docker" only for a project of the removed Docker runtime (runtime absent or "docker"); see requireHostProject. */
+/** "docker" only for a project set up for Docker (runtime absent or "docker"); see requireHostProject. */
 export type RuntimeKind = 'docker' | 'host';
-/** 'host' only for an explicit "host" (H2): a missing field means a project set up for the Docker runtime. */
+/** 'host' only for an explicit "host" (H2): a missing field means a project set up for Docker. */
 export const runtimeOf = (p: { runtime?: RuntimeKind }): RuntimeKind => (p.runtime === 'host' ? 'host' : 'docker');
 
-/** The last minions release that runs the Docker runtime (the migration steps need it). */
+/** The last minions release that runs projects in Docker (the migration steps need it). */
 export const LAST_DOCKER_VERSION = '0.1.0';
-export const DOCKER_RUNTIME_REFUSED = 'This project uses the Docker runtime, which this minions version no longer supports.';
+export const DOCKER_RUNTIME_REFUSED = 'This project was set up for Docker, which this minions version no longer supports.';
 
 /** The migration steps for a Docker project (docs/design/host-only-runtime.md, "Migration of a Docker project"). */
 export function dockerMigrationHint(projectId: string): string {
@@ -60,14 +60,14 @@ export function dockerMigrationHint(projectId: string): string {
   return [
     `Move it to the host runtime with the last Docker-capable release, from the repository checkout: npm install -g minions@${LAST_DOCKER_VERSION};`,
     'minions pause --drain (wait until `minions status` shows no active workers); minions pull; minions export --state (note the archive path);',
-    'minions down; minions runtime set host --yes; minions start --no-attach; minions import --state <archive>; minions resume.',
+    'minions down; switch the project to the host runtime (the command is in docs/design/host-only-runtime.md, "Migration of a Docker project"); minions start --no-attach; minions import --state <archive>; minions resume.',
     'Then install this release again and run `minions upgrade`.',
     `The Docker volumes are kept; delete them when satisfied: docker volume rm ${volumes.join(' ')}`,
   ].join(' ');
 }
 
 /**
- * H3: refuses a project of the removed Docker runtime (INCOMPATIBLE_RUNTIME, with the migration steps). Runs where a
+ * H3: refuses a project set up for Docker (INCOMPATIBLE_RUNTIME, with the migration steps). Runs where a
  * command needs the project's runtime; the list of projects, `doctor` and `uninstall` read such a project without it.
  */
 export function requireHostProject<P extends Pick<ProjectJson, 'projectId' | 'runtime'>>(project: P): P {

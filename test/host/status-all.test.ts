@@ -87,10 +87,10 @@ describe('minions status of every project', () => {
     const r = await collectStatusAll(o);
     expect(o.asked).toEqual([B]);
     expect(r.projects.map((p) => [p.name, p.runtime, p.reachable])).toEqual([['alpha', 'docker', false], ['beta', 'host', false], ['gamma', 'docker', false]]);
-    expect(r.projects[0]!.error).toMatch(/Docker runtime, which this minions version no longer supports/);
+    expect(r.projects[0]!.error).toMatch(/set up for Docker, which this minions version no longer supports/);
     const text = humanStatusAll(r);
-    expect(text).toMatch(/alpha \(docker \(migrate\)\): uses the Docker runtime/);
-    expect(text).toMatch(/gamma \(docker \(migrate\)\): uses the Docker runtime/);
+    expect(text).toMatch(/alpha \(docker \(migrate\)\): was set up for Docker/);
+    expect(text).toMatch(/gamma \(docker \(migrate\)\): was set up for Docker/);
   });
 
   it('a shim that exits non-zero (named with its exit code and stderr tail, never "container"), an error envelope or a throwing runtime give reachable false with a short error', async () => {

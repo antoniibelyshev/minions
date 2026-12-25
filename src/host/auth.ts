@@ -34,7 +34,7 @@ const EnvSchema = z.record(envName, z.string().max(4096));
 const common = {
   /** Extra runtime environment (non-secret, e.g. ANTHROPIC_BASE_URL). Values are masked in output. */
   env: EnvSchema.optional(),
-  /** Ignored: the Docker runtime's loopback rewrite is gone; kept so an older project.json still parses. */
+  /** Ignored: the loopback rewrite for Docker is gone; kept so an older project.json still parses. */
   rewriteLoopback: z.boolean().optional(),
   /** Preset this setting was expanded from (display only). */
   preset: z.string().min(1).optional(),
@@ -181,7 +181,7 @@ export const expandHome = (p: string) => (p === '~' || p.startsWith('~/') ? join
 export const projectsDir = (d: Defaults) => d.projects?.dir ?? expandHome('~/projects');
 
 /** `runtime`: the project's runtime; `login` means the host's own Claude Code login in the host runtime. */
-export function describeSource(a: ClaudeAuth, runtime: 'docker' | 'host' = 'docker'): string {
+export function describeSource(a: ClaudeAuth, runtime: 'docker' | 'host' = 'host'): string {
   if (a.method === 'login') {
     return runtime === 'host'
       ? 'your Claude Code login on this Mac (host runtime: no key handoff; `claude` and /login once if not logged in)'
@@ -204,7 +204,7 @@ export interface AuthSummary {
   mount: string | null;
 }
 
-export function summarize(a: ClaudeAuth, secretsDir?: string, runtime: 'docker' | 'host' = 'docker'): AuthSummary {
+export function summarize(a: ClaudeAuth, secretsDir?: string, runtime: 'docker' | 'host' = 'host'): AuthSummary {
   return {
     method: a.method,
     preset: a.preset ?? null,

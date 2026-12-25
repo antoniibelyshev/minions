@@ -14,7 +14,7 @@
 //   project is recorded before its start runs, so a service restart (or a crash mid-start) never starts it twice.
 // - A live coordinator means the project runs: skipped silently. A lock from before the reboot is stale to `start`
 //   itself (pid, start time, boot id), so nothing here inspects locks.
-// - A project of the removed Docker runtime: its `start` refuses (INCOMPATIBLE_RUNTIME), and the notice says so.
+// - A project set up for Docker: its `start` refuses (INCOMPATIBLE_RUNTIME), and the notice says so.
 // - One notice per boot per project (dedup key `autostart:<boot id>`), through the runtime's outbox when it is up, else
 //   the service log. A pending upgrade is mentioned, never applied. No retry: the wrapper owns restarts once running.
 // - Homes without autostart entries: nothing is read or written.

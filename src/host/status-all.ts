@@ -165,7 +165,7 @@ export function realStatusAllOps(): StatusAllOps {
           out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'unknown', error: projectJsonError(err) });
           continue;
         }
-        const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
+        const docker = runtimeOf(pj) !== 'host'; // set up for Docker: listed, never asked (host-only-runtime.md H3)
         const sleep = e.sleeping ? 'falling asleep' : e.autostart ? 'awake' : (e.topicId || pj.layout) ? 'asleep' : undefined;
         out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(sleep ? { sleep } : {}), ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
@@ -180,8 +180,8 @@ export function realStatusAllOps(): StatusAllOps {
 
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
-/** The row error of a project set up for the removed Docker runtime. */
-export const DOCKER_MIGRATE = 'uses the Docker runtime, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+/** The row error of a project set up for Docker. */
+export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
 
 /** The runtime column: a Docker project shows `docker (migrate)`. */
 const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);

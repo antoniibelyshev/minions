@@ -92,10 +92,10 @@ const realPublisher = (o: Pick<SetupOptions, 'runner' | 'fetch'>): SetupPublishe
   ensureService: () => installPublisherService(serviceHost()),
 });
 
-/** `publish` is the host service step (docs/design/multi-project.md "The host service"); the id is kept for --json readers. */
+/** `publish` is the host service step (docs/design/multi-project.md "The host service") and `container` the host runtime step; the ids are kept for --json readers. */
 export type StepId = 'init' | 'telegram' | 'publish' | 'harness' | 'container' | 'import' | 'coordinator';
 /** How a step is named in the summary (the id stays in --json). */
-export const STEP_LABELS: Partial<Record<StepId, string>> = { publish: 'host service' };
+export const STEP_LABELS: Partial<Record<StepId, string>> = { publish: 'host service', container: 'host runtime' };
 export type StepStatus = 'done' | 'kept' | 'changed' | 'skipped' | 'failed' | 'deferred' | 'planned';
 export interface SetupStep { id: StepId; status: StepStatus; detail: string; later?: string; lines?: string[] }
 
@@ -168,7 +168,7 @@ export function setupCommands(repoPath: string) {
     setup, inRepo,
     later: {
       telegram: `Run ${setup} again (or ${inRepo('minions auth telegram')}) to connect a Telegram bot.`,
-      container: `Run ${setup} again or ${inRepo('minions start')} to start the container and attach the coordinator.`,
+      container: `Run ${setup} again or ${inRepo('minions start')} to start the host runtime and attach the coordinator.`,
     },
   };
 }
@@ -368,11 +368,11 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     ? 'Prepare the host runtime, clone the repository into its workspace, and set up the coordinator now?'
     : 'Build and start the container, import the repository, and launch the coordinator now?', true);
   if (!start) {
-    step({ id: 'container', status: 'skipped', detail: 'container not started', later: LATER.container });
+    step({ id: 'container', status: 'skipped', detail: 'host runtime not started', later: LATER.container });
   } else {
     try {
       const wasRunning = await opts.runtime.containerRunning(projectId);
-      say(hostRuntime ? '  Preparing the host runtime (no Docker; agents run as your macOS user)…' : '  Starting the container (the first run builds the runtime image; this can take a few minutes)…');
+      say(hostRuntime ? '  Preparing the host runtime (agents run as your macOS user)…' : '  Starting the container (the first run builds the runtime image; this can take a few minutes)…');
       await opts.runtime.start(projectId);
       step({ id: 'container', status: wasRunning ? 'kept' : 'done', detail: wasRunning ? 'already running; reused' : 'started' });
 
@@ -392,7 +392,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       if (c && onServer && (onHub ? !!(await loadCredentialRefs(projectId)).telegram : await topicIdOf(projectId) !== undefined)) await setAutostart(projectId, true); // the server keeps it running
     } catch (e) {
       const at: StepId = !steps.some((s) => s.id === 'container') ? 'container' : !steps.some((s) => s.id === 'import') ? 'import' : 'coordinator';
-      step({ id: at, status: 'failed', detail: errFix(e, 'container step failed'), later: LATER.container });
+      step({ id: at, status: 'failed', detail: errFix(e, 'host runtime step failed'), later: LATER.container });
     }
   }
 
@@ -404,7 +404,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`, pairing: telegramOn ? PAIRING_STEPS : [],
     nextSteps: [
       ready ? `Attach to the coordinator: ${cmds.inRepo('minions start')} (or the command below); detach with Ctrl-b d, it keeps running.`
-        : `Run ${cmds.inRepo('minions start')} to start the container and attach the coordinator.`,
+        : `Run ${cmds.inRepo('minions start')} to start the host runtime and attach the coordinator.`,
       ...(!login ? [] : hostRuntime ? ['The host runtime uses your existing Claude Code login on this Mac.']
         : ['First time only: log in to Claude inside the coordinator session with /login (your host login is not reused).']),
       ...(telegramOn ? PAIRING_STEPS : []),
@@ -467,7 +467,7 @@ function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJso
     else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
     would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
     would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
-    would('container', 'would prepare the host runtime (no Docker; agents run as your macOS user)');
+    would('container', 'would prepare the host runtime (agents run as your macOS user)');
     would('import', 'would clone committed history of the base branch into the host runtime workspace unless already there');
     would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   } else {
