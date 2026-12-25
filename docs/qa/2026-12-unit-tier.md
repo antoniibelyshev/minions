@@ -62,6 +62,23 @@ reading them.
 The large tables of the security gates (`state-guard*`, `pre-bash-hook`, `sandbox-rules`) are untouched on purpose. Not done
 here: the goals, grill-me and testing guidance tests also pin prompt prose, but `main` changed them meanwhile.
 
+## Later prunes: 2026-12-25 (task-308 and task-309)
+
+Measured as the size budget in `test/tiers.test.ts` does: newlines in every `*.test.ts` file outside `INTEGRATION_TESTS`.
+Shared helpers in other files do not count. Test counts, times and coverage were not recorded here.
+
+| Prune | Merge on `main` | Lines | Unit test files | Cap |
+|---|---|---|---|---|
+| task-308 | `1fcd65689` | 34,895 -> 33,383 | 178 -> 158 | 36,000 (temporary, set by task-307) |
+| task-309 | `00b2647b4` | 33,383 -> 32,583 | 158 -> 158 | 35,000 |
+
+- **task-308** merged repeated cases into tables, joined small files that copied one fixture (backlog CLI, plugin guidance,
+  credentials, database migrations, stage machine), and deleted cases another test asserts. Its commits describe this per
+  group, not per test; the diff shows the tests: `git log -p 1fcd65689^1..1fcd65689^2`.
+- **task-309** merged or deleted more repeated tests across the tier and moved copied setup into shared helpers. Its commits
+  list each removed or merged test and the test that covers it now: `git log 00b2647b4^1..00b2647b4^2`. Start with
+  `053aac9af`; `ed8acc113` (the merge with task-308) and `8f5c65f52` correct it.
+
 ## Repeat the measurement
 
 ```bash
