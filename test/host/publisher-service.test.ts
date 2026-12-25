@@ -15,11 +15,12 @@ import {
 } from '../../src/host/publisher-service.js';
 import { telegramCredentialCheck } from '../../src/host/doctor.js';
 import type { ProjectJson } from '../../src/host/project.js';
-import { enablePublishing, publishingChecks, serverChecks } from '../../src/host/publisher-cli.js';
+import { enablePublishing, publishingChecks, registerAuthPublisher, serverChecks } from '../../src/host/publisher-cli.js';
 import { loadRegistry, saveRegistry, setTopic } from '../../src/host/registry.js';
 import { projectTopic } from '../../src/telegram/topic.js';
 import { pushAuthFacts, isSshUrl } from '../../src/host/publish.js';
 import { saveDefaults } from '../../src/host/auth.js';
+import { runRegistered } from '../run-cli.js';
 import { withHome } from './fixtures.js';
 
 const PUB_TOKEN = `1234567:${'A'.repeat(35)}`;
@@ -124,6 +125,18 @@ describe('publisher token', () => {
     expect(await removePublisherToken()).toEqual({ removed: true, backend: 'file' });
     expect(await loadPublisherCredentialRef()).toBeNull();
     expect(existsSync(file)).toBe(false);
+  });
+
+  it.each([
+    ['a bot of its own', PUB_TOKEN, /^Removed the publisher bot token \(file\)\. Publisher service: absent\.\n$/],
+    ['telegram-hub', `thub_${'k'.repeat(32)}`, /^Removed the publisher's key for telegram-hub \(hub:[0-9a-f]{8}\) \(file\)\. The hub project "fleet" and its key stay registered in telegram-hub\. Publisher service: absent\.\n$/],
+  ])('--remove says what it removed with %s, without the secret', async (_name, token, text) => {
+    await provisionPublisherToken({ token });
+    const unused = async () => { throw new Error('--remove asks for no secret'); };
+    const { out } = await runRegistered((p) => registerAuthPublisher(p, { readSecret: unused, readStdin: unused, say: () => undefined }), ['publisher', '--remove']);
+    expect(out).toMatch(text);
+    expect(out).not.toContain(token);
+    expect(await loadPublisherCredentialRef()).toBeNull();
   });
 
   it('the service process waits (heartbeat says why) without a token, and leaves the lock when it stops', async () => {

@@ -113,8 +113,12 @@ export function registerAuthPublisher(auth: Command, io: AuthPublisherIO): Comma
       if (o.remove) {
         if (dryRun) { emit({ dryRun: true }, { json, human: () => 'Would remove the publisher bot token and the publisher service.' }); return; }
         const service = await removePublisherService(serviceHost());
+        const ref = await loadPublisherCredentialRef().catch(() => null);
         const token = await removePublisherToken();
-        emit({ token, service }, { json, human: () => `${token.removed ? `Removed the publisher bot token (${token.backend}).` : 'No publisher bot token was stored.'} Publisher service: ${service.action}.` });
+        const removed = !token.removed ? 'No publisher bot token was stored.'
+          : ref?.botId.startsWith('hub:') ? `Removed the publisher's key for ${botLabel(ref.botId)} (${token.backend}). The hub project "${HUB_SERVER_PROJECT}" and its key stay registered in telegram-hub.`
+            : `Removed the publisher bot token (${token.backend}).`;
+        emit({ token, service }, { json, human: () => `${removed} Publisher service: ${service.action}.` });
         return;
       }
       if (o.hub) {
