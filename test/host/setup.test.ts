@@ -1,22 +1,10 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { allFiles, fakeRuntime, scripted, step } from './setup-fakes.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-// The host service is installed by every setup run (with or without a remote): never a real launchd / systemd unit here.
-vi.mock('../../src/host/publisher-service.js', async (orig) => ({ ...(await orig<typeof import('../../src/host/publisher-service.js')>()), installPublisherService: async () => ({ action: 'installed', kind: null, path: null, started: true, warnings: [] }) }));
-
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (cfg: { delivery: { merge: string }; communication: { channel: string } }, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), `merge ${cfg.delivery.merge} channel ${cfg.communication.channel}\n`);
-      return [];
-    },
-  };
-});
+vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { runSetup, formatSetup, shellQuote } = await import('../../src/host/setup.js');
 const { loadCredentialRefs, readTelegramToken } = await import('../../src/host/credentials.js');
@@ -26,64 +14,12 @@ const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { MinionsError } = await import('../../src/core/errors.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 const { addOrigin } = await import('./fs-git.js');
-type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
-type SetupResult = import('../../src/host/setup.js').SetupResult;
 
 const TG_TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
 let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
-
-/** Scripted prompts: answers are matched by question prefix; unmatched questions take the default. */
-function scripted(answers: Record<string, string> = {}, secrets: string[] = []) {
-  const asked: string[] = [];
-  const info: string[] = [];
-  return {
-    asked, info,
-    io: {
-      ask: async (q: string, def: string) => {
-        asked.push(q);
-        const key = Object.keys(answers).find((k) => q.startsWith(k));
-        return key ? answers[key]! : def;
-      },
-      info: (l: string) => { info.push(l); },
-      secret: async (prompt: string) => { asked.push(`secret:${prompt}`); return secrets.shift() ?? ''; },
-    },
-  };
-}
-
-/** Fake container runtime: records calls, keeps state across reruns. */
-function fakeRuntime(state = { running: false, imported: false, coordinator: false }) {
-  const calls: string[] = [];
-  const runtime: SetupRuntime = {
-    containerRunning: async () => { calls.push('running?'); return state.running; },
-    start: async () => { calls.push('start'); state.running = true; },
-    repoPresent: async () => { calls.push('repo?'); return state.imported; },
-    importRepo: async () => {
-      calls.push('import'); state.imported = true;
-      return { bundle: '/tmp/b', commit: 'a'.repeat(40), baseBranch: 'main', warnings: [], container: {} };
-    },
-    launchCoordinator: async () => {
-      calls.push('coordinator');
-      const was = state.coordinator; state.coordinator = true;
-      return was ? { action: 'none', reason: 'already running' } : { action: 'started', reason: 'not running' };
-    },
-    attachCommand: (id) => `docker compose -p minions-${id.slice(0, 8)} exec app minions coordinator`,
-  };
-  return { runtime, calls, state };
-}
-
-const step = (r: SetupResult, id: string) => r.steps.find((s) => s.id === id)!;
-
-function allFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name));
-}
+beforeEach(() => { env = withHome(); });
+afterEach(() => env.cleanup());
 
 describe('minions setup', () => {
   it('runs the whole flow end to end: mode, Telegram, container, import, coordinator', async () => {
