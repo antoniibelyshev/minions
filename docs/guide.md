@@ -422,11 +422,13 @@ It asks first, because agents will be able to read all committed history of your
 
 ### Back to the old setup
 
-A project that moved can go back by hand while its `host/retired-workspace` exists. First run `minions down` in the repository and wait until `minions status` says that the project is asleep. Check out the base branch without uncommitted changes. Then run these commands there, and stop at the first one that fails. The project folder is the one that holds `host/retired-workspace`, as `minions upgrade --server` printed it; the base branch here is `main`.
+A project that moved can go back by hand while its `host/retired-workspace` exists. First run `minions down` in the repository. If it prints "Falling asleep", wait until `minions status`, run outside a repository, shows the project as asleep. Check out the base branch without uncommitted changes. Then run these commands there, one at a time, and stop at the first one that fails. The project folder is the one that holds `host/retired-workspace`, as `minions upgrade --server` printed it; the base branch here is `main`.
+
+The merge brings the agents' landed work into your branch; when both have new commits, it makes a merge commit. If it reports conflicts, resolve and commit them before you go on. Or run `git merge --abort` and `minions start`: nothing has changed yet, and the project stays on the server.
 
 ```sh
 P='<project folder>'
-git merge --ff-only minions/main
+git merge --no-edit minions/main
 [ ! -e "$P/host/workspace" ] || mv "$P/host/workspace" "$P/host/server-workspace"
 git worktree prune
 mv "$P/host/retired-workspace" "$P/host/workspace"
@@ -443,7 +445,7 @@ minions import
 minions start
 ```
 
-The old bot answers again, and the work done since the move is in the old clone. Files that were not committed are in `host/server-workspace` and `host/old-worktrees`. The topic stays in the group; delete it by hand. The backups in `exports/` are not needed for this: they are for the case that the state or a repository is damaged (`minions import --state <archive>`, `git clone <bundle>`).
+The old bot answers again, and the work done since the move is in the old clone. Files that were not committed are in `host/server-workspace` and `host/old-worktrees`. The topic stays in the group; delete it by hand. The `agent/*` branches also stay in your repository; the old clone has them too, so delete yours before you move the project again, or `minions upgrade --server` may refuse them. The backups in `exports/` are not needed for this: they are for the case that the state or a repository is damaged (`minions import --state <archive>`, `git clone <bundle>`).
 
 ## Publishing
 

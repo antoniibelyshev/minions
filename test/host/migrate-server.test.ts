@@ -212,23 +212,26 @@ it('after the switch a failed start or message is told and nothing is taken back
   expect((await loadRegistry()).projects[s.id]).toMatchObject({ topicId: 77, autostart: true }); // the server tries again
 });
 
-it('the commands of the guide lead back to the old setup, with the work done since', async () => {
+it.each([['straight after the move, with main and minions/main diverged', false], ['with the work done since', true]])('the commands of the guide lead back to the old setup: %s', async (_name, worked) => {
   const s = await setup();
   await migrateToServer(s.project, s.deps);
-  const since = commit(s.repo, 'since.txt');
-  git(s.repo, 'update-ref', 'refs/remotes/minions/main', git(s.repo, 'commit-tree', '-p', since, '-p', s.landed, '-m', 'team', `${since}^{tree}`));
-  git(s.repo, 'update-ref', 'refs/heads/agent/open', since);
+  let open = s.open;
+  if (worked) {
+    open = commit(s.repo, 'since.txt');
+    git(s.repo, 'update-ref', 'refs/remotes/minions/main', git(s.repo, 'commit-tree', '-p', open, '-p', s.landed, '-m', 'team', `${open}^{tree}`));
+    git(s.repo, 'update-ref', 'refs/heads/agent/open', open);
+  }
 
   const block = /### Back to the old setup[\s\S]*?```sh\n([\s\S]*?)```/.exec(readFileSync(new URL('../../docs/guide.md', import.meta.url), 'utf8'))![1]!;
   expect(block).toContain('minions import\nminions start');
   const script = block.replace("'<project folder>'", '"$PROJECT"').replace(/^minions .*$/gm, '');
-  execFileSync('/bin/sh', ['-e', '-c', script], { cwd: s.repo, env: { ...process.env, PROJECT: projectPaths(s.id).dir }, stdio: 'pipe' });
+  execFileSync('/bin/sh', ['-e', '-c', script], { cwd: s.repo, env: { ...process.env, PROJECT: projectPaths(s.id).dir, GIT_AUTHOR_NAME: 'Owner', GIT_AUTHOR_EMAIL: 'o@example.com', GIT_COMMITTER_NAME: 'Owner', GIT_COMMITTER_EMAIL: 'o@example.com' }, stdio: 'pipe' });
 
   expect((await loadProjectJson(s.id)).layout).toBeUndefined();
   expect((await loadRegistry()).projects[s.id]!.topicId).toBeUndefined();
   expect(sha(s.hp.repo, 'main')).toBe(s.landed); // `minions import` fast-forwards it:
-  git(s.repo, 'merge-base', '--is-ancestor', s.landed, 'main');
-  expect(sha(s.hp.repo, 'agent/open')).toBe(since);
+  for (const c of [s.landed, s.mine]) git(s.repo, 'merge-base', '--is-ancestor', c, 'main');
+  expect(sha(s.hp.repo, 'agent/open')).toBe(open);
   expect(git(s.hp.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
   expect(readFileSync(join(s.hp.root, 'old-worktrees', 'uncommitted', 'second.txt'), 'utf8')).toBe('not committed\n');
   expect(git(s.repo, 'worktree', 'list').split('\n')).toHaveLength(1);
