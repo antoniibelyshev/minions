@@ -66,8 +66,8 @@ export function formatDefaults(v: DefaultsView): string {
     `  git.name        ${show(v.git.name)}`,
     `  git.email       ${show(v.git.email)}`,
     `  telegram.owner  ${show(v.telegram.owner)}`,
-    `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group)`,
-    `  projects.dir    ${v.projects.dir}  (\`new project\` in the group's General)`,
+    `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group; not needed on telegram-hub)`,
+    `  projects.dir    ${v.projects.dir}  (\`new project\` in the server's telegram-hub topic, or in the group's General)`,
     `  intake          ${show(v.intake)}  (\`minions defaults intake here\`)`,
   ].join('\n');
 }

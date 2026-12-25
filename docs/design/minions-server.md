@@ -725,6 +725,7 @@ that checkout. No other self-update flow is needed. And it runs with `coordinato
 The bundle import and export of the clone, `minions pull`, `upgrade --from-container`, the per-project bot tokens, `auth
 telegram`, pairing, `channel set`, the bot guard, `--server` and the two old branches of the switches. The owner deletes the
 old bots in BotFather and, when satisfied, the retired workspaces with the command `minions doctor` prints.
+(Not built: `doctor` does not check for retired workspaces, so it prints no command and sends no reminder.)
 
 **Rejected.** (a) *Migrate all three at once in `minions upgrade`*: no proof, and a fault would stop every team.
 (b) *Convert the clone in place*: its worktree metadata and config belong to another repository.
@@ -799,7 +800,7 @@ Checked by one function, `repoState()`, used at start, before each claim batch, 
 | repository missing, moved, or its volume not mounted | does not start the team, or parks it; changes no registry entry and never recreates the path | "repo not found at ..."; after a move, `minions init --attach` in the new place, which also runs `git worktree repair` |
 | the path now holds another repository (`gitCommonDir` differs) | the same as missing | the same |
 | shallow clone, bare repository, or reftable ref storage | refuses to register or migrate | what to change; the sandbox rules assume file refs |
-| repository under Desktop, Documents, Downloads, iCloud Drive or a removable volume | `doctor` warns; refuses if the server cannot read it | macOS privacy rules can block a launchd agent there |
+| repository under Desktop, Documents, Downloads, iCloud Drive or a removable volume | `doctor` warns once the project is on the server (not built: the warning for a project that has not moved); refuses if the server cannot read it | macOS privacy rules can block a launchd agent there |
 
 ## Size
 

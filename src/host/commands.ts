@@ -430,7 +430,7 @@ export function register(program: Command): void {
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
-    .option('--server', 'move this project onto the minions server: worktrees of your repository and a topic in the Telegram group (asks first; --dry-run only checks)')
+    .option('--server', 'move this project onto the minions server: worktrees of your repository and a topic on telegram-hub or in the Telegram group (asks first; --dry-run only checks)')
     .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
