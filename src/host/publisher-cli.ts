@@ -9,9 +9,9 @@ import { publisherPaths } from '../core/paths.js';
 import { HUB_SERVER_PROJECT } from './server-hub.js';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
-import { emit } from '../core/output.js';
+import { emit, redact } from '../core/output.js';
 import { loadDefaults } from './auth.js';
-import { BOTFATHER_URL, backendLabel, loadPublisherCredentialRef, provisionPublisherToken, removePublisherToken, type Fetch, type PublisherProvisionResult } from './credentials.js';
+import { BOTFATHER_URL, backendLabel, loadPublisherCredentialRef, provisionPublisherToken, readPublisherToken, removePublisherToken, type Fetch, type PublisherProvisionResult } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { createTopic } from './new-project.js';
 import type { ProjectJson } from './project.js';
@@ -143,6 +143,44 @@ export function registerAuthPublisher(auth: Command, io: AuthPublisherIO): Comma
 
 export interface PublishCheck { name: string; status: 'ok' | 'warn' | 'unavailable'; detail: string; hint?: string }
 
+/** The server writes a heartbeat about once a minute; a pass over many projects, or a rejected token, can take minutes. */
+const HEARTBEAT_STALE_MINUTES = 10;
+const LOG_HINT = 'Check the service log: <MINIONS_HOME>/publisher/publisher.log (macOS) or `journalctl --user -u minions-publisher` (Linux).';
+
+/** Doctor's host-wide checks of the minions server, independent of any project. Never 'fail': the server is optional. */
+export async function serverChecks(host: ServiceHost = serviceHost(), now = Date.now()): Promise<PublishCheck[]> {
+  const svc = await serviceState(host);
+  const absent = svc.active === null; // never installed: optional, so not a warning
+  const out: PublishCheck[] = [{ name: 'server.service', status: svc.active === 'running' ? 'ok' : absent ? 'unavailable' : 'warn', detail: svc.detail,
+    ...(svc.active === 'running' ? {} : { hint: 'Run `minions start` outside a repository to install and start the minions server.' }) }];
+
+  const hb = await readHeartbeat();
+  if (!hb) out.push({ name: 'server.heartbeat', status: absent ? 'unavailable' : 'warn', detail: 'none: the server has not reported yet', ...(absent ? {} : { hint: LOG_HINT }) });
+  else {
+    const minutes = Math.floor((now - Date.parse(hb.at)) / 60_000);
+    const ok = hb.state === 'running' && minutes <= HEARTBEAT_STALE_MINUTES;
+    out.push({ name: 'server.heartbeat', status: ok ? 'ok' : 'warn', detail: `last ${hb.at} (${minutes} min ago): ${hb.state}${hb.detail ? `, ${hb.detail}` : ''}`, ...(ok ? {} : { hint: LOG_HINT }) });
+  }
+
+  const ref = await loadPublisherCredentialRef().catch(() => null);
+  let problem = 'none stored';
+  const token = await readPublisherToken(host.runner).catch((e: unknown) => { problem = redact((e as Error).message).split('\n')[0]!; return null; });
+  if (ref && !token && problem === 'none stored') problem = `recorded for ${botLabel(ref.botId)}, but missing from ${backendLabel(ref.backend)}`;
+  const onHub = !!ref?.botId.startsWith('hub:');
+  out.push(token && ref ? { name: 'server.credential', status: 'ok', detail: `${botLabel(ref.botId)}, in ${backendLabel(ref.backend)}` }
+    : { name: 'server.credential', status: absent && !ref ? 'unavailable' : 'warn', detail: problem,
+      hint: onHub ? 'Run `minions auth publisher --hub`.' : 'Run `minions auth publisher` (a bot of its own) or `minions auth publisher --hub` (telegram-hub).' });
+
+  if (onHub) out.push({ name: 'server.mode', status: 'ok', detail: `telegram-hub (topic "${HUB_SERVER_PROJECT}")` });
+  else if (!ref) out.push({ name: 'server.mode', status: 'unavailable', detail: 'not chosen: no credential' });
+  else {
+    const { owner, group } = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram ?? {};
+    out.push({ name: 'server.mode', status: owner ? 'ok' : 'warn', detail: `own bot; owner ${owner ?? '(unset)'}; group ${group ?? '(none bound: private chat)'}`,
+      ...(owner ? {} : { hint: 'Set your numeric Telegram user id: `minions defaults set telegram.owner <id>`; until then the server accepts no one.' }) });
+  }
+  return out;
+}
+
 /**
  * Doctor's publishing checks for one project: the remote, the bot token, the owner id, the service, and whether the
  * running publisher can authenticate a push (from its heartbeat: what the service process itself sees). Never 'fail':
@@ -171,7 +209,7 @@ export async function publishingChecks(project: ProjectJson, deps: { host?: Serv
   out.push({ name: 'publish.service', status: svc.active === 'running' ? 'ok' : 'warn', detail: svc.detail, ...(svc.active === 'running' ? {} : { hint: `Run \`${authCommand}\` again to (re)install and start it.` }) });
   const hb = await readHeartbeat();
   if (!hb) {
-    out.push({ name: 'publish.auth', status: 'warn', detail: 'the publisher has not reported yet (no heartbeat)', hint: 'Check the service log: <MINIONS_HOME>/publisher/publisher.log (macOS) or `journalctl --user -u minions-publisher` (Linux).' });
+    out.push({ name: 'publish.auth', status: 'warn', detail: 'the publisher has not reported yet (no heartbeat)', hint: LOG_HINT });
     return out;
   }
   if (hb.state !== 'running') out.push({ name: 'publish.process', status: 'warn', detail: `publisher ${hb.state}: ${hb.detail} (at ${hb.at})` });

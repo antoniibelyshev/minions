@@ -25,7 +25,7 @@ import { projectForPath } from './registry.js';
 import { ownerRepoProblem } from './transfer.js';
 import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
-import { publishingChecks, type PublishCheck } from './publisher-cli.js';
+import { publishingChecks, serverChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
 import { harnessView } from '../runtime/sandbox/probe.js';
@@ -453,6 +453,8 @@ export interface FleetDoctorOps {
   doctor(p: StatusAllProject): Promise<DoctorReport>;
   /** The host checks when no project gave any. */
   host(): Promise<DoctorReport>;
+  /** The minions server's checks: once, whatever the projects are. */
+  server(): Promise<Check[]>;
 }
 
 const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features' || n.startsWith('host.');
@@ -464,6 +466,7 @@ export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
     currentProjectId: () => projectForPath(cwd).then((r) => r.projectId, () => null),
     doctor: (p) => runDoctor({ cwd: p.repoPath }),
     host: () => runDoctor({ cwd }),
+    server: () => serverChecks(),
   };
 }
 
@@ -483,6 +486,7 @@ export async function runFleetDoctor(ops: FleetDoctorOps): Promise<FleetDoctorRe
     } catch (e) { failed('doctor', `doctor failed: ${short(e instanceof Error ? e.message : String(e))}`); }
   }
   if (!host.length) host.push(...(await ops.host()).checks.filter((c) => isHostCheck(c.name)));
+  host.push(...await ops.server());
   const all = [...host, ...projects.flatMap((p) => p.checks)];
   return { healthy: !all.some((c) => c.status === 'fail'), host, projects };
 }
