@@ -395,6 +395,8 @@ Commands in General, with or without the `/`. Only messages from your account (`
 
 ### A new project from the chat
 
+Send the command in General of the bound group. When the server is on [telegram-hub](#one-bot-for-every-project-telegram-hub), send it in the server's topic **fleet** instead: no group is needed, the project is registered with the hub, and "General" below means that topic.
+
 - `new project blog` creates `~/projects/blog`: a git repository with a README and one commit by your default identity, without a remote. The folder must not exist yet, or be empty. `minions defaults set projects.dir <directory>` chooses another directory.
 - `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow.
 
@@ -402,24 +404,24 @@ The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `
 
 If a step fails, General says why: send the same command again and it goes on from there. Nothing that was created is deleted.
 
-`minions setup` in a terminal creates the same kind of project (worktrees of your repository and a topic) while a group is bound. A project that was set up before keeps its private clone and its own bot until you move it.
+`minions setup` in a terminal creates the same kind of project (worktrees of your repository and a topic) while the server is on telegram-hub or a group is bound. A project that was set up before keeps its private clone and its own bot until you move it.
 
 ### Moving a project onto the server
 
-Once the group is bound, run this in the project's repository, for one project at a time:
+Once the server is on [telegram-hub](#one-bot-for-every-project-telegram-hub) and the project too (`minions auth telegram --hub` in its repository), or once the group is bound, run this in the project's repository, for one project at a time:
 
 ```sh
 minions upgrade --server --dry-run   # only checks
 minions upgrade --server
 ```
 
-It asks first, because agents will be able to read all committed history of your repository. Then it waits until the running work has finished, stops the team, writes backups into the project's `exports/` folder, copies the agents' commits into your repository (`minions/<base>` and `agent/<slug>`), creates the topic and starts the team. Your checkout and your branches do not change; finished work follows as described under [The runtime](#the-runtime). Backlog, notes, spend and history stay where they are.
+It asks first, because agents will be able to read all committed history of your repository. Then it waits until the running work has finished, stops the team, writes backups into the project's `exports/` folder, copies the agents' commits into your repository (`minions/<base>` and `agent/<slug>`), creates the topic in the group (on telegram-hub the project keeps the one it has) and starts the team. Your checkout and your branches do not change; finished work follows as described under [The runtime](#the-runtime). Backlog, notes, spend and history stay where they are.
 
 - **When the project is minions itself**, the installed CLI must not be a link into the checkout (`npm link`, `npm install -g <checkout>`): agents cannot read the checkout, so their `minions` command would fail. Install a packed copy first, in the checkout: `npm ci && tgz="$(MINIONS_BUILD_KIND=packed npm pack --silent | tail -n 1)" && [ -f "$tgz" ] && npm uninstall -g minions && npm install -g "./$tgz"`, then `minions upgrade --all`. Also turn the sandbox on with `minions settings set coordinator.sandbox true`.
 - If a step fails before the switch, everything is put back and the old team starts again. If the command itself was killed, look for `host/retired-workspace` in the project folder: when it exists, follow the way back below, otherwise run `minions start`.
 - The old workspace stays in `host/retired-workspace`. The command lists the files in it that were never committed.
 - A topic that was already created stays in Telegram after a failure; delete it by hand. The next try creates another.
-- The old bot no longer answers. Keep its token until you are sure that you will not go back.
+- In group mode, the project's old bot no longer answers. Keep its token until you are sure that you will not go back.
 
 ### Back to the old setup
 
