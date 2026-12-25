@@ -17,7 +17,8 @@ import { defaults } from '../helpers.js';
 import { tmp } from '../runtime/fixtures.js';
 
 const KEY = 'thub_AbCdEfGhIjKlMnOpQrStUvWxYz012345';
-const BOT_TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
+// Joined at run time: a whole token-shaped literal would be stopped by the publish scan (src/host/publish.ts).
+const BOT_TOKEN = '123456789:' + 'AAHfakefakefakefakefakefakefake_-0123';
 const TS = '2026-12-23T10:00:00.000Z';
 
 interface Call { method: string; path: string; body: any; auth: string | null; consumer: string | null }

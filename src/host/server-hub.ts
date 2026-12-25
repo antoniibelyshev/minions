@@ -35,7 +35,8 @@ export class HubBot implements PublisherBot {
     return r.id;
   }
   async editMessageText(chat: number, id: number, text: string, keyboard?: InlineKeyboard): Promise<void> {
-    if (chat !== HUB_CHAT) return; // a question in the chat of the bot used before
+    // moveQuestions() tries to edit the questions of the bot used before: their ids are not the hub's, so never pass them on.
+    if (chat !== HUB_CHAT) throw new MinionsError('PRECONDITION', 'This message is not in the telegram-hub chat, so it cannot be edited there.');
     await this.hub.edit(id, { text, format: 'plain', buttons: buttons(keyboard) });
     this.markSaid();
   }

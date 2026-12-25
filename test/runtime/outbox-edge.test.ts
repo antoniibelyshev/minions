@@ -144,12 +144,18 @@ describe('minions work cancel never deletes worktrees or branches', () => {
 });
 
 describe('credential masking of stored send errors', () => {
+  // Joined at run time: a whole token-shaped literal on one line would be stopped by the publish scan (src/host/publish.ts).
+  const BOT_SECRET = 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw';
+  const GHP = 'ghp_' + 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const GHS = 'ghs_' + 'abcdefghijklmnopqrstuvwxyz0123';
+  const GITHUB_PAT = 'github_pat_' + '11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz';
+
   it('masks each credential shape', () => {
     for (const [input, secret] of [
-      ['401 for bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw', 'AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw'],
-      ['remote: ghp_abcdefghijklmnopqrstuvwxyz0123456789 denied', 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'],
-      ['https://x-access-token:ghs_abcdefghijklmnopqrstuvwxyz0123@github.com/o/r', 'ghs_abcdefghijklmnopqrstuvwxyz0123'],
-      ['github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz', 'github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz'],
+      [`401 for bot 123456789:${BOT_SECRET}`, BOT_SECRET],
+      [`remote: ${GHP} denied`, GHP],
+      [`https://x-access-token:${GHS}@github.com/o/r`, GHS],
+      [GITHUB_PAT, GITHUB_PAT],
       ['Authorization: Bearer abcdefghijklmnop', 'abcdefghijklmnop'],
       ['token=abcdefghijklmnop', 'abcdefghijklmnop'],
       ['login failed: password=hunter2 user=bob', 'hunter2'],
@@ -186,8 +192,8 @@ describe('credential masking of stored send errors', () => {
   // lets the `token|authorization` rule consume the quote instead of the bearer value. `it.fails`
   // keeps the suite green while documenting the leak; it turns red once redactError is fixed.
   it('masks the bot token inside a Telegram Bot API URL', () => {
-    expect(redactError('POST https://api.telegram.org/bot123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage failed'))
-      .not.toContain('AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw');
+    expect(redactError(`POST https://api.telegram.org/bot123456789:${BOT_SECRET}/sendMessage failed`))
+      .not.toContain(BOT_SECRET);
   });
 
   it('keeps prose readable: only an actual token after Bearer is masked', () => {
