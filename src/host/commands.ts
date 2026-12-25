@@ -42,6 +42,7 @@ import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, reg
 import { formatChannel } from '../telegram/channel.js';
 import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
+import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
 import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase, upgradeSourceMode } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
@@ -113,7 +114,7 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
       // Without a topic the session starts when the user attaches (`minions start`).
       const { projectId, layout } = up().project;
       const topic = await topicIdOf(projectId) !== undefined || (!!layout && await projectOnHub(projectId));
-      const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
+      const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
         return null;
@@ -163,7 +164,7 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const channel = await hostChannel(project, config);
   if (channel.wantsTelegram) say(json, `note: ${HOST_CHANNEL_NOTE}`);
   const attach = o.attach && !json && !!process.stdin.isTTY && !!process.stdout.isTTY;
-  const sync = await host.exec(['minions', 'coordinator', 'sync', '--json', ...(!attach && channel.wantsTelegram ? ['--start-detached'] : [])], { allowFailure: true, timeoutMs: 60_000 });
+  const sync = await host.exec(['minions', 'coordinator', 'sync', '--json', ...(!attach && channel.wantsTelegram ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
   let coordinator: unknown = null;
   try { coordinator = (JSON.parse(sync.stdout) as { data?: unknown }).data ?? null; } catch { say(json, `warning: coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`); }
   // The server's team watch reads the cause from the exit; other projects keep the exit code until they migrate.

@@ -54,7 +54,7 @@ import { clearDrain, requestDrain } from './drain.js';
 import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorkerRole, submissionPath, submitResult, sweepScratchOnStart, type CompactClaim } from './handoff.js';
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
-import { coordinatorReady, humanReady, isReady, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
+import { coordinatorReady, humanReady, isReady, parseTurnWait, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
 import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
@@ -1202,6 +1202,10 @@ export function register(program: Command): void {
     .action(async () => { await runHook('pre-telegram', hookLoader); exitHook(); });
   hook.command('session-start').description('SessionStart hook of the terminal session: records that Claude Code got past its startup prompts')
     .action(async () => { await runHook('session-start', async () => { throw new Error('session-start needs no runtime context'); }); exitHook(); });
+  for (const [kind, what] of [['turn-start', 'UserPromptSubmit hook of the terminal session: marks it as in a turn'], ['turn-end', 'Stop hook of the terminal session: its turn ended']] as const) {
+    hook.command(kind).description(what)
+      .action(async () => { await runHook(kind, async () => { throw new Error(`${kind} needs no runtime context`); }); exitHook(); });
+  }
   hook.command('prompt').description('UserPromptSubmit hook of the terminal session without Telegram: shows the due notifications at the prompt and acks them')
     .action(async () => { await runHook('prompt', async () => ({ db: getDb(), config: await getConfig() })); exitHook(); });
   // DB plus the config when it loads (role contracts for the notice; no backlog): it runs on every worker tool call while a drain is requested.
@@ -1265,23 +1269,27 @@ export function register(program: Command): void {
   coord.command('sync').description('Apply restart-required Telegram changes with a controlled coordinator restart (runtime only)')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--start-detached', 'start the coordinator session without attaching when it is not running')
-    .action(action(async (o: { force?: boolean; startDetached?: boolean }, cmd: Command) => {
+    .option('--wait <minutes>', 'how long to wait for the terminal coordinator\'s current turn to end (default 10; 0: do not wait)')
+    .action(action(async (o: { force?: boolean; startDetached?: boolean; wait?: string }, cmd: Command) => {
       requireMode('runtime');
+      const waitMs = parseTurnWait(o.wait);
       const d = getDb();
       const workers = await restartWorkers(d, { exceptSessions: true });
       const r = await syncCoordinator(await getConfig(), {
         activeLeases: workers,
         recordRestart: (info) => d.setMeta('coordinator_restart', JSON.stringify(info)),
         lock: d,
-      }, o);
+      }, { ...o, waitMs });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });
     }));
   coord.command('restart').description('Kill the coordinator session and relaunch it detached (runtime only; used by the host upgrade)')
     .option('--recover', 'start with the recovery prompt: reconcile leases, re-dispatch, resume the queue')
     .option('--force', 'restart even while worker leases are active (they stay recorded for recovery)')
     .option('--detach', 'advanced: run the restart in a detached process and return at once (the coordinator restarting itself; output in <state>/logs/context-reset.log)')
-    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean }, cmd: Command) => {
+    .option('--wait <minutes>', 'how long to wait for the terminal coordinator\'s current turn to end (default 10; 0: do not wait)')
+    .action(action(async (o: { force?: boolean; recover?: boolean; detach?: boolean; wait?: string }, cmd: Command) => {
       requireMode('runtime');
+      const waitMs = parseTurnWait(o.wait);
       const d = getDb();
       const workers = await restartWorkers(d, { exceptSessions: true });
       if (o.detach) {
@@ -1296,7 +1304,7 @@ export function register(program: Command): void {
         activeLeases: workers,
         recordRestart: coordinatorRestartRecorder(d),
         lock: d,
-      }, o);
+      }, { ...o, waitMs });
       // --recover backstop (task-82.4): a queued integration whose detached start was lost starts again here.
       if (o.recover) await kickIntegratorIfNeeded({ decide: () => integratorInputs(d), start: startIntegrator, say: (l) => process.stderr.write(l + '\n') });
       emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `coordinator: ${x.action} (${x.reason})` });

@@ -414,11 +414,11 @@ describe('self-restart (coordinator restart --detach)', () => {
     expect(f.calls[0]!.args).toEqual(['coordinator', 'restart', '--recover', '--force']);
   });
 
-  it('idle: runs `minions coordinator restart --recover` in its own session, output to the log, and returns at once', () => {
+  it('idle: runs `minions coordinator restart --recover` in its own session (outside the calling turn, so it waits for that), output to the log, and returns at once', () => {
     const f = fakeSpawn();
     const dir = tmp('minions-detach-');
     const log = join(dir, 'logs', 'context-reset.log');
-    const r = scheduleDetachedRestart({ activeLeases: () => [], drain: () => null, log, cwd: dir, spawn: f.spawn, env: { PATH: '/usr/bin' } }, { recover: true });
+    const r = scheduleDetachedRestart({ activeLeases: () => [], drain: () => null, log, cwd: dir, spawn: f.spawn, env: { PATH: '/usr/bin', MINIONS_COORDINATOR_START_ID: 's' } }, { recover: true });
     expect(r).toMatchObject({ action: 'restart-scheduled', log, pid: 777 });
     expect(f.calls).toEqual([{ cmd: 'minions', args: ['coordinator', 'restart', '--recover'], opts: expect.objectContaining({ cwd: dir, detached: true, env: { PATH: '/usr/bin' } }) }]);
     expect(f.calls[0]!.opts.stdio[0]).toBe('ignore');

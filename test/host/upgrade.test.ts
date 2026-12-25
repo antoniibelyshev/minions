@@ -43,6 +43,8 @@ interface World {
   noDrain?: boolean;
   /** coordinatorReady states of the status reads after the coordinator restart (the last one repeats); absent: an older runtime. */
   ready?: ('starting' | 'waiting' | 'ready')[];
+  /** The coordinator restart waits for the terminal coordinator's turn: its stderr lines and how that ended. */
+  turn?: { lines: string[]; turnWait: string };
 }
 
 function world(over: Partial<World> = {}): World {
@@ -56,7 +58,7 @@ function harness(w: World) {
   const calls: string[][] = [];
   let statusCalls = 0;
   /** The project's minions shim: `minions <verb> ...` against the runtime DB. */
-  const exec: Exec = async (args) => {
+  const exec: Exec = async (args, o) => {
     calls.push(args);
     const line = args.slice(1).filter((a) => a !== '--json').join(' ');
     if (line === 'status') {
@@ -88,13 +90,14 @@ function harness(w: World) {
       return env({ leaseId: args[3] });
     }
     if (line === 'workspace setup') { events.push('workspace'); return w.fail?.workspace ? { code: 1, stdout: '', stderr: 'disk full' } : env({}); }
-    if (line === 'coordinator restart --recover') {
+    if (line === 'coordinator restart --recover' || line === 'coordinator restart --recover --wait 0') {
       events.push('coordinator');
+      for (const l of w.turn?.lines ?? []) o?.onStderr?.(l + '\n');
       // Mirrors task-3.1: refuses while leases are active in a running session.
       if (w.coordinatorRunning && w.leases.length) return ok(JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'leases active' } }));
       const action = w.coordinatorRunning ? 'restarted' : 'started';
       w.coordinatorRunning = true;
-      return env({ action, running: true, reason: 'coordinator started with the recovery prompt', telegram: false });
+      return env({ action, running: true, reason: 'coordinator started with the recovery prompt', telegram: false, ...(w.turn ? { turnWait: w.turn.turnWait } : {}) });
     }
     if (line === 'settings requests') return env({ requests: [] });
     return { code: 1, stdout: '', stderr: `unexpected exec ${line}` };
@@ -136,6 +139,23 @@ describe('runUpgrade: the restarted coordinator\'s startup prompts (task-261)', 
     expect(r.steps.find((s) => s.id === 'coordinator')).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`^restarted, but .*startup prompt.*${ATTACH}$`)) });
     expect(r.steps.find((s) => s.id === 'helpers-check')!.detail).not.toContain('did not restart');
     expect(h.elapsed()).toBeLessThanOrEqual(200_000);
+  });
+});
+
+describe('runUpgrade: the terminal coordinator is in a turn (task-303)', () => {
+  it('shows the wait\'s lines and leaves room for it; --now does not wait', async () => {
+    const lines = ['the terminal coordinator is in a turn since T; waiting up to 10 min for it to end', 'the terminal coordinator is still in its turn: limit of 10 min reached, restarting now'];
+    const h = harness(world({ turn: { lines, turnWait: lines[1]! } }));
+    const said: string[] = [];
+    let timeoutMs = 0;
+    const exec: Exec = (args, o) => { if (args[1] === 'coordinator') timeoutMs = o?.timeoutMs ?? 0; return h.exec(args, o); };
+    const r = await runUpgrade(h.opts({ log: (m) => said.push(m) }, { exec }));
+    expect(r).toMatchObject({ ok: true, coordinator: { turnWait: lines[1] } });
+    expect(said.filter((m) => lines.includes(m))).toEqual(lines);
+    expect(timeoutMs).toBeGreaterThan(10 * 60_000);
+    const now = harness(world());
+    await runUpgrade(now.opts({ now: true, timeoutSec: 0 }));
+    expect(now.calls).toContainEqual(['minions', 'coordinator', 'restart', '--recover', '--wait', '0', '--json']);
   });
 });
 

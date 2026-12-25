@@ -86,7 +86,7 @@ const loadState = async (): Promise<State> => (await readJsonIfExists(updateFile
 export const takeUpdateLock = (waitMs = 0): (() => void) | null => takeFileLock(join(hostRoot(), 'service', 'update.lock'), waitMs);
 
 const PHASE: Record<Update['phase'], string> = {
-  refresh: 'getting and building the new version', upgrade: 'upgrading the projects', rollback: 'restoring the previous version', report: 'sending its report',
+  refresh: 'getting and building the new version', upgrade: 'upgrading the projects (it waits for their workers and for a terminal coordinator in a turn)', rollback: 'restoring the previous version', report: 'sending its report',
 };
 /** The recorded update: what it is doing, since when, and the kept CLI a rollback installs; null when none is recorded. */
 export async function recordedUpdate(): Promise<{ text: string; backup: string | null } | null> {
@@ -554,7 +554,8 @@ class Updater {
         { cwd: hostRoot(), allowFailure: true, timeoutMs: UPGRADE_TIMEOUT_MS * Math.max(1, this.projects.length) }), 'upgrade');
     } catch (e) { return { unhealthy: errText(e), failed: '' }; }
     const names = (outcome: string) => r.projects.filter((p) => p.outcome === outcome).map((p) => p.name).join(', ');
-    u.upgraded = [`Projects upgraded: ${names('upgraded') || 'none'}`, ...(['busy', 'skipped'] as const).filter(names).map((k) => `Not upgraded (${k === 'busy' ? 'busy: run `minions upgrade` there' : 'stopped'}): ${names(k)}`)].join('\n');
+    u.upgraded = [`Projects upgraded: ${names('upgraded') || 'none'}`, ...(['busy', 'skipped'] as const).filter(names).map((k) => `Not upgraded (${k === 'busy' ? 'busy: run `minions upgrade` there' : 'stopped'}): ${names(k)}`),
+      ...r.projects.filter((p) => p.turnWait).map((p) => `${p.name}: ${p.turnWait}`)].join('\n');
     await save(this.st);
     for (const w of u.watch) {
       const p = this.projects.find((x) => x.projectId === w.projectId);

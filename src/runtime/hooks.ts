@@ -8,7 +8,7 @@ import { hangGuarded } from './hook-guard.js';
 import { redact } from '../core/output.js';
 import type { BuiltinLeaseRole, DrainNoticeVia, LeaseRole, RuntimeDb } from './db.js';
 import { TELEGRAM_TOOL_PREFIXES } from './coordinator.js';
-import { markReady } from './coordinator-ready.js';
+import { markReady, markTurnEnd, markTurnStart } from './coordinator-ready.js';
 import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
 import { ack, pending } from './outbox.js';
@@ -911,7 +911,7 @@ async function readStdin(timeoutMs = 5000): Promise<string> {
   });
 }
 
-export type HookKind = 'session-start' | 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain' | 'prompt';
+export type HookKind = 'session-start' | 'turn-start' | 'turn-end' | 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain' | 'prompt';
 
 /** Set by the dispatcher in a headless worker's environment (docs/design/autonomy.md Decision 1). */
 export const WORKER_LEASE_ENV = 'MINIONS_WORKER_LEASE';
@@ -930,7 +930,7 @@ export function asWorkerInput(input: unknown, env: NodeJS.ProcessEnv = process.e
 }
 
 /** Hooks that allow on unreadable input or an internal error (the others fail closed). */
-const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt' || kind === 'session-start';
+const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt' || kind === 'session-start' || kind === 'turn-start' || kind === 'turn-end';
 
 /** Entry point for `minions hook stop|pre-agent|pre-telegram|drain`: reads stdin, prints the decision, never throws, exits 0. */
 export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader, stdinText?: string): Promise<HookOutput> {
@@ -945,6 +945,8 @@ export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | S
     } else {
       if (kind !== 'stop') input = asWorkerInput(input);
       out = kind === 'session-start' ? { reason: `allow: ${await markReady(runtimePaths()) ? 'coordinator ready' : 'not a coordinator launch'}` }
+        : kind === 'turn-start' ? { reason: `allow: ${await markTurnStart(runtimePaths()) ? 'turn started' : 'not a coordinator launch'}` }
+        : kind === 'turn-end' ? { reason: `allow: ${await markTurnEnd(runtimePaths()) ? 'turn ended' : 'no turn of this launch'}` }
         : kind === 'prompt' ? await promptNoticesHook(load as NoticesLoader) : kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
         : kind === 'pre-ssh' ? preSshHook(input, (await (load as SshLoader)()).sshHosts)
         : kind === 'stop' ? await stopHook(input, load as HookLoader) : preAgentHook(input);

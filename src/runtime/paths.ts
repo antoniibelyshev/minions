@@ -114,6 +114,8 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     coordinatorLaunch: join(state, 'coordinator-launch.json'),
     /** Written by the terminal session's SessionStart hook: the launch that got past Claude Code's startup prompts (src/runtime/coordinator-ready.ts). */
     coordinatorReady: join(state, 'coordinator-ready.json'),
+    /** Present while the terminal session is in a turn (its UserPromptSubmit and Stop hooks; src/runtime/coordinator-ready.ts). */
+    coordinatorBusy: join(state, 'coordinator-busy.json'),
     /** CLAUDE_CONFIG_DIR of the last coordinator launch; on the host next to telegramStateDir, where sandboxed commands cannot write. */
     coordinatorConfigDir: hostProjectDir ? join(hostProjectDir, 'host', 'claude', 'coordinator-config-dir.json') : join(state, 'coordinator-config-dir.json'),
     /** Written by `minions coordinator run` when it exits (code, signal, error; no secrets). Read by a detached start. */

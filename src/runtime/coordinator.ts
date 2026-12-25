@@ -27,7 +27,7 @@ import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/tele
 import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
 import { runtimeProjectFacts } from './change-requests.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
-import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, withConfigDir, wrapperLog } from './coordinator-ready.js';
+import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, waitForTurnEnd, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
@@ -58,6 +58,9 @@ export const TELEGRAM_HOOK_COMMAND = `${hangGuarded('minions hook pre-telegram')
 export const NOTICES_HOOK_COMMAND = `${hangGuarded('minions hook prompt')} || exit 0`;
 /** SessionStart of the terminal session: tells the wrapper that Claude Code got past its startup prompts (coordinator-ready.ts). */
 export const READY_HOOK_COMMAND = `${hangGuarded('minions hook session-start')} || exit 0`;
+/** UserPromptSubmit / Stop of the terminal session: the busy marker a planned restart waits for (coordinator-ready.ts; fail open). */
+export const TURN_START_HOOK_COMMAND = `${hangGuarded('minions hook turn-start')} || exit 0`;
+export const TURN_END_HOOK_COMMAND = `${hangGuarded('minions hook turn-end')} || exit 0`;
 
 /**
  * First user message of a coordinator started by `minions coordinator restart --recover`: run the recover
@@ -459,10 +462,17 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
   allow.push(...ssh.map((p) => `Bash(${p})`));
   // Replies go only to allowlisted chats (the minions server gates outbound messages too).
   if (opts.telegram) allow.push(...MINIONS_TELEGRAM_TOOLS);
+  const hook = (command: string) => ({ hooks: [{ type: 'command', command, timeout: HOOK_SETTINGS_TIMEOUT_S }] });
+  const onPrompt = [...(opts.readySignal ? [hook(TURN_START_HOOK_COMMAND)] : []), ...(opts.notices && !opts.telegram ? [hook(NOTICES_HOOK_COMMAND)] : [])];
   const hooks = {
-    ...(opts.telegram ? { PreToolUse: [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [{ type: 'command', command: TELEGRAM_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] }
-      : opts.notices ? { UserPromptSubmit: [{ hooks: [{ type: 'command', command: NOTICES_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] } : {}),
-    ...(opts.readySignal ? { SessionStart: [{ hooks: [{ type: 'command', command: READY_HOOK_COMMAND, timeout: HOOK_SETTINGS_TIMEOUT_S }] }] } : {}),
+    ...(opts.telegram ? { PreToolUse: [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, ...hook(TELEGRAM_HOOK_COMMAND) }] } : {}),
+    ...(onPrompt.length ? { UserPromptSubmit: onPrompt } : {}),
+    ...(opts.readySignal ? {
+      SessionStart: [hook(READY_HOOK_COMMAND)],
+      Stop: [hook(TURN_END_HOOK_COMMAND)],
+      // No Stop hook runs for a turn the owner interrupted.
+      Notification: [{ matcher: 'idle_prompt', ...hook(TURN_END_HOOK_COMMAND) }],
+    } : {}),
   };
   return {
     permissions: {
@@ -1485,6 +1495,8 @@ export interface SyncResult {
   running: boolean;
   reason: string;
   telegram: TelegramDecision | null;
+  /** The restart waited for the terminal session's turn: how that ended (also in `reason`). */
+  turnWait?: string;
   /** CLAUDE_CONFIG_DIR differs from the last launch: kept on a restart, changed on a fresh start (also in `reason`). */
   warning?: string;
 }
@@ -1500,6 +1512,9 @@ export interface SyncDeps {
   /** How long a detached start waits before re-checking that the wrapper is still alive (default 2000ms). */
   settleMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Clock and output of the wait for the terminal session's turn (default: Date.now, stderr). */
+  now?: () => number;
+  log?: (line: string) => void;
   /** Project coordinator lock: after kill-session, the relaunch waits for the old wrapper to release it. */
   lock?: Pick<CoordinatorLockStore, 'coordinatorLock'>;
   lockAlive?: LockAlive;
@@ -1574,10 +1589,11 @@ export async function telegramPollerStatus(deps: { paths?: RuntimePaths; proc?: 
  * `minions coordinator sync`: applies restart-required Telegram changes with a controlled restart.
  * When the running coordinator was launched with a different channel/token, it is stopped (tmux
  * session killed) only if no worker lease is active (or `force`); in-flight leases stay recorded in
- * the runtime DB for `recover`. `startDetached` then (re)starts the session without a terminal, so
+ * the runtime DB for `recover`. A terminal session in a turn is waited for first, at most `waitMs`
+ * (default TURN_WAIT_MS; not with `force`). `startDetached` then (re)starts the session without a terminal, so
  * Telegram works with nobody attached.
  */
-export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: { force?: boolean; startDetached?: boolean; restart?: boolean; recover?: boolean } = {}): Promise<SyncResult> {
+export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: { force?: boolean; startDetached?: boolean; restart?: boolean; recover?: boolean; waitMs?: number } = {}): Promise<SyncResult> {
   const mode = opts.recover ? { recover: true } : {};
   const paths = deps.paths ?? runtimePaths();
   const runner = deps.runner ?? run;
@@ -1587,8 +1603,16 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
   const rec = await readLaunchRecord(paths);
   let action: SyncResult['action'] = running ? 'unchanged' : 'none';
   let reason = running ? 'coordinator is running with the current Telegram configuration' : 'coordinator is not running';
+  let turnWait: string | undefined;
   if (running && (opts.restart || (rec && rec.fingerprint !== want))) {
-    const leases = deps.activeLeases().map((l) => l.id);
+    let leases = deps.activeLeases().map((l) => l.id);
+    if (!opts.force && !leases.length) {
+      turnWait = await waitForTurnEnd(paths, {
+        waitMs: opts.waitMs, env: deps.env ?? process.env, running: () => tmuxHas(runner, paths), sleep: deps.sleep ?? defaultSleep, now: deps.now,
+        log: deps.log ?? ((line) => { process.stderr.write(line + '\n'); }),
+      });
+      if (turnWait) leases = deps.activeLeases().map((l) => l.id); // a worker may have started meanwhile
+    }
     reason = !rec || rec.fingerprint === want ? 'restart requested' : rec.channel !== cfg.communication.channel
       ? `communication.channel changed (${rec.channel} -> ${cfg.communication.channel})`
       : 'Telegram configuration changed (bot token or network)';
@@ -1608,6 +1632,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
       }
       reason += `; the previous coordinator (pid ${stuck}) did not exit in time and was stopped (${r.signalled.join(', ') || 'it exited meanwhile'})`;
     }
+    if (turnWait) reason += `; ${turnWait}`;
     running = false;
     action = 'restarted';
   } else if (running && !rec) {
@@ -1657,7 +1682,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
     reason += lockNote;
   }
   if (warning) reason += `; ${warning}`;
-  return { action, running, reason, telegram: rec?.telegram ?? null, ...(warning ? { warning } : {}) };
+  return { action, running, reason, telegram: rec?.telegram ?? null, ...(turnWait ? { turnWait } : {}), ...(warning ? { warning } : {}) };
 }
 
 /**
@@ -1666,7 +1691,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
  * runs the recover skill and resumes the queue. Refuses while worker leases are active in a running
  * session (their workers would die) unless `force`; the leases stay recorded for recovery either way.
  */
-export async function restartCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: { force?: boolean; recover?: boolean } = {}): Promise<SyncResult> {
+export async function restartCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: { force?: boolean; recover?: boolean; waitMs?: number } = {}): Promise<SyncResult> {
   const r = await syncCoordinator(cfg, deps, { ...opts, restart: true, startDetached: true });
   if (r.action === 'restart-pending') {
     throw new MinionsError('PRECONDITION', `Coordinator restart refused: ${r.reason}`,
@@ -1698,7 +1723,7 @@ export interface DetachedRestartDeps {
  * also refuses unless `force` (task-49): the upgrade behind it restarts the coordinator itself. Only this
  * self-restart checks the drain; plain `coordinator restart` (what the host upgrade runs) does not.
  */
-export function scheduleDetachedRestart(deps: DetachedRestartDeps, opts: { force?: boolean; recover?: boolean } = {}): { action: 'restart-scheduled'; log: string; pid: number | null; reason: string } {
+export function scheduleDetachedRestart(deps: DetachedRestartDeps, opts: { force?: boolean; recover?: boolean; wait?: string } = {}): { action: 'restart-scheduled'; log: string; pid: number | null; reason: string } {
   const leases = deps.activeLeases().map((l) => l.id);
   if (leases.length && !opts.force) {
     throw new MinionsError('PRECONDITION', `Coordinator restart refused: ${leases.length} active worker lease(s) (${leases.join(', ')}).`,
@@ -1713,8 +1738,10 @@ export function scheduleDetachedRestart(deps: DetachedRestartDeps, opts: { force
   const fd = open(deps.log);
   try {
     const spawn: DetachedSpawn = deps.spawn ?? ((c, a, o) => nodeSpawn(c, a, o));
-    const child = spawn('minions', ['coordinator', 'restart', ...(opts.recover ? ['--recover'] : []), ...(opts.force ? ['--force'] : [])],
-      { cwd: deps.cwd, detached: true, stdio: ['ignore', fd, fd], env: deps.env ?? process.env });
+    // Without the start id: outside the calling turn, the restart waits for that turn to end.
+    const { [START_ID_ENV]: _, ...env } = deps.env ?? process.env;
+    const child = spawn('minions', ['coordinator', 'restart', ...(opts.recover ? ['--recover'] : []), ...(opts.force ? ['--force'] : []), ...(opts.wait !== undefined ? ['--wait', opts.wait] : [])],
+      { cwd: deps.cwd, detached: true, stdio: ['ignore', fd, fd], env });
     child.on('error', () => { /* the log shows nothing then; the caller's session keeps running and can retry */ });
     child.unref();
     return { action: 'restart-scheduled', log: deps.log, pid: child.pid ?? null,

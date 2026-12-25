@@ -11,8 +11,14 @@
 //   notification (dedup key: the start id); status, doctor and the upgrade read the same two files.
 // - The CLAUDE_CONFIG_DIR of the last launch is kept outside the agent-writable state dir on the host (runtimePaths
 //   coordinatorConfigDir): a restart passes it to claude, so an agent must not be able to choose it.
+// - Turns (task-303): the terminal session's UserPromptSubmit hook writes <state>/coordinator-busy.json, its Stop hook
+//   removes it. A planned restart waits for that, at most TURN_WAIT_MS. Claude Code runs no Stop hook for a turn the
+//   owner interrupts, so the idle_prompt notification removes the marker too. A marker of another launch, or older than
+//   TURN_STALE_MS, counts as idle; that age is well above the wait limit, so a long turn still gets its wait.
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import type { CoordinatorLock } from './db.js';
 import type { EnqueueInput } from './outbox.js';
@@ -39,6 +45,87 @@ export async function markReady(paths: Pick<RuntimePaths, 'coordinatorReady'>, e
 export const isReady = (paths: Pick<RuntimePaths, 'coordinatorReady'>, startId: string): boolean => readJson(paths.coordinatorReady)?.startId === startId;
 
 export const attachCommand = (paths: Pick<RuntimePaths, 'tmuxSocket'>): string => `tmux ${paths.tmuxSocket ? `-L ${paths.tmuxSocket} ` : ''}attach -t coordinator`;
+
+// ---------------------------------------------------------------- the terminal session's turn
+
+/** How long a planned restart waits for the terminal session's turn (`--wait <minutes>` changes it). */
+export const TURN_WAIT_MS = 10 * 60_000;
+/** A marker this old was left behind. */
+export const TURN_STALE_MS = 6 * 60 * 60_000;
+const TURN_POLL_MS = 3_000;
+type TurnPaths = Pick<RuntimePaths, 'coordinatorBusy' | 'coordinatorLaunch'>;
+
+/** UserPromptSubmit of the terminal session: a turn starts. False without a start id (not a coordinator launch). */
+export async function markTurnStart(paths: Pick<RuntimePaths, 'coordinatorBusy'>, env: NodeJS.ProcessEnv = process.env, now = Date.now()): Promise<boolean> {
+  const startId = env[START_ID_ENV];
+  if (!startId) return false;
+  await atomicWrite(paths.coordinatorBusy, JSON.stringify({ version: 1, startId, at: new Date(now).toISOString() }) + '\n');
+  return true;
+}
+
+/** Stop (or idle) of the terminal session: removes the marker of its own launch only. */
+export async function markTurnEnd(paths: Pick<RuntimePaths, 'coordinatorBusy'>, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const startId = env[START_ID_ENV];
+  if (!startId || readJson(paths.coordinatorBusy)?.startId !== startId) return false;
+  await rm(paths.coordinatorBusy, { force: true });
+  return true;
+}
+
+/** Since when the current launch's terminal session is in a turn; null when it is idle (no marker, or a stale one). */
+export function turnSince(paths: TurnPaths, now = Date.now()): string | null {
+  const m = readJson(paths.coordinatorBusy);
+  const at = typeof m?.at === 'string' ? Date.parse(m.at) : NaN;
+  if (typeof m?.startId !== 'string' || readJson(paths.coordinatorLaunch)?.startId !== m.startId) return null;
+  return now - at < TURN_STALE_MS ? new Date(at).toISOString() : null;
+}
+
+/** `--wait <minutes>` in ms; undefined without the option. */
+export function parseTurnWait(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const n = /^\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : NaN;
+  if (!Number.isFinite(n)) throw new MinionsError('PRECONDITION', `--wait must be a number of minutes (got "${raw}").`);
+  return Math.round(n * 60_000);
+}
+
+const TURN_LINE = 'the terminal coordinator ';
+
+/**
+ * Waits until the terminal session's turn ends, its session is gone (`running`) or the limit passes. Returns what
+ * happened, or undefined when nothing was waited for: idle, no limit, or called from within that very turn (it cannot
+ * end while it waits for this command).
+ */
+export async function waitForTurnEnd(paths: TurnPaths, o: { waitMs?: number; env: NodeJS.ProcessEnv; running: () => Promise<boolean>; sleep: (ms: number) => Promise<void>; now?: () => number; log: (line: string) => void }): Promise<string | undefined> {
+  const now = o.now ?? Date.now;
+  const waitMs = o.waitMs ?? TURN_WAIT_MS;
+  const start = now();
+  const since = turnSince(paths, start);
+  if (!since || waitMs <= 0 || readJson(paths.coordinatorBusy)?.startId === o.env[START_ID_ENV]) return undefined;
+  const min = (ms: number) => Math.round(ms / 6_000) / 10;
+  o.log(`${TURN_LINE}is in a turn since ${since}; waiting up to ${min(waitMs)} min for it to end`);
+  while (turnSince(paths, now()) && await o.running()) {
+    const left = start + waitMs - now();
+    if (left <= 0) {
+      const text = `${TURN_LINE}is still in its turn: limit of ${min(waitMs)} min reached, restarting now; the turn's unfinished work is only in its handoff, if it wrote one`;
+      o.log(text);
+      return text;
+    }
+    await o.sleep(Math.min(TURN_POLL_MS, left));
+  }
+  return `waited ${min(now() - start)} min for the terminal coordinator's turn to end`;
+}
+
+/** For the host commands that run a restart in the runtime: room for the wait, and its lines passed on as they come. */
+export function turnWaitExec(timeoutMs: number, say: (line: string) => void): { allowFailure: true; timeoutMs: number; onStderr: (chunk: string) => void } {
+  let rest = '';
+  return {
+    allowFailure: true, timeoutMs: timeoutMs + TURN_WAIT_MS,
+    onStderr: (chunk) => {
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop()!;
+      for (const l of lines) if (l.startsWith(TURN_LINE)) say(l);
+    },
+  };
+}
 
 // ---------------------------------------------------------------- CLAUDE_CONFIG_DIR
 
@@ -80,12 +167,14 @@ export interface CoordinatorReady {
   state: 'ready' | 'starting' | 'waiting';
   since: string;
   attach: string;
+  /** The terminal session is in a turn since then (absent: idle). */
+  turnSince?: string;
   /** This launch uses another CLAUDE_CONFIG_DIR than the one before. */
   configDirChange?: ConfigDirChange;
 }
 
 /** The running coordinator's readiness (`lock`: its live lock, else null); null when it is not running or was started by a minions without start ids. */
-export function coordinatorReady(paths: Pick<RuntimePaths, 'coordinatorReady' | 'coordinatorLaunch' | 'coordinatorConfigDir' | 'tmuxSocket'>, lock: Pick<CoordinatorLock, 'pid' | 'acquiredAt'> | null,
+export function coordinatorReady(paths: Pick<RuntimePaths, 'coordinatorReady' | 'coordinatorBusy' | 'coordinatorLaunch' | 'coordinatorConfigDir' | 'tmuxSocket'>, lock: Pick<CoordinatorLock, 'pid' | 'acquiredAt'> | null,
   o: { now?: number; timeoutMs?: number } = {}): CoordinatorReady | null {
   if (!lock) return null;
   const attach = attachCommand(paths);
@@ -96,7 +185,8 @@ export function coordinatorReady(paths: Pick<RuntimePaths, 'coordinatorReady' | 
   const dirs = readJson(paths.coordinatorConfigDir);
   const change = dirs && validDir(dirs.changedFrom) && validDir(dirs.dir) ? { configDirChange: { from: dirs.changedFrom, to: dirs.dir } } : {};
   const state = isReady(paths, rec.startId) ? 'ready' : (o.now ?? Date.now()) - Date.parse(rec.startedAt) >= (o.timeoutMs ?? READY_TIMEOUT_MS) ? 'waiting' : 'starting';
-  return { state, since: rec.startedAt, attach, ...change };
+  const turn = turnSince(paths, o.now);
+  return { state, since: rec.startedAt, attach, ...(turn ? { turnSince: turn } : {}), ...change };
 }
 
 export const waitingText = (r: Pick<CoordinatorReady, 'since' | 'attach'>): string =>
@@ -104,7 +194,7 @@ export const waitingText = (r: Pick<CoordinatorReady, 'since' | 'attach'>): stri
 
 export function humanReady(r: CoordinatorReady): string[] {
   return [
-    ...(r.state === 'waiting' ? [`coordinator: NOT READY: ${waitingText(r)}`] : r.state === 'starting' ? [`coordinator: starting since ${r.since}`] : []),
+    ...(r.state === 'waiting' ? [`coordinator: NOT READY: ${waitingText(r)}`] : r.state === 'starting' ? [`coordinator: starting since ${r.since}`] : r.turnSince ? [`coordinator: in a turn since ${r.turnSince}`] : []),
     ...(r.configDirChange ? [`warning: ${configDirChanged(r.configDirChange)}`] : []),
   ];
 }
