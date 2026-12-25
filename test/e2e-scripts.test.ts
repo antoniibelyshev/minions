@@ -87,6 +87,11 @@ describe('e2e scripts use only existing minions commands (task-193)', () => {
     expect(bad).toEqual([]);
   });
 
+  it('clears the inherited runtime environment before it sets its own MINIONS_HOME (task-291)', () => {
+    const text = readFileSync(join(root, 'scripts/e2e-host.sh'), 'utf8');
+    expect(text).toMatch(/^unset \$\{!MINIONS_@\} CLAUDE_CONFIG_DIR CLAUDECODE$[\s\S]*^export MINIONS_HOME=/m);
+  });
+
   it('flags removed commands and the removed export form', () => {
     expect(problems(program, ['telegram', 'install', '--json'])).toEqual(['unknown subcommand telegram install']);
     expect(problems(program, ['export', '--json'])).toEqual(['export without --state (use `minions pull`)']);
