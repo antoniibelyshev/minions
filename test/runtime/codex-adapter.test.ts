@@ -143,11 +143,8 @@ function walkStrict(node: unknown, path = '$'): string[] {
 }
 
 describe('codex output schema', () => {
-  it('is strict-mode compatible for every contract', () => {
+  it('is strict-mode compatible for every contract and has the WorkerResult fields; verdict only for a gate; no usage', () => {
     for (const c of ['gate', 'verifier', 'producer'] as const) expect(walkStrict(codexOutputSchema(c))).toEqual([]);
-  });
-
-  it('has the WorkerResult fields; verdict only for a gate; no usage', () => {
     const g = codexOutputSchema('gate') as { properties: Record<string, { enum?: unknown[] }> };
     expect(Object.keys(g.properties)).toEqual(['status', 'summary', 'branch', 'headSha', 'modifiedPaths', 'checks', 'acceptanceEvidence', 'findings', 'nextAction', 'verdict']);
     expect(g.properties.status!.enum).toEqual(['complete', 'needs_changes', 'blocked', 'needs_split', 'partial']);
@@ -171,11 +168,10 @@ describe('codex output schema', () => {
     expect(norm.checks[0]).toEqual({ command: 'npm test', outcome: 'pass' });
     expect(norm.checks[1]).toEqual({ command: 'npm run typecheck', outcome: 'pass', details: 'ok', source: 'local' });
     expect(validateResult(JSON.stringify(norm), 'gate')).toMatchObject({ ok: true });
-  });
-
-  it('leaves non-object text unchanged for the runner to judge', () => {
+    // Text that is no object stays unchanged for the runner to judge.
     for (const t of ['not json', '[1,2]', 'null', '42']) expect(normalizeCodexResult(t)).toBe(t);
   });
+
 });
 
 describe('codex JSONL parser', () => {

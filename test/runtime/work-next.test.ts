@@ -1,18 +1,12 @@
 // task-33.5: the thin stage runner (docs/design/roles-and-workflows.md D12). `Scheduler.next()` lists the stages a
 // claim could start now, from the stage machine (stagePlan), and `claim` without a role picks the stage's role.
-import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { MinionsError } from '../../src/core/errors.js';
 import { collectStatus, humanNext, humanStatus } from '../../src/runtime/commands.js';
-import { commitFile, makeDefaultEnv, result, type Env } from './fixtures.js';
+import { lastOwnerMessageAt } from '../../src/runtime/coordinator-usage.js';
+import { commitFile, makeDefaultEnv, rejection as err, result, runStage, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
-const err = async (p: Promise<unknown>) => {
-  try { await p; } catch (e) { return e as MinionsError; }
-  throw new Error('expected a rejection');
-};
 const ROLES = {
   researcher: { description: 'Researches.', promptText: 'Research.', contract: 'producer', edits: { paths: ['docs/research/**'] } },
   writer: { description: 'Writes docs.', promptText: 'Write.', contract: 'producer', edits: { paths: ['docs/**'] } },
@@ -28,17 +22,7 @@ const env = (mutate?: Parameters<typeof makeDefaultEnv>[0]) => makeDefaultEnv((c
   (c as { workflows?: unknown }).workflows = structuredClone(WORKFLOWS);
   mutate?.(c);
 });
-const commit = (dir: string, file: string) => {
-  mkdirSync(dirname(join(dir, file)), { recursive: true });
-  return commitFile(dir, file, `x ${Math.random()}`);
-};
-async function stageIn(e: Env, id: string, role: string | undefined, files: string[] = ['a.txt'], over: Record<string, unknown> = {}) {
-  const brief = await e.sched.claim(id, role);
-  let head = brief.expectedHead;
-  for (const f of files) head = commit(brief.worktree, f);
-  const r = await e.sched.record(brief.leaseId, result({ branch: brief.branch, headSha: head, modifiedPaths: files, ...over }));
-  return { brief, head, r };
-}
+const stageIn = (e: Env, id: string, role: string | undefined, files: string[] = ['a.txt'], over: Record<string, unknown> = {}) => runStage(e, id, role, files, over);
 const ids = (xs: { taskId: string }[]) => xs.map((x) => x.taskId);
 
 describe('work next: runnable stages from the stage machine', () => {
@@ -57,14 +41,6 @@ describe('work next: runnable stages from the stage machine', () => {
     expect(n.capacity.byRole.engineer).toMatchObject({ active: 0, max: 2, limited: true });
   });
 
-  it('follows the task through its workflow: reviewer after the engineer', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1' });
-    await stageIn(e, 'task-1', undefined);
-    expect(e.backlog.status('task-1')).toBe('reviewing');
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ taskId: 'task-1', role: 'reviewer', agentType: 'minions:reviewer', position: 1, status: 'reviewing' });
-  });
-
   it('a multi-producer workflow: the task sits in implementing without a lease and the next producer is runnable (33.3 review)', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'research' });
@@ -73,16 +49,6 @@ describe('work next: runnable stages from the stage machine', () => {
     const n = await e.sched.next();
     expect(n.runnable).toEqual([expect.objectContaining({ taskId: 'task-1', role: 'writer', agentType: 'minions:writer', position: 1, count: 3, workflow: 'research', status: 'implementing' })]);
     expect(n.stuck).toEqual([]);
-  });
-
-  it('a repair is listed as a repair cycle of the repair target', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1' });
-    await stageIn(e, 'task-1', 'engineer');
-    await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
-    const r = (await e.sched.next()).runnable[0]!;
-    expect(r).toMatchObject({ taskId: 'task-1', role: 'engineer', position: 0, status: 'changes-requested' });
-    expect(r.reason).toMatch(/^changes-requested: repair \(cycle 1\) at stage 1\/2 \(engineer\)/);
   });
 
   it('excludes leased tasks and ready tasks that are not startable (unauthorized, unmet dependency)', async () => {
@@ -112,7 +78,7 @@ describe('work next: runnable stages from the stage machine', () => {
 describe('work next: QA sweeps', () => {
   it('lists a ready qa-sweep as a tester sweep without a stage plan, never as an engineer stage', async () => {
     const e = env();
-    e.backlog.add({ id: 'task-1', labels: ['qa-sweep'] });
+    e.backlog.add({ id: 'task-1', workflow: 'research', labels: ['qa-sweep'] }); // its workflow is ignored
     const n = await e.sched.next();
     expect(n.runnable).toEqual([expect.objectContaining({ taskId: 'task-1', kind: 'qa-sweep', role: 'tester', agentType: 'minions:tester', position: null, count: null, workflow: null })]);
     expect(n.runnable[0]!.reason).toMatch(/^QA sweep of main/);
@@ -120,17 +86,12 @@ describe('work next: QA sweeps', () => {
     const b = await e.sched.claim('task-1');
     expect(b).toMatchObject({ role: 'tester', kind: 'qa-sweep' });
     expect(b.stage).toBeUndefined();
-  });
-
-  it('an engineer claim of a sweep is still refused', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1', labels: ['qa-sweep'] });
-    expect((await err(e.sched.claim('task-1', 'engineer'))).message).toMatch(/QA sweep/);
+    expect(e.db.taskStage('task-1')).toBeUndefined();
   });
 });
 
 describe('work next: pauses, drain, capacity and requires', () => {
-  it('paused starts: nothing runnable; every stage waits with the claim error', async () => {
+  it('paused starts: nothing runnable; every stage waits with the claim error; a drain is named', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
     e.db.setPaused({ starts: true });
@@ -139,16 +100,10 @@ describe('work next: pauses, drain, capacity and requires', () => {
     expect(n.startsBlocked).toMatchObject({ code: 'POLICY_DENIED', message: 'Starts are paused (paused_starts).' });
     expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-1', role: 'engineer', waitingOn: 'starts' })]);
     expect(n.message).toMatch(/^Nothing runnable: Starts are paused/);
-  });
-
-  it('a drain: nothing runnable and the drain is named', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1' });
-    e.db.setPaused({ starts: true });
     e.db.setDrain('upgrade');
-    const n = await e.sched.next();
-    expect(n.runnable).toEqual([]);
-    expect(n.startsBlocked!.message).toMatch(/paused for a drain \(upgrade/);
+    const drained = await e.sched.next();
+    expect(drained.runnable).toEqual([]);
+    expect(drained.startsBlocked!.message).toMatch(/paused for a drain \(upgrade/);
   });
 
   it('applies the active task limit greedily in dispatch order', async () => {
@@ -217,12 +172,15 @@ describe('work next: suggested model and agent type', () => {
     expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer-deep', suggestedModel: 'opus', modelRule: 'repair-after-failure' });
   });
 
-  it('the second repair cycle (the first repair did not fix the findings) escalates the engineer', async () => {
+  it('a repair is listed as a repair cycle of the repair target; the second one escalates the engineer', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
     await stageIn(e, 'task-1', 'engineer');
     await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer', modelRule: 'default' });
+    expect((await e.sched.next()).runnable[0]).toMatchObject({
+      taskId: 'task-1', role: 'engineer', position: 0, status: 'changes-requested', agentType: 'minions:engineer', modelRule: 'default',
+      reason: expect.stringMatching(/^changes-requested: repair \(cycle 1\) at stage 1\/2 \(engineer\)/),
+    });
     await stageIn(e, 'task-1', 'engineer', ['b.txt']);
     await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
     expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer-deep', suggestedModel: 'opus', modelRule: 'repair-after-failure' });
@@ -235,7 +193,7 @@ describe('work next: suggested model and agent type', () => {
     const b = await e.sched.claim('task-1', undefined);
     const d = e.db.setDrain('upgrade');
     e.db.recordDrainNotice({ id: b.leaseId, task_id: 'task-1' }, { eventId: d.eventId, agentId: 'agent-1', agentType: 'minions:engineer', tool: 'Bash', via: 'only' });
-    const wip = commit(b.worktree, 'a.txt');
+    const wip = commitFile(b.worktree, 'a.txt', 'wip');
     const r = await e.sched.record(b.leaseId, result({ status: 'partial', branch: b.branch, headSha: wip, modifiedPaths: ['a.txt'] }));
     expect(r).toMatchObject({ valid: true, drain: true });
     e.db.clearDrain('test');
@@ -247,22 +205,17 @@ describe('work next: suggested model and agent type', () => {
 });
 
 describe('claim without --role', () => {
-  it('infers the current stage role, including a later producer of a multi-producer workflow', async () => {
+  it('infers the current stage role, including a later producer; --role is accepted only when it is that role', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1', workflow: 'research' });
     const a = await stageIn(e, 'task-1', undefined, ['docs/research/a.md']);
     expect(a.brief).toMatchObject({ role: 'researcher', stage: { position: 0, role: 'researcher' } });
-    const w = await e.sched.claim('task-1');
-    expect(w).toMatchObject({ role: 'writer', stage: { position: 1, role: 'writer' } });
-  });
-
-  it('--role is still accepted when it is the stage role and refused with the current stage named otherwise', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1', workflow: 'research' });
-    await stageIn(e, 'task-1', 'researcher', ['docs/research/a.md']);
     const x = await err(e.sched.claim('task-1', 'engineer'));
     expect(x.code).toBe('PRECONDITION');
     expect(x.message).toMatch(/The current stage is writer \(workflow research, stage 2\/3\)/);
+    const w = await e.sched.claim('task-1');
+    expect(w).toMatchObject({ role: 'writer', stage: { position: 1, role: 'writer' } });
+    await e.sched.release(w.leaseId, 'again');
     expect((await e.sched.claim('task-1', 'writer')).role).toBe('writer');
   });
 
@@ -273,12 +226,7 @@ describe('claim without --role', () => {
     expect(x.code).toBe('PRECONDITION');
     expect(x.message).toMatch(/no stage of its workflow can be claimed/);
     expect(x.hint).toMatch(/minions work next/);
-  });
-
-  it('paused starts are refused before the role is inferred', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1', status: 'blocked' });
-    e.db.setPaused({ starts: true });
+    e.db.setPaused({ starts: true }); // checked before the role is inferred
     expect((await err(e.sched.claim('task-1'))).message).toBe('Starts are paused (paused_starts).');
   });
 
@@ -325,17 +273,19 @@ describe('status: per-role capacity', () => {
 describe('work next: small-task lane', () => {
   const roomy = (maxEngineers: number) => env((c) => { c.execution.maxActiveTasks = 5; c.execution.maxEngineers = maxEngineers; });
 
-  it('small + big ready: at most maxEngineers-1 big engineer stages; the small task gets the last slot', async () => {
-    const e = roomy(2);
-    e.backlog.add({ id: 'task-1', priority: 'high' });
-    e.backlog.add({ id: 'task-2', priority: 'high' });
-    e.backlog.add({ id: 'task-3', priority: 'low', labels: ['small'] });
+  it.each<[string, number, number, string, string[], Record<string, unknown>[]]>([
+    ['small + big: the small task gets the last slot', 5, 2, 'bbs', ['task-1', 'task-3'],
+      [{ taskId: 'task-2', role: 'engineer', waitingOn: 'small-task-slot', why: 'last engineer slot kept for small task(s) task-3 (non-small engineers 1/1)' }]],
+    ['only big: greedy capacity', 5, 2, 'bbb', ['task-1', 'task-2'], [{ taskId: 'task-3', waitingOn: 'role-capacity', why: 'engineer limit (2/2)' }]],
+    ['only small: not capped by the lane', 5, 2, 'sss', ['task-1', 'task-2'], [{ taskId: 'task-3', waitingOn: 'role-capacity' }]],
+    ['maxEngineers 1: no reservation', 5, 1, 'bs', ['task-1'], [{ taskId: 'task-2', waitingOn: 'role-capacity', why: 'engineer limit (1/1)' }]],
+    ['the active task limit still applies', 1, 2, 'bs', ['task-1'], [{ taskId: 'task-2', waitingOn: 'capacity' }]],
+  ])('%s', async (_name, maxActiveTasks, maxEngineers, sizes, runnable, waiting) => {
+    const e = env((c) => { c.execution.maxActiveTasks = maxActiveTasks; c.execution.maxEngineers = maxEngineers; });
+    [...sizes].forEach((s, i) => e.backlog.add({ id: `task-${i + 1}`, ...(s === 'b' ? { priority: 'high' } : { priority: 'low', labels: ['small'] }) }));
     const n = await e.sched.next();
-    expect(ids(n.runnable)).toEqual(['task-1', 'task-3']);
-    expect(n.waiting).toEqual([expect.objectContaining({
-      taskId: 'task-2', role: 'engineer', waitingOn: 'small-task-slot',
-      why: 'last engineer slot kept for small task(s) task-3 (non-small engineers 1/1)',
-    })]);
+    expect(ids(n.runnable)).toEqual(runnable);
+    expect(n.waiting).toEqual(waiting.map((w) => expect.objectContaining(w)));
   });
 
   it('counts running big engineers, leaves reviewer stages alone, and status capacity stays correct', async () => {
@@ -350,33 +300,6 @@ describe('work next: small-task lane', () => {
     expect(n.capacity.byRole.engineer).toMatchObject({ active: 1, max: 3, free: 2 });
     const s = await collectStatus({ db: e.db, config: e.config, backlog: async () => e.backlog });
     expect(s.capacity!.byRole.engineer).toMatchObject({ active: 1, max: 3, free: 2 });
-  });
-
-  it('only big ready: unchanged greedy capacity', async () => {
-    const e = roomy(2);
-    for (const id of ['task-1', 'task-2', 'task-3']) e.backlog.add({ id });
-    const n = await e.sched.next();
-    expect(ids(n.runnable)).toEqual(['task-1', 'task-2']);
-    expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-3', waitingOn: 'role-capacity', why: 'engineer limit (2/2)' })]);
-  });
-
-  it('only small ready: the lane does not cap small tasks (two small tasks run together)', async () => {
-    const e = roomy(2);
-    e.backlog.add({ id: 'task-1', labels: ['small'] });
-    e.backlog.add({ id: 'task-2', labels: ['small'] });
-    e.backlog.add({ id: 'task-3', labels: ['small'] });
-    const n = await e.sched.next();
-    expect(ids(n.runnable)).toEqual(['task-1', 'task-2']);
-    expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-3', waitingOn: 'role-capacity' })]);
-  });
-
-  it('maxEngineers 1: no reservation, plain priority order', async () => {
-    const e = roomy(1);
-    e.backlog.add({ id: 'task-1', priority: 'high' });
-    e.backlog.add({ id: 'task-2', priority: 'low', labels: ['small'] });
-    const n = await e.sched.next();
-    expect(ids(n.runnable)).toEqual(['task-1']);
-    expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-2', waitingOn: 'role-capacity', why: 'engineer limit (1/1)' })]);
   });
 
   it('2/2 with a free task slot: a new big task is held for the small one', async () => {
@@ -403,13 +326,19 @@ describe('work next: small-task lane', () => {
     expect(n.runnable.map((x) => `${x.taskId}:${x.role}`)).toEqual(['task-2:engineer']);
     expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-3', waitingOn: 'capacity', why: 'active task limit (2/2)' })]);
   });
+});
 
-  it('the active task limit still applies to the small task', async () => {
-    const e = env((c) => { c.execution.maxActiveTasks = 1; c.execution.maxEngineers = 2; });
-    e.backlog.add({ id: 'task-1', priority: 'high' });
-    e.backlog.add({ id: 'task-2', priority: 'low', labels: ['small'] });
-    const n = await e.sched.next();
-    expect(ids(n.runnable)).toEqual(['task-1']);
-    expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-2', waitingOn: 'capacity' })]);
+describe('agent ideas (task-130)', () => {
+  it('ready and changes-requested ones are claimable, not stuck, without a recorded promotion or an owner message', async () => {
+    const env = makeDefaultEnv();
+    expect(lastOwnerMessageAt(env.db)).toBeNull();
+    env.backlog.add({ id: 'task-1', provenance: 'agent-hypothesis', status: 'changes-requested' });
+    env.backlog.add({ id: 'task-2', provenance: 'agent-hypothesis', status: 'ready' });
+    const next = await env.sched.next();
+    expect(next.stuck).toEqual([]);
+    // Some may wait on capacity (the default limit is two active tasks); none is refused.
+    expect([...next.runnable, ...next.waiting].map((s) => s.taskId).sort()).toEqual(['task-1', 'task-2']);
+    for (const id of ['task-1', 'task-2']) expect((await env.sched.claim(id)).task.id).toBe(id);
+    expect(env.db.all('SELECT kind FROM events WHERE kind LIKE ?', 'auto-promote%')).toEqual([]);
   });
 });

@@ -70,18 +70,14 @@ describe('fast path version gate (fake CLI)', () => {
     expect(calls()).toEqual(['task list --json', '--version', 'task list --json', 'task list --json']);
   });
 
-  it('views every task for an untested version', async () => {
-    setVersion('1.55.0');
+  it.each(['1.55.0', null])('views every task for an untested version or when --version fails (%s)', async (version) => {
+    setVersion(version);
     const a = adapter();
     expect((await a.listTasks())[0]!.description).toBe('from view');
-    expect((await a.listTasks())[0]!.description).toBe('from view');
-    expect(calls()).toEqual(['task list --json', '--version', 'task view TASK-1', 'task list --json', 'task view TASK-1']);
-  });
-
-  it('views every task when --version fails', async () => {
-    setVersion(null);
-    expect((await adapter().listTasks())[0]!.description).toBe('from view');
     expect(calls()).toEqual(['task list --json', '--version', 'task view TASK-1']);
+    if (version === null) return;
+    expect((await a.listTasks())[0]!.description).toBe('from view');
+    expect(calls().slice(3)).toEqual(['task list --json', 'task view TASK-1']);
   });
 
   it('gives the same Tasks on both paths', async () => {

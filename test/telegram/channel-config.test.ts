@@ -11,7 +11,7 @@ import { runtimePaths } from '../../src/runtime/paths.js';
 import { minionsChannelConfig } from '../../src/telegram/channel-config.js';
 
 describe('minionsChannelConfig', () => {
-  it('passes the launch token file, the runtime paths and the minions server name; the hook matcher uses the same prefix', () => {
+  it('passes the launch token file, the runtime paths and the minions server name; the hook matcher uses the same prefix; no token file variable is an error', () => {
     const c = minionsChannelConfig({ env: { [TOKEN_FILE_ENV]: '/secrets/telegram-bot-token' }, stateDir: '/state/tg', state: '/state', logFile: '/state/logs/telegram-channel.log' });
     expect(c).toMatchObject({
       token: { file: '/secrets/telegram-bot-token' }, stateDir: '/state/tg', logFile: '/state/logs/telegram-channel.log', access: { policy: 'pairing' },
@@ -22,6 +22,7 @@ describe('minionsChannelConfig', () => {
     expect(c.hints.token).toContain('minions auth telegram');
     // The pairing reply minions owners get is unchanged by the plugin's hints.pair (task-183).
     expect(pairingText('abc123', false, c.hints.pair)).toBe('Pairing required: approve it on the host: `minions telegram access pair abc123` in the project directory (never over Telegram).');
+    expect(() => minionsChannelConfig({ env: {}, stateDir: '/s', state: '/s', logFile: '/s/l' })).toThrow(/MINIONS_TELEGRAM_TOKEN_FILE is not set/);
   });
 
   it('the inbox is under the state dir, sendable from the outbox, and the channel state stays denied', async () => {
@@ -43,9 +44,5 @@ describe('minionsChannelConfig', () => {
       // Denied even when an allowed root covers it.
       await expect(checkOutboxFile(access, { ...roots, allowed: [root] })).rejects.toThrow(/credentials or Claude config dir/);
     } finally { rmSync(root, { recursive: true, force: true }); }
-  });
-
-  it('keeps the error for a launch without the token file variable', () => {
-    expect(() => minionsChannelConfig({ env: {}, stateDir: '/s', state: '/s', logFile: '/s/l' })).toThrow(/MINIONS_TELEGRAM_TOKEN_FILE is not set/);
   });
 });

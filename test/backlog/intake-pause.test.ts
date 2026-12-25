@@ -1,40 +1,35 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { assertIntakeOpen, isIntakeCreation } from '../../src/backlog/intake.js';
 import type { MinionsError } from '../../src/core/errors.js';
 import { collectStatus } from '../../src/runtime/commands.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
-import { MemoryBacklog, runCli } from './harness.js';
+import { MemoryBacklog, cliState, runCli as cli, type CliBody } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
 describe('intake pause: which creation counts as intake', () => {
-  it('treats owner requests, tickets and agent ideas as intake', () => {
-    expect(isIntakeCreation({ idempotencyKey: 'intake:add-login', provenance: 'user-decision' })).toBe(true);
-    expect(isIntakeCreation({ idempotencyKey: 'intake:https://example.com/1', provenance: 'external-requirement' })).toBe(true);
-    expect(isIntakeCreation({ idempotencyKey: 'some-request', provenance: 'agent-hypothesis' })).toBe(true);
-    expect(isIntakeCreation({ idempotencyKey: 'qa-sweep:m1' })).toBe(true);
-    expect(isIntakeCreation({ idempotencyKey: 'no-provenance' })).toBe(true);
-  });
-
-  it('exempts creation from existing work: parent, split:/followup:/qa: keys, observed-result', () => {
-    expect(isIntakeCreation({ idempotencyKey: 'split:task-3:1', parent: 'task-3' })).toBe(false);
-    expect(isIntakeCreation({ idempotencyKey: 'split:task-3:2' })).toBe(false);
-    expect(isIntakeCreation({ idempotencyKey: 'child-x', parent: 'task-3', provenance: 'user-decision' })).toBe(false);
-    expect(isIntakeCreation({ idempotencyKey: 'followup:task-3:docs' })).toBe(false);
-    expect(isIntakeCreation({ idempotencyKey: 'qa:task-9:1' })).toBe(false);
-    expect(isIntakeCreation({ idempotencyKey: 'flaky-test', provenance: 'observed-result' })).toBe(false);
-  });
-
-  it('`intake:` keys are always intake, even with a parent or observed-result provenance', () => {
-    expect(isIntakeCreation({ idempotencyKey: 'intake:big-request:1', parent: 'task-5' })).toBe(true);
-    expect(isIntakeCreation({ idempotencyKey: 'intake:x', provenance: 'observed-result' })).toBe(true);
-  });
+  it.each<[boolean, Parameters<typeof isIntakeCreation>[0]]>([
+    // Owner requests, tickets and agent ideas are intake.
+    [true, { idempotencyKey: 'intake:add-login', provenance: 'user-decision' }],
+    [true, { idempotencyKey: 'intake:https://example.com/1', provenance: 'external-requirement' }],
+    [true, { idempotencyKey: 'some-request', provenance: 'agent-hypothesis' }],
+    [true, { idempotencyKey: 'qa-sweep:m1' }],
+    [true, { idempotencyKey: 'no-provenance' }],
+    // Creation from existing work is exempt: a parent, split:/followup:/qa: keys, observed-result.
+    [false, { idempotencyKey: 'split:task-3:1', parent: 'task-3' }],
+    [false, { idempotencyKey: 'split:task-3:2' }],
+    [false, { idempotencyKey: 'child-x', parent: 'task-3', provenance: 'user-decision' }],
+    [false, { idempotencyKey: 'followup:task-3:docs' }],
+    [false, { idempotencyKey: 'qa:task-9:1' }],
+    [false, { idempotencyKey: 'flaky-test', provenance: 'observed-result' }],
+    // An `intake:` key always is, even with a parent or observed-result provenance.
+    [true, { idempotencyKey: 'intake:big-request:1', parent: 'task-5' }],
+    [true, { idempotencyKey: 'intake:x', provenance: 'observed-result' }],
+  ])('%s for %j', (intake, input) => { expect(isIntakeCreation(input)).toBe(intake); });
 
   it('assertIntakeOpen refuses intake only while paused, with a resume hint', () => {
     const o = { idempotencyKey: 'intake:add-login', provenance: 'user-decision' as const };
@@ -50,107 +45,57 @@ describe('intake pause: which creation counts as intake', () => {
 
 // ---------------------------------------------------------------- CLI in runtime mode (temp state, in-memory backlog)
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
+const state = cliState();
 
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-intake-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
-
-const cli = runCli;
-
-const errorCode = (out: string): string | undefined => {
-  try { return (JSON.parse(out) as { error?: { code: string } }).error?.code; } catch { return undefined; }
-};
+const pausedOf = (body: CliBody) => (body.data as { paused: { intake: boolean; starts: boolean } }).paused;
 
 describe('`minions backlog create` with intake paused', () => {
-  const ownerRequest = (key = 'intake:add-login') => ['backlog', 'create', '--title', 'Add login', '--provenance', 'user-decision', '--key', key];
+  const create = (key: string, ...extra: string[]) => cli(['backlog', 'create', '--title', 'Add login', '--key', key, ...extra]);
+  const ownerRequest = (key = 'intake:add-login') => create(key, '--provenance', 'user-decision');
+  const control = async (...args: string[]) => { const r = await cli(args); expect(r.code, r.out).toBe(0); return pausedOf(r.body); };
 
-  it('refuses intake with POLICY_DENIED and a resume hint; pause --starts alone does not', async () => {
-    expect((await cli(['pause', '--starts'])).code).toBe(0);
-    const startsOnly = await cli(ownerRequest('intake:while-starts-paused'));
-    expect(errorCode(startsOnly.out)).not.toBe('POLICY_DENIED');
-
-    expect((await cli(['pause', '--intake'])).code).toBe(0);
-    const r = await cli(ownerRequest());
+  it('refuses intake with POLICY_DENIED and a resume hint, but not work split from existing tasks; pause --starts alone refuses nothing', async () => {
+    await control('pause', '--starts');
+    expect((await ownerRequest('intake:while-starts-paused')).code).toBe(0);
+    await control('pause', '--intake');
+    const r = await ownerRequest();
     expect(r.code).toBe(3);
-    const body = JSON.parse(r.out) as { ok: boolean; error: { code: string; message: string; hint: string } };
-    expect(body.ok).toBe(false);
-    expect(body.error.code).toBe('POLICY_DENIED');
-    expect(body.error.message).toMatch(/Intake is paused/);
-    expect(body.error.hint).toContain('minions resume --intake');
-
+    expect(r.body).toMatchObject({ ok: false, error: { code: 'POLICY_DENIED', message: expect.stringMatching(/Intake is paused/), hint: expect.stringContaining('minions resume --intake') } });
     // Agent ideas and tickets are intake too.
-    const idea = await cli(['backlog', 'create', '--title', 'Maybe cache', '--provenance', 'agent-hypothesis', '--key', 'cache-idea']);
-    expect(errorCode(idea.out)).toBe('POLICY_DENIED');
-  });
-
-  it('still allows documented exemptions (split children, follow-ups, QA findings) while paused', async () => {
-    for (const extra of [
-      ['--parent', 'task-1', '--key', 'split:task-1:1'],
-      ['--key', 'followup:task-1:docs'],
-      ['--key', 'qa:task-2:1'],
-      ['--provenance', 'observed-result', '--key', 'flaky-ci'],
-    ]) {
-      const r = await cli(['backlog', 'create', '--title', `Exempt ${extra.at(-1)}`, ...extra]);
-      expect(errorCode(r.out), extra.join(' ')).not.toBe('POLICY_DENIED');
-      expect(r.code, r.out).toBe(0);
+    expect((await create('cache-idea', '--provenance', 'agent-hypothesis')).body.error?.code).toBe('POLICY_DENIED');
+    // The documented exemptions: split children, follow-ups, QA findings.
+    for (const [key, ...extra] of [['split:task-1:1', '--parent', 'task-1'], ['followup:task-1:docs'], ['qa:task-2:1'], ['flaky-ci', '--provenance', 'observed-result']] as const) {
+      const ok = await create(key, ...extra);
+      expect(ok.code, ok.out).toBe(0);
     }
   });
 
-  it('resume --intake re-enables intake creation', async () => {
-    const resumed = await cli(['resume', '--intake']);
-    expect(resumed.code).toBe(0);
-    expect((JSON.parse(resumed.out) as { data: { paused: { intake: boolean } } }).data.paused.intake).toBe(false);
-    const r = await cli(ownerRequest());
-    expect(errorCode(r.out)).not.toBe('POLICY_DENIED');
-    expect(r.code, r.out).toBe(0);
-    expect((JSON.parse(r.out) as { data: { created: boolean } }).data.created).toBe(true);
-  });
-});
-
-describe('intake pause: isolation, re-runs, pause/resume combinations and status', () => {
-  const ownerRequest = (key: string) => ['backlog', 'create', '--title', 'Add login', '--provenance', 'user-decision', '--key', key];
-
-  it('re-running an existing intake key is refused while paused; after resume it returns the existing task', async () => {
-    expect((await cli(['pause', '--intake'])).code).toBe(0);
-    expect(errorCode((await cli(ownerRequest('intake:add-login'))).out)).toBe('POLICY_DENIED');
-    expect((await cli(['resume', '--intake'])).code).toBe(0);
-    const after = await cli(ownerRequest('intake:add-login'));
-    expect(errorCode(after.out)).not.toBe('POLICY_DENIED');
-    expect((JSON.parse(after.out) as { data: { created: boolean } }).data.created).toBe(false);
+  it('resume --intake re-enables it; an existing key is refused while paused and returns its task after', async () => {
+    expect((await control('resume', '--intake')).intake).toBe(false);
+    expect((await ownerRequest()).body.data).toMatchObject({ created: true });
+    await control('pause', '--intake');
+    expect((await ownerRequest()).body.error?.code).toBe('POLICY_DENIED');
+    await control('resume', '--intake');
+    expect((await ownerRequest()).body.data).toMatchObject({ created: false });
   });
 
   it('plain `pause` pauses intake; `resume --starts` keeps it paused; plain `resume` re-opens it', async () => {
-    expect((await cli(['pause'])).code).toBe(0);
-    expect(errorCode((await cli(ownerRequest('intake:both-paused'))).out)).toBe('POLICY_DENIED');
-    const startsOnly = await cli(['resume', '--starts']);
-    expect((JSON.parse(startsOnly.out) as { data: { paused: { intake: boolean; starts: boolean } } }).data.paused)
-      .toEqual({ intake: true, starts: false });
-    expect(errorCode((await cli(ownerRequest('intake:starts-resumed'))).out)).toBe('POLICY_DENIED');
-    expect((await cli(['resume'])).code).toBe(0);
-    expect(errorCode((await cli(ownerRequest('intake:all-resumed'))).out)).not.toBe('POLICY_DENIED');
+    await control('pause');
+    expect((await ownerRequest('intake:both-paused')).body.error?.code).toBe('POLICY_DENIED');
+    expect(await control('resume', '--starts')).toEqual({ intake: true, starts: false });
+    expect((await ownerRequest('intake:starts-resumed')).body.error?.code).toBe('POLICY_DENIED');
+    await control('resume');
+    expect((await ownerRequest('intake:all-resumed')).code).toBe(0);
   });
 
   // `minions status --json` puts collectStatus's report under data (the CLI adds the tmux/launch probes, which spawn).
   it('the status report carries paused.intake, which the intake skill checks via `status --json`', async () => {
-    const report = async () => {
+    for (const verb of ['pause', 'resume']) {
+      await control(verb, '--intake');
       const db = new RuntimeDb(runtimePaths().db);
-      try { return await collectStatus({ db, config: defaults(), backlog: async () => MemoryBacklog.byRoot.get(join(state, 'backlog'))! }); }
-      finally { db.close(); }
-    };
-    expect((await cli(['pause', '--intake'])).code).toBe(0);
-    expect((await report()).paused.intake).toBe(true);
-    expect((await cli(['resume', '--intake'])).code).toBe(0);
-    expect((await report()).paused.intake).toBe(false);
+      try {
+        expect((await collectStatus({ db, config: defaults(), backlog: async () => MemoryBacklog.byRoot.get(join(state.dir, 'backlog'))! })).paused.intake).toBe(verb === 'pause');
+      } finally { db.close(); }
+    }
   });
 });

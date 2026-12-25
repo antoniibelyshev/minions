@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { BacklogAdapter } from '../../src/backlog/types.js';
-import { MinionsError } from '../../src/core/errors.js';
 import { stopHook } from '../../src/runtime/hooks.js';
-import { makeEnv, tmp, type Env } from './fixtures.js';
+import { makeEnv, rejection as err, tmp, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -21,11 +20,6 @@ function spyReads(b: BacklogAdapter) {
     getTask: vi.spyOn(b, 'getTask'),
   };
 }
-
-const err = async (p: Promise<unknown>) => {
-  try { await p; } catch (e) { return e as MinionsError; }
-  throw new Error('expected a rejection');
-};
 
 describe('stop hook backlog reads', () => {
   it('never reads the backlog: only the holds of the dispatcher decide (autonomy Decision 10)', async () => {

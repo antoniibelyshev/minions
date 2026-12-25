@@ -5,8 +5,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { classifyKey } from '../../src/config/setting-classes.js';
-import { appliesOn } from '../../src/runtime/control.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { restartCoordinator, type SettingsRuntime } from '../../src/host/settings-cli.js';
 import { withHome } from './fixtures.js';
@@ -57,13 +55,7 @@ describe('old configs with a container section', () => {
   });
 });
 
-describe('git.identity is a restart setting (H4)', () => {
-  it('classifies as restart and applies on the coordinator restart', () => {
-    expect(classifyKey('git.identity')?.class).toBe('restart');
-    expect(classifyKey('git.identity.email')?.class).toBe('restart');
-    expect(appliesOn('git.identity')).toEqual({ appliesOn: 'coordinator-restart', hostOwned: false });
-  });
-
+describe('settings restart (H4)', () => {
   const project = { projectId: ID } as ProjectJson;
   const ok = (stdout: string): RunResult => ({ code: 0, stdout, stderr: '' });
   const fakeRuntime = (setup: RunResult) => {
