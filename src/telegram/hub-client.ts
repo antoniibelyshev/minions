@@ -4,7 +4,7 @@
 // The key is stored where a bot token would be (`minions auth telegram --hub`), so it has the same store, copies, sandbox
 // denies and masking. Its stored form is `thub_<key>`, or `thub_<key>:<port>` when the hub does not use the default port.
 import { openAsBlob } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -126,14 +126,17 @@ export async function connectHubProject(o: { name: string; path: string; team?: 
   if (!admin) throw new MinionsError('PRECONDITION', `telegram-hub is not set up here (no admin key in ${dir}).`, 'Run `telegram-hub setup` first.');
   let port = HUB_DEFAULT_PORT;
   try { const p = (JSON.parse(await read('config.json') ?? '{}') as { port?: unknown }).port; if (typeof p === 'number') port = p; } catch { /* the hub reports a broken config itself */ }
+  const keysBefore = await readdir(join(dir, 'keys'));
   const { name, created } = await new HubClient({ key: admin, port, fetch: o.fetch }).request<{ name: string; created?: boolean }>('POST', 'admin/projects', { json: { name: o.name, path: o.path }, timeoutMs: 10_000 });
-  const key = await read(join('keys', `${basename(name)}.key`));
+  const keyFile = `${basename(name)}.key`;
+  const key = await read(join('keys', keyFile));
   if (!key) throw new MinionsError('NOT_FOUND', `telegram-hub has no key file for the project ${name}.`, HUB_DOWN_HINT);
   const credential = port === HUB_DEFAULT_PORT ? key : `${key}:${port}`;
   const hub = parseHubCredential(credential);
   if (!hub) throw new MinionsError('INVALID_CONFIG', `The key file of ${name} does not hold a telegram-hub key.`, HUB_DOWN_HINT);
-  // An answer without `created` leaves only the name to tell that the path was taken.
-  const existed = created === undefined ? name !== o.name : !created;
+  // An answer without `created`: a project whose key was there before the request is not a new one. Its name does not tell,
+  // since an app is often registered under its folder's name.
+  const existed = created === undefined ? keysBefore.includes(keyFile) : !created;
   if (o.team && existed && checkTelegramCredential(credential).botId !== o.team.botId) {
     throw new MinionsError('CONFLICT', `telegram-hub already has the project "${name}" at ${o.path}, and its key is not this team's: another consumer, such as an app, may use it (minions cannot tell which). Its key was not stored.`,
       'Give the team a hub project of its own with a distinct name: `minions auth telegram --hub --hub-project <name>` in the repository.');
