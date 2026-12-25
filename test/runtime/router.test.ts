@@ -1,6 +1,5 @@
 // Task-57 phase 8: the router's deterministic part (src/runtime/router.ts): routing rules, handing a message to a
 // session, waiting for due outbound items, the sent-message map, and the restart blockers. DB only: no claude, no bot.
-import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';

@@ -43,7 +43,7 @@ let uid = 100;
 const say = (message_id: number, over: object): TelegramUpdate =>
   ({ update_id: uid++, message: { message_id, from: { id: OWNER }, chat: { id: GROUP, type: 'supergroup' }, is_topic_message: true, message_thread_id: TOPIC, ...over } });
 
-describe.skipIf(!(await unixSocketsAllowed()))('the gateway in a topic', () => {
+describe.skipIf(!(await unixSocketsAllowed()))('the gateway in a topic (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
   it('routes, polls, saves and sends files, and answers /budget and /observe over the socket, without a token', async () => {
     const calls: { method: string; fields: Record<string, unknown> }[] = [];
     let next = 50;

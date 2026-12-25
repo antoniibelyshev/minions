@@ -1,8 +1,7 @@
 // communication.channel resolution (src/telegram/channel.ts): the matrix of configured value × token ×
 // runtime, the channel server check fallback, and the coordinator launch decision built on it.
 import { describe, expect, it } from 'vitest';
-import type { ChannelSetting, MinionsConfig } from '../../src/config/schema.js';
-import type { RunResult } from '../../src/core/exec.js';
+import type { ChannelSetting } from '../../src/config/schema.js';
 import { decideTelegram, runtimeChannelFacts } from '../../src/runtime/coordinator.js';
 import { resolveChannel, type ChannelFacts } from '../../src/telegram/channel.js';
 import { hostChannelServerProbe } from '../../packages/telegram-channel/src/channel/launch.js';

@@ -9,7 +9,7 @@ import {
   ack, BACKOFF_BASE_MS, counts, enqueue, fail, flush, pending, redactError,
   type NotificationTransport, type OutboxItem,
 } from '../../src/runtime/outbox.js';
-import { cancelWork, formatCancel } from '../../src/runtime/controls.js';
+import { cancelWork } from '../../src/runtime/controls.js';
 import { makeUnitEnv, tmp } from './fixtures.js';
 
 const dbPath = () => join(tmp('minions-outbox-edge-'), 'state', 'minions.db');

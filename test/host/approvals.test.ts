@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { generateApprovalKeyPair, signApproval, verifyApproval, verifyAnyApproval } from '../../src/core/approval.js';
-import { CONTAINER, credentialStoreDir, projectPaths } from '../../src/core/paths.js';
+import { credentialStoreDir, projectPaths } from '../../src/core/paths.js';
 import { approvalPublicKeyFile, approvalSigningKeyFile, approveOnHost, ensureApprovalKey, issueApproval, removeApprovalKeys } from '../../src/host/approvals.js';
 import { hostSettings } from '../../src/runtime/coordinator.js';
 import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';

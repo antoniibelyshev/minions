@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-import { existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modeDefaults } from '../../src/config/modes.js';
-import { MinionsError } from '../../src/core/errors.js';
-import { projectPaths, volumeNames } from '../../src/core/paths.js';
+import { projectPaths } from '../../src/core/paths.js';
 import { discover, proposeSetup, proposeVerification, sanitizeRemoteUrl } from '../../src/host/discovery.js';
-import { CONTAINER } from '../../src/core/paths.js';
-import { ProjectJsonSchema } from '../../src/host/project.js';
-import { MinionsConfigSchema } from '../../src/config/schema.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { nodeVersionOk } from '../../src/host/doctor.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { bindProject, resolveIdentity, sharedProjectId, type Registry } from '../../src/host/registry.js';

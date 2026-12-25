@@ -25,7 +25,7 @@ const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { loadRegistry, saveRegistry } = await import('../../src/host/registry.js');
 const { takeFileLock } = await import('../../src/runtime/db.js');
 const { formatUninstall, runUninstall } = await import('../../src/host/uninstall.js');
-const { git, makeRepo, homeEachTest } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 
 const env = homeEachTest();
 
