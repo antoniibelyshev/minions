@@ -1,34 +1,16 @@
 // `minions backlog create|update --regression-of` in runtime mode (temp state, in-memory backlog): the cause is
 // validated, stored and labelled, and `backlog goals` counts it (docs/design/autonomy.md Decision 29 point 4).
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { recordOutcomes } from '../../src/runtime/outcomes.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
-import { runCli } from './harness.js';
+import { cliState, runCli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-regcli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(join(state, 'goals.md'), '## Elo\n');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
+cliState(defaults(), { 'goals.md': '## Elo\n' });
 
 type Shown = { id: string; version: string; labels: string[]; regressionOf?: string };
 const create = async (key: string, ...args: string[]) => runCli(['backlog', 'create', '--title', key, '--key', key, ...args]);

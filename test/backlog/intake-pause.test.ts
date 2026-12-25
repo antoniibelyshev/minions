@@ -1,14 +1,12 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { assertIntakeOpen, isIntakeCreation } from '../../src/backlog/intake.js';
 import type { MinionsError } from '../../src/core/errors.js';
 import { collectStatus } from '../../src/runtime/commands.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
-import { MemoryBacklog, runCli } from './harness.js';
+import { MemoryBacklog, cliState, runCli as cli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
@@ -50,23 +48,7 @@ describe('intake pause: which creation counts as intake', () => {
 
 // ---------------------------------------------------------------- CLI in runtime mode (temp state, in-memory backlog)
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-intake-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
-
-const cli = runCli;
+const state = cliState();
 
 const errorCode = (out: string): string | undefined => {
   try { return (JSON.parse(out) as { error?: { code: string } }).error?.code; } catch { return undefined; }
@@ -145,7 +127,7 @@ describe('intake pause: isolation, re-runs, pause/resume combinations and status
   it('the status report carries paused.intake, which the intake skill checks via `status --json`', async () => {
     const report = async () => {
       const db = new RuntimeDb(runtimePaths().db);
-      try { return await collectStatus({ db, config: defaults(), backlog: async () => MemoryBacklog.byRoot.get(join(state, 'backlog'))! }); }
+      try { return await collectStatus({ db, config: defaults(), backlog: async () => MemoryBacklog.byRoot.get(join(state.dir, 'backlog'))! }); }
       finally { db.close(); }
     };
     expect((await cli(['pause', '--intake'])).code).toBe(0);

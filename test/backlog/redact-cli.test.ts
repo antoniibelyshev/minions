@@ -1,13 +1,11 @@
 // task-195: credential-shaped text is masked before it is written to the backlog (notes, create, update), with the
 // same rules as the /observe scrub (src/core/redact.ts), and `backlog show` masks with those rules too.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { scrubCredentials } from '../../src/core/redact.js';
 import { scrub } from '../../src/runtime/observation.js';
-import { defaults } from '../helpers.js';
-import { MemoryBacklog, runCli } from './harness.js';
+import { MemoryBacklog, cliState, runCli } from './harness.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
@@ -16,21 +14,8 @@ const TG = `123456789:AAH${'x9Y8z7W6v5'.repeat(3)}`;
 const PW = 'password=hunter2secret';
 const SECRETS = [GH, TG, 'hunter2secret'];
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-redactcli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
+const state = cliState();
 afterEach(() => { vi.restoreAllMocks(); });
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
 
 const data = <T>(out: string) => (JSON.parse(out) as { data: T }).data;
 const create = async (key: string, extra: string[] = []) => {
@@ -94,7 +79,7 @@ describe('backlog write paths redact before writing (in-memory backlog)', () => 
     expect(input.acceptanceCriteria).toEqual(['uses gh*_[REDACTED]', 'plain criterion']);
     expect(input.title).toBe('T');
 
-    const file = join(state, 'desc.md');
+    const file = join(state.dir, 'desc.md');
     writeFileSync(file, `bot ${TG}`);
     const upd = vi.spyOn(MemoryBacklog.prototype, 'updateTask');
     const u = await runCli(['backlog', 'update', c.task.id, '--expected-version', c.task.version, '--description-file', file]);

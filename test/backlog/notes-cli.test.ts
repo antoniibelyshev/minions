@@ -1,12 +1,9 @@
 // task-98: workers read a task's notes through `minions backlog show <id> --json` (and the work brief);
 // listings and exports stay without notes, and long notes keep only the most recent part.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NOTES_MAX_CHARS, boundNotes, toTask } from '../../src/backlog/backlogmd.js';
-import { defaults } from '../helpers.js';
-import { runCli } from './harness.js';
+import { cliState, runCli as cli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
@@ -42,23 +39,8 @@ describe('boundNotes / toTask notes', () => {
   });
 });
 
-let state: string;
-const saved: Record<string, string | undefined> = {};
-const ENV = ['MINIONS_RUNTIME', 'MINIONS_STATE_DIR', 'MINIONS_CONFIG'] as const;
+cliState();
 
-beforeAll(() => {
-  state = mkdtempSync(join(tmpdir(), 'minions-notescli-'));
-  for (const k of ENV) saved[k] = process.env[k];
-  const config = join(state, 'config.json');
-  writeFileSync(config, JSON.stringify(defaults()));
-  Object.assign(process.env, { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: state, MINIONS_CONFIG: config });
-});
-afterAll(() => {
-  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-  rmSync(state, { recursive: true, force: true });
-});
-
-const cli = runCli;
 const data = <T>(out: string) => (JSON.parse(out) as { data: T }).data;
 
 describe('backlog show --json returns notes (in-memory backlog)', () => {
