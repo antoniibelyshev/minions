@@ -64,13 +64,13 @@ function hostTarget(w: HostWorld): HostUpgradeTarget {
       const line = args.slice(1).filter((a) => a !== '--json').join(' ');
       if (line === 'status') {
         if (polls++ > 0 && w.timeline.length) w.leases = w.timeline.length > 1 ? w.timeline.shift()! : w.timeline[0]!;
-        if (!w.events.includes('coordinator')) w.events.push(`status:${w.leases.length}`); // not the readiness reads after the restart
+        if (!w.events.includes('workspace')) w.events.push(`status:${w.leases.length}`); // not the turn and readiness reads
         return ok({ paused: { intake: false, starts: w.starts }, activeLeases: w.leases, draining: null });
       }
       if (line === 'pause --starts --drain --reason upgrade') { w.events.push('pause'); w.starts = true; return ok({ paused: { starts: true } }); }
       if (line === 'resume --starts') { w.events.push('resume'); w.starts = false; return ok({ paused: { starts: false } }); }
       if (line === 'workspace setup') { w.events.push('workspace'); return ok({}); }
-      if (line === 'coordinator restart --recover' || line === 'coordinator restart --recover --wait 0') {
+      if (line === 'coordinator restart --recover --wait 0') {
         // As the real verb (no --force): refused while a worker lease is active.
         if (w.leases.length) { w.events.push('coordinator:refused'); return { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'Coordinator restart refused: active worker lease(s)' } }) + '\n', stderr: '' }; }
         w.events.push('coordinator');

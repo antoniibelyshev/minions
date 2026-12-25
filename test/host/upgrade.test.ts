@@ -43,8 +43,8 @@ interface World {
   noDrain?: boolean;
   /** coordinatorReady states of the status reads after the coordinator restart (the last one repeats); absent: an older runtime. */
   ready?: ('starting' | 'waiting' | 'ready')[];
-  /** The coordinator restart waits for the terminal coordinator's turn: its stderr lines and how that ended. */
-  turn?: { lines: string[]; turnWait: string };
+  /** The terminal coordinator is in a turn until this time on the fake clock. */
+  turnEnds?: number;
 }
 
 function world(over: Partial<World> = {}): World {
@@ -58,16 +58,17 @@ function harness(w: World) {
   const calls: string[][] = [];
   let statusCalls = 0;
   /** The project's minions shim: `minions <verb> ...` against the runtime DB. */
-  const exec: Exec = async (args, o) => {
+  const exec: Exec = async (args) => {
     calls.push(args);
     const line = args.slice(1).filter((a) => a !== '--json').join(' ');
     if (line === 'status') {
       if (statusCalls > 0 && w.statusFailures) { w.statusFailures--; events.push('status:failed'); return { code: 1, stdout: '', stderr: 'database is locked' }; }
       if (statusCalls++ > 0 && w.leaseTimeline.length) w.leases = w.leaseTimeline.length > 1 ? w.leaseTimeline.shift()! : w.leaseTimeline[0]!;
       const restarted = events.includes('coordinator');
-      if (!restarted) events.push('status'); // the readiness reads after the restart show in the coordinator step
+      if (!events.includes('workspace')) events.push('status'); // not the later turn and readiness reads
       const state = restarted && w.ready ? (w.ready.length > 1 ? w.ready.shift()! : w.ready[0]!) : null;
-      return env({ ...(state ? { coordinatorReady: { state, since: '2026-12-23T17:37:00.000Z', attach: ATTACH } } : {}), paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
+      const turn = !restarted && t < (w.turnEnds ?? 0);
+      return env({ ...(turn ? { coordinatorReady: { state: 'ready', since: 'S', attach: ATTACH, turnSince: 'T' } } : {}), ...(state ? { coordinatorReady: { state, since: '2026-12-23T17:37:00.000Z', attach: ATTACH } } : {}), paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
     }
     if (line === 'pause --starts --drain --reason upgrade') {
       if (w.noDrain) return { code: 1, stdout: '', stderr: "error: unknown option '--drain'" };
@@ -90,14 +91,13 @@ function harness(w: World) {
       return env({ leaseId: args[3] });
     }
     if (line === 'workspace setup') { events.push('workspace'); return w.fail?.workspace ? { code: 1, stdout: '', stderr: 'disk full' } : env({}); }
-    if (line === 'coordinator restart --recover' || line === 'coordinator restart --recover --wait 0') {
+    if (line === 'coordinator restart --recover --wait 0') {
       events.push('coordinator');
-      for (const l of w.turn?.lines ?? []) o?.onStderr?.(l + '\n');
       // Mirrors task-3.1: refuses while leases are active in a running session.
       if (w.coordinatorRunning && w.leases.length) return ok(JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'leases active' } }));
       const action = w.coordinatorRunning ? 'restarted' : 'started';
       w.coordinatorRunning = true;
-      return env({ action, running: true, reason: 'coordinator started with the recovery prompt', telegram: false, ...(w.turn ? { turnWait: w.turn.turnWait } : {}) });
+      return env({ action, running: true, reason: 'coordinator started with the recovery prompt', telegram: false });
     }
     if (line === 'settings requests') return env({ requests: [] });
     return { code: 1, stdout: '', stderr: `unexpected exec ${line}` };
@@ -143,19 +143,23 @@ describe('runUpgrade: the restarted coordinator\'s startup prompts (task-261)', 
 });
 
 describe('runUpgrade: the terminal coordinator is in a turn (task-303)', () => {
-  it('shows the wait\'s lines and leaves room for it; --now does not wait', async () => {
-    const lines = ['the terminal coordinator is in a turn since T; waiting up to 10 min for it to end', 'the terminal coordinator is still in its turn: limit of 10 min reached, restarting now'];
-    const h = harness(world({ turn: { lines, turnWait: lines[1]! } }));
-    const said: string[] = [];
-    let timeoutMs = 0;
-    const exec: Exec = (args, o) => { if (args[1] === 'coordinator') timeoutMs = o?.timeoutMs ?? 0; return h.exec(args, o); };
+  it.each([['ends', 60_000, /^waited 1 min/], ['outlasts the limit', Infinity, /limit of 10 min reached/]])('a turn that %s is waited for with starts still paused; the restart follows without a second wait; --now does not wait', async (_n, turnEnds, how) => {
+    const w = world({ turnEnds }), h = harness(w), said: string[] = [];
+    let resumedAt = -1;
+    const exec: Exec = async (args, o) => {
+      if (args[1] === 'resume') resumedAt = h.elapsed();
+      // The busy session starts a worker as soon as it can: a wait after the resume would make the restart refuse.
+      if (args[1] === 'status' && resumedAt >= 0 && !h.events.includes('coordinator')) w.leases = [lease('l9', 'task-9')];
+      return h.exec(args, o);
+    };
     const r = await runUpgrade(h.opts({ log: (m) => said.push(m) }, { exec }));
-    expect(r).toMatchObject({ ok: true, coordinator: { turnWait: lines[1] } });
-    expect(said.filter((m) => lines.includes(m))).toEqual(lines);
-    expect(timeoutMs).toBeGreaterThan(10 * 60_000);
-    const now = harness(world());
-    await runUpgrade(now.opts({ now: true, timeoutSec: 0 }));
-    expect(now.calls).toContainEqual(['minions', 'coordinator', 'restart', '--recover', '--wait', '0', '--json']);
+    expect(r).toMatchObject({ ok: true, coordinator: { turnWait: expect.stringMatching(how) } });
+    expect(resumedAt).toBe(Math.min(turnEnds, 600_000));
+    expect(h.mutating().slice(-2).map((c) => c.slice(1, -1).join(' '))).toEqual(['resume --starts', 'coordinator restart --recover --wait 0']);
+    expect(said).toContainEqual(expect.stringContaining('is in a turn since T; waiting up to 10 min'));
+    const now = harness(world({ turnEnds: Infinity }));
+    expect((await runUpgrade(now.opts({ now: true, timeoutSec: 0 }))).ok).toBe(true);
+    expect(now.elapsed()).toBe(0);
   });
 });
 

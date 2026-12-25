@@ -4,7 +4,7 @@
 //
 // Order (HOST_UPGRADE_STEPS): source phase -> preflight -> pause starts + request a drain -> wait for the leases to
 // wind down -> refresh derived files -> secrets -> regenerate the shim -> workspace setup -> stop the helpers ->
-// resume starts -> coordinator restart --recover -> check the helpers are back.
+// wait for the terminal coordinator's turn -> resume starts -> coordinator restart --recover -> check the helpers are back.
 //
 // - Starts are resumed before the coordinator restarts: its recovery prompt dispatches only when starts
 //   are not paused. Starts paused by the user before the upgrade stay paused.
@@ -30,7 +30,9 @@
 // - The `shim` step regenerates the minions shim for the installed CLI (prepareHostRuntime). The preflight refuses a
 //   CLI that lives in (or links into) the agent-writable host runtime dirs: the shims run it outside the sandbox.
 //   The coordinator restart (no --force) is refused while a worker lease is active, so it runs only after the drain.
-// - The restart itself waits for the terminal coordinator's turn, at most TURN_WAIT_MS, then goes on: never an error.
+// - The terminal coordinator's turn is waited for, at most TURN_WAIT_MS, then the upgrade goes on: never an error. The
+//   wait comes before the resume, while nothing can start: a worker started during it would make the restart refuse.
+//   The restart then does not wait again (--wait 0).
 //   --timeout is for the workers only; --now waits for nothing, so not for the turn either.
 // - Helpers: the detached session supervisor (`coordinator supervise`) and dispatcher (`work dispatch`)
 //   outlive the coordinator restart and keep their old in-memory code (and their locks, so the new wrapper's watches
@@ -54,7 +56,7 @@ import type { CliCheck, SourcePhase, SourceStep, SourceStop, SyncResult } from '
 import type { StatusAllProject } from './status-all.js';
 import { isChangeRequestId, ownerApproved, upgradePayloadOf } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
-import { READY_TIMEOUT_MS, turnWaitExec, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
+import { pollTurnEnd, READY_TIMEOUT_MS, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 
 export const DEFAULT_UPGRADE_TIMEOUT_SEC = 1800;
 /** --timeout <seconds>: a whole number >= 0 (empty is refused); default DEFAULT_UPGRADE_TIMEOUT_SEC, or 0 with --now. */
@@ -320,7 +322,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     const now = live === null ? 'not readable now' : live.length ? `running now: ${live.map(helperLabel).join(', ')}` : 'none running now';
     p('helpers', `stop the project's session supervisor and dispatcher if they run (${now}): identity-checked SIGTERM while the drain holds, so the coordinator wrapper restarts them on the installed build`);
     if (userPaused) step('resume', 'skipped', 'starts were paused before the upgrade; left paused'); else p('resume', 'resume new starts (minions resume --starts)');
-    p('coordinator', `minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain; ${opts.now ? 'does not wait for' : 'waits up to 10 min for'} the terminal coordinator's current turn), then wait until its Claude Code session started`);
+    p('coordinator', `minions coordinator restart --recover (through the shim; refused while a worker lease is active, so only after the drain${opts.now ? '' : '; before the resume, the upgrade waits up to 10 min for the terminal coordinator\'s current turn'}), then wait until its Claude Code session started`);
     p('helpers-check', `wait up to ${Math.round((opts.helperWaitMs ?? DEFAULT_HELPER_WAIT_MS) / 1000)}s for the stopped helpers to be back under a new pid (else they start on the wrapper's next watch tick)`);
     return result;
   }
@@ -583,17 +585,23 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
         } else step('helpers', 'done', `stopped ${done.join(', ')}; the coordinator wrapper restarts them on the installed build`);
       }
     } catch (e) { step('helpers', 'failed', errMsg(e)); result.ok = false; }
+    // ---- the terminal coordinator's turn, while starts are still paused ----
+    let turnWait: string | undefined;
+    if (!opts.now) {
+      try { turnWait = await pollTurnEnd(async () => (await pollStatus()).coordinatorReady?.turnSince ?? null, { sleep, now: clock, log, pollMs }); }
+      catch (e) { log(`warning: could not wait for the terminal coordinator's turn: ${errMsg(e)}`); }
+    }
     const notOurs = userPaused ? 'starts were paused before the upgrade; left paused' : 'starts were not paused by the upgrade';
     if (ownPause) await attempt('resume', async () => { await resume(); return 'new starts resumed'; });
     else if (drainRequested) await attempt('resume', async () => { await clearDrain(); return `drain request cleared; ${notOurs}`; });
     else step('resume', 'skipped', notOurs);
     let restarted = false;
     await attempt('coordinator', async () => {
-      const r = await exec(['minions', 'coordinator', 'restart', '--recover', ...(opts.now ? ['--wait', '0'] : []), '--json'], turnWaitExec(120_000, log));
+      const r = await exec(['minions', 'coordinator', 'restart', '--recover', '--wait', '0', '--json'], { allowFailure: true, timeoutMs: 120_000 });
       const d = parseEnvelope<NonNullable<UpgradeResult['coordinator']>>(r.stdout, 'coordinator restart');
-      result.coordinator = d;
+      result.coordinator = { ...d, ...(turnWait ? { turnWait } : {}) };
       restarted = true;
-      return `${d.action ?? 'unknown'} (${d.reason ?? ''})${await awaitReady()}`;
+      return `${d.action ?? 'unknown'} (${d.reason ?? ''})${turnWait ? `; ${turnWait}` : ''}${await awaitReady()}`;
     });
     await helpersCheck(host.helpers, stopped, restarted);
     if (result.ok) {
@@ -659,7 +667,7 @@ export interface FleetUpgradeProject {
   step?: string;
   steps?: UpgradeStep[];
   requestsApplied?: string[];
-  /** The restart waited for the terminal coordinator's turn: how that ended. */
+  /** The upgrade waited for the terminal coordinator's turn: how that ended. */
   turnWait?: string;
 }
 export interface FleetUpgradeReport { ok: boolean; dryRun: boolean; source: SourceStep[]; stopped: SourceStop | null; projects: FleetUpgradeProject[] }

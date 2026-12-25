@@ -95,21 +95,29 @@ const TURN_LINE = 'the terminal coordinator ';
  * end while it waits for this command).
  */
 export async function waitForTurnEnd(paths: TurnPaths, o: { waitMs?: number; env: NodeJS.ProcessEnv; running: () => Promise<boolean>; sleep: (ms: number) => Promise<void>; now?: () => number; log: (line: string) => void }): Promise<string | undefined> {
+  if (readJson(paths.coordinatorBusy)?.startId === o.env[START_ID_ENV]) return undefined;
   const now = o.now ?? Date.now;
+  return pollTurnEnd(async () => { const since = turnSince(paths, now()); return since && await o.running() ? since : null; }, { ...o, now });
+}
+
+/** The wait itself; `turn` reads since when the session is in a turn (null: idle or gone). The host upgrade reads it from `status`. */
+export async function pollTurnEnd(turn: () => Promise<string | null>, o: { waitMs?: number; pollMs?: number; sleep: (ms: number) => Promise<void>; now: () => number; log: (line: string) => void }): Promise<string | undefined> {
+  const { now } = o;
   const waitMs = o.waitMs ?? TURN_WAIT_MS;
+  if (waitMs <= 0) return undefined;
   const start = now();
-  const since = turnSince(paths, start);
-  if (!since || waitMs <= 0 || readJson(paths.coordinatorBusy)?.startId === o.env[START_ID_ENV]) return undefined;
+  const since = await turn();
+  if (!since) return undefined;
   const min = (ms: number) => Math.round(ms / 6_000) / 10;
   o.log(`${TURN_LINE}is in a turn since ${since}; waiting up to ${min(waitMs)} min for it to end`);
-  while (turnSince(paths, now()) && await o.running()) {
+  while (await turn()) {
     const left = start + waitMs - now();
     if (left <= 0) {
       const text = `${TURN_LINE}is still in its turn: limit of ${min(waitMs)} min reached, restarting now; the turn's unfinished work is only in its handoff, if it wrote one`;
       o.log(text);
       return text;
     }
-    await o.sleep(Math.min(TURN_POLL_MS, left));
+    await o.sleep(Math.min(o.pollMs ?? TURN_POLL_MS, left));
   }
   return `waited ${min(now() - start)} min for the terminal coordinator's turn to end`;
 }
