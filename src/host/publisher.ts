@@ -883,30 +883,77 @@ async function serve(o: {
   try { return await poll(o, api, hub, hub ? new GeneralBot(bot, hub) : api); } finally { await hub?.close(); }
 }
 
-async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub | null, bot: BotApi): Promise<number | null> {
-  const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: o.group ?? undefined, ops: o.ops, log: o.log });
-  const facts = authFacts(core);
-  const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
-  let offset = await offsetFile.load().catch(() => undefined);
+/** What differs between serving on the publisher's own bot and on telegram-hub. */
+interface Transport {
+  core: PublisherCore;
+  /** The heartbeat's detail while it runs. */
+  detail(): string;
+  /** False: the stored credential or group changed, so it is served again from the start. */
+  current(): Promise<boolean>;
+  /** Before the project passes. */
+  listen?(): Promise<void>;
+  /** One long poll, and the handling of what it brought. */
+  receive(): Promise<void>;
+  /** Added to a rejected credential's heartbeat. */
+  authHint?: string;
+  /** A conflict waits this long and is no failure; unset: it backs off like any other error. */
+  conflictWaitMs?: number;
+  maxBackoffMs: number;
+  /** An error after the stop signal is not logged. */
+  quietStop?: boolean;
+}
+
+/** The loop body of both transports: the passes every POLL_REQUESTS_MS, then a long poll; errors back off. */
+async function serveLoop(o: Parameters<typeof serve>[0], t: Transport): Promise<number | null> {
+  const facts = authFacts(t.core);
   let nextScan = 0;
   let failures = 0;
-  await api.setMyCommands(hub ? GENERAL_MENU : [{ command: 'publish', description: 'Publish a project now: /publish <project>' }, { command: 'help', description: 'What this bot does' }]).catch(() => undefined);
-  await core.moveQuestions();
-  o.log(`publisher: serving bot ${o.botId} for owner ${o.ownerId}`);
   for (;;) {
     if (o.signal?.aborted) return 0;
     if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
-    // `/here`, `defaults unset telegram.group` or a migrated group: served again from the start.
-    const bound = await loadDefaults().then((d) => (d.telegram?.group ? Number(d.telegram.group) : null), () => o.group);
-    if (bound !== o.group) return null;
+    if (!(await t.current())) return null;
     try {
-      await hub?.listen();
+      await t.listen?.();
+      // Also while Telegram or the hub is down: the teams are started and watched from here.
       if (Date.now() >= nextScan) {
         const projects = await o.ops.projects();
-        await runProjectPasses(projects, o.passes, { publisher: core, log: o.log, queue: o.queue });
+        await runProjectPasses(projects, o.passes, { publisher: t.core, log: o.log, queue: o.queue });
         nextScan = Date.now() + POLL_REQUESTS_MS;
-        await o.beat('running', `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`, o.botId, await facts(projects));
+        await o.beat('running', t.detail(), o.botId, await facts(projects));
       }
+      await t.receive();
+      failures = 0;
+    } catch (e) {
+      if (t.quietStop && o.signal?.aborted) return 0;
+      const err = e as MinionsError;
+      o.log(`publisher: ${redact(err.message ?? String(e))}`);
+      if (err.code === 'AUTH_REQUIRED') { await o.beat('error', `${err.message}${t.authHint ?? ''}`, o.botId); await o.sleep(300_000, o.signal); return null; }
+      if (err.code === 'CONFLICT') {
+        await o.beat('conflict', err.message, o.botId);
+        if (t.conflictWaitMs) { await o.sleep(t.conflictWaitMs, o.signal); continue; }
+      }
+      failures++;
+      await o.sleep(Math.min(retryAfterMs(e) ?? 5000 * failures, t.maxBackoffMs), o.signal);
+    }
+  }
+}
+
+async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub | null, bot: BotApi): Promise<number | null> {
+  const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: o.group ?? undefined, ops: o.ops, log: o.log });
+  const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
+  let offset = await offsetFile.load().catch(() => undefined);
+  await api.setMyCommands(hub ? GENERAL_MENU : [{ command: 'publish', description: 'Publish a project now: /publish <project>' }, { command: 'help', description: 'What this bot does' }]).catch(() => undefined);
+  await core.moveQuestions();
+  o.log(`publisher: serving bot ${o.botId} for owner ${o.ownerId}`);
+  return serveLoop(o, {
+    core,
+    detail: () => `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`,
+    // `/here`, `defaults unset telegram.group` or a migrated group: served again from the start.
+    current: async () => (await loadDefaults().then((d) => (d.telegram?.group ? Number(d.telegram.group) : null), () => o.group)) === o.group,
+    listen: async () => { await hub?.listen(); },
+    conflictWaitMs: 60_000,
+    maxBackoffMs: 120_000,
+    receive: async () => {
       const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: hub ? HUB_UPDATES : ['message', 'callback_query'], signal: o.signal });
       // The projects' updates are on disk before the offset moves; when that fails, Telegram sends them again.
       const split = hub ? await hub.accept(updates) : { publisher: updates, general: [] };
@@ -918,16 +965,8 @@ async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub |
         const group = hub ? null : hereGroup(u, o.ownerId);
         await (group === null ? core.handleUpdate(u) : here(api, o.botId, group).then((text) => api.sendMessage(group, text))).catch(failed(u));
       }
-      failures = 0;
-    } catch (e) {
-      const err = e as MinionsError;
-      if (err.code === 'AUTH_REQUIRED') { o.log(`publisher: ${err.message}`); await o.beat('error', err.message, o.botId); await o.sleep(300_000, o.signal); return null; }
-      if (err.code === 'CONFLICT') { o.log(`publisher: ${err.message}`); await o.beat('conflict', err.message, o.botId); await o.sleep(60_000, o.signal); continue; }
-      failures++;
-      o.log(`publisher: ${redact(err.message ?? String(e))}`);
-      await o.sleep(Math.min(retryAfterMs(e) ?? 5000 * failures, 120_000), o.signal);
-    }
-  }
+    },
+  });
 }
 
 /** The same loop on telegram-hub: the hub owns the bot and the topics, so nothing is routed here (server-hub.ts). */
@@ -935,24 +974,17 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
   const hub = new HubClient({ ...parseHubCredential(o.token)!, consumer: HUB_SERVER_CONSUMER, fetch: o.fetch as typeof fetch | undefined });
   const bot = new HubBot(hub);
   const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: HUB_CHAT, ops: o.ops, log: o.log });
-  const facts = authFacts(core);
   await core.moveQuestions();
-  let nextScan = 0;
-  let failures = 0;
   let menu = false;
   o.log('publisher: serving on telegram-hub');
-  for (;;) {
-    if (o.signal?.aborted) return 0;
-    if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
-    if (!(await publisherOnHub())) return null; // another credential was stored
-    try {
-      // Also while the hub is down: the teams are started and watched from here.
-      if (Date.now() >= nextScan) {
-        const projects = await o.ops.projects();
-        await runProjectPasses(projects, o.passes, { publisher: core, log: o.log, queue: o.queue });
-        nextScan = Date.now() + POLL_REQUESTS_MS;
-        await o.beat('running', 'telegram-hub', o.botId, await facts(projects));
-      }
+  return serveLoop(o, {
+    core,
+    detail: () => 'telegram-hub',
+    current: publisherOnHub, // false: another credential was stored
+    authHint: ' Run `minions auth publisher --hub` again.',
+    maxBackoffMs: 60_000,
+    quietStop: true,
+    receive: async () => {
       if (!menu) { await hub.setCommands(GENERAL_MENU); menu = true; }
       for (const e of await hub.events(LONG_POLL_SECS, o.signal)) {
         await hub.ack([e.id]); // before handling: a crash never replays a tap
@@ -961,16 +993,8 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
         await (u.callback_query ? bot.tap(() => core.handleUpdate(u)) : handleGeneral(u, { core, queue: o.queue, api: null }))
           .catch((err: unknown) => o.log(`publisher: hub event ${e.id}: ${redact((err as Error).message)}`));
       }
-      failures = 0;
-    } catch (e) {
-      if (o.signal?.aborted) return 0;
-      const err = e as MinionsError;
-      o.log(`publisher: ${redact(err.message ?? String(e))}`);
-      if (err.code === 'AUTH_REQUIRED') { await o.beat('error', `${err.message} Run \`minions auth publisher --hub\` again.`, o.botId); await o.sleep(300_000, o.signal); return null; }
-      if (err.code === 'CONFLICT') await o.beat('conflict', err.message, o.botId);
-      await o.sleep(Math.min(5000 * ++failures, 60_000), o.signal);
-    }
-  }
+    },
+  });
 }
 
 /**
