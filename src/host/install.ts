@@ -387,7 +387,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     externalSetup: [
       'Host runtime: tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
       project.layout ? `Agents work in git worktrees of this repository under ${hostRuntimePaths(projectId).workspace}; finished work lands on minions/${project.baseBranch}, and your ${project.baseBranch} follows when that is safe.`
-        : `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
+        : `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history; your checkout is never used.`,
       isKeyAuth(authOf(project))
         ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
         : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
@@ -679,8 +679,8 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
         'Run `minions start` in this repository.',
         'Host runtime: agents run as your macOS user without Docker (see the warning above).',
         prep.plan.claudeAuth.method === 'login'
-          ? 'The first start clones committed history into the host runtime workspace and opens the coordinator with your existing Claude Code login.'
-          : 'The first start provisions the Claude key, clones committed history into the host runtime workspace, and opens the coordinator.',
+          ? 'The first start prepares the host runtime workspace and opens the coordinator with your existing Claude Code login.'
+          : 'The first start provisions the Claude key, prepares the host runtime workspace, and opens the coordinator.',
         'Run `minions doctor` to check readiness at any time.',
       ],
     };

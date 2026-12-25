@@ -53,16 +53,15 @@ describe('minions setup', () => {
     expect(r.attach).toBeNull();
   });
 
-  it('every printed command in the kept, import and dry-run branches also names the repository', async () => {
+  it('every printed command in the kept and dry-run branches also names the repository', async () => {
     const repo = makeRepo(env.root, "my repo's dir");
     const rt = fakeRuntime();
     const first = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN }, visibility: 'private' });
     const q = `'${first.init.plan.repoPath.replace(/'/g, `'\\''`)}'`;
     const inRepo = (c: string) => `\`cd ${q} && ${c}\``;
-    // kept import + telegram disabled (token kept)
+    // telegram disabled (token kept)
     const kept = await runSetup({ mode: 'independent', path: repo, yes: false, runtime: rt.runtime,
       io: scripted({ 'Telegram is set up': 'disable' }).io });
-    expect(step(kept, 'import').detail).toContain(inRepo('minions import'));
     expect(step(kept, 'telegram').detail).toContain(inRepo('minions auth telegram --remove'));
     expectInRepo(formatSetup(kept), q);
     const dry = formatSetup(await runSetup({ mode: 'independent', path: repo, yes: false, dryRun: true, io: scripted().io, runtime: rt.runtime }));
@@ -96,7 +95,7 @@ describe('minions setup', () => {
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'],
-      ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
+      ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['coordinator', 'done'],
     ]);
     expect((await loadEffectiveConfig(await loadProjectJson(r.projectId))).config.delivery.merge).toBe('auto-when-eligible');
   });
@@ -234,10 +233,10 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect([...idx].sort((x, y) => x - y)).toEqual(idx);
     expect(w.asked().some((q) => /^(Installation visibility|Communication channel|Store the Telegram|Integrate approved)/.test(q))).toBe(false);
 
-    // Final state: project registered, config written, runtime started once, repository imported, coordinator up.
+    // Final state: project registered, config written, runtime started once, coordinator up.
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'], ['telegram', 'done'], ['publish', 'done'], ['harness', 'skipped'],
-      ['container', 'done'], ['import', 'done'], ['coordinator', 'done'],
+      ['container', 'done'], ['coordinator', 'done'],
     ]);
     expect(Object.keys((await loadRegistry()).projects)).toEqual([r.projectId]);
     const paths = projectPaths(r.projectId);
@@ -247,7 +246,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(readFileSync(join(paths.pluginDir, 'coordinator.md'), 'utf8')).toBe('merge auto-when-eligible channel auto\n');
     expect(JSON.parse(readFileSync(paths.runtimeConfigJson, 'utf8')).communication.channel).toBe('auto');
     expect((await loadProjectJson(r.projectId)).repoPath).toBe(r.init.plan.repoPath);
-    expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
+    expect(rt.calls).toEqual(['running?', 'start', 'coordinator']);
     expect(await readTelegramToken(r.projectId)).toBe(TG_TOKEN);
     expect(pub.calls).toEqual(['enable:false']);
     expect((await (await import('../../src/host/auth.js')).loadDefaults()).telegram?.owner).toBe('424242');
@@ -323,7 +322,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(formatSetup(r)).toMatch(/later: Run `minions setup .*` again/);
     expect(JSON.stringify(r) + w.printed()).not.toMatch(/bad-\d/);
     expect((await loadCredentialRefs(r.projectId)).telegram).toBeUndefined();
-    expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'import', 'coordinator']);
+    expect(rt.calls).toEqual(['running?', 'start', 'coordinator']);
     expect(r.ready).toBe(true);
   });
 
@@ -341,16 +340,14 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(w.printed()).toContain(`minions is already set up for this repository (project ${r.projectId}).`);
     expect(formatSetup(r)).toContain('(rerun: existing installation detected)');
     expect(r.steps.filter((s) => s.id !== 'harness').map((s) => [s.id, s.status])).toEqual([
-      ['init', 'kept'], ['telegram', 'kept'], ['publish', 'kept'], ['container', 'kept'], ['import', 'kept'], ['coordinator', 'kept'],
+      ['init', 'kept'], ['telegram', 'kept'], ['publish', 'kept'], ['container', 'kept'], ['coordinator', 'kept'],
     ]);
     expect(step(r, 'container').detail).toBe('already running; reused');
-    expect(step(r, 'import').detail).toMatch(/^repository already imported/);
     expect(w.asked().some((q) => q.startsWith('Project configuration: keep it or change it?'))).toBe(true);
     expect(w.asked().find((q) => q.startsWith('Telegram is set up'))).toContain('keep/change/disable');
     expect(Object.keys((await loadRegistry()).projects)).toEqual([first.projectId]);
-    // Nothing done is asked again: no mode, plan, token, owner id or publishing question; no second import.
+    // Nothing done is asked again: no mode, plan, token, owner id or publishing question.
     expect(w.asked().filter((q) => /^(Mode|Apply this plan|secret:|Set up Telegram|Publish approved work|Your numeric Telegram)/.test(q))).toEqual([]);
-    expect(rt.calls).not.toContain('import');
     expect(pub.calls).toEqual(['ensureService']);
   });
 });

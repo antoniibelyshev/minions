@@ -16,7 +16,7 @@ runtime, its image and its pins were removed ([design/host-only-runtime.md](desi
 | Claude Code sandbox | `@anthropic-ai/sandbox-runtime` 0.0.81 (as bundled with Claude Code 2.1.311) | The per-lease read-fence probes run against its real macOS profile in an integration test; rerun it after a Claude Code upgrade. |
 
 `npm run e2e:host` (scripts/e2e-host.sh) drives the host runtime end to end without a Claude login: init,
-doctor host checks, `start --no-attach` (separate clone, 0700 dirs), the lease
+doctor host checks, `start --no-attach` (worktree of the repository, 0700 dirs), the lease
 flow through the shim, host-delegated status/pause/resume, a coordinator launch through a fake tmux and
 fake claude (dedicated `-L` server, sandbox settings, user `GH_TOKEN` dropped), a shim path with a space,
 helper-mode Claude key (`apiKeyHelper` quoting), and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
@@ -48,9 +48,8 @@ worked only through the removed Docker runtime, as a preview with no live run re
   fences and value masking hold only while the sandbox is on.
 - **Codex workers** cannot run: their `minions-sandbox` isolation helper was built only into the
   removed Docker image ([guide: Other agents](guide.md#other-agents-openai-codex)).
-- **Repository import** copies committed history of the base branch only (Git bundle). Uncommitted,
-  untracked, and ignored files are never imported; tracked secret-looking files trigger a warning
-  but detection is best effort.
+- **Uncommitted, untracked and ignored files** of your checkout never reach the agents' worktrees; tracked files that
+  hold secrets do.
 - **Downgrade**: an older build's strict config schema rejects keys added after it (for example
   `coordinator`, task-36) and may require keys removed since (docs/design/smaller-minions.md, "Removals
   (package 2)"). Before reinstalling an older build, make the project config match its schema, otherwise

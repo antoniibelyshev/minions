@@ -308,7 +308,7 @@ export class HostRuntime {
     return {
       dirs: { import: hp.import, exports: hp.exports },
       hostFs: true,
-      // After every transfer command (e.g. the first `workspace import` clones the repo): .git/worktrees, see ensureHostWorktreesDir.
+      // After every transfer command: .git/worktrees, see ensureHostWorktreesDir.
       exec: async (args: string[], opts?: RunOptions) => { await dirs(hp.exports); try { return await this.exec(args, opts); } finally { await ensureHostWorktreesDir(hp.repo).catch(() => undefined); } },
       putFile: async (local: string, remote: string) => { await dirs(hp.import); await rm(remote, { force: true }); await copyRegularFileNoFollow(local, remote); },
       getFile: async (remote: string, local: string) => { await copyRegularFileNoFollow(remote, local); },

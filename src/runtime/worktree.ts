@@ -53,7 +53,7 @@ export async function resolveBaseBranch(repo: string, configured: string): Promi
     if (sha) return { branch: configured, ref, sha };
   }
   throw new MinionsError('PRECONDITION', `Base branch "${configured}" does not exist in ${repo}.`,
-    'Run `minions import` on the host to seed the workspace, or fix git.baseBranch in the configuration.');
+    'Run `minions start` on the host to prepare the workspace, or fix git.baseBranch in the configuration.');
 }
 
 export interface WorktreeEntry { path: string; head: string | null; branch: string | null; detached: boolean }

@@ -109,7 +109,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       [['backlog', '--help'], ['ready', 'list', 'show', 'create', 'update', 'note', 'export']],
       [['hook', '--help'], ['stop', 'pre-agent', 'pre-telegram', 'pre-bash', 'pre-file']],
       [['coordinator', '--help'], ['run', 'sync', 'restart']],
-      [['workspace', '--help'], ['setup', 'import', 'export']],
+      [['workspace', '--help'], ['setup', 'state-import', 'export']],
       [['auth', '--help'], ['show', 'set', 'refresh', 'telegram', 'codex']],
       [['help', 'work'], ['claim', 'record']],
     ] as const) {

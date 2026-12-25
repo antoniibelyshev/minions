@@ -67,7 +67,7 @@ import { contextResetCheck, HANDOFF_MAX_BYTES, humanContextReset, readHandoff, T
 import { handoffPathFor, sessionScope } from './session-scope.js';
 export { withContextReset } from './context-reset.js';
 import { capacityOf, Scheduler, type NextReport, type NextStage, type RoleCapacity, type UsageFlag } from './scheduler.js';
-import { deliveredTaskBranches, exportWorkspace, importWorkspace, setupState, type TaskBranch } from './workspace.js';
+import { deliveredTaskBranches, exportWorkspace, setupState, type TaskBranch } from './workspace.js';
 import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './state-backup.js';
 import { cancelWork, formatCancel } from './controls.js';
 import { experimentControl, experimentOptions, humanExperiment, listExperiments, type ExperimentFlags, type ExperimentRecord } from './experiments.js';
@@ -1543,14 +1543,6 @@ export function register(program: Command): void {
       const r = await setupState(runtimePaths(), writeBacklogConfig);
       emit(r, { json: globalOpts(cmd).json, human: (d) => `State ready at ${d.state} (schema ${d.schemaVersion}); backlog config ${d.backlogConfig.changed ? 'written' : 'unchanged'}` });
     }));
-  ws.command('import <bundlePath>').description('Clone or refresh /workspace/repo from a git bundle')
-    .requiredOption('--base <branch>', 'base branch')
-    .action(action(async (bundle: string, o: { base: string }, cmd: Command) => {
-      requireMode('runtime');
-      const r = await importWorkspace(bundle, { base: o.base, config: await getConfig() });
-      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => `${d.imported ? 'Cloned' : 'Refreshed'} ${d.repo} at ${d.head} (base ${d.base})` });
-    }));
-
   ws.command('export <outPath>').description('Write a bundle with the base branch and agent/* branches')
     .action(action(async (out: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');

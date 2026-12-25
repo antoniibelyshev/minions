@@ -104,16 +104,16 @@ describe('ensureHostWorktreesDir (host CLI, outside the sandbox)', () => {
     expect(await ensureHostWorktreesDir(repo2)).toBe('invalid');
   });
 
-  it('prepareHostRuntime (every start/restart) and the transfer target (first import) create it', async () => {
+  it('prepareHostRuntime (every start/restart) and the transfer target create it', async () => {
     const path = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path, yes: true, visibility: 'private' });
     const project = await loadProjectJson(r.plan.projectId);
     const hp = hostRuntimePaths(project.projectId);
     await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/x' }, runner: async () => ok() });
     expect(existsSync(hp.repo)).toBe(false); // nothing invented before the clone
-    // The first `workspace import` (a fake here) clones the repo: the transfer exec creates .git/worktrees after it.
+    // A command that leaves a clone there (a fake here): the transfer exec creates .git/worktrees after it.
     const runner = async () => { mkdirSync(hp.repo, { recursive: true }); git(hp.repo, 'init', '-q'); return ok('{"ok":true,"data":{}}'); };
-    await new HostRuntime(project, runner).transferTarget().exec(['minions', 'workspace', 'import', 'x.bundle', '--json']);
+    await new HostRuntime(project, runner).transferTarget().exec(['minions', 'workspace', 'state-import', 'x.tar.gz', '--json']);
     expect(lstatSync(join(hp.repo, '.git', 'worktrees')).isDirectory()).toBe(true);
     // git removes an empty .git/worktrees (last worktree removed / pruned): the next start recreates it.
     rmSync(join(hp.repo, '.git', 'worktrees'), { recursive: true });

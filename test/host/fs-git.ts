@@ -67,10 +67,12 @@ export function fsGit(cwd: string, argv: string[]): Result | undefined {
   const args = [...argv];
   while (args[0] === '-c') args.splice(0, 2);
   if (args[0] === '--no-pager') args.shift();
-  const repo = top(cwd);
+  if (args[0] === '-C') return fsGit(args[1]!, args.slice(2));
+  const repo = existsSync(cwd) ? top(cwd) : null;
   if (!repo) return { code: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' };
   const head = () => readFileSync(join(repo, '.git', 'HEAD'), 'utf8').trim();
   const q = args.join(' ');
+  if (q === 'rev-parse --git-dir') return ok(join(repo, '.git'));
   if (q === 'rev-parse --show-toplevel') return ok(repo);
   if (q === 'rev-parse --path-format=absolute --git-common-dir') return ok(join(repo, '.git'));
   if (q === 'rev-parse --is-shallow-repository') return ok(String(existsSync(join(repo, '.git', 'shallow'))));
@@ -92,6 +94,7 @@ export function fsGit(cwd: string, argv: string[]): Result | undefined {
     return v === null ? no : ok(v);
   }
   if (q === 'rev-parse --path-format=absolute --git-common-dir --is-bare-repository') return ok(`${join(repo, '.git')}\nfalse`);
+  if (q === 'worktree repair') return ok(''); // no worktrees
   if (q === 'worktree list --porcelain') return ok(`worktree ${repo}\n`);
   if (args[0] === 'config' && args[1] === '-z' && args[2] === '--get-regexp' && args.length === 4) {
     const hits = configEntries(repo).filter(([k]) => new RegExp(args[3]!).test(k));

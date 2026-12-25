@@ -5,8 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { projectPaths } from '../../src/core/paths.js';
 import { MinionsError } from '../../src/core/errors.js';
 import type { ProjectJson } from '../../src/host/project.js';
-import type { Runner } from '../../src/core/exec.js';
-import { exportState, importRepo, importState, type TransferTarget } from '../../src/host/transfer.js';
+import { exportState, importState, type TransferTarget } from '../../src/host/transfer.js';
+import { EXIT_CODES } from '../../src/core/errors.js';
+import { runProgram } from '../run-cli.js';
 import { buildProgram } from '../../src/program.js';
 import { openDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
@@ -161,6 +162,12 @@ describe('CLI surface for state backup', () => {
   });
 });
 
+it('`minions import` without --state is refused and names the option', async () => {
+  const { code, out } = await runProgram(buildProgram(), ['--json', 'import']);
+  expect(code).toBe(EXIT_CODES.PRECONDITION);
+  expect(out).toContain('minions import --state <file>');
+});
+
 describe('docs/troubleshooting.md', () => {
   const root = join(import.meta.dirname, '..', '..');
   const doc = readFileSync(join(root, 'docs', 'troubleshooting.md'), 'utf8');
@@ -178,43 +185,5 @@ describe('docs/troubleshooting.md', () => {
       expect(cmd, c).toBeDefined();
       if (sub && /^[a-z]/.test(sub) && cmd!.commands.length) expect(cmd!.commands.map((x) => x.name()), c).toContain(sub);
     }
-  });
-});
-
-describe('importRepo runtime errors', () => {
-  it.each([
-    ['exits non-zero without JSON', { code: 3, stdout: '', stderr: 'Error: database is locked\n' },
-      { message: 'workspace import: unexpected output from the runtime (exit 3: Error: database is locked).', details: { code: 3, stderr: 'Error: database is locked\n' } }],
-    ['returns an error envelope', { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'busy' } }), stderr: '' },
-      { message: 'workspace import failed in the runtime: busy' }],
-  ])('a runtime that %s is reported with its error', async (_name, answer, want) => {
-    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
-    const target: TransferTarget = {
-      dirs: { import: '/x/import', exports: '/x/exports' }, exec: async () => answer,
-      putFile: async () => undefined, getFile: async () => undefined,
-    };
-    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(MinionsError);
-    expect(err).toMatchObject(want);
-  });
-
-  it('a shallow clone is refused up front with a clear message, before any bundle is built', async () => {
-    const calls: string[][] = [];
-    const runner: Runner = async (_cmd, args) => {
-      calls.push(args);
-      return { code: 0, stderr: '', stdout: args.includes('--is-shallow-repository') ? 'true\n' : `${'a'.repeat(40)}\n` };
-    };
-    const target: TransferTarget = {
-      dirs: { import: '/x/import', exports: '/x/exports' },
-      exec: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' })),
-      putFile: vi.fn(async () => undefined), getFile: async () => undefined,
-    };
-    const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(MinionsError);
-    expect((err as MinionsError).code).toBe('PRECONDITION');
-    expect((err as Error).message).toContain('this clone is shallow; run `git fetch --unshallow` and retry');
-    expect(calls.some((a) => a.includes('bundle'))).toBe(false);
-    expect(target.putFile).not.toHaveBeenCalled();
-    expect(target.exec).not.toHaveBeenCalled();
   });
 });
