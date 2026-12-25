@@ -1,12 +1,10 @@
 // Source phase of `minions upgrade` (host), run before any container step:
-//   sync: `--from-container` exports the container's branches (exportRepo) and fast-forwards one host
-//         branch to refs/remotes/minions/<base>, only on a strict fast-forward with clean trees.
 //   cli:  when the project repo is a minions checkout, compares the installed global CLI with it and
 //         rebuilds/reinstalls, or prints the exact command and stops before the container steps.
 // Decision record: docs/design/bootstrap.md, "Upgrade from the container".
 //
-// - The host branch only ever moves forward: `merge --ff-only` where it is checked out, else
-//   `update-ref <ref> <new> <old>`. Never a force, reset, checkout or stash; a dirty tree or a
+// - syncFromContainer has no caller left (minions-server.md task 23 removes it). It only ever moves a host branch
+//   forward: `merge --ff-only` where it is checked out, else `update-ref <ref> <new> <old>`; a dirty tree or a
 //   divergence refuses with the reason and changes nothing.
 // - The running CLI never continues on a package it just replaced: after a rebuild/reinstall the rest of
 //   the upgrade is handed off to the newly installed CLI (a fresh process). Kinds where npm cannot
@@ -31,12 +29,12 @@ import type { ExportResult } from './transfer.js';
 export const HANDOFF_ENV = 'MINIONS_UPGRADE_HANDOFF';
 const BUILD_DEPS = ['esbuild', 'zod', 'commander'];
 
-export interface SourceStep { id: 'sync' | 'cli'; status: 'done' | 'skipped' | 'failed' | 'planned'; detail: string }
+export interface SourceStep { id: 'cli'; status: 'done' | 'skipped' | 'failed' | 'planned'; detail: string }
 
-// ---------------------------------------------------------------- sync (--from-container)
+// ---------------------------------------------------------------- sync (unused, see above)
 
 export interface SyncResult {
-  /** `--from-container`: the container's base. */
+  /** The container's base. */
   source: 'container';
   branch: string;
   /** Remote-tracking ref the branch is fast-forwarded to. */
@@ -160,17 +158,6 @@ export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> 
     missingHint: opts.dryRun ? 'Run `minions pull --no-ff-main` first to preview against the runtime state.' : `The runtime has no ${opts.baseBranch} branch to take.`,
   });
   return { source: 'container', ...r, exported };
-}
-
-export function syncStep(s: SyncResult, dryRun: boolean): SourceStep {
-  const where = s.worktree ? `checked out at ${s.worktree}` : 'not checked out';
-  if (s.action === 'up-to-date') return { id: 'sync', status: 'skipped', detail: `${s.branch} already at ${s.target} (${short(s.to)})` };
-  if (s.action === 'ahead') {
-    return { id: 'sync', status: 'skipped', detail: `${s.branch} (${short(s.from)}) already contains ${s.target}; not moved` };
-  }
-  return dryRun
-    ? { id: 'sync', status: 'planned', detail: `export, then fast-forward ${s.branch} ${short(s.from)} -> ${short(s.to)} (${s.target}, as of the last export) with ${s.method} (${where})` }
-    : { id: 'sync', status: 'done', detail: `fast-forwarded ${s.branch} ${short(s.from)} -> ${short(s.to)} with ${s.method} (${where})` };
 }
 
 // ---------------------------------------------------------------- cli (installed vs checkout)
@@ -340,27 +327,12 @@ export function spawnCli(cliPath: string, args: string[]): Promise<RunResult> {
 
 // ---------------------------------------------------------------- the phase
 
-/**
- * Shows the commits the fast-forward brought in. They are never built in the same run (the upgrade
- * stops before the CLI step), so this is the range to review before rerunning with --rebuild-cli.
- */
-async function logRange(s: SyncResult, repo: string, runner: Runner, log: (m: string) => void): Promise<void> {
-  if (!s.from || !s.to) return;
-  log(`cli: not built in this run; review the commits fetched from the runtime (${short(s.from)}..${short(s.to)}):`);
-  const r = await runner('git', [...HOST_GIT, 'log', '--oneline', '--no-decorate', '-n', '20', `${s.from}..${s.to}`], { cwd: repo, allowFailure: true, timeoutMs: 60_000 })
-    .catch(() => null);
-  const lines = r && r.code === 0 ? r.stdout.split('\n').filter(Boolean) : [];
-  for (const l of lines) log(`  ${l}`);
-  if (!lines.length) log(`  (see git log ${short(s.from)}..${short(s.to)})`);
-}
-
 export interface SourceStop { reason: string; command: string; rerun: string }
 
 export interface SourcePhase<C = unknown> {
   steps: SourceStep[];
   /** False when a dry run found that the real run would refuse (the real run throws instead). */
   ok: boolean;
-  sync: SyncResult | null;
   cli: CliCheck | null;
   /** Set when the upgrade must stop before the container steps (the printed command comes first). */
   stop: SourceStop | null;
@@ -369,8 +341,6 @@ export interface SourcePhase<C = unknown> {
 }
 
 export interface SourcePhaseOptions {
-  /** --from-container sync; null when not requested. */
-  sync: SyncOptions | null;
   /** The project checkout when it is a minions source checkout (else the CLI check is skipped). */
   checkout: string | null;
   dryRun?: boolean;
@@ -397,19 +367,9 @@ export interface SourcePhaseOptions {
 export async function runSourcePhase<C>(opts: SourcePhaseOptions): Promise<SourcePhase<C>> {
   const log = opts.log ?? (() => undefined);
   const dryRun = !!opts.dryRun;
-  const out: SourcePhase<C> = { steps: [], ok: true, sync: null, cli: null, stop: null, continued: null };
+  const out: SourcePhase<C> = { steps: [], ok: true, cli: null, stop: null, continued: null };
   const push = (s: SourceStep) => { out.steps.push(s); if (!dryRun) log(`${s.id}: ${s.detail}`); };
 
-  if (opts.sync) {
-    try {
-      out.sync = await syncFromContainer({ ...opts.sync, dryRun, runner: opts.sync.runner ?? opts.runner });
-      push(syncStep(out.sync, dryRun));
-    } catch (e) {
-      if (!dryRun || !(e instanceof MinionsError)) throw e;
-      push({ id: 'sync', status: 'failed', detail: `would refuse: ${e.message}` });
-      out.ok = false;
-    }
-  }
   if (!opts.checkout) {
     push({ id: 'cli', status: 'skipped', detail: 'the project repository is not a minions checkout; installed CLI not compared' });
     return out;
@@ -425,19 +385,12 @@ export async function runSourcePhase<C>(opts: SourcePhaseOptions): Promise<Sourc
     return out;
   }
   // Building runs the checkout's npm lifecycle scripts, esbuild config and lockfile dependencies on the
-  // host and installs the result as the global CLI. Commits just taken from the container are never
-  // built in the same run (a dry run plans that fast-forward), and building at all needs the explicit
-  // --rebuild-cli opt-in.
-  const moved = !!out.sync && out.sync.action === 'fast-forward' && (out.sync.applied || dryRun);
-  if (moved || !opts.rebuildCli) {
-    const s = out.sync;
-    const why = moved
-      ? `${c.reason}; the checkout ${dryRun ? 'would be' : 'was just'} fast-forwarded to commits from the runtime (${s!.from?.slice(0, 12) ?? '?'}..${s!.to?.slice(0, 12) ?? '?'}), which are not built in the same run: review them (git diff --stat ${s!.from ?? ''} ${s!.to ?? ''}), then rerun with --rebuild-cli or run the command yourself`
-      : `${c.reason}; rebuilding runs the checkout's npm scripts and build on this host and installs the result globally: review the checkout, then rerun with --rebuild-cli or run the command yourself`;
+  // host and installs the result as the global CLI: it needs the explicit --rebuild-cli opt-in.
+  if (!opts.rebuildCli) {
+    const why = `${c.reason}; rebuilding runs the checkout's npm scripts and build on this host and installs the result globally: review the checkout, then rerun with --rebuild-cli or run the command yourself`;
     out.ok = false;
     if (dryRun) { push({ id: 'cli', status: 'planned', detail: `would stop: ${why}` }); return out; } // the real run would stop here
     push({ id: 'cli', status: 'failed', detail: why });
-    if (moved && opts.sync) await logRange(s!, opts.sync.repo, opts.sync.runner ?? opts.runner ?? run, log);
     out.stop = { reason: why, command: c.command!, rerun: `${opts.rerun} --rebuild-cli` };
     return out;
   }
@@ -477,12 +430,4 @@ export async function runSourcePhase<C>(opts: SourcePhaseOptions): Promise<Sourc
   }
   out.continued = env.data ?? null;
   return out;
-}
-
-// ---------------------------------------------------------------- which source
-
-/** Where `minions upgrade` takes its source from: the checkout as it is, plus the container's base on --from-container. */
-export function upgradeSourceMode(o: { fromContainer: boolean; checkout: string | null }): 'container' | 'checkout' | 'none' {
-  if (o.fromContainer) return 'container';
-  return o.checkout ? 'checkout' : 'none';
 }

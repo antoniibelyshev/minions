@@ -26,8 +26,8 @@ import { recordObservation } from '../runtime/observation.js';
 import { formatFileTask, recordFileTask, reportToOf } from '../runtime/file-task.js';
 import { isWorkerCaller } from '../backlog/commands.js';
 import {
-  FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
-  runtimeProjectFacts, TASK_ID_PATTERN, upgradeNext, withRequestDb, type ChangeRequestView, type RecordResult,
+  expireSyncRequests, FULL_SHA, NO_REMOTE_HINT, NO_REMOTE_MESSAGE, formatRecord, formatRequestLine, formatRequests, listChangeRequests, markChangeRequest, recordRequest,
+  runtimeProjectFacts, TASK_ID_PATTERN, UPGRADE_NEXT, withRequestDb, type ChangeRequestView, type RecordResult,
 } from '../runtime/change-requests.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { git, revParse } from '../runtime/worktree.js';
@@ -282,7 +282,7 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
     .action(action(async (o: { all?: boolean }, c: Command) => {
       const { json } = globalOpts(c);
       if (runtimeMode() !== 'host') {
-        const list = await withRequestDb((db) => listChangeRequests(db, { all: !!o.all }));
+        const list = await withRequestDb((db) => { expireSyncRequests(db); return listChangeRequests(db, { all: !!o.all }); });
         emit({ requests: list }, { json, human: () => formatRequests(list) });
         return;
       }
@@ -293,7 +293,6 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
   requests.command('add <kind>')
     .description('Runtime: record an upgrade or publish request for the owner (kind: upgrade | publish); a newer one expires the older open one of its kind')
     .option('--reason <text>', 'upgrade: why the upgrade is needed (shown to the owner, quoted)')
-    .option('--sync [branch]', 'upgrade: the host first exports the agents\' branches and fast-forwards <branch> (default: the base branch)')
     .option('--summary <text>', 'publish (required): what the publish contains, in one or two sentences (shown to the owner, quoted)')
     .option('--sha <sha>', 'publish: the full base-branch commit to publish (default: the base branch head)')
     .option('--task <id>', 'publish: a task the publish lands (repeatable, or comma-separated)', (v: string, acc: string[]) => [...acc, v], [] as string[])
@@ -360,7 +359,7 @@ function registerRequests(settings: Command, runtime: SettingsRuntime): void {
     }));
 }
 
-type AddFlags = { reason?: string; sync?: string | boolean; summary?: string; sha?: string; task: string[] };
+type AddFlags = { reason?: string; summary?: string; sha?: string; task: string[] };
 
 /**
  * `settings requests add <kind>` in the runtime. Each option belongs to one kind; a publish request takes the base and
@@ -371,10 +370,10 @@ export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = fals
   if (kind !== 'upgrade' && kind !== 'publish') throw new MinionsError('PRECONDITION', `"${displayText(kind).slice(0, 40)}" is not a request kind (upgrade | publish).`);
   const foreign = kind === 'upgrade'
     ? [o.summary !== undefined && '--summary', o.sha !== undefined && '--sha', o.task.length > 0 && '--task']
-    : [o.reason !== undefined && '--reason', o.sync !== undefined && '--sync'];
+    : [o.reason !== undefined && '--reason'];
   const bad = foreign.filter(Boolean);
-  if (bad.length) throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not an option of a${kind === 'upgrade' ? 'n' : ''} ${kind} request.`, 'Upgrade: `--reason <text> [--sync [branch]]`. Publish: `--summary <text> [--task <id>]... [--sha <sha>]`.');
-  if (kind === 'upgrade') return withRequestDb((db) => recordRequest(db, { kind, reason: o.reason, sync: o.sync, dryRun }));
+  if (bad.length) throw new MinionsError('PRECONDITION', `${bad.join(', ')}: not an option of a${kind === 'upgrade' ? 'n' : ''} ${kind} request.`, 'Upgrade: `--reason <text>`. Publish: `--summary <text> [--task <id>]... [--sha <sha>]`.');
+  if (kind === 'upgrade') return withRequestDb((db) => recordRequest(db, { kind, reason: o.reason, dryRun }));
   const facts = runtimeProjectFacts();
   if (!facts.remoteUrl) throw new MinionsError('PRECONDITION', NO_REMOTE_MESSAGE, NO_REMOTE_HINT);
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
@@ -449,7 +448,7 @@ const stdinText = async (): Promise<string> => { const parts: Buffer[] = []; for
 function formatTerminalApply(r: TerminalApply): string {
   if (r.kind === 'upgrade') {
     return r.approved
-      ? `Upgrade request ${r.request.id} approved (confirmed). ${upgradeNext(r.request.payload)}`
+      ? `Upgrade request ${r.request.id} approved (confirmed). ${UPGRADE_NEXT}`
       : `dry run: upgrade request ${r.request.id} (${r.request.summary}) would be approved; nothing changed.`;
   }
   if (!r.result) return `dry run: ${r.plan.commits} commit(s) to ${r.plan.base} at ${r.plan.sha.slice(0, 12)} pass the checks (${r.mode}); nothing was pushed.`;

@@ -33,7 +33,7 @@ import { run, type RunResult } from '../core/exec.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRuntimePaths, projectPaths, publisherPaths } from '../core/paths.js';
-import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, upgradeNext, upgradePayloadOf, type ChangeRequestView } from '../runtime/change-requests.js';
+import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, UPGRADE_NEXT, type ChangeRequestView } from '../runtime/change-requests.js';
 import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type BotApiOptions, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { publisherOnHub, readPublisherToken } from './credentials.js';
@@ -101,7 +101,7 @@ const UpgradePromptSchema = z.object({
   nonce: z.string().regex(NONCE),
   projectId: z.string(),
   requestId: z.string(),
-  /** The request's one-line summary (`upgrade --sync …`), from the payload when it was asked. */
+  /** The request's one-line summary (`upgrade`). */
   what: z.string(),
   summary: z.string().nullable(),
   messageId: z.number().int().nullable(),
@@ -362,12 +362,12 @@ export class PublisherCore {
   }
 
   private async askUpgrade(st: PublisherState, project: PublisherProject, r: ChangeRequestView): Promise<void> {
-    const what = requestSummary({ ...upgradePayloadOf(r.payload) }, 'upgrade');
+    const what = requestSummary(r.payload);
     const prompt: UpgradePrompt = { kind: 'upgrade', nonce: this.nonce(), projectId: project.projectId, requestId: r.id, what, summary: r.reason, messageId: null, askedAt: this.now().toISOString(), status: 'asked' };
     const before = st.prompts;
     st.prompts = st.prompts.filter((p) => !(p.projectId === project.projectId && p.status === 'asked' && p.kind === 'upgrade'));
     st.prompts.push(prompt);
-    await this.sendPrompt(st, prompt, before, upgradePromptText({ project: project.name, requestId: r.id, what, next: upgradeNext(r.payload), reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
+    await this.sendPrompt(st, prompt, before, upgradePromptText({ project: project.name, requestId: r.id, what, next: UPGRADE_NEXT, reason: r.reason }), keyboard(prompt.nonce, 'Approve'));
     this.log(`publisher: ${project.name}: asked about upgrade request ${r.id}`);
   }
 
@@ -463,7 +463,7 @@ export class PublisherCore {
         return;
       }
       await this.o.ops.mark(project, prompt.requestId, 'confirmed', `${OWNER_APPROVED} in Telegram; the host applies it`);
-      await done(`${name}: upgrade request ${prompt.requestId} approved. ${upgradeNext(r.payload)}`);
+      await done(`${name}: upgrade request ${prompt.requestId} approved. ${UPGRADE_NEXT}`);
       this.log(`publisher: ${name}: upgrade request ${prompt.requestId} approved`);
     } catch (e) {
       const msg = redact(e instanceof MinionsError ? e.message : String((e as Error)?.message ?? e)).slice(0, 600);

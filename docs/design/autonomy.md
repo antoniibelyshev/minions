@@ -1013,7 +1013,8 @@ Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-te
   service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
   the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
   agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
-  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either.
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either. *Task-235 removed `--sync`
+  and `--from-container`: an old request that carries the payload is expired when the requests are listed.*
 - **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
   the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
   the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it

@@ -102,17 +102,14 @@ worked only through the removed Docker runtime, as a preview with no live run re
 `minions upgrade` moves a project's host runtime onto the installed minions package, through the
 project's minions shim. Contract: [design/bootstrap.md](design/autonomy.md#removed-designs).
 
-Flags: `--timeout <seconds>` (default 1800; 0 with `--now`), `--now`, `--from-container [branch]`,
+Flags: `--timeout <seconds>` (default 1800; 0 with `--now`), `--now`,
 `--rebuild-cli`, `--dry-run` (lists the steps, changes nothing), and the global `--json` (the result
-envelope: steps, interrupted leases, coordinator, `plugin`, `helpers`, and for the source phase `sync`,
+envelope: steps, interrupted leases, coordinator, `plugin`, `helpers`, and for the source phase
 `cli`, `stopped`, `continued`). Exit code 1 when a step failed or the upgrade stopped.
 
 Steps, in order (names as in `--json`):
 
-1. `sync`, `cli` (source phase, before anything touches the runtime). `--from-container` (the name is
-   historical) exports the agents' branches from the runtime workspace and fast-forwards a host
-   branch (default: the base branch) to `minions/<base>`, only on a strict fast-forward with clean trees;
-   a dirty tree or divergence refuses and changes nothing. When the project repository is a
+1. `cli` (source phase, before anything touches the runtime). When the project repository is a
    minions checkout whose build differs from the installed CLI, the CLI is rebuilt or reinstalled, but
    only with `--rebuild-cli` (it runs the checkout's npm scripts on the host; review it first), and the
    rest of the upgrade is handed off to the newly installed CLI (`continued: true`). Without
