@@ -1,7 +1,7 @@
 // Edge cases for `minions setup`: idempotent --yes reruns (shared and private), --dry-run on an existing
 // installation, declined integrations leaving nothing behind, secret-free error paths, and CLI wiring
 // (non-TTY refusal, stdin-only tokens, install.sh passthrough flags).
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,8 +15,8 @@ const { runSetup, formatSetup } = await import('../../src/host/setup.js');
 const { runInit } = await import('../../src/host/install.js');
 const { loadCredentialRefs } = await import('../../src/host/credentials.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
-const { register } = await import('../../src/host/commands.js');
+const { hostRuntimePaths, projectPaths, repoPaths } = await import('../../src/core/paths.js');
+const { formatStateBackup, register } = await import('../../src/host/commands.js');
 const { modeDefaults } = await import('../../src/config/modes.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 type SetupResult = import('../../src/host/setup.js').SetupResult;
@@ -93,6 +93,54 @@ describe('minions setup: --dry-run', () => {
     expect(snapshot(env.home, repo)).toEqual(before);
     expect((await loadCredentialRefs(first.projectId)).telegram).toBeUndefined();
     expect(visible(r)).not.toContain(TG_TOKEN);
+  });
+});
+
+describe('minions setup: a run that cannot finish', () => {
+  it('--dry-run says setup would stop on a file minions does not own', async () => {
+    const repo = repoNamed();
+    mkdirSync(repoPaths(repo).dir);
+    writeFileSync(repoPaths(repo).readme, 'mine\n');
+    const o = { mode: 'independent', visibility: 'shared', path: repo, runtime: fakeRuntime().runtime } as const;
+    const r = await runSetup({ ...o, yes: false, dryRun: true });
+    const out = formatSetup(r);
+    expect(out).toContain('Setup would stop: files not owned by minions are in the way: ');
+    expect(r.nextSteps[0]).toContain(r.init.plan.writes.find((w) => w.action === 'conflict')!.path);
+    expect(out).not.toContain('Rerun without --dry-run');
+    expect(r.steps.map((s) => s.id)).toEqual(['init']);
+    await expect(runSetup({ ...o, yes: true })).rejects.toMatchObject({ code: 'CONFLICT' }); // the real run does stop
+  });
+
+  it('a shallow clone is refused before anything is written or installed; --dry-run says so', async () => {
+    const repo = repoNamed();
+    writeFileSync(join(repo, '.git', 'shallow'), `${'a'.repeat(40)}\n`);
+    const before = snapshot(env.home, repo);
+    const rt = fakeRuntime();
+    const ensureService = vi.fn();
+    const o = { mode: 'independent', path: repo, runtime: rt.runtime, publisher: { enable: vi.fn(), ensureService } } as const;
+    await expect(runSetup({ ...o, yes: true })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('git fetch --unshallow') });
+    expect(formatSetup(await runSetup({ ...o, yes: false, dryRun: true }))).toMatch(/Setup would stop: .*this clone is shallow/);
+    expect(snapshot(env.home, repo)).toEqual(before);
+    expect(ensureService).not.toHaveBeenCalled();
+    expect(rt.calls).toEqual([]);
+  });
+
+  it('a rerun goes on in a shallow clone whose repository is already imported', async () => {
+    const repo = repoNamed();
+    const rt = fakeRuntime();
+    const o = { mode: 'independent', path: repo, yes: true, runtime: rt.runtime } as const;
+    const first = await runSetup(o);
+    mkdirSync(hostRuntimePaths(first.projectId).repo, { recursive: true });
+    writeFileSync(join(repo, '.git', 'shallow'), `${'a'.repeat(40)}\n`);
+    expect(step(await runSetup(o), 'import').status).toBe('kept');
+  });
+});
+
+describe('minions export --state', () => {
+  it('prints a restore command with a shell-quoted path', () => {
+    const archive = '/Users/x/Library/Application Support/Minions/state.tar.gz';
+    expect(formatStateBackup({ archive, files: 1, bytes: 1, schemaVersion: 1, skipped: [], activeLeases: 0 } as unknown as Parameters<typeof formatStateBackup>[0]))
+      .toContain(`Restore with: minions import --state '${archive}'`);
   });
 });
 

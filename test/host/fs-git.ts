@@ -61,6 +61,7 @@ export function fsGit(cwd: string, argv: string[]): Result | undefined {
   const q = args.join(' ');
   if (q === 'rev-parse --show-toplevel') return ok(repo);
   if (q === 'rev-parse --path-format=absolute --git-common-dir') return ok(join(repo, '.git'));
+  if (q === 'rev-parse --is-shallow-repository') return ok(String(existsSync(join(repo, '.git', 'shallow'))));
   if (q === 'rev-parse HEAD') {
     const h = head();
     const sha = h.startsWith('ref: ') ? readRef(repo, h.slice(5)) : h;

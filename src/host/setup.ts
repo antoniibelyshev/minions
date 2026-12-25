@@ -17,12 +17,13 @@ import { botLabel } from '../telegram/hub-client.js';
 import { rm } from 'node:fs/promises';
 import type { MinionsConfig, Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
-import { readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { projectPaths } from '../core/paths.js';
+import { exists, readJsonIfExists, writeJson } from '../core/fsutil.js';
+import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import {
   backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, provisionTelegramToken, publisherOnHub, readPublisherToken, telegramBotGuidance, type CredentialsJson, type Fetch,
 } from './credentials.js';
-import type { Runner } from '../core/exec.js';
+import { run, type Runner } from '../core/exec.js';
+import { HOST_GIT } from './discovery.js';
 import { harnessStep } from './harness-setup.js';
 import { loadDefaults } from './auth.js';
 import { runDefaultsSet } from './defaults-cli.js';
@@ -180,6 +181,16 @@ async function registeredProject(path: string): Promise<string | null> {
   } catch { return null; }
 }
 
+/**
+ * Why the import would refuse this repository (importRepo), or null. A repository the runtime already holds needs no
+ * import, so a rerun on it goes on.
+ */
+async function shallowReason(path: string, priorId: string | null, runner: Runner = run): Promise<string | null> {
+  if (priorId && await exists(hostRuntimePaths(priorId).repo)) return null;
+  const r = await runner('git', [...HOST_GIT, 'rev-parse', '--is-shallow-repository'], { cwd: path, allowFailure: true, timeoutMs: 60_000 });
+  return r.code === 0 && r.stdout.trim() === 'true' ? `${path}: this clone is shallow; run \`git fetch --unshallow\` and retry.` : null;
+}
+
 export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const interactive = !opts.yes && !opts.dryRun && !!opts.io;
   if (!opts.yes && !opts.dryRun && !opts.io) {
@@ -198,6 +209,8 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
 
   // ---------------------------------------------------------------- 1. project (init wizard)
   const priorId = await registeredProject(opts.path);
+  const shallow = await shallowReason(opts.path, priorId, opts.runner);
+  if (shallow && !opts.dryRun) throw new MinionsError('PRECONDITION', shallow, 'Setup imports the full history of the base branch; nothing was written.');
   let reconfigure = false;
   if (priorId && interactive && !opts.configFile) {
     say(`minions is already set up for this repository (project ${priorId}).`);
@@ -224,7 +237,12 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const refs = await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }));
   const localPath = projectPaths(projectId).configLocalJson;
 
-  if (opts.dryRun) return dryRunResult(init, steps, refs, priorId !== null, localPath, group && !priorId);
+  if (opts.dryRun) {
+    const conflicts = init.plan.writes.filter((w) => w.action === 'conflict').map((w) => w.path);
+    const stops = [...(shallow ? [shallow] : []),
+      ...(conflicts.length ? [`files not owned by minions are in the way: ${conflicts.join(', ')}. Move or delete them.`] : [])];
+    return dryRunResult(init, steps, refs, priorId !== null, localPath, group && !priorId, stops);
+  }
   const unused = (name: string) => `; the token piped with --${name}-token-stdin was not used (nothing was stored)`;
 
   const project = await loadProjectJson(projectId);
@@ -455,7 +473,14 @@ function importStep(r: ImportResult, status: StepStatus): SetupStep {
   return { id: 'import', status, detail: `${r.baseBranch} @ ${r.commit.slice(0, 12)}`, ...(r.warnings.length ? { lines: r.warnings.map((w) => `warning: ${w}`) } : {}) };
 }
 
-function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string, topic: boolean): SetupResult {
+function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string, topic: boolean, stops: string[]): SetupResult {
+  if (stops.length) { // the real run ends here, before anything is written: no later step is planned
+    return {
+      dryRun: true, projectId: init.plan.projectId, rerun, init, steps: [{ id: 'init', status: 'planned', detail: 'setup would stop here; nothing would be written', lines: stops }],
+      localConfig: { path: localPath, changed: [] }, ready: false, attach: null, pairing: [],
+      nextSteps: [`Setup would stop: ${stops.join(' ')}`, 'Fix this first, then rerun with --dry-run to check again.'],
+    };
+  }
   const would = (id: StepId, detail: string) => steps.push({ id, status: 'planned', detail });
   // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
   if (init.plan.runtime === 'host') {
