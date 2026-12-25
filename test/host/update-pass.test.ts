@@ -4,10 +4,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
-import { callbackData, publishPass, PublisherCore, runProjectPasses, type PassContext, type PublisherOps, type PublisherProject, type PublisherState } from '../../src/host/publisher.js';
+import { runProjectPasses, type PassContext, type PublisherCore, type PublisherProject } from '../../src/host/publisher.js';
 import { busyReason, gitInstallSpec, runOwnerUpdate, takeUpdateLock, updateFile, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck, InstalledCli } from '../../src/host/upgrade-source.js';
-import { OWNER_APPROVED } from '../../src/runtime/change-requests.js';
 import { homeEachTest } from './fixtures.js';
 
 const A: PublisherProject = { projectId: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'shop', repoPath: '/repo/shop', baseBranch: 'main' };
@@ -15,7 +14,7 @@ const B: PublisherProject = { projectId: 'bbbbbbbb-2222-4222-8222-222222222222',
 const SHA = 'c'.repeat(40);
 
 interface Req { id: string; kind: string; payload: Record<string, unknown>; status: string; createdAt: string; detail?: string }
-const req = (id: string, createdAt: string, over: Partial<Req> = {}): Req => ({ id, kind: 'upgrade', payload: { sync: null }, status: 'proposed', createdAt, ...over });
+const req = (id: string, createdAt: string, over: Partial<Req> = {}): Req => ({ id, kind: 'upgrade', payload: {}, status: 'proposed', createdAt, ...over });
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: `${JSON.stringify({ ok: true, data })}\n`, stderr: '' });
 const healthy = () => ({ activeLeases: [] as unknown[], draining: null, coordinatorLaunch: { state: 'current' }, coordinatorLock: { pid: 7, acquiredAt: 't' }, telegramPoller: { state: 'ok' } });
 
@@ -188,64 +187,29 @@ describe('taking a request', () => {
     expect([w.first().status, w.cmds, w.logs]).toEqual(['failed', [], []]);
   });
 
-  it('the oldest request wins across projects, newer ones are superseded; --sync (old rows: fromContainer) and failed ones never run', async () => {
-    const old = req('cr_58c11b9b', '2026-11-26T09:00:00Z', { payload: { fromContainer: true } });
-    const w = world('link', { requests: [old] });
-    await w.tick();
-    expect(old.status).toBe('proposed');
-    expect(w.cmds).toEqual([]);
-    w.requests[A.projectId]!.push(req('cr_0000000b', '2026-12-23T09:05:00Z'), req('cr_0000000d', '2026-12-01T09:00:00Z', { status: 'failed' }));
+  it('the oldest request wins across projects, newer ones are superseded; failed ones never run', async () => {
+    const w = world('link', { requests: [req('cr_0000000b', '2026-12-23T09:05:00Z'), req('cr_0000000d', '2026-12-01T09:00:00Z', { status: 'failed' })] });
     w.requests[B.projectId]!.push(req('cr_0000000c', '2026-12-23T09:01:00Z'));
     await w.tick();
     expect(w.requests[B.projectId]![0]!.status).toBe('applied');
-    expect(w.requests[A.projectId]![1]).toMatchObject({ status: 'expired', detail: 'superseded by cr_0000000c' });
-    expect(old).not.toHaveProperty('detail');
+    expect(w.requests[A.projectId]![0]).toMatchObject({ status: 'expired', detail: 'superseded by cr_0000000c' });
     expect(w.sent).toHaveLength(1);
   });
 });
 
 describe('owner-approved requests (the publisher poll, `settings requests apply`)', () => {
-  it('an approved one is applied; a --sync one, approved or not, is left for the owner; one taken elsewhere is left', async () => {
+  it('an approved one is applied; one taken elsewhere is left', async () => {
     const approved = { status: 'confirmed', detail: 'approved by the owner in Telegram; the host applies it' };
     const w = world('link', { requests: [
-      req('cr_0000000a', '2026-12-23T09:00:00Z', { ...approved, payload: { sync: true } }),
-      req('cr_0000000b', '2026-12-23T09:01:00Z', { payload: { sync: 'main' } }),
       req('cr_0000000c', '2026-12-23T09:02:00Z', { status: 'confirmed', detail: 'the host service is applying it' }),
     ] });
     await w.tick();
-    expect(w.requests[A.projectId]!.map((r) => r.status)).toEqual(['confirmed', 'proposed', 'confirmed']);
+    expect(w.requests[A.projectId]!.map((r) => r.status)).toEqual(['confirmed']);
     expect(w.cmds).toEqual([]);
     w.requests[A.projectId]!.push(req('cr_0000000d', '2026-12-23T09:03:00Z', approved));
     await w.tick();
-    expect(w.requests[A.projectId]!.map((r) => r.status)).toEqual(['confirmed', 'proposed', 'confirmed', 'applied']);
+    expect(w.requests[A.projectId]!.map((r) => r.status)).toEqual(['confirmed', 'applied']);
     expect(w.fleetRuns()).toBe(1);
-  });
-
-  it('a --sync request the publisher asks about survives the update pass of the same tick, and Approve confirms it', async () => {
-    const w = world('link', { requests: [req('cr_0000000a', '2026-12-23T09:00:00Z', { payload: { sync: true } })] });
-    let st: PublisherState = { version: 1, prompts: [], handled: [] };
-    const edits: string[] = [];
-    const core = new PublisherCore({
-      ownerId: 1, nonce: () => 'a'.repeat(24),
-      state: { load: async () => structuredClone(st), save: async (s) => { st = structuredClone(s); } },
-      bot: { sendMessage: async () => 5, editMessageText: async (_c: number, _id: number, text: string) => { edits.push(text); }, answerCallbackQuery: async () => undefined },
-      ops: {
-        projects: async () => [A],
-        requests: async (p: PublisherProject) => w.requests[p.projectId]!,
-        mark: async (_p: PublisherProject, _id: string, status: string, detail: string) => { Object.assign(w.first(), { status, detail }); },
-      } as unknown as PublisherOps,
-    });
-    const tick = () => runProjectPasses([A], [publishPass, updatePass(w.deps)], { publisher: core, log: (l) => w.logs.push(l) });
-    await tick();
-    await tick();
-    expect(st.prompts).toMatchObject([{ kind: 'upgrade', requestId: 'cr_0000000a', status: 'asked' }]);
-    expect(w.first().status).toBe('proposed');
-    await core.handleUpdate({ update_id: 1, callback_query: { id: 'cb', data: callbackData('pub', 'a'.repeat(24)), from: { id: 1 }, message: { message_id: 5, chat: { id: 1 } } } });
-    expect(w.first()).toMatchObject({ status: 'confirmed', detail: expect.stringMatching(new RegExp(`^${OWNER_APPROVED}`)) });
-    expect(edits.at(-1)).toContain('approved. Run `minions upgrade --from-container`');
-    await tick();
-    expect(w.first().status).toBe('confirmed');
-    expect(w.cmds).toEqual([]);
   });
 });
 
