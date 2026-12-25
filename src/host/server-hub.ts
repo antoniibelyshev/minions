@@ -6,6 +6,7 @@
 //   project, which has only its own key, can neither press nor see the server's buttons.
 // - The server's key is stored like the publisher's bot token: host only, never copied into a project.
 // - `chat` is always HUB_CHAT and a message id is the hub's id of the message, so an id of a bot used before is never edited.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { InlineKeyboard, TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { MinionsError } from '../core/errors.js';
@@ -20,31 +21,37 @@ export const HUB_SERVER_CONSUMER = { name: 'minions-server', kind: 'durable', ed
 const buttons = (k: InlineKeyboard = []): HubButton[][] => k.map((row) => row.map((b) => ({ text: b.text, data: b.callback_data })));
 
 export class HubBot implements PublisherBot {
-  private answer: string | null = null;
-  private said = false;
+  /** The tap being handled. Background messages are sent outside it, so they never count as its answer. */
+  private readonly current = new AsyncLocalStorage<{ answer: string | null; said: boolean }>();
   constructor(private readonly hub: Pick<HubClient, 'send' | 'edit'>) {}
 
   /** Returns the hub's id. A queued message counts as sent: the hub delivers it when Telegram is back. */
   async sendMessage(_chat: number, text: string, o: { keyboard?: InlineKeyboard } = {}): Promise<number> {
     const r = await this.hub.send(text, { format: 'plain', wait: 25, idempotency_key: randomUUID(), ...(o.keyboard ? { buttons: buttons(o.keyboard) } : {}) });
     if (r.status === 'failed' || r.status === 'deleted') throw new MinionsError('PRECONDITION', `telegram-hub could not send it: ${r.error ?? r.status}`);
-    this.said = true;
+    this.markSaid();
     return r.id;
   }
   async editMessageText(chat: number, id: number, text: string, keyboard?: InlineKeyboard): Promise<void> {
     if (chat !== HUB_CHAT) return; // a question in the chat of the bot used before
     await this.hub.edit(id, { text, format: 'plain', buttons: buttons(keyboard) });
-    this.said = true;
+    this.markSaid();
   }
   /** The hub has answered the tap already. */
-  async answerCallbackQuery(_id: string, text: string): Promise<void> { this.answer = text; }
+  async answerCallbackQuery(_id: string, text: string): Promise<void> {
+    const tap = this.current.getStore();
+    if (tap) tap.answer = text;
+  }
+  private markSaid(): void {
+    const tap = this.current.getStore();
+    if (tap) tap.said = true;
+  }
 
   /** Handles a tap; an answer that no message or edit followed (an expired question) is sent as a message. */
   async tap(handle: () => Promise<void>): Promise<void> {
-    this.answer = null;
-    this.said = false;
-    await handle();
-    if (this.answer && !this.said) await this.sendMessage(HUB_CHAT, this.answer);
+    const tap = { answer: null as string | null, said: false };
+    await this.current.run(tap, handle);
+    if (tap.answer && !tap.said) await this.sendMessage(HUB_CHAT, tap.answer);
   }
 }
 
