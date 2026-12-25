@@ -115,6 +115,9 @@ describe('the pause', () => {
     expect(text(db, none, at('2026-12-23T17:39:40Z'))).toBe('usage limit, resumes at 19:39 (Europe/Oslo)');
     expect(text(db, none, at('2026-12-23T23:00:00Z'))).toBe('usage limit, resumes at 05:00 (Asia/Kathmandu)'); // a new episode
     expect(text(makeDbEnv().db, "You've hit your limit · resets 6pm (Mars/Base)", T1754)).toBe('usage limit, resumes at 22:54 (Asia/Kathmandu)');
+    const paused = makeDbEnv().db;
+    text(paused, none, T1754);
+    expect(text(paused, NOTICE, at('2026-12-23T16:55:00Z'))).toBe('usage limit, resumes at 18:01 (Europe/Oslo)'); // a stated reset during a backoff
   });
 
   it('a notice found late counts from when it was written: over by now, it pauses nothing and undoes no pause', () => {
