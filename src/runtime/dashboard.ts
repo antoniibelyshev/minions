@@ -12,7 +12,7 @@ import type { Task, TaskStatus } from '../backlog/types.js';
 import { stripControlChars, truncateCodePoints } from '../core/control-chars.js';
 import type { SessionFirstCall } from './coordinator-usage.js';
 import type { RuntimeDb } from './db.js';
-import { readBlockPrompts } from './read-block.js';
+import { readBlockPrompts, type PromptDay } from './read-block.js';
 import { readHolds } from './dispatch-state.js';
 import { integrationRows, OPEN_PHASES, VERIFY_EVIDENCE, type IntegrationRow } from './integrator.js';
 import { shortTokens, spendSince, utcDayStart } from './spend.js';
@@ -63,8 +63,8 @@ export interface DashboardModel {
   totals: { tasks: number; tokens: number; wallMs: number; attempts: number; repairCycles: number };
   /** Spend since the UTC day start, as in `minions status`. */
   today: { since: string; tokens: number; attempts: number };
-  /** Permission prompts the read block may have caused, per UTC day (task-302; empty: not counted here). */
-  readBlockPrompts: { day: string; count: number }[];
+  /** Bash permission prompts of the sandboxed terminal session, per UTC day (read-block.ts; empty: not counted here). */
+  readBlockPrompts: PromptDay[];
   /** `--sessions <n>` only: the headless coordinator sessions, newest first (task-290.1). */
   sessionFirstCalls?: SessionFirstCall[];
 }
@@ -341,7 +341,7 @@ export function renderDashboard(m: DashboardModel, o: { width: number; now: Date
     '', ...body, '',
     ...wrap([`shown: ${count(m.totals.tasks, 'task')}`, `${shortTokens(m.totals.tokens)} tokens`, formatDuration(m.totals.wallMs), count(m.totals.attempts, 'attempt'), count(m.totals.repairCycles, 'repair')], ' | ', width),
     ...wrap([`today (UTC): ${shortTokens(m.today.tokens)} tokens`, count(m.today.attempts, 'attempt')], ' | ', width),
-    ...(m.readBlockPrompts.length ? wrap(['read-block prompts (UTC):', ...m.readBlockPrompts.map((p) => `${p.day.slice(5)}: ${p.count}`)], ' ', width) : []),
+    ...(m.readBlockPrompts.length ? wrap(['Bash prompts answered/waiting (UTC):', ...m.readBlockPrompts.map((p) => `${p.day.slice(5)}: ${p.answered}/${p.waiting}`)], ' ', width) : []),
     ...(m.sessionFirstCalls ? [...firstCallLines(m.sessionFirstCalls, width), ''] : []),
     ...wrap(['xN = attempts', 'rN = repair cycles'], ' | ', width),
   ].map((l) => cut(l, width)).join('\n');

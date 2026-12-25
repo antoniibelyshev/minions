@@ -13,7 +13,7 @@ import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
 import { ack, pending } from './outbox.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
-import { maybeReadBlockPrompt, recordReadBlockPrompt, relativeReadAfterCd, relativeReadHint } from './read-block.js';
+import { answersPrompt, recordReadBlockPrompt, relativeReadAfterCd, relativeReadHint } from './read-block.js';
 import type { DispatchHold } from './dispatch-state.js';
 import { hookScope } from './session-scope.js';
 import { sessionStopGuard } from './session-stop.js';
@@ -503,7 +503,7 @@ export function preSshHook(input: unknown, hosts: readonly string[]): HookOutput
 const bashCommand = (input: unknown): string | null =>
   (isObj(input) && isObj(input.tool_input) && typeof input.tool_input.command === 'string' ? input.tool_input.command : null);
 
-/** Sandboxed sessions and workers: a relative path read after `cd` is denied with a hint instead of ending in a prompt (read-block.ts). */
+/** Sandboxed headless sessions and workers: a relative path read after `cd` is denied with a hint instead of refused without one (read-block.ts). */
 export function preReadHook(input: unknown): HookOutput {
   const command = bashCommand(input);
   if (command === null) return deny('minions pre-read hook got no Bash command; refusing the call.');
@@ -511,14 +511,21 @@ export function preReadHook(input: unknown): HookOutput {
   return hit ? deny(relativeReadHint(hit)) : { reason: 'allow: no relative read after a directory change' };
 }
 
-/** The sandboxed terminal session is about to ask about a Bash call: counts it when the read block may be why. Never decides. */
+/** The sandboxed terminal session is about to ask about a Bash call: answers Yes when the sandbox is the boundary, and counts it. Never denies. */
 export async function permissionRequestHook(input: unknown, load: PermissionRequestLoader): Promise<HookOutput> {
   const command = bashCommand(input);
-  if (command === null || !maybeReadBlockPrompt(command)) return { reason: 'prompt: not counted' };
-  recordReadBlockPrompt((await load()).db);
-  return { reason: `prompt: counted for the read block: ${command.slice(0, 500)}` };
+  if (command === null || (input as { tool_name?: unknown }).tool_name !== 'Bash') return { reason: 'prompt: not a Bash call' };
+  const { db, sandbox } = await load();
+  const answered = answersPrompt(command, sandbox);
+  recordReadBlockPrompt(db, answered);
+  if (!answered) return { reason: `prompt: left waiting: ${command.slice(0, 500)}` };
+  return {
+    stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }),
+    reason: `allow: the prompt is answered, the command stays in the sandbox: ${command.slice(0, 500)}`,
+  };
 }
-export type PermissionRequestLoader = () => Promise<{ db: RuntimeDb }>;
+/** `sandbox`: the hook's `--sandbox` value (permissionRequestHookCommand). */
+export type PermissionRequestLoader = () => Promise<{ db: RuntimeDb; sandbox?: string }>;
 
 // ---------------------------------------------------------------- pre-file (PreToolUse, file tools)
 

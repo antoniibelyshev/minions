@@ -29,7 +29,7 @@ import { runtimeProjectFacts } from './change-requests.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
 import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, waitForTurnEnd, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
-import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND } from './read-block.js';
+import { permissionRequestHookCommand, PRE_READ_HOOK_COMMAND } from './read-block.js';
 import { openDb, pidAlive, type CoordinatorLock, type RuntimeDb } from './db.js';
 import { systemProcessFacts, type ProcessFacts } from './process-facts.js';
 import { SESSION_ENV, TERMINAL_SESSION } from './session-scope.js';
@@ -463,18 +463,28 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
   allow.push(...ssh.map((p) => `Bash(${p})`));
   // Replies go only to allowlisted chats (the minions server gates outbound messages too).
   if (opts.telegram) allow.push(...MINIONS_TELEGRAM_TOOLS);
+  const sandbox = sandboxed && hs ? withOwnerSandbox(hs.sandbox, ssh, cfg.coordinator?.allowedDomains ?? []) : null;
+  // minions never talks to a remote: the coordinator never pushes or merges a pull request. Also cover
+  // global options before the subcommand (git -C x push).
+  const deny = ['Bash(git push *)', 'Bash(git push)', 'Bash(git * push *)', 'Bash(git * push)', 'Bash(gh pr merge *)', 'Bash(gh pr merge)', 'Bash(gh * pr merge *)', 'Bash(gh * pr merge)',
+    // A merge approval is signed by the owner in the host terminal; one an agent records is rejected anyway, so it is denied instead of blocking on a prompt. Also
+    // covers program-level options before the subcommand (`minions --json work approve ...`).
+    ...APPROVE_RULES,
+    // Host runtime: pairing is the owner's terminal step (`minions telegram access`), never the coordinator's.
+    ...(hs ? TELEGRAM_ACCESS_RULES : []),
+    ...(hs ? hs.deny : [...containerStateDenies(runtimePaths().state), ...ownerSecretDenies(runtimePaths().secretsDir)])];
   const hook = (command: string) => ({ hooks: [{ type: 'command', command, timeout: HOOK_SETTINGS_TIMEOUT_S }] });
   const preToolUse = [
     ...(opts.telegram ? [{ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, ...hook(TELEGRAM_HOOK_COMMAND) }] : []),
-    // With the read block on, for every session and worker (read-block.ts).
-    ...(sandboxed ? [{ matcher: 'Bash', ...hook(PRE_READ_HOOK_COMMAND) }] : []),
+    // With the read block on, for the sessions and workers without a terminal, which cannot be asked (read-block.ts).
+    ...(sandboxed && !opts.readySignal ? [{ matcher: 'Bash', ...hook(PRE_READ_HOOK_COMMAND) }] : []),
   ];
   const onPrompt = [...(opts.readySignal ? [hook(TURN_START_HOOK_COMMAND)] : []), ...(opts.notices && !opts.telegram ? [hook(NOTICES_HOOK_COMMAND)] : [])];
   const hooks = {
     ...(preToolUse.length ? { PreToolUse: preToolUse } : {}),
     ...(onPrompt.length ? { UserPromptSubmit: onPrompt } : {}),
     // Only the terminal session can prompt.
-    ...(sandboxed && opts.readySignal ? { PermissionRequest: [{ matcher: 'Bash', ...hook(PERMISSION_REQUEST_HOOK_COMMAND) }] } : {}),
+    ...(sandbox && opts.readySignal ? { PermissionRequest: [{ matcher: 'Bash', ...hook(permissionRequestHookCommand(sandbox, deny)) }] } : {}),
     ...(opts.readySignal ? {
       SessionStart: [hook(READY_HOOK_COMMAND)],
       Stop: [hook(TURN_END_HOOK_COMMAND)],
@@ -485,21 +495,13 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
   return {
     permissions: {
       allow: [...new Set(allow)],
-      // minions never talks to a remote: the coordinator never pushes or merges a pull request. Also cover
-      // global options before the subcommand (git -C x push).
-      deny: ['Bash(git push *)', 'Bash(git push)', 'Bash(git * push *)', 'Bash(git * push)', 'Bash(gh pr merge *)', 'Bash(gh pr merge)', 'Bash(gh * pr merge *)', 'Bash(gh * pr merge)',
-        // A merge approval is signed by the owner in the host terminal; one an agent records is rejected anyway, so it is denied instead of blocking on a prompt. Also
-        // covers program-level options before the subcommand (`minions --json work approve ...`).
-        ...APPROVE_RULES,
-        // Host runtime: pairing is the owner's terminal step (`minions telegram access`), never the coordinator's.
-        ...(hs ? TELEGRAM_ACCESS_RULES : []),
-        ...(hs ? hs.deny : [...containerStateDenies(runtimePaths().state), ...ownerSecretDenies(runtimePaths().secretsDir)])],
+      deny,
       // bypassPermissions is the owner's explicit choice (config.local.json only); otherwise it stays off.
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
     ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
-    ...(sandboxed && hs ? { sandbox: withOwnerSandbox(hs.sandbox, ssh, cfg.coordinator?.allowedDomains ?? []) } : {}),
+    ...(sandbox ? { sandbox } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
     ...(cfg.coordinator?.toolSearch === false ? {} : { env: { ENABLE_TOOL_SEARCH: 'true' } }),
