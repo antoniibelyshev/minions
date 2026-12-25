@@ -6,7 +6,7 @@ vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).
 vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths, volumeNames } from '../../src/core/paths.js';
-import { DOCKER_RUNTIME_REFUSED, LAST_DOCKER_VERSION, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
+import { DOCKER_RUNTIME_REFUSED, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { formatUninstall, runUninstall } from '../../src/host/uninstall.js';
 import { buildProgram } from '../../src/program.js';
@@ -14,6 +14,8 @@ import { runProgram } from '../run-cli.js';
 import { initFromTemplate, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
+/** The last Docker-capable commit: later ones refuse Docker projects and have no `minions runtime set`. */
+const INSTALL = 'npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#410c1cbc5646a4e77f8d85f72e80920e9efb6b00;';
 const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
   version: 1, projectId: ID, repoPath: '/repos/alpha', gitCommonDir: '/repos/alpha/.git', visibility: 'private', mode: 'independent',
   baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
@@ -34,7 +36,9 @@ describe('Docker projects are refused (INCOMPATIBLE_RUNTIME with the migration s
       try { requireHostProject(p); } catch (e) { err = e; }
       expect(err).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', message: DOCKER_RUNTIME_REFUSED });
       const hint = (err as { hint: string }).hint;
-      expect(hint).toMatch(new RegExp(`^Move it to the host runtime .*npm install -g minions@${LAST_DOCKER_VERSION.replace(/\./g, '\\.')}`));
+      expect(hint).toMatch(/^Move it to the host runtime /);
+      expect(hint).toContain(INSTALL);
+      expect(hint).not.toContain('minions@'); // `minions` on npm is an unrelated package
       for (const step of ['minions pause --drain', 'minions pull', 'minions export --state', 'minions down', 'switch the project to the host runtime (the command is in docs/design/host-only-runtime.md',
         'minions start --no-attach', 'minions import --state <archive>', 'minions resume', 'minions upgrade']) expect(hint).toContain(step);
       expect(hint).toContain(`docker volume rm ${Object.values(volumeNames(ID)).join(' ')}`);
@@ -81,7 +85,7 @@ describe('a Docker project through the CLI', () => {
       const out = await cli(repo, args);
       expect(out, args.join(' ')).toContain('INCOMPATIBLE_RUNTIME');
       expect(out, args.join(' ')).toContain(DOCKER_RUNTIME_REFUSED);
-      expect(out, args.join(' ')).toContain(`npm install -g minions@${LAST_DOCKER_VERSION}`);
+      expect(out, args.join(' ')).toContain(INSTALL);
       expect(out, args.join(' ')).toContain('minions export --state');
     }
     expect(readFileSync(projectPaths(projectId).projectJson, 'utf8')).not.toContain('"runtime"'); // nothing rewrote it
