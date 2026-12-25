@@ -17,7 +17,7 @@ const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/ho
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { realOps } = await import('../../src/host/publisher.js');
 const { HostRuntime, hostRuntimeEnv, prepareHostRuntime } = await import('../../src/host/runtime.js');
-const { exportRepo, importRepo, ownerRepoProblem } = await import('../../src/host/transfer.js');
+const { addRepoWorktree, exportRepo, ownerRepoProblem } = await import('../../src/host/transfer.js');
 const { buildProgram } = await import('../../src/program.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { realAutostartDeps } = await import('../../src/host/autostart.js');
@@ -54,7 +54,7 @@ async function setup() {
   const project = await loadProjectJson(projectId);
   const hp = hostRuntimePaths(projectId);
   await prepareHostRuntime(project);
-  const start = () => importRepo(project, { target: new HostRuntime(project).transferTarget() });
+  const start = () => addRepoWorktree(project);
   const db = new RuntimeDb(join(env.root, 'minions.db'));
   const cfg = structuredClone(defaults()) as MinionsConfig;
   cfg.verification.commands = ['true'];
@@ -91,8 +91,8 @@ it('start, claim, commit and landing use worktrees of the owner\'s repository; i
   const config = readFileSync(join(s.repo, '.git', 'config'));
   const main = git(s.repo, 'rev-parse', 'main');
 
-  expect(await s.start()).toMatchObject({ commit: main, container: { imported: true } });
-  expect((await s.start()).container.imported).toBe(false);
+  expect(await s.start()).toMatchObject({ commit: main, imported: true });
+  expect((await s.start()).imported).toBe(false);
   expect(git(s.hp.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(join(s.repo, '.git'));
   expect(git(s.hp.repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
 

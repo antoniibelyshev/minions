@@ -84,15 +84,14 @@ export function projectPaths(projectId: string) {
     /** Non-secret record of the last key refresh (time, redacted error). */
     authStateJson: join(dir, 'auth-state.json'),
     logsDir: join(dir, 'logs'),
-    /** Host runtime (no Docker) only: the agents' own clone, state, and PATH shims. */
+    /** Host runtime (no Docker) only: the agents' workspace, state, and PATH shims. */
     hostDir: join(dir, 'host'),
   };
 }
 
 /**
  * Host runtime layout (`runtime: "host"` in project.json). The agents never work in the user's
- * checkout: they get a separate clone under <project>/host/workspace, seeded from a Git bundle of the
- * base branch exactly like the container workspace.
+ * checkout: they get worktrees of its repository under <project>/host/workspace (a project of the old layout: a clone).
  */
 export function hostRuntimePaths(projectId: string) {
   const root = join(projectDir(projectId), 'host');

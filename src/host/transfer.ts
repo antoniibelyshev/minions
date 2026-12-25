@@ -1,9 +1,8 @@
 // Explicit repository transfer between the owner's checkout and the runtime workspace via Git bundles (spec §3A "Repository access").
-// Import copies committed history of the base branch only; exportRepo fetches agent branches into
+// addRepoWorktree makes the workspace a worktree of the owner's repository; exportRepo fetches agent branches into
 // refs/remotes/minions/* on the host, naming delivered/landed tasks minions/task-<id> (never touches local branches or the
 // working tree).
-import { chmod, lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { matchesAny } from '../config/capabilities.js';
 import { MinionsError } from '../core/errors.js';
@@ -72,69 +71,21 @@ export function parseEnvelope<T>(out: string | RunResult, what: string): T {
   return env.data as T;
 }
 
-export interface ImportResult { bundle: string; commit: string; baseBranch: string; warnings: string[]; container: { head?: string; base?: string; imported?: boolean } }
+/** `imported`: the worktree was made now. */
+export interface RepoWorktree { commit: string; baseBranch: string; imported: boolean }
 
 /** Why a checkout project cannot use the owner's repository now (null: it can, or the project has its own clone). */
 export const ownerRepoProblem = async (p: ProjectJson): Promise<RepoProblem | null> => p.layout ? repoState(p.repoPath, p.baseBranch, p.gitCommonDir) : null;
 
 /** `layout: "checkout"`: makes workspace/repo a detached worktree of the owner's repository; an existing one is only checked. */
-async function addRepoWorktree(p: ProjectJson): Promise<ImportResult> {
+export async function addRepoWorktree(p: ProjectJson): Promise<RepoWorktree> {
   const { repo } = hostRuntimePaths(p.projectId);
   const imported = !(await exists(repo));
   if (imported) await hardenedGit(p.repoPath, ['worktree', 'add', '--quiet', '--force', '--detach', repo, `refs/heads/${p.baseBranch}`], false);
   const bad = await repoState(repo, p.baseBranch, p.gitCommonDir);
   if (bad) throw new MinionsError('PRECONDITION', `${repo} is not a worktree of ${p.repoPath}: ${bad.message}.`, 'Move it aside, then run `minions start` again.');
   const head = (await hardenedGit(repo, ['rev-parse', 'HEAD'], false)).stdout.trim();
-  return { bundle: '', commit: head, baseBranch: p.baseBranch, warnings: [], container: { head, base: p.baseBranch, imported } };
-}
-
-export async function importRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ImportResult> {
-  if (project.layout) return addRepoWorktree(project);
-  const runner = opts.runner ?? run;
-  const repo = opts.repoPath ?? project.repoPath;
-  const { target } = opts;
-  const git = (args: string[], allowFailure = false) => runner('git', [...HOST_GIT, ...args], { cwd: repo, allowFailure, timeoutMs: 300_000 });
-  const base = project.baseBranch;
-
-  // A shallow clone cannot produce a complete bundle: the runtime would fail with a raw
-  // "remote did not send all necessary objects" error, so refuse up front.
-  const shallow = await git(['rev-parse', '--is-shallow-repository'], true);
-  if (shallow.code === 0 && shallow.stdout.trim() === 'true') {
-    throw new MinionsError('PRECONDITION', `${repo}: this clone is shallow; run \`git fetch --unshallow\` and retry.`,
-      'Import needs the full history of the base branch.');
-  }
-
-  const ref = await git(['rev-parse', '--verify', '--quiet', `refs/heads/${base}^{commit}`], true);
-  if (ref.code !== 0) {
-    throw new MinionsError('PRECONDITION', `Base branch "${base}" does not exist locally in ${repo}.`,
-      `Create or fetch it (e.g. \`git fetch origin ${base}:${base}\`), or change git.baseBranch in the configuration.`);
-  }
-  const commit = ref.stdout.trim();
-  const warnings: string[] = [];
-  const status = (await git(['status', '--porcelain=v1', '--untracked-files=all'], true)).stdout.split('\n').filter(Boolean);
-  const modified = status.filter((l) => !l.startsWith('??'));
-  const untracked = status.filter((l) => l.startsWith('??'));
-  if (modified.length) warnings.push(`${modified.length} uncommitted change(s) in the working tree are NOT imported (only committed history of ${base}).`);
-  if (untracked.length) warnings.push(`${untracked.length} untracked file(s) are NOT imported.`);
-  warnings.push('Ignored files (e.g. .env) are never imported.');
-  const tracked = (await git(['ls-tree', '-r', '--name-only', '-z', commit], true)).stdout.split('\0').filter(Boolean);
-  const secrets = secretLikePaths(tracked);
-  if (secrets.length) {
-    warnings.push(`Tracked files that may contain secrets are part of the committed history and WILL be imported: ${secrets.slice(0, 20).join(', ')}${secrets.length > 20 ? ' …' : ''}. Detection is not complete.`);
-  }
-
-  const tmp = await mkdtemp(join(tmpdir(), 'minions-import-'));
-  const file = `import-${commit.slice(0, 12)}.bundle`;
-  const bundle = join(tmp, file);
-  try {
-    await git(['bundle', 'create', bundle, `refs/heads/${base}`]);
-    await target.putFile(bundle, `${target.dirs.import}/${file}`);
-  } finally {
-    await rm(tmp, { recursive: true, force: true });
-  }
-  const r = await target.exec(['minions', 'workspace', 'import', `${target.dirs.import}/${file}`, '--base', base, '--json'], { allowFailure: true, timeoutMs: 600_000 });
-  const data = parseEnvelope<ImportResult['container']>(r, 'workspace import');
-  return { bundle: file, commit, baseBranch: base, warnings, container: data ?? {} };
+  return { commit: head, baseBranch: p.baseBranch, imported };
 }
 
 export interface TaskRef { taskId: string; ref: string; source: string }

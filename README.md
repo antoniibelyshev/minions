@@ -1,6 +1,6 @@
 # minions
 
-A small Claude Code development team for your Git project. A **coordinator** takes requests from the terminal or Telegram, keeps a backlog, and hands work to **engineer** and **reviewer** workers. Verified work lands as local commits; you push it yourself. The agents run on your Mac in their own clone of the repository, as your user, with their shell commands fenced by the Claude Code sandbox ([The runtime](docs/guide.md#the-runtime), [Security model](docs/guide.md#security-model)).
+A small Claude Code development team for your Git project. A **coordinator** takes requests from the terminal or Telegram, keeps a backlog, and hands work to **engineer** and **reviewer** workers. Verified work lands as local commits; you push it yourself. The agents run on your Mac in their own worktrees of the repository, as your user, with their shell commands fenced by the Claude Code sandbox ([The runtime](docs/guide.md#the-runtime), [Security model](docs/guide.md#security-model)).
 
 ## Built with minions
 

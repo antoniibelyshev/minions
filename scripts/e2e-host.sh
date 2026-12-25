@@ -115,13 +115,13 @@ expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").status' <<<"$doc")" w
 expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").detail.includes("verification.setupCommands is empty")' <<<"$doc")" true "doctor: setup gap is the missing verification.setupCommands"
 expect_eq "$(json '!d.data.checks.find(c=>c.name==="setup").detail.includes("no verification commands")' <<<"$doc")" true "doctor: setup detail does not claim missing verification commands"
 
-step "start --no-attach: separate workspace clone, state"
+step "start --no-attach: a worktree of the repository, state"
 st="$("$M" start --no-attach --json)"
 expect_eq "$(json 'd.data.runtime' <<<"$st")" host "start uses the host runtime"
 W="$P/host/workspace/repo"
 SHIM="$P/host/bin/minions"
-expect_eq "$(git -C "$W" rev-parse HEAD)" "$(git rev-parse HEAD)" "workspace clone at the base commit"
-[ ! -e "$W/.env" ] && ok "ignored .env not imported" || fail ".env was imported"
+expect_eq "$(git -C "$W" rev-parse HEAD)" "$(git rev-parse HEAD)" "workspace worktree at the base commit"
+[ ! -e "$W/.env" ] && ok "ignored .env not in the worktree" || fail ".env is in the worktree"
 expect_eq "$(stat -f '%Lp' "$P/host")" 700 "host runtime dir is 0700"
 [ -f "$P/host/state/minions.db" ] && ok "runtime DB in host state" || fail "no runtime DB"
 expect_eq "$(git status --porcelain)" "$before" "user checkout untouched"
@@ -175,6 +175,7 @@ ok "only the dedicated tmux server was used"
 
 step "upgrade on the host runtime (task-7): dry run, drain, shim regeneration, coordinator restart, refusals"
 ntmux() { grep -c "new-session" "$WORK/fake/tmux.log" || true; }
+"$M" start --no-attach --json >/dev/null 2>&1  # `down` put the project to sleep, with starts paused
 "$SHIM" coordinator sync --start-detached --json >/dev/null
 shim_before="$(cat "$SHIM")"
 dry="$("$M" upgrade --dry-run --json)"

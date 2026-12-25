@@ -20,7 +20,7 @@ import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
 import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
-import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
+import { LAST_CLONE_COMMIT, loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
@@ -30,7 +30,7 @@ import { realStatusAllOps } from './status-all.js';
 import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
 import { rm } from 'node:fs/promises';
-import { exportRepo, exportState, importRepo, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
+import { addRepoWorktree, exportRepo, exportState, importState, inspectStateBackup, ownerRepoProblem, type RepoWorktree, type TransferTarget } from './transfer.js';
 import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
@@ -95,18 +95,16 @@ async function readStdinLines(n: number): Promise<string[]> {
   return data.split(/\r?\n/).slice(0, n);
 }
 
-/** `minions setup` runtime steps, using the same code as `minions start` and `minions import`. */
+/** `minions setup` runtime steps, using the same code as `minions start`. */
 function setupRuntime(json: boolean, cwd: string): SetupRuntime {
   let hostOpened: Awaited<ReturnType<typeof ensureHost>> | undefined;
   const up = () => { if (!hostOpened) throw new MinionsError('INTERNAL', 'host runtime not started'); return hostOpened; };
   return {
     kind: async (projectId) => runtimeOfProject(projectId),
     containerRunning: async (projectId) => new HostRuntime(await loadHostProject(projectId)).isRunning().catch(() => false),
-    async start() { hostOpened = await ensureHost(json, { provision: true, cwd }); },
-    repoPresent: async () => hostRepoPresent(up().host),
-    importRepo: async () => {
-      const repoPath = (await projectForPath(cwd)).repoPath;
-      return importRepo(up().project, { repoPath, target: up().host.transferTarget() });
+    async start() {
+      hostOpened = await ensureHost(json, { provision: true, cwd });
+      await ensureWorkspaceRepo(hostOpened.project, hostOpened.host);
     },
     async launchCoordinator() {
       // Without a topic the session starts when the user attaches (`minions start`).
@@ -156,13 +154,7 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   await exportGoals(json, project, config, (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
   // Helpers left over from a state restore keep looping on a replaced DB: stop them before the coordinator starts.
   for (const line of orphanStopLines(await stopStateDirOrphans(host.paths.state, join(host.paths.state, DB_NAME)))) say(json, line);
-  let imported: unknown = null;
-  if (project.layout || !(await hostRepoPresent(host))) {
-    if (!project.layout) say(json, `Cloning committed history of ${project.baseBranch} into the host runtime workspace (${host.paths.workspace})…`);
-    const r = await importRepo(project, { repoPath: (await projectForPath(process.cwd())).repoPath, target: host.transferTarget() });
-    for (const w of r.warnings) say(json, `warning: ${w}`);
-    imported = r;
-  }
+  const imported = await ensureWorkspaceRepo(project, host);
   // Telegram intended (telegram, or auto with a stored token): the minions channel server (task-6).
   const channel = await hostChannel(project, config);
   if (channel.wantsTelegram) say(json, `note: ${HOST_CHANNEL_NOTE}`);
@@ -231,8 +223,13 @@ async function downServer(o: { json: boolean; dryRun: boolean; now: boolean }): 
   emit({ teams: names, service }, { json: o.json, human: () => `${names.length ? `Asleep: ${names.join(', ')}. ` : ''}Minions server: ${service.action}.` });
 }
 
-const hostRepoPresent = async (host: HostRuntime) =>
-  (await host.exec(['git', '-C', host.paths.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0;
+/** The agents' repository: a worktree of the owner's. A project of the old layout keeps the clone it has (null); a missing one is not made again. */
+async function ensureWorkspaceRepo(project: ProjectJson, host: HostRuntime): Promise<RepoWorktree | null> {
+  if (project.layout) return addRepoWorktree(project);
+  if ((await host.exec(['git', '-C', host.paths.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0) return null;
+  throw new MinionsError('PRECONDITION', `The agents' private clone is missing at ${host.paths.repo}, and this minions version no longer makes one.`,
+    `The last known version that does is github:antoniibelyshev/minions#${LAST_CLONE_COMMIT} (npm install -g); start the project with it, then move it with \`minions upgrade --server\`.`);
+}
 
 /** Yes/no with yes as the default; null without a terminal. */
 async function confirmDefaultYes(question: string): Promise<boolean> {
@@ -344,14 +341,14 @@ export function register(program: Command): void {
         const r = await runInit({
           path: resolvePath(path ?? '.'), mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, configFile: o.config ? resolvePath(o.config) : undefined, dryRun: o.dryRun,
-          attach: o.attach, newIdentity: o.newIdentity, io,
+          attach: o.attach, newIdentity: o.newIdentity, layout: 'checkout', io,
         });
         emit(r, { json, human: formatInit });
       } finally { io?.close?.(); }
     }));
 
   program.command('setup [path]')
-    .description('Guided end-to-end setup: init wizard, local integration, Telegram, runtime start, import, coordinator')
+    .description('Guided end-to-end setup: init wizard, local integration, Telegram, runtime start, coordinator')
     .addOption(new Option('--mode <mode>', 'independent (the agents run the project) or supervised (you review and merge all code); asked first when omitted').choices([...MODES]))
     .option('--private', 'private install: nothing is written into the repository')
     .option('--shared', 'shared install: writes .minions/config.json and .minions/README.md')
@@ -414,7 +411,7 @@ export function register(program: Command): void {
     }));
 
   program.command('start')
-    .description('Start the host runtime, import the repo, and attach the coordinator; outside a repository: install and start the minions server')
+    .description('Start the host runtime and attach the coordinator; outside a repository: install and start the minions server')
     .option('--no-attach', 'start the runtime without attaching to the coordinator')
     .action(action(async (o: { attach: boolean }, cmd: Command) => {
       requireMode('host');
@@ -536,27 +533,15 @@ export function register(program: Command): void {
     }));
 
   program.command('import')
-    .description('Import committed history of the base branch into the runtime workspace (git bundle); with --state, restore a state backup instead')
+    .description('With --state, restore a state backup')
     .option('--state <file>', 'restore runtime state (backlog, notes, briefs, results, runtime DB) from a backup written by `minions export --state`')
-    .option('--force', 'with --state: restore even while worker leases are active or the coordinator holds the project lock (a running session supervisor or dispatcher is stopped first)')
-    .option('--dry-run', 'show what would be imported')
+    .option('--force', 'restore even while worker leases are active or the coordinator holds the project lock (a running session supervisor or dispatcher is stopped first)')
+    .option('--dry-run', 'only validate the archive')
     .action(action(async (o: { state?: string; force?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      if (o.force && !o.state) throw new MinionsError('PRECONDITION', '--force applies only to --state.', 'Use `minions import --state <file> --force`.');
-      if (o.state) return importStateCommand(o.state, { force: !!o.force, json, dryRun });
-      if (dryRun) {
-        const { projectId } = await projectForPath(process.cwd());
-        const p = await loadHostProject(projectId);
-        emit({ dryRun: true, baseBranch: p.baseBranch, note: 'committed history only; dirty, untracked and ignored files are not imported' }, { json });
-        return;
-      }
-      const { projectId } = await projectForPath(process.cwd());
-      await loadHostProject(projectId);
-      const h = await ensureHost(json);
-      const r = await importRepo(h.project, { repoPath: (await projectForPath(process.cwd())).repoPath, target: h.host.transferTarget() });
-      emit(r, { json, human: (d: typeof r) => [`Imported ${d.baseBranch} @ ${d.commit.slice(0, 12)} into the host runtime workspace.`,
-        ...d.warnings.map((w) => `warning: ${w}`)].join('\n') });
+      if (!o.state) throw new MinionsError('PRECONDITION', '`minions import` only restores a state backup (--state).', 'Use `minions import --state <file>`.');
+      return importStateCommand(o.state, { force: !!o.force, json, dryRun });
     }));
 
   program.command('export')

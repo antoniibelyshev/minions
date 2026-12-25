@@ -1084,7 +1084,7 @@ change becomes its own task.
 - A leftover project without the layout gets a refusal that names the last CLI version able to migrate it.
 - Built: the refusal is at the publish step (`CLONE_LAYOUT_REFUSED` in `src/host/project.ts`, naming the commit
   `LAST_CLONE_COMMIT`, since every version is 0.1.0). Other commands still accept such a project, because `upgrade --server`
-  needs its team started, and `setup` without a group or the hub still makes one. `untrackedInTheWay` is in
+  needs its team started. `untrackedInTheWay` is in
   `src/runtime/team-base.ts`. `fastForwardBase` stays in `src/host/pull.ts` for `/update` of a linked checkout.
 
 **22. Remove the `--from-container` option.** Depends: 20. Size: src 45, tests 190.
@@ -1108,6 +1108,9 @@ change becomes its own task.
 **26. Remove the bundle import.** Depends: 19, 20. Size: src 145, tests 130.
 - The clone's import code, `minions import` without `--state` and the setup import step are gone; `import --state`
   works.
+- Built: nothing can seed a clone any more, so `minions setup` and `minions init` give every new project
+  `layout: "checkout"`, also without a group or the hub (it then has no topic). A project of the old layout starts with
+  the clone it has; when that is missing, the start is refused with `LAST_CLONE_COMMIT`.
 
 **27. Remove the bundle export.** Depends: 21, 23, 25. Size: src 135, tests 110.
 - `exportRepo` and `exportWorkspace` are gone, with no caller left; `export --state` works.

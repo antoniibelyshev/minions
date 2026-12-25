@@ -29,7 +29,7 @@ import { serviceHost, serviceState } from './publisher-service.js';
 import { loadRegistry, setAutostart, setSleeping, topicIdOf, updateRegistry } from './registry.js';
 import { HostRuntime, prepareHostRuntime } from './runtime.js';
 import { parkStep, realSleepDeps, type SleepDeps } from './sleep.js';
-import { exportRepo, exportState, importRepo } from './transfer.js';
+import { addRepoWorktree, exportRepo, exportState } from './transfer.js';
 
 export interface MigrateDeps {
   host: HostRuntime;
@@ -187,7 +187,7 @@ async function replaceWorkspace(p: ProjectJson, host: HostRuntime, undo: Undo): 
     await rename(retired, workspace);
   });
   await ensureDir(workspace, 0o700);
-  await importRepo({ ...p, layout: 'checkout' }, { target: host.transferTarget() });
+  await addRepoWorktree({ ...p, layout: 'checkout' });
   return { retired, uncommitted };
 }
 
@@ -223,7 +223,7 @@ export async function migrateToServer(p: ProjectJson, d: MigrateDeps, o: { dryRu
   };
   const undo: Undo = [];
   if (awake) undo.push(async () => {
-    // Without its workspace the old team would start from a new clone.
+    // Without its workspace the old team cannot start.
     if (existsSync(retiredWorkspace(d.host))) throw new Error(`the team was not started, its workspace is still in ${retiredWorkspace(d.host)}`);
     await start();
   });

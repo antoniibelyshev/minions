@@ -49,7 +49,7 @@ const visible = (r: SetupResult, a?: ReturnType<typeof scripted>) =>
   JSON.stringify(r) + formatSetup(r) + (a ? a.asked.join('\n') + a.info.join('\n') : '');
 
 describe('minions setup: idempotent reruns', () => {
-  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry and a stored token, and does not re-import', async (visibility) => {
+  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry and a stored token', async (visibility) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
     const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime, ...(visibility === 'private' ? { tokens: { telegram: TG_TOKEN } } : {}) });
@@ -69,9 +69,8 @@ describe('minions setup: idempotent reruns', () => {
     expect(again.localConfig.changed).toEqual([]);
     expect(snapshot(env.home, repo)).toEqual(before);
     expect(Object.keys((await loadRegistry()).projects)).toEqual([first.projectId]);
-    expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'coordinator']);
+    expect(rt.calls).toEqual(['running?', 'start', 'coordinator']);
     expect(step(again, 'container').status).toBe('kept');
-    expect(step(again, 'import').status).toBe('kept');
     expect(step(again, 'coordinator').status).toBe('kept');
   });
 });
@@ -125,14 +124,14 @@ describe('minions setup: a run that cannot finish', () => {
     expect(rt.calls).toEqual([]);
   });
 
-  it('a rerun goes on in a shallow clone whose repository is already imported', async () => {
+  it('a rerun goes on in a shallow clone whose repository the runtime already holds', async () => {
     const repo = repoNamed();
     const rt = fakeRuntime();
     const o = { mode: 'independent', path: repo, yes: true, runtime: rt.runtime } as const;
     const first = await runSetup(o);
     mkdirSync(hostRuntimePaths(first.projectId).repo, { recursive: true });
     writeFileSync(join(repo, '.git', 'shallow'), `${'a'.repeat(40)}\n`);
-    expect(step(await runSetup(o), 'import').status).toBe('kept');
+    expect(step(await runSetup(o), 'container').status).toBe('kept');
   });
 });
 

@@ -224,13 +224,13 @@ it.each([['straight after the move, with main and minions/main diverged', false]
   }
 
   const block = /### Back to the old setup[\s\S]*?```sh\n([\s\S]*?)```/.exec(readFileSync(new URL('../../docs/guide.md', import.meta.url), 'utf8'))![1]!;
-  expect(block).toContain('minions import\nminions start');
+  expect(block).toContain('\nminions start');
   const script = block.replace("'<project folder>'", '"$PROJECT"').replace(/^minions .*$/gm, '');
   execFileSync('/bin/sh', ['-e', '-c', script], { cwd: s.repo, env: { ...process.env, PROJECT: projectPaths(s.id).dir, GIT_AUTHOR_NAME: 'Owner', GIT_AUTHOR_EMAIL: 'o@example.com', GIT_COMMITTER_NAME: 'Owner', GIT_COMMITTER_EMAIL: 'o@example.com' }, stdio: 'pipe' });
 
   expect((await loadProjectJson(s.id)).layout).toBeUndefined();
   expect((await loadRegistry()).projects[s.id]!.topicId).toBeUndefined();
-  expect(sha(s.hp.repo, 'main')).toBe(s.landed); // `minions import` fast-forwards it:
+  expect(sha(s.hp.repo, 'main')).toBe(sha(s.repo, 'main'));
   for (const c of [s.landed, s.mine]) git(s.repo, 'merge-base', '--is-ancestor', c, 'main');
   expect(sha(s.hp.repo, 'agent/open')).toBe(open);
   expect(git(s.hp.repo, 'worktree', 'list').split('\n')).toHaveLength(1);

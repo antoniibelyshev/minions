@@ -36,7 +36,7 @@ External work tickets may be linked by URL and manually imported as execution ta
 
 Deployment automation is disabled by default and outside version 1. Existing deployment instructions may be recorded, but no deploy adapter is required.
 
-All model-controlled execution runs in a per-project host runtime while the laptop is awake: the agents' own clone of the repository and their own state, in a dedicated tmux server, with the Claude Code sandbox around their shell commands. The trusted macOS CLI manages installation, the runtime lifecycle, narrowly scoped credential provisioning, and explicit import/export. Automatic reboot recovery, cloud hosting, a dashboard, and experimental Claude Code agent teams are outside version 1. The agents run as the user: the sandbox and permission deny rules fence them, not a separate machine, and workers within one project share its runtime.
+All model-controlled execution runs in a per-project host runtime while the laptop is awake: the agents' own worktrees of the repository and their own state, in a dedicated tmux server, with the Claude Code sandbox around their shell commands. The trusted macOS CLI manages installation, the runtime lifecycle, narrowly scoped credential provisioning, and explicit import/export. Automatic reboot recovery, cloud hosting, a dashboard, and experimental Claude Code agent teams are outside version 1. The agents run as the user: the sandbox and permission deny rules fence them, not a separate machine, and workers within one project share its runtime.
 
 A private/local delivery mode must work without GitHub write credentials. Automatic merging is a conditional capability, not a prerequisite for using the package.
 
@@ -82,7 +82,7 @@ Every project runs in the host runtime. A project created for the removed Docker
 
 ## Topology
 
-One runtime per project: the coordinator, native subagents, Git worktrees, backlog adapter operations, project dependency installation, development servers, and test processes. It lives under `<MINIONS_HOME>/projects/<id>/host/` (0700): a workspace with a Git clone seeded from a bundle of the committed base branch, and a state dir with the runtime database, private backlog and notes. A generated `minions` shim pins the runtime paths and an allowlisted environment.
+One runtime per project: the coordinator, native subagents, Git worktrees, backlog adapter operations, project dependency installation, development servers, and test processes. It lives under `<MINIONS_HOME>/projects/<id>/host/` (0700): a workspace with Git worktrees of the user's repository, and a state dir with the runtime database, private backlog and notes. A generated `minions` shim pins the runtime paths and an allowlisted environment.
 
 ## Sandbox baseline
 
@@ -94,7 +94,7 @@ One runtime per project: the coordinator, native subagents, Git worktrees, backl
 
 ## Repository access
 
-The agents never touch the user's checkout. Dirty or unpushed host changes are not imported implicitly; `minions import` copies committed history of the base branch (a Git bundle) into the runtime clone. With `layout: "checkout"` the agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls in the clone run with a neutralized config (no hooks, filters, askpass or ssh commands).
+The agents never work in the user's checkout, and uncommitted changes there never reach them. With `layout: "checkout"` (every new project) the agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls in the clone run with a neutralized config (no hooks, filters, askpass or ssh commands).
 
 ## Credentials and authentication
 

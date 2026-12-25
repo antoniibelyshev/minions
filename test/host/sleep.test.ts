@@ -14,7 +14,7 @@ vi.mock('../../src/core/exec.js', async (original) => (await import('./fs-git.js
     return { code: out === null ? 1 : 0, stdout: out ?? '', stderr: '' };
   },
 }));
-vi.mock('../../src/host/transfer.js', async (original) => ({ ...await original<typeof import('../../src/host/transfer.js')>(), importRepo: async () => ({ warnings: [] }) }));
+vi.mock('../../src/host/transfer.js', async (original) => ({ ...await original<typeof import('../../src/host/transfer.js')>(), addRepoWorktree: async () => ({}) }));
 vi.mock('../../src/host/publisher-service.js', async (original) => {
   const change = (action: string) => async () => { fake.service.push(action); return { action, kind: null, path: null, started: true, warnings: [] }; };
   return { ...await original<typeof import('../../src/host/publisher-service.js')>(), installPublisherService: change('installed'), removePublisherService: change('removed') };
@@ -28,6 +28,7 @@ import { fileTasksPass } from '../../src/host/fleet-pass.js';
 import { backgroundQueue, observationPass, publishPass, PublisherCore, realOps, runProjectPasses, type PublisherState } from '../../src/host/publisher.js';
 import { autostartFile, realAutostartDeps } from '../../src/host/autostart.js';
 import { loadRegistry, outsideRepo, updateRegistry } from '../../src/host/registry.js';
+import { LAST_CLONE_COMMIT } from '../../src/host/project.js';
 import { sleepPass } from '../../src/host/sleep.js';
 import { humanStatusAll, collectStatusAll } from '../../src/host/status-all.js';
 import { updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
@@ -47,6 +48,7 @@ async function team(name: string, topicId: number | undefined): Promise<Team> {
   await updateRegistry((r) => { Object.assign(r.projects[id]!, { autostart: true, ...(topicId ? { topicId } : {}) }); return r; });
   const paths = hostRuntimePaths(id); // a runtime that was started before
   mkdirSync(paths.bin, { recursive: true });
+  mkdirSync(join(paths.repo, '.git'), { recursive: true });
   writeFileSync(paths.minionsShim, '');
   return { id, name, repo, db: openDb(join(paths.state, 'minions.db')), live: true, dispatcher: true, workers: 0, jobs: [], stops: 0 };
 }
@@ -118,6 +120,13 @@ beforeEach(async () => {
   service = server();
 });
 afterEach(() => { for (const t of Object.values(teams)) t.db.close(); vi.restoreAllMocks(); home.cleanup(); });
+
+it('a project of the old layout starts with the clone it has; without one the start is refused, naming the version that made it', async () => {
+  const { shop } = teams;
+  await expect(cli(shop, 'start', '--no-attach')).resolves.toContain('Host runtime prepared');
+  rmSync(hostRuntimePaths(shop.id).repo, { recursive: true });
+  await expect(cli(shop, 'start', '--no-attach')).rejects.toThrow(new RegExp(`private clone is missing[\\s\\S]*${LAST_CLONE_COMMIT}`));
+});
 
 describe('sleep and wake', () => {
   it('sleep lets workers and jobs finish, also across a restart of the service; wake starts the team with starts resumed', async () => {

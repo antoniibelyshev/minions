@@ -40,17 +40,12 @@ export function scripted(answers: Record<string, string> = {}, secrets: string[]
 
 /** Fake container runtime: records calls, keeps state across reruns. */
 export function fakeRuntime(kind?: 'docker' | 'host') {
-  const state = { running: false, imported: false, coordinator: false };
+  const state = { running: false, coordinator: false };
   const calls: string[] = [];
   const runtime: SetupRuntime = {
     ...(kind ? { kind: async () => kind } : {}),
     containerRunning: async () => { calls.push('running?'); return state.running; },
     start: async () => { calls.push('start'); state.running = true; },
-    repoPresent: async () => { calls.push('repo?'); return state.imported; },
-    importRepo: async () => {
-      calls.push('import'); state.imported = true;
-      return { bundle: '/tmp/b', commit: 'a'.repeat(40), baseBranch: 'main', warnings: [], container: {} };
-    },
     launchCoordinator: async () => {
       calls.push('coordinator');
       const was = state.coordinator; state.coordinator = true;
