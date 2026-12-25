@@ -20,6 +20,7 @@ import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadP
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
+import { remoteUrlProblem } from './discovery.js';
 import { projectForPath } from './registry.js';
 import { ownerRepoProblem } from './transfer.js';
 import { realStatusAllOps, type StatusAllProject } from './status-all.js';
@@ -357,6 +358,9 @@ export async function runDoctor(opts: {
     projectId = ref.projectId;
     const project = pre ?? await loadProjectJson(ref.projectId);
     add('project', 'ok', `${project.projectId} (${project.visibility}, ${project.mode}) at ${project.repoPath}`);
+    // Agents can read the git config only in the checkout layout; elsewhere the URL blocks setup and the move to the server.
+    const remote = await remoteUrlProblem(ref.repoPath);
+    if (remote) add('remote.credentials', project.layout ? 'fail' : 'warn', remote.message, remote.hint);
     const auth = authOf(project);
     await hostAuthChecks(project.projectId, auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.

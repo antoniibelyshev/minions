@@ -4,6 +4,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { cpus, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
+import { gateGit } from '../runtime/git-hardening.js';
 
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
@@ -44,6 +45,24 @@ export function sanitizeRemoteUrl(url: string | null): string | null {
     u.username = ''; u.password = '';
     return u.toString();
   } catch { return url; }
+}
+
+/** Remotes of `repo` whose URL holds a password or, over HTTP, a user name (tokens are given as one); null: not readable. Never returns the URL. */
+async function remotesWithPassword(repo: string): Promise<string[] | null> {
+  const r = await gateGit(repo, ['config', '-z', '--get-regexp', '^remote\\..*\\.(push)?url$'], true);
+  if (r.code > 1) return null;
+  const hits = r.stdout.split('\0').filter(Boolean).map((l) => [l.slice(0, l.indexOf('\n')), l.slice(l.indexOf('\n') + 1)] as const).filter(([, url]) => {
+    try { const u = new URL(url); return !!u.password || (!!u.username && /^https?:$/.test(u.protocol)); } catch { return false; } // scp-style: no password
+  });
+  return [...new Set(hits.map(([key]) => key.replace(/^remote\.(.*)\.(push)?url$/, '$1')))];
+}
+
+/** Why the remotes of `repo` are unsafe where agents can read its git config (the message names them, never the URL); null: they are fine. */
+export async function remoteUrlProblem(repo: string): Promise<{ message: string; hint?: string } | null> {
+  const remotes = await remotesWithPassword(repo);
+  if (!remotes) return { message: `the remotes of ${repo} could not be read` };
+  if (!remotes.length) return null;
+  return { message: `the URL of remote ${remotes.join(', ')} contains a password or token, which agents could read`, hint: 'Use a credential helper or SSH: `git remote set-url <name> <url without it>`.' };
 }
 
 async function gitOut(runner: Runner, cwd: string, args: string[]): Promise<string | null> {
