@@ -161,8 +161,8 @@ function sharedReadme(): string {
 This directory holds the shared [minions](https://github.com/) configuration for this repository.
 
 - \`config.json\` — project configuration (mode, policy, limits). Commit it to share the setup.
-- Runtime state, backlog, credentials, and Claude login live on each developer's machine,
-  never in this directory.
+- Runtime state, backlog, and credentials live in the minions home directory on
+  each developer's machine, never in this directory.
 
 Run \`minions init\` after cloning to attach to this configuration, then \`minions start\`.
 Personal values (git identity) are kept on the host, not here.
@@ -256,7 +256,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     throw modeRequired();
   }
   // The host runtime is the only one (host-only-runtime.md H2): a new project writes "runtime": "host"; a project
-  // installed for the removed Docker runtime is refused, never converted (H3).
+  // installed for Docker is refused, never converted (H3).
   if (prevProject) requireHostProject(prevProject);
   const runtime: RuntimeKind = 'host';
   warnings.push(`${HOST_RUNTIME_SHORT}`);
@@ -385,7 +385,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     communication: effective.communication,
     unavailable,
     externalSetup: [
-      'Host runtime (no Docker): tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
+      'Host runtime: tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
       project.layout ? `Agents work in git worktrees of this repository under ${hostRuntimePaths(projectId).workspace}; finished work lands on minions/${project.baseBranch}, and your ${project.baseBranch} follows when that is safe.`
         : `Agents work in a separate clone at ${hostRuntimePaths(projectId).repo}, seeded from committed history on first start; your checkout is never used.`,
       isKeyAuth(authOf(project))
@@ -502,7 +502,7 @@ async function renderPlugin(pluginDir: string, effective: MinionsConfig, project
 /**
  * Regenerates compose.yaml, runtime/{config,project}.json and the plugin (agents, coordinator prompt,
  * hooks, skills, rendered from the installed package's templates) from project.json + config. Used by
- * `minions start`, the `files` step of `minions upgrade` and the config/auth/runtime setters, so the
+ * `minions start`, the `files` step of `minions upgrade` and the config/auth setters, so the
  * plugin directory the container mounts follows the installed package (task-46: before, only
  * `minions init` wrote the plugin, and an upgrade left it stale). Files are replaced one by one
  * (atomic rename inside the directory), never the directory itself, so the bind mount sees them.
@@ -701,7 +701,7 @@ export function formatPlan(plan: InitResult['plan']): string {
   L.push(`Verification commands (run by the agents in the host runtime workspace): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
   L.push(`Claude authorization: ${plan.claudeAuth.method}${plan.claudeAuth.preset ? ` (${plan.claudeAuth.preset})` : ''}: ${plan.claudeAuth.source}`);
   L.push(`Communication: ${plan.communication.channel}${plan.communication.channel === 'telegram' ? ' (terminal stays available; restart-required changes)'
-    : plan.communication.channel === 'auto' ? (plan.runtime === 'host' ? ' (terminal: the host runtime has no Telegram)' : ' (Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal)') : ''}`);
+    : plan.communication.channel === 'auto' ? ' (Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal)' : ''}`);
   L.push('', 'Unavailable in v0.1:');
   for (const u of plan.unavailable.settings) L.push(`  - ${u.path}: ${u.reason}`);
   L.push(`  - ${plan.unavailable.features.join(', ')}`);

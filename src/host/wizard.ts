@@ -127,8 +127,8 @@ const nonEmpty = (s: string) => { if (!s.trim()) throw new Error('required'); re
 /** The mode question (the first one; no default for a new project). */
 export async function askMode(io: WizardIO, def?: Mode): Promise<Mode> {
   io.info('Mode:');
-  io.info('  1) independent  the agents plan, decide, merge into the local base and report milestones (Docker, Telegram)');
-  io.info('  2) supervised   you review and merge all code; the agents experiment freely and ask about risky changes (host, terminal)');
+  io.info('  1) independent  the agents plan, decide, merge into the local base and report milestones (Telegram)');
+  io.info('  2) supervised   you review and merge all code; the agents experiment freely and ask about risky changes (terminal)');
   return askValid(io, 'Mode (independent/supervised)', def ?? '', choice(MODES));
 }
 
@@ -232,7 +232,7 @@ async function askClaudeAuth(input: WizardInput, ask: Ask, io: WizardIO): Promis
       return PRESETS.jbcentral!.expand({ baseUrl });
     }
   }
-  const env = await ask('claudeAuth.env', 'Extra container env for Claude (NAME=VALUE separated by spaces, or none)', 'none',
+  const env = await ask('claudeAuth.env', 'Extra runtime env for Claude (NAME=VALUE separated by spaces, or none)', 'none',
     (s) => (s.trim() === 'none' ? {} : parseEnvPairs(s.trim().split(/\s+/))));
   const withEnv = Object.keys(env).length ? { env } : {};
   if (pick === 'helper') {

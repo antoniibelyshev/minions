@@ -12,7 +12,7 @@ export const SUPPORTED = {
 /** Features deferred in v0.1; doctor and the wizard report them as unavailable. */
 export const DEFERRED_FEATURES = [
   'config plan/apply transactions', 'backlog migration', 'upgrade plan and schema migration',
-  'companion containers', 'shared backlog versioned in Git',
+  'companion services', 'shared backlog versioned in Git',
 ] as const;
 
 export interface Unavailable { path: string; value: unknown; reason: string }
@@ -56,7 +56,7 @@ export const REMOVED_KEYS: readonly string[] = [
   'backlog',
   'intake.sources',
   'intake.scope.externalAssignee',
-  // The whole section (the Docker runtime, docs/design/host-only-runtime.md F-3); a layer that holds it gets one warning.
+  // The whole section (Docker settings, docs/design/host-only-runtime.md F-3); a layer that holds it gets one warning.
   'container',
   'execution.oneActiveStagePerTask',
   'harnesses.junie',
@@ -111,8 +111,8 @@ function dropPath(obj: Obj, segs: string[]): void {
   }
 }
 
-/** Warned once per process: a config layer still holds the `container` section of the removed Docker runtime. */
-export const CONTAINER_SECTION_WARNING = 'the `container` settings section belongs to the removed Docker runtime and is ignored; delete it from the config file.';
+/** Warned once per process: a config layer still holds the `container` section (Docker settings). */
+export const CONTAINER_SECTION_WARNING = 'the `container` settings section is ignored (agents no longer run in Docker); delete it from the config file.';
 let containerWarned = false;
 
 /** A copy of a config (or a layer of one) without REMOVED_KEYS. Anything that is not an object is returned as is. */

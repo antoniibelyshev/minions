@@ -452,7 +452,7 @@ describe('installed CLI check', () => {
     }));
     expect(p.sync).toMatchObject({ action: 'fast-forward', applied: true });
     expect(mutatingNpm(w.calls)).toEqual([]);
-    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the container .*review them/);
+    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the runtime .*review them/);
   });
 
   it('keeps only the last 2 backups of the replaced CLI', async () => {
@@ -514,7 +514,7 @@ describe('installed CLI check', () => {
     }));
     expect(q.sync).toMatchObject({ action: 'fast-forward', applied: false });
     expect(q.ok).toBe(false);
-    expect(q.steps.at(-1)).toMatchObject({ id: 'cli', status: 'planned', detail: expect.stringMatching(/^would stop: .*would be fast-forwarded to commits from the container/) });
+    expect(q.steps.at(-1)).toMatchObject({ id: 'cli', status: 'planned', detail: expect.stringMatching(/^would stop: .*would be fast-forwarded to commits from the runtime/) });
     expect(mutatingNpm(w.calls)).toEqual([]);
   });
 
@@ -552,8 +552,8 @@ describe('installed CLI check', () => {
     expect(p.stop?.rerun).toMatch(/--rebuild-cli$/);
     expect(mutatingNpm(w.calls)).toEqual([]);
     expect(logs[0]).toMatch(/^sync: fast-forwarded main/);
-    expect(logs[1]).toMatch(/^cli: .*just fast-forwarded to commits from the container .*review them/);
-    expect(logs[2]).toMatch(new RegExp(`^cli: not built in this run; review the commits fetched from the container \\(${base.slice(0, 12)}\\.\\.${ahead.slice(0, 12)}\\)`));
+    expect(logs[1]).toMatch(/^cli: .*just fast-forwarded to commits from the runtime .*review them/);
+    expect(logs[2]).toMatch(new RegExp(`^cli: not built in this run; review the commits fetched from the runtime \\(${base.slice(0, 12)}\\.\\.${ahead.slice(0, 12)}\\)`));
     expect(logs[3]).toMatch(/^ {2}[0-9a-f]+ agent work: add feature$/);
     expect(logs).toHaveLength(4);
     expect(logs.some((l) => /rebuilt|rebuilding/.test(l))).toBe(false);
@@ -612,9 +612,9 @@ describe('installed CLI check', () => {
       sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
     }));
     expect(p.ok).toBe(false);
-    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the container/);
+    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the runtime/);
     expect(p.stop?.rerun).toBe('minions upgrade --rebuild-cli');
-    expect(logs.some((l) => l.startsWith(`cli: not built in this run; review the commits fetched from the container (${s.base.slice(0, 12)}..${s.ahead.slice(0, 12)})`))).toBe(true);
+    expect(logs.some((l) => l.startsWith(`cli: not built in this run; review the commits fetched from the runtime (${s.base.slice(0, 12)}..${s.ahead.slice(0, 12)})`))).toBe(true);
     expect(logs.some((l) => /^ {2}[0-9a-f]+ agent work$/.test(l))).toBe(true);
     expect(mutatingNpm(w.calls)).toEqual([]);
   });

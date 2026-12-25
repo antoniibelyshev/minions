@@ -86,8 +86,8 @@ describe('minions setup', () => {
     const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, runtime: rt.runtime });
     expect(rt.calls).toEqual([]);
     const rp = shellQuote(r.init.plan.repoPath); // quoted when the temp path has a space (host TMPDIR)
-    expect(step(r, 'container')).toMatchObject({ status: 'skipped', later: `Run \`minions setup ${rp}\` again or \`cd ${rp} && minions start\` to start the container and attach the coordinator.` });
-    expect(r.nextSteps[0]).toBe(`Run \`cd ${rp} && minions start\` to start the container and attach the coordinator.`);
+    expect(step(r, 'container')).toMatchObject({ status: 'skipped', later: `Run \`minions setup ${rp}\` again or \`cd ${rp} && minions start\` to start the host runtime and attach the coordinator.` });
+    expect(r.nextSteps[0]).toBe(`Run \`cd ${rp} && minions start\` to start the host runtime and attach the coordinator.`);
     expect(r.attach).toBeNull();
   });
 
@@ -160,7 +160,9 @@ describe('minions setup', () => {
     // init writes the host runtime, whose setup asks for no bot token; every other step is planned.
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/setup asks for no bot token/) });
     expect(step(r, 'container').detail).toMatch(/prepare the host runtime/);
-    expect(formatSetup(r)).not.toMatch(/BotFather|inside the container|minions auth telegram/);
+    expect(formatSetup(r)).not.toMatch(/BotFather|container|docker|no Telegram/i);
+    expect(formatSetup(r)).toMatch(/Communication: auto \(Telegram when a bot token is stored with `minions auth telegram`/);
+    expect(formatSetup(r)).toMatch(/^ {2}host runtime planned /m);
     expect(r.pairing).toEqual([]);
     expect(r.steps.slice(1).filter((s) => s.id !== 'telegram').every((s) => s.status === 'planned')).toBe(true);
     expect(formatSetup(r)).toContain('Setup plan');
@@ -185,8 +187,12 @@ describe('minions setup', () => {
     const repo = makeRepo(env.root);
     const rt = fakeRuntime();
     rt.runtime.kind = async () => 'host';
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime, tokens: { telegram: TG_TOKEN } });
+    rt.runtime.attachCommand = () => 'tmux attach';
+    const a = scripted();
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, io: a.io, runtime: rt.runtime, tokens: { telegram: TG_TOKEN } });
     expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('setup asks for no bot token'), later: expect.stringMatching(/minions auth telegram`.*minions auth telegram --hub`/) });
+    expect(formatSetup(r)).toMatch(/^ {2}host runtime done /m);
+    expect(formatSetup(r) + a.info.join('\n')).not.toMatch(/container|docker/i);
     expect(await readTelegramToken(r.projectId)).toBeNull();
     expect(r.pairing).toEqual([]);
   });

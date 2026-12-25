@@ -919,7 +919,7 @@ export function register(program: Command): void {
       const r = s.approveMerge(taskId, opts);
       emit(r, { json: globalOpts(cmd).json, human: (d) => d.message });
     }));
-  work.command('probe').description('Process-harness probe (no credentials, no model request): configured harness binaries and pinned versions, the minions-sandbox isolation self-test (cached per container start), loopback listeners on allowed TCP connect ports')
+  work.command('probe').description('Process-harness probe (no credentials, no model request): configured harness binaries and pinned versions, the minions-sandbox isolation self-test (cached), loopback listeners on allowed TCP connect ports')
     .option('--refresh', 'run the isolation self-test again instead of using the cached result')
     .action(action(async (o: { refresh?: boolean }, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
@@ -1415,7 +1415,7 @@ export function register(program: Command): void {
     .action(action(async (claudeArgs: string[], o: { cwd?: string; keepDir?: boolean }, cmd: Command) => {
       requireMode('runtime');
       if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'Live Claude runs are not available in the host runtime: its Bash commands are sandboxed (no secrets dir, no Anthropic API network), and it has no Telegram channel to protect.',
+        throw new MinionsError('PRECONDITION', 'Live Claude runs are not available in the host runtime: its Bash commands are sandboxed (no secrets dir, no Anthropic API network).',
           'Run the check from your own terminal on the host.');
       }
       const { json, dryRun } = globalOpts(cmd);

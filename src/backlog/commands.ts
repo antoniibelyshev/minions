@@ -259,7 +259,7 @@ export function projectTasks(tasks: Task[], fields?: readonly (keyof Task)[]): P
 
 /** Registers backlog commands on the root program. */
 export function register(program: Command): void {
-  const bl = program.command('backlog').description('Query and edit the task backlog (container only)');
+  const bl = program.command('backlog').description('Query and edit the task backlog (runtime only)');
 
   const FIELDS_HELP = `JSON output keeps only these task fields (comma-separated; e.g. ${COMPACT_FIELDS.join(',')})`;
   const COMPACT_HELP = `same as --fields ${COMPACT_FIELDS.join(',')}`;

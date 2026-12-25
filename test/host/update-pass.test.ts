@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
-import { callbackData, publishPass, PublisherCore, runProjectPasses, type PublisherOps, type PublisherProject, type PublisherState } from '../../src/host/publisher.js';
+import { callbackData, publishPass, PublisherCore, runProjectPasses, type PassContext, type PublisherOps, type PublisherProject, type PublisherState } from '../../src/host/publisher.js';
 import { busyReason, gitInstallSpec, runOwnerUpdate, takeUpdateLock, updateFile, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck, InstalledCli } from '../../src/host/upgrade-source.js';
 import { OWNER_APPROVED } from '../../src/runtime/change-requests.js';
@@ -165,12 +165,26 @@ describe('taking a request', () => {
 
   it('a request rejected after the pass read it ("Not now" meanwhile) is dropped: nothing is built, upgraded or reported', async () => {
     const w = world('link');
-    w.status = () => { w.first().status = 'rejected'; return healthy(); };
+    const { handle } = w.deps;
+    let reads = 0;
+    w.deps.handle = async (p) => async (args, input) => {
+      const r = await (await handle(p))!(args, input);
+      if (p === A && args[3] === '--json' && ++reads === 2) w.first().status = 'rejected'; // 1: the tick's shared read, 2: the one before the start
+      return r;
+    };
     await w.tick();
     await w.tick();
     expect(w.logs.join()).toContain('it is rejected');
     expect([w.checkouts, w.cmds, w.sent, w.outbox]).toEqual([[], [], [], []]);
     expect(w.first().status).toBe('rejected');
+  });
+
+  it("never starts from the tick's shared read: a request that ended while the pass waited in the queue is left alone", async () => {
+    const w = world('link');
+    const earlier = { name: 'earlier', run: async (p: PublisherProject, ctx: PassContext) => { await ctx.reads!.read(p, 'requests', (await w.deps.handle(p))!); } };
+    const ends = { name: 'ends', run: async () => { w.first().status = 'failed'; } };
+    await runProjectPasses([A], [earlier, ends, updatePass(w.deps)], { publisher: null, log: (l) => w.logs.push(l) });
+    expect([w.first().status, w.cmds, w.logs]).toEqual(['failed', [], []]);
   });
 
   it('the oldest request wins across projects, newer ones are superseded; --sync (old rows: fromContainer) and failed ones never run', async () => {

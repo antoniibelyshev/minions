@@ -21,7 +21,7 @@ export type Tier = 'primary' | 'advanced' | 'internal';
 const HEADINGS: Record<Tier, string> = {
   primary: 'Commands:',
   advanced: 'Advanced commands:',
-  internal: 'Internal commands (used by the coordinator, agents and the container):',
+  internal: 'Internal commands (used by the coordinator, agents and the runtime):',
 };
 const LISTING_ORDER: readonly string[] = [...PRIMARY_COMMANDS, 'help', ...ADVANCED_COMMANDS, ...INTERNAL_COMMANDS];
 const HEADING_ORDER = [HEADINGS.primary, HEADINGS.advanced, HEADINGS.internal];
