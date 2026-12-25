@@ -22,7 +22,7 @@ import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir, credentialStoreFile, defaultsPath, projectPaths, publisherPaths } from '../core/paths.js';
 import { BOTFATHER_URL, checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { botLabel, checkTelegramCredential } from '../telegram/hub-client.js';
-import { loadRegistry, topicIdOf } from './registry.js';
+import { clearTopic, loadRegistry, topicIdOf } from './registry.js';
 
 export { BOTFATHER_URL, checkTelegramTokenFormat };
 import type { Runner } from '../core/exec.js';
@@ -560,6 +560,7 @@ export async function provisionTelegramToken(opts: TelegramProvisionOptions): Pr
   const { backend, ref } = await storeToken(opts, TELEGRAM_CREDENTIAL, token, runner);
   const refs = await loadCredentialRefs(opts.projectId);
   await saveCredentialRefs(opts.projectId, { ...refs, telegram: { backend, ref, botId, updatedAt: new Date().toISOString() } });
+  if (botId.startsWith('hub:')) await clearTopic(opts.projectId); // a topic in the group would win over the key
   return { projectId: opts.projectId, backend, ref, botId, verification, sharedWith, warnings };
 }
 
@@ -707,11 +708,16 @@ async function fileModeProblem(kind: StoreKind, projectId: string): Promise<stri
   return mode & 0o077 ? `token file mode is ${mode.toString(8)} (expected 600)` : null;
 }
 
-export interface TelegramCredentialStatus extends CredentialStatus { botId?: string; sharedWith?: string[] }
+export interface TelegramCredentialStatus extends CredentialStatus { botId?: string; sharedWith?: string[]; hint?: string }
 
 /** Telegram bot token: presence, format, file mode, and one-bot-per-project. No network call; never includes the token. */
 export async function telegramCredentialStatus(projectId: string, opts: { runner?: Runner } = {}): Promise<TelegramCredentialStatus> {
-  if (await topicIdOf(projectId) !== undefined) return { state: 'ok', detail: "not needed: the project's topic goes through the minions server" };
+  const topic = await topicIdOf(projectId) !== undefined;
+  if (topic && await publisherOnHub()) {
+    return { state: 'invalid', detail: 'the project still uses a topic of the Telegram group, but the minions server is on telegram-hub and does not serve it',
+      hint: 'Run `minions auth telegram --hub` in this repository, then `minions down && minions start`.' };
+  }
+  if (topic) return { state: 'ok', detail: "not needed: the project's topic goes through the minions server" };
   const runner = opts.runner ?? run;
   let refs: CredentialsJson;
   try { refs = await loadCredentialRefs(projectId); } catch (e) {

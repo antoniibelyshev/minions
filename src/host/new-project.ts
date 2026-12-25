@@ -40,7 +40,8 @@ export const projectOnHub = async (projectId: string): Promise<boolean> => !!(aw
 /** The project's topic, created unless it has one, and where it is: in the bound group, or on telegram-hub (`api` null). */
 export async function createTopic(api: Pick<BotApi, 'callRetry'> | null, projectId: string, name: string): Promise<string> {
   if (!api) {
-    if (!(await projectOnHub(projectId))) {
+    // A topic left from the group is given up with the new key (provisionTelegramToken).
+    if (!(await projectOnHub(projectId)) || await topicIdOf(projectId) !== undefined) {
       const repoPath = (await loadRegistry()).projects[projectId]!.repoPath;
       await provisionTelegramToken({ projectId, repoPath, token: (await connectHubProject({ name, path: repoPath })).credential });
     }
