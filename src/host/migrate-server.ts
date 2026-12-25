@@ -21,6 +21,7 @@ import { parseWorktreeList } from '../runtime/worktree.js';
 import { loadDefaults } from './auth.js';
 import { publisherOnHub, readPublisherToken, readTelegramToken } from './credentials.js';
 import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
+import { remoteUrlProblem } from './discovery.js';
 import { projectJsonBytes, writeGenerated } from './install.js';
 import { createTopic, projectOnHub } from './new-project.js';
 import { loadEffectiveConfig, loadProjectJson, type ProjectJson } from './project.js';
@@ -69,16 +70,6 @@ export function realMigrateDeps(p: ProjectJson, o: Pick<MigrateDeps, 'confirm' |
 
 const refuse = (message: string, hint?: string) => new MinionsError('PRECONDITION', `Not migrated: ${message}.`, hint);
 
-/** Remotes of `repo` whose URL holds a password or, over HTTP, a user name (tokens are given as one). Never returns the URL. */
-async function remotesWithPassword(repo: string): Promise<string[]> {
-  const r = await gateGit(repo, ['config', '-z', '--get-regexp', '^remote\\..*\\.(push)?url$'], true);
-  if (r.code > 1) throw refuse(`the remotes of ${repo} could not be read`);
-  const hits = r.stdout.split('\0').filter(Boolean).map((l) => [l.slice(0, l.indexOf('\n')), l.slice(l.indexOf('\n') + 1)] as const).filter(([, url]) => {
-    try { const u = new URL(url); return !!u.password || (!!u.username && /^https?:$/.test(u.protocol)); } catch { return false; } // scp-style: no password
-  });
-  return [...new Set(hits.map(([key]) => key.replace(/^remote\.(.*)\.(push)?url$/, '$1')))];
-}
-
 const retiredWorkspace = (host: HostRuntime) => join(host.paths.root, 'retired-workspace');
 
 /** Step 1. Reads only. */
@@ -92,8 +83,8 @@ async function preflight(p: ProjectJson, d: MigrateDeps): Promise<void> {
   }
   const bad = await repoState(p.repoPath, p.baseBranch, p.gitCommonDir);
   if (bad) throw refuse(bad.message, bad.hint);
-  const remotes = await remotesWithPassword(p.repoPath);
-  if (remotes.length) throw refuse(`the URL of remote ${remotes.join(', ')} contains a password or token, which agents could read`, 'Use a credential helper or SSH: `git remote set-url <name> <url without it>`.');
+  const remote = await remoteUrlProblem(p.repoPath);
+  if (remote) throw refuse(remote.message, remote.hint);
   if (!(await d.serverRunning())) throw refuse('the minions server does not run', 'Run `minions start` outside a repository, or see `minions doctor`.');
   if (await publisherOnHub()) {
     if (!(await projectOnHub(p.projectId))) throw refuse('it is not connected to telegram-hub, which the server uses', 'Run `minions auth telegram --hub` first.');

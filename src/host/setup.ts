@@ -31,6 +31,7 @@ import { installPublisherService, serviceHost, type ServiceResult } from './publ
 import { formatPlan, runInit, type InitResult } from './install.js';
 import { loadEffectiveConfig, loadProjectJson } from './project.js';
 import { createTopic } from './new-project.js';
+import { remoteUrlProblem } from './discovery.js';
 import { findByCommonDir, gitCommonDir, loadRegistry, repoRoot, setAutostart, topicIdOf } from './registry.js';
 import type { RuntimeKind } from './runtime.js';
 import type { ImportResult } from './transfer.js';
@@ -197,6 +198,9 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const step = (s: SetupStep) => { steps.push(s); return s; };
 
   // ---------------------------------------------------------------- 1. project (init wizard)
+  const root = await repoRoot(opts.path).catch(() => null); // null: init creates the repository or refuses the path
+  const remote = root && await remoteUrlProblem(root);
+  if (remote) throw new MinionsError('PRECONDITION', `Not set up: ${remote.message}.`, remote.hint);
   const priorId = await registeredProject(opts.path);
   let reconfigure = false;
   if (priorId && interactive && !opts.configFile) {

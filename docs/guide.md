@@ -396,7 +396,7 @@ Commands in General, with or without the `/`. Only messages from your account (`
 ### A new project from the chat
 
 - `new project blog` creates `~/projects/blog`: a git repository with a README and one commit by your default identity, without a remote. The folder must not exist yet, or be empty. `minions defaults set projects.dir <directory>` chooses another directory.
-- `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow.
+- `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow, and no remote URL may contain a password or token (use a credential helper or SSH).
 
 The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done, with a link.
 
