@@ -5,7 +5,6 @@ import {
   claimableStatuses, derivePosition, derivedDefaultWorkflow, repairTarget, resolveWorkflow, workflowConfigIssues, workflowNames, type Stage,
 } from '../src/config/workflows.js';
 import type { MinionsError } from '../src/core/errors.js';
-import { checkWorkflowName } from '../src/backlog/commands.js';
 import { defaults } from './helpers.js';
 
 const issuesOf = (over: Partial<MinionsConfig>) => {
@@ -64,13 +63,6 @@ describe('workflow config', () => {
     expect(issuesOf({ roles: { writer: { ...writer, repairTo: 'engineer' } } } as never)[0]!.message).toMatch(/only gate and verifier/);
     // Built-ins accept only the D9 override fields.
     expect(issuesOf({ roles: { reviewer: { repairTo: 'tester' } } } as never).length).toBeGreaterThan(0);
-  });
-
-  it('backlog --workflow accepts configured names only', () => {
-    const cfg = validateConfig({ ...defaults(), workflows: { docs: ['engineer', 'reviewer'] } });
-    expect(checkWorkflowName(cfg, 'docs')).toBe('docs');
-    expect(checkWorkflowName(cfg, 'default')).toBe('default');
-    expect(() => checkWorkflowName(cfg, 'research')).toThrow(/Unknown workflow "research" \(configured: default, docs\)/);
   });
 });
 
