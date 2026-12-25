@@ -297,6 +297,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     gitCommonDir: commonDir, visibility: vis, mode: config.mode,
     baseBranch: config.git.baseBranch, remoteUrl: discovery.git.remoteUrl, gitIdentity: config.git.identity,
     ...(claudeAuth ? { claudeAuth } : {}),
+    ...(prevProject?.claudeConfigDir ? { claudeConfigDir: prevProject.claudeConfigDir } : {}),
     runtime,
     ...((prevProject ?? opts).layout ? { layout: 'checkout' as const } : {}),
     ...(prevProject?.telegramOwner ?? defaults.telegram?.owner ? { telegramOwner: prevProject?.telegramOwner ?? defaults.telegram?.owner } : {}),

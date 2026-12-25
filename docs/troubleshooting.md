@@ -145,7 +145,8 @@ several in a row. The status clears when the session starts. After a failed upgr
 
 Login and trusted folders are kept per `CLAUDE_CONFIG_DIR`. A restart or upgrade keeps the directory the running
 coordinator was started with. To change it, run `minions down`, then `minions start` with the new one; the start and
-`minions status` then warn that Claude Code may ask again.
+`minions status` then warn that Claude Code may ask again. `minions start` records the directory, so the minions server
+starts the team with it too ([Host defaults](guide.md#host-defaults)); `minions doctor` shows it in `claude.auth`.
 
 ### Check the detection by hand
 

@@ -8,14 +8,14 @@ import { isMinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { VERSION } from '../core/version.js';
-import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
+import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, recordedClaudeDir, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
-import { configDirChanged, waitingText, type CoordinatorReady } from '../runtime/coordinator-ready.js';
+import { configDirChanged, waitingText, withConfigDir, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
@@ -25,6 +25,7 @@ import { projectForPath } from './registry.js';
 import { ownerRepoProblem } from './transfer.js';
 import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
+import { serviceHost, serviceState, type ServiceHost } from './publisher-service.js';
 import { publishingChecks, serverChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
@@ -210,6 +211,26 @@ export async function worktreesDirCheck(repo: string, add: Add): Promise<Worktre
   return after;
 }
 
+/**
+ * The `login` method: whether the Claude config dir that a team started by the minions server gets has a login
+ * (`claude auth status` in the runtime's environment; the login itself is never read), and whether the running server
+ * starts the team with it. The server's own environment has no CLAUDE_CONFIG_DIR, so this shell's one does not count.
+ */
+export async function claudeLoginChecks(project: ProjectJson, runner: Runner, add: Add, server: ServiceHost = serviceHost({ runner })): Promise<void> {
+  const dir = recordedClaudeDir(project);
+  const where = dir ? `${dir} (${project.claudeConfigDir ? 'recorded for this project' : 'host-wide default'})` : 'the default ~/.claude (no Claude config dir is recorded)';
+  const r = await runner('claude', ['auth', 'status'], { allowFailure: true, timeoutMs: 60_000, env: withConfigDir(new HostRuntime(project).env(), dir) });
+  const record = 'run `minions start` here from the shell whose CLAUDE_CONFIG_DIR has your login (it records the dir)';
+  add('claude.auth', r.code === 0 ? 'ok' : dir ? 'fail' : 'warn', `Claude Code is ${r.code === 0 ? '' : 'not '}logged in with ${where}`,
+    r.code === 0 ? undefined : `Run \`${dir ? `CLAUDE_CONFIG_DIR='${dir}' ` : ''}claude\` and /login once, or ${record}, or choose a key method with \`minions auth set\`.`);
+  const name = 'claude.auth.server';
+  const running = (await serviceState(server)).active === 'running';
+  const starts = running ? `the running minions server starts this team with ${where}` : `the minions server is not running; it would start this team with ${where}`;
+  const shellDir = server.env.CLAUDE_CONFIG_DIR;
+  if (!dir && shellDir) add(name, 'warn', `${starts}, not with this shell's CLAUDE_CONFIG_DIR ${shellDir}`, `${record[0]!.toUpperCase()}${record.slice(1)}.`);
+  else add(name, running ? 'ok' : 'unavailable', starts);
+}
+
 /** Host runtime: coordinator session, Claude auth on the host, launch probe, Telegram plugin (via the runtime shim). */
 async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl: string | undefined, wantsTelegram: boolean,
   runner: Runner, add: Add, checks: Check[], wantsIntegration = false, helperProcesses?: () => Promise<HelperProcess[]>): Promise<Check | undefined> {
@@ -223,11 +244,7 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   if (isKeyAuth(auth)) {
     const readable = await access(projectPaths(project.projectId).apiKeyFile, constants.R_OK).then(() => true, () => false);
     add('claude.auth', readable ? 'ok' : 'fail', readable ? 'key file readable; Claude Code uses apiKeyHelper' : 'key file not provisioned', readable ? undefined : 'Run `minions auth refresh`.');
-  } else {
-    const r = await runner('claude', ['auth', 'status'], { allowFailure: true, timeoutMs: 60_000 });
-    add('claude.auth', r.code === 0 ? 'ok' : 'warn', r.code === 0 ? 'Claude Code on the host is logged in (your own login is used)' : 'Claude Code on the host is not logged in',
-      r.code === 0 ? undefined : 'Run `claude` and /login once, or choose a key method with `minions auth set`.');
-  }
+  } else await claudeLoginChecks(project, runner, add);
   if (baseUrl) {
     const ok = await fetch(baseUrl, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8000) }).then((res) => `HTTP ${res.status}`, () => null);
     add('claude.baseUrl', ok ? 'ok' : 'fail', ok ? `${maskValue(baseUrl)} reachable from the host (${ok})` : `${maskValue(baseUrl)} not reachable from the host`,

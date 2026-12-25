@@ -7,7 +7,7 @@ import { MinionsError } from '../core/errors.js';
 import { readJson, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths, repoPaths, volumeNames } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
-import { ClaudeAuthSchema } from './auth.js';
+import { ClaudeAuthSchema, ClaudeDirSchema } from './auth.js';
 
 /** Docker settings that a project.json of an earlier minions holds: dropped on read, never written. */
 const DOCKER_FIELDS = ['imageTag', 'container'] as const;
@@ -33,6 +33,8 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
    * MinionsConfig schema rejects). Absent = interactive login.
    */
   claudeAuth: ClaudeAuthSchema.optional(),
+  /** This project's CLAUDE_CONFIG_DIR for the `login` method, when it differs from the host-wide default (recordClaudeDir). */
+  claudeConfigDir: ClaudeDirSchema.optional(),
   /**
    * Agent runtime (host-only, like claudeAuth; docs/design/host-only-runtime.md H2): `init` writes "host", the only
    * runtime. Absent or "docker" = a project set up for Docker (no longer supported), which requireHostProject refuses.

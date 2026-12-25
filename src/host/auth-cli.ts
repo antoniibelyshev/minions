@@ -1,5 +1,6 @@
 // `minions auth show|set|refresh` (host only). Plans show what host command runs and what is mounted;
 // key values are never printed, logged, or written anywhere but the 0600 secret file.
+import { isAbsolute, resolve } from 'node:path';
 import { Option, type Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -16,7 +17,7 @@ import {
   type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind, type CredentialStatus,
 } from './credentials.js';
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
-import { loadEffectiveConfig, loadHostProject } from './project.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { SECRET_FILE_MODE } from './secrets-access.js';
 
@@ -236,6 +237,26 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
     result.headless = h;
   }
   return result;
+}
+
+/**
+ * Records the CLAUDE_CONFIG_DIR of the shell that runs `minions start` or `minions setup` (`login` method only), so the
+ * host service starts the team with it. The first one becomes the host-wide default; a project started with another one
+ * keeps it in its project.json. Returns the project as stored and what changed (null: nothing was written).
+ */
+export async function recordClaudeDir(project: ProjectJson, env: NodeJS.ProcessEnv = process.env): Promise<{ project: ProjectJson; recorded: string | null }> {
+  const raw = env.CLAUDE_CONFIG_DIR;
+  if (!raw || !isAbsolute(raw) || isKeyAuth(authOf(project))) return { project, recorded: null };
+  const dir = resolve(raw);
+  const defaults = await loadDefaults();
+  const first = !defaults.claude?.configDir;
+  if (first) await saveDefaults({ ...defaults, claude: { configDir: dir } });
+  const own = first || defaults.claude?.configDir === dir ? undefined : dir;
+  if (own === project.claudeConfigDir) return { project, recorded: first ? `${dir} (host-wide default)` : null };
+  const { claudeConfigDir: _, ...rest } = project;
+  const next: ProjectJson = own ? { ...rest, claudeConfigDir: own } : rest;
+  await writeGenerated(project.projectId, projectPaths(project.projectId).projectJson, projectJsonBytes(next));
+  return { project: next, recorded: `${dir} (${own ? 'this project' : 'host-wide default'})` };
 }
 
 export interface AuthShowResult {

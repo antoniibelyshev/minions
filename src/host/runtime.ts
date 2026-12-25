@@ -23,7 +23,7 @@ import { hostRoot, hostRuntimePaths, projectPaths } from '../core/paths.js';
 import { shQuote } from '../runtime/coordinator.js';
 import { hardenedGitArgs, hardenedGitEnv } from '../runtime/git-hardening.js';
 import { moveKeychainTokensToFileStore, type MovedToken } from './credentials.js';
-import { KEY_HELPER_TTL_MS, authOf, isKeyAuth } from './auth.js';
+import { KEY_HELPER_TTL_MS, authOf, isKeyAuth, recordedClaudeDir } from './auth.js';
 import type { Runner } from '../core/exec.js';
 import { packageRoot } from '../core/paths.js';
 import type { ProjectJson } from './project.js';
@@ -40,7 +40,7 @@ export const HOST_RUNTIME_SHORT = 'agents run as your macOS user with access to 
  * Variables of the user's shell that reach host-runtime processes (allowlist). Everything else (cloud
  * and registry tokens, ANTHROPIC_API_KEY, SSH_AUTH_SOCK, GIT_SSH_COMMAND, NODE_OPTIONS, DYLD_*, ...)
  * is dropped. Proxy and CA variables stay so Claude Code and git work behind a corporate proxy;
- * CLAUDE_CONFIG_DIR stays so the `login` method finds the user's own Claude Code login.
+ * CLAUDE_CONFIG_DIR stays so the `login` method finds the user's own Claude Code login; a recorded one wins (hostRuntimeEnv).
  */
 export const PASS_ENV = new Set([
   'HOME', 'USER', 'LOGNAME', 'LANG', 'TERM', 'TERMINFO', 'TMPDIR', 'SHELL', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
@@ -66,7 +66,7 @@ export const defaultShimTarget = (): ShimTarget => ({ node: process.execPath, cl
 /**
  * MINIONS_* and tool variables of the host runtime (non-secret; also written into the shim). Claude
  * key methods use the apiKeyHelper reading <project>/secrets/anthropic-api-key; `login` reuses the
- * user's own Claude Code login (no CLAUDE_CONFIG_DIR override). claudeAuth.env is passed as is
+ * user's own Claude Code login (its CLAUDE_CONFIG_DIR is not here but in hostRuntimeEnv: workers call the shim with their own). claudeAuth.env is passed as is
  * (no loopback rewrite: the host reaches 127.0.0.1 directly).
  */
 export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
@@ -121,12 +121,15 @@ export const cacheVars = (cache: string): Record<string, string> => ({
 /**
  * Full environment of host-runtime processes: an allowlist of the user's environment (PASS_ENV, LC_*),
  * the runtime variables, and PATH with the shim dir first and only absolute entries (a relative entry
- * would resolve inside the agent-writable workspace).
+ * would resolve inside the agent-writable workspace). The recorded Claude config dir replaces the caller's, so a team
+ * started by the host service (which has none) finds the same login as one started from the owner's shell.
  */
 export function hostRuntimeEnv(project: ProjectJson, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) if (passEnv(k) && v !== undefined) env[k] = v;
   if (env.CLAUDE_CONFIG_DIR && !isAbsolute(env.CLAUDE_CONFIG_DIR)) delete env.CLAUDE_CONFIG_DIR;
+  const claudeDir = recordedClaudeDir(project);
+  if (claudeDir) env.CLAUDE_CONFIG_DIR = claudeDir;
   Object.assign(env, hostRuntimeVars(project));
   const bin = hostRuntimePaths(project.projectId).bin;
   env.PATH = [bin, ...(base.PATH ?? '').split(':').filter((d) => d && d !== bin && isAbsolute(d))].join(':');

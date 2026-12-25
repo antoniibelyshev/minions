@@ -5,7 +5,7 @@
 // runs a fixed argv command that prints a key). For the key methods the trusted host CLI writes the
 // key to projects/<id>/secrets/anthropic-api-key (dir 0700, file 0600, atomic replace; see secrets-access.ts).
 // This setting lives only in host-side files: a repository can never make the host run a command.
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { access, appendFile, readFile, rm, stat, truncate } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
@@ -155,6 +155,9 @@ export async function resolveOnPath(cmd: string, pathEnv: string | undefined = p
 
 // ---------------------------------------------------------------- defaults.json
 
+/** A recorded Claude config dir (project.json `claudeConfigDir`, defaults.json `claude.configDir`). */
+export const ClaudeDirSchema = z.string().startsWith('/', 'must be an absolute path or start with ~/');
+
 /** Host-wide defaults for new projects (`minions defaults`). `runtime` (docker|host) is host-only, like claudeAuth. */
 export const DefaultsSchema = z.object({
   claudeAuth: ClaudeAuthSchema.optional(),
@@ -168,12 +171,24 @@ export const DefaultsSchema = z.object({
     /** The forum group the host service serves (topic-hub.ts); absent: no group is bound. */
     group: z.string().regex(/^-\d{1,20}$/, 'must be a numeric Telegram group id').optional(),
   }).strict().optional(),
+  /** The `login` method: the CLAUDE_CONFIG_DIR of the owner's shell (recordClaudeDir); a project.json `claudeConfigDir` overrides it. */
+  claude: z.object({ configDir: ClaudeDirSchema.optional() }).strict().optional(),
   /** Where `new project <name>` creates repositories (new-project.ts); absent: ~/projects. */
   projects: z.object({ dir: z.string().startsWith('/', 'must be an absolute path or start with ~/').optional() }).strict().optional(),
 }).strict();
 export type Defaults = z.infer<typeof DefaultsSchema>;
 export const loadDefaults = async (): Promise<Defaults> => (await readJsonIfExists(defaultsPath(), DefaultsSchema)) ?? {};
 export async function saveDefaults(d: Defaults): Promise<void> { await writeJson(defaultsPath(), d, { mode: 0o600 }); }
+
+/**
+ * The recorded CLAUDE_CONFIG_DIR of the project's team: its own, else the host-wide default. Null when none is recorded,
+ * and for the key methods, which need no login. Synchronous: hostRuntimeEnv puts it into every runtime environment.
+ */
+export function recordedClaudeDir(p: { claudeAuth?: ClaudeAuth; claudeConfigDir?: string }): string | null {
+  if (isKeyAuth(authOf(p))) return null;
+  if (p.claudeConfigDir) return p.claudeConfigDir;
+  try { return DefaultsSchema.parse(JSON.parse(readFileSync(defaultsPath(), 'utf8'))).claude?.configDir ?? null; } catch { return null; }
+}
 
 // ---------------------------------------------------------------- description (never contains secrets)
 
