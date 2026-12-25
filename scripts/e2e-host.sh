@@ -11,6 +11,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/minions-e2e-host.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
+# A minions worker or coordinator session carries its live install's host-runtime markers; start without them.
+unset ${!MINIONS_@} CLAUDE_CONFIG_DIR CLAUDECODE
 # A space in the data root exercises quoting in shims, apiKeyHelper and the git credential helper.
 export MINIONS_HOME="$WORK/home dir"
 PREFIX="$WORK/prefix"
