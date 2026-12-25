@@ -19,15 +19,11 @@ const hold = (taskId: string, at = '2026-10-31T00:00:00.000Z'): DispatchHold => 
 
 describe('stop hook (autonomy Decision 10: held decisions go to their task sessions)', () => {
 
-  it('allows the stop with runnable work and no hold: the dispatcher runs it', async () => {
+  it('allows the stop with runnable work, with a hold (it goes to its task session), for a headless worker, and on unavailable state', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1' });
     env.backlog.add({ id: 'task-2', status: 'testing' });
     expect(await stopHook({}, loader(env))).toEqual({ reason: 'allow: no coordinator session (holds go to their task sessions)' });
-  });
-
-  it('allows the stop with a hold (it goes to its task session), for a headless worker, and on unavailable state', async () => {
-    const env = makeEnv();
     writeHolds(env.db, { 'task-1': hold('task-1') });
     expect((await stopHook({}, loader(env))).stdout).toBeUndefined();
     expect((await stopHook({}, loader(env), { MINIONS_WORKER_LEASE: 'lease-abc' })).reason).toMatch(/headless worker lease-abc/);
@@ -82,100 +78,48 @@ describe('runHook', () => {
 });
 
 describe('pre-telegram hook', () => {
-  const call = (extra: Record<string, unknown>) => ({ hook_event_name: 'PreToolUse', tool_name: 'mcp__minions-telegram__reply', tool_input: { chat_id: '1', text: 'hi' }, ...extra });
+  const reply = 'mcp__minions-telegram__reply';
+  const call = (extra: Record<string, unknown>) => ({ hook_event_name: 'PreToolUse', tool_name: reply, tool_input: { chat_id: '1', text: 'hi' }, session_id: 's', ...extra });
   const permission = (o: { stdout?: string }) => decision(o)?.hookSpecificOutput?.permissionDecision;
+  const reason = (o: { stdout?: string }) => decision(o).hookSpecificOutput.permissionDecisionReason;
 
-  it('allows the coordinator main thread', () => {
-    const r = preTelegramHook(call({}));
-    expect(r.stdout).toBeUndefined();
-    expect(r.reason).toMatch(/^allow: mcp__minions-telegram__reply from the coordinator/);
+  it('passes the coordinator main thread (agent fields absent or null), with no explicit allow, so download_attachment still prompts', () => {
+    for (const extra of [{}, { agent_id: null }, { agent_type: null }, { agent_id: undefined, agent_type: undefined }]) {
+      expect(preTelegramHook(call(extra)), JSON.stringify(extra)).toEqual({ reason: `allow: ${reply} from the coordinator` });
+    }
+    for (const tool of ['react', 'edit_message', 'download_attachment']) expect(preTelegramHook(call({ tool_name: `mcp__minions-telegram__${tool}` })).stdout, tool).toBeUndefined();
   });
 
-  it('denies the built-in general-purpose subagent and every other subagent type', () => {
+  it('denies every subagent call, naming the tool and the type; either field alone, set to anything, marks one', () => {
     for (const agent_type of ['general-purpose', 'Explore', 'Plan', 'some-plugin:helper', 'minions:engineer']) {
       const r = preTelegramHook(call({ agent_id: 'a1b2', agent_type }));
       expect(permission(r), agent_type).toBe('deny');
-      expect(decision(r).hookSpecificOutput.permissionDecisionReason).toMatch(new RegExp(`coordinator-only; subagents \\(${agent_type}\\)`));
+      expect(reason(r)).toMatch(new RegExp(`coordinator-only; subagents \\(${agent_type}\\)`));
     }
-    // Either field alone marks a subagent call.
-    expect(permission(preTelegramHook(call({ agent_id: 'x' })))).toBe('deny');
-    expect(permission(preTelegramHook(call({ agent_type: 'general-purpose' })))).toBe('deny');
-  });
-
-  it('runHook fails closed on unreadable input', async () => {
-    const env = makeEnv();
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    expect(permission(await runHook('pre-telegram', loader(env), 'not json'))).toBe('deny');
-    expect(permission(await runHook('pre-telegram', loader(env), JSON.stringify(call({ agent_id: 'z', agent_type: 'general-purpose' }))))).toBe('deny');
-    expect((await runHook('pre-telegram', loader(env), JSON.stringify(call({})))).stdout).toBeUndefined();
-  });
-});
-
-describe('pre-telegram hook fails closed on input it cannot decide', () => {
-  const permission = (o: { stdout?: string }) => decision(o)?.hookSpecificOutput?.permissionDecision;
-  const reply = 'mcp__minions-telegram__reply';
-
-  it('denies a missing, non-string or non-Telegram tool_name', () => {
-    for (const tool_name of [undefined, null, 42, {}, '', 'Bash', 'Agent', 'mcp__other__reply', 'mcp__minions-telegram__', 'xmcp__minions-telegram__reply']) {
-      const r = preTelegramHook({ hook_event_name: 'PreToolUse', tool_name, tool_input: {} });
-      expect(permission(r), String(tool_name)).toBe('deny');
-      expect(decision(r).hookSpecificOutput.permissionDecisionReason).toMatch(/minions pre-telegram hook got (no tool_name|a non-Telegram tool_name)/);
-    }
-  });
-
-  it('denies non-object input', () => {
-    for (const input of [null, undefined, 'x', 1, [], [{ tool_name: reply }]]) {
-      expect(permission(preTelegramHook(input)), JSON.stringify(input)).toBe('deny');
-    }
-  });
-
-  it('treats any set agent_id / agent_type (non-string or empty included) as a subagent', () => {
     for (const v of ['', 0, 1, false, true, {}, [], 'a1']) {
-      expect(permission(preTelegramHook({ tool_name: reply, agent_id: v })), `agent_id=${JSON.stringify(v)}`).toBe('deny');
-      expect(permission(preTelegramHook({ tool_name: reply, agent_type: v })), `agent_type=${JSON.stringify(v)}`).toBe('deny');
+      expect(permission(preTelegramHook(call({ agent_id: v }))), `agent_id=${JSON.stringify(v)}`).toBe('deny');
+      expect(permission(preTelegramHook(call({ agent_type: v }))), `agent_type=${JSON.stringify(v)}`).toBe('deny');
     }
-    const r = preTelegramHook({ tool_name: reply, agent_id: 7, agent_type: '' });
-    expect(decision(r).hookSpecificOutput.permissionDecisionReason).toMatch(/subagents \(unknown type\)/);
+    expect(reason(preTelegramHook(call({ agent_id: 7, agent_type: '' })))).toMatch(/subagents \(unknown type\)/);
+    expect(reason(preTelegramHook(call({ tool_name: 'mcp__minions-telegram__download_attachment', agent_id: 'a' })))).toMatch(/^mcp__minions-telegram__download_attachment is coordinator-only/);
   });
 
-  it('main-thread Telegram calls still pass (absent or null agent fields), with no explicit allow', () => {
-    for (const extra of [{}, { agent_id: null }, { agent_type: null }, { agent_id: undefined, agent_type: undefined }]) {
-      const r = preTelegramHook({ hook_event_name: 'PreToolUse', tool_name: reply, tool_input: { chat_id: '1', text: 'hi' }, session_id: 's', ...extra });
-      expect(r.stdout, JSON.stringify(extra)).toBeUndefined();
-      expect(r.reason).toBe(`allow: ${reply} from the coordinator`);
+  it('denies input it cannot decide: a missing, non-string or non-Telegram tool_name, or no object', () => {
+    for (const tool_name of [undefined, null, 42, {}, '', 'Bash', 'Agent', 'mcp__other__reply', 'mcp__minions-telegram__', 'xmcp__minions-telegram__reply']) {
+      const r = preTelegramHook(call({ tool_name }));
+      expect(permission(r), String(tool_name)).toBe('deny');
+      expect(reason(r)).toMatch(/minions pre-telegram hook got (no tool_name|a non-Telegram tool_name)/);
     }
+    for (const input of [null, undefined, 'x', 1, [], [{ tool_name: reply }]]) expect(permission(preTelegramHook(input)), JSON.stringify(input)).toBe('deny');
   });
 
-  it('runHook denies empty stdin and JSON that is not an object', async () => {
+  it('runHook fails closed on unreadable input, logs a deny to hooks.log and passes the main thread', async () => {
     const env = makeEnv();
     vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    for (const text of ['', '   ', 'null', '[]', '"x"', '42', '{"tool_name":']) {
+    for (const text of ['not json', '', '   ', 'null', '[]', '"x"', '42', '{"tool_name":', JSON.stringify(call({ agent_id: 'z', agent_type: 'general-purpose' }))]) {
       expect(permission(await runHook('pre-telegram', loader(env), text)), text).toBe('deny');
     }
-    expect((await runHook('pre-telegram', loader(env), JSON.stringify({ tool_name: reply }))).stdout).toBeUndefined();
-  });
-});
-
-describe('tester: pre-telegram edge cases', () => {
-  const permission = (o: { stdout?: string }) => decision(o)?.hookSpecificOutput?.permissionDecision;
-
-  it('never emits an explicit allow on the main thread, so download_attachment still prompts', () => {
-    for (const tool of ['reply', 'react', 'edit_message', 'download_attachment'].map((t) => `mcp__minions-telegram__${t}`)) {
-      const r = preTelegramHook({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: {} });
-      expect(r.stdout, tool).toBeUndefined();
-    }
-  });
-
-  it('denies a subagent download_attachment call and names the tool', () => {
-    const r = preTelegramHook({ hook_event_name: 'PreToolUse', tool_name: 'mcp__minions-telegram__download_attachment', agent_id: 'a', agent_type: 'general-purpose' });
-    expect(permission(r)).toBe('deny');
-    expect(decision(r).hookSpecificOutput.permissionDecisionReason).toMatch(/^mcp__minions-telegram__download_attachment is coordinator-only/);
-  });
-
-  it('logs the deny to hooks.log so the first live run can confirm the gate', async () => {
-    const env = makeEnv();
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    await runHook('pre-telegram', loader(env), JSON.stringify({ tool_name: 'mcp__minions-telegram__reply', agent_id: 'a', agent_type: 'general-purpose' }));
+    expect((await runHook('pre-telegram', loader(env), JSON.stringify(call({})))).stdout).toBeUndefined();
     expect(readFileSync(join(stateDir, 'logs', 'hooks.log'), 'utf8')).toMatch(/pre-telegram deny/);
   });
 });

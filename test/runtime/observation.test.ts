@@ -34,7 +34,17 @@ const task = (notes: string | null = null): Task => ({
   priority: null, dependencies: [], parent: null, externalLinks: [], labels: ['bug', 'dispatch'], authorized: true, branch: null, commits: [],
   provenance: {} as Task['provenance'], version: 'v', notes,
 });
+const big = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `${tag} ${String(i).padStart(3, '0')} ${'x'.repeat(190)}`);
 const empty = (): ObservationSections => ({ head: ['Observation: x'], task: [], notes: [], outcome: [], leases: [], holds: [], spend: [], log: [] });
+
+function gatewayWith(over: Pick<GatewayDeps, 'task' | 'tasks'>) {
+  const sent: { text: string; replyTo: number | null | undefined }[] = [];
+  const d: GatewayDeps = {
+    db, state, config: async () => defaults(), knownTasks: async () => ['task-7'], log: () => undefined, now: () => NOW, ...over,
+    sender: { send: async ({ text, replyTo }) => { sent.push({ text, replyTo }); return 1; }, sendPoll: async () => ({ messageId: 2, pollId: 'p' }) },
+  };
+  return { d, sent };
+}
 
 describe('observation: command and task resolution', () => {
   it('parses /observe with and without --task; other text is not the command', () => {
@@ -43,9 +53,7 @@ describe('observation: command and task resolution', () => {
     expect(parseObserveCommand('/observe wasted attempt --task task-9')).toEqual({ text: 'wasted attempt', task: 'task-9' });
     expect(parseObserveCommand('observe: the hold is stuck')).toBeNull();
     expect(parseObserveCommand('/observer x')).toBeNull();
-  });
-
-  it('rejects a --task value that is not a task id', () => {
+    // A value that is not a task id is reported, never used.
     expect(parseObserveCommand('/observe --task ../x saw it')).toEqual({ text: 'saw it', task: null, badTask: true });
     expect(parseObserveCommand('/observe saw it --task task-1;rm')).toMatchObject({ task: null, badTask: true });
     expect(resolveObservationTask({ explicit: '../x', replied: null, text: 'see task-5' })).toBe('task-5');
@@ -113,31 +121,16 @@ describe('observation: bundle', () => {
     expect(direct).toContain('[REDACTED_PRIVATE_KEY]');
   });
 
-  it('cuts oversize sections tail-first in the order log, notes, leases and states the cut', () => {
-    const big = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `${tag} ${String(i).padStart(3, '0')} ${'x'.repeat(190)}`);
-    // Log alone is enough to cut: only log lines go, oldest first.
-    let s = { ...empty(), log: big('log', 40), notes: big('note', 5), leases: big('lease', 3) };
-    let out = renderObservation(s, { home: HOME });
+  it.each<[string, Partial<ObservationSections>, string[], string[], RegExp]>([
+    ['the log alone is enough: only log lines go, oldest first', { log: big('log', 40), notes: big('note', 5) }, ['log 039', 'note 000'], ['log 000'], /\(cut to fit 8 KB: \d+ earlier log line\(s\) dropped\)/],
+    ['oversize notes too: the log is emptied, then the oldest notes go; leases stay', { log: big('log', 40), notes: big('note', 60) }, ['note 059', 'lease 000'], ['log 039', 'note 000'], /40 earlier log line\(s\), \d+ earlier notes line\(s\) dropped/],
+    ['leases go last, after log and notes', { head: ['h'.repeat(7600)], log: big('log', 5), notes: big('note', 5) }, ['lease 002'], [], /5 earlier log line\(s\), 5 earlier notes line\(s\), \d earlier leases line\(s\) dropped/],
+  ])('cuts oversize sections and states the cut: %s', (_what, over, kept, gone, cut) => {
+    const out = renderObservation({ ...empty(), leases: big('lease', 3), ...over }, { home: HOME });
     expect(Buffer.byteLength(out)).toBeLessThanOrEqual(OBSERVATION_MAX_BYTES);
-    expect(out).toContain('log 039');
-    expect(out).not.toContain('log 000');
-    expect(out).toContain('note 000');
-    expect(out).toMatch(/\(cut to fit 8 KB: \d+ earlier log line\(s\) dropped\)/);
-    // Oversize notes too: the log is emptied first, then notes lose their oldest lines; leases stay.
-    s = { ...empty(), log: big('log', 40), notes: big('note', 60), leases: big('lease', 3) };
-    out = renderObservation(s, { home: HOME });
-    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(OBSERVATION_MAX_BYTES);
-    expect(out).not.toContain('log 039');
-    expect(out).toContain('note 059');
-    expect(out).not.toContain('note 000');
-    expect(out).toContain('lease 000');
-    expect(out).toMatch(/40 earlier log line\(s\), \d+ earlier notes line\(s\) dropped/);
-    // Leases go last, after log and notes are gone.
-    s = { ...empty(), head: ['h'.repeat(7600)], log: big('log', 5), notes: big('note', 5), leases: big('lease', 3) };
-    out = renderObservation(s, { home: HOME });
-    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(OBSERVATION_MAX_BYTES);
-    expect(out).toMatch(/5 earlier log line\(s\), 5 earlier notes line\(s\), \d earlier leases line\(s\) dropped/);
-    expect(out).toContain('lease 002');
+    for (const s of kept) expect(out).toContain(s);
+    for (const s of gone) expect(out).not.toContain(s);
+    expect(out).toMatch(cut);
   });
 
   it('a bundle without a task has the head and spend only', () => {
@@ -149,15 +142,7 @@ describe('observation: bundle', () => {
 });
 
 describe('observation: request kind and the gateway', () => {
-  function gateway() {
-    const sent: { text: string; replyTo: number | null | undefined }[] = [];
-    const d: GatewayDeps = {
-      db, state, config: async () => defaults(), knownTasks: async () => ['task-7'], log: () => undefined, now: () => NOW,
-      task: async (id) => (id === 'task-7' ? task('n1') : null), tasks: async () => [{ ...task(), notes: undefined }],
-      sender: { send: async ({ text, replyTo }) => { sent.push({ text, replyTo }); return 1; }, sendPoll: async () => ({ messageId: 2, pollId: 'p' }) },
-    };
-    return { d, sent };
-  }
+  const gateway = () => gatewayWith({ task: async (id) => (id === 'task-7' ? task('n1') : null), tasks: async () => [{ ...task(), notes: undefined }] });
 
   it('/observe as a reply stores an observation request with the bundle and acks in the thread; no session gets it', async () => {
     enqueue(db, { key: 'blocker:task-7', kind: 'blocker', taskId: 'task-7', text: 'task-7 is held' }, () => NOW);
@@ -190,6 +175,9 @@ describe('observation: request kind and the gateway', () => {
     await routeInbound(d, { content: '/observe --task task-7', meta: { chat_id: '1', message_id: '705' } });
     expect(sent.slice(2).map((m) => m.text)).not.toContain(OBSERVE_USAGE);
     expect(listChangeRequests(db)).toHaveLength(2);
+    // In the gateway menu, not among the primary CLI commands.
+    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('observe');
+    expect(PRIMARY_COMMANDS).toEqual(['setup', 'start', 'status', 'settings', 'upgrade', 'down', 'uninstall']);
   });
 
   it('/observe --task task-N without text files the task bundle with the "task observation" text', async () => {
@@ -216,11 +204,6 @@ describe('observation: request kind and the gateway', () => {
     const text = formatRequests(list);
     expect(text).toContain(`${a.id}  proposed`);
     expect(text).toContain('observation on task-7 (3 KB bundle)  reason: "first"');
-  });
-
-  it('adds /observe to the gateway menu, not to the primary CLI commands', () => {
-    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('observe');
-    expect(PRIMARY_COMMANDS).toEqual(['setup', 'start', 'status', 'settings', 'upgrade', 'down', 'uninstall']);
   });
 });
 
@@ -307,7 +290,6 @@ describe('observation: a bare /observe files the whole project', () => {
     expect(out).toContain('error 19');
     expect(out).toContain('task-100 [blocked]');
     // Logs gone and still too big: the task lists go next, then the rest; header and spend stay.
-    const big = (tag: string, n: number) => Array.from({ length: n }, (_, i) => `${tag} ${String(i).padStart(3, '0')} ${'x'.repeat(190)}`);
     const sections: ObservationSections = { ...empty(), head: ['Observation: project', 'h'.repeat(6000)], spend: ['day: 1k tokens'],
       dispatcherLog: big('dlog', 5), gatewayLog: big('glog', 5), attention: big('att', 10), openHolds: big('hold', 5), recent: big('rec', 5),
       questions: ['1 open'], integration: big('integ', 10), outcomes: ['since x'] };
@@ -321,17 +303,10 @@ describe('observation: a bare /observe files the whole project', () => {
 
   it('the terminal form records the same project bundle as the gateway', async () => {
     seed();
-    const { d, sent } = (() => {
-      const sent: string[] = [];
-      const d: GatewayDeps = {
-        db, state, config: async () => defaults(), knownTasks: async () => null, log: () => undefined, now: () => NOW, task: getTask, tasks: async () => backlog(),
-        sender: { send: async ({ text }) => { sent.push(text); return 1; }, sendPoll: async () => ({ messageId: 2, pollId: 'p' }) },
-      };
-      return { d, sent };
-    })();
+    const { d, sent } = gatewayWith({ task: getTask, tasks: async () => backlog() });
     await routeInbound(d, { content: '/observe', meta: { chat_id: '1', message_id: '720' } });
     const viaChat = listChangeRequests(db)[0]!;
-    expect(sent).toEqual([`Project observation queued as ${viaChat.id}; the host files it into the intake project.`]);
+    expect(sent.map((m) => m.text)).toEqual([`Project observation queued as ${viaChat.id}; the host files it into the intake project.`]);
     const viaTerminal = await recordObservation({ db, state, config: defaults(), now: NOW, text: '  \n', task: null, replied: null, reply: null, tasks: async () => backlog(), getTask, via: 'terminal' });
     expect(viaTerminal.project).toBe(true);
     expect(viaTerminal.request.payload).toMatchObject({ taskId: null, via: 'terminal' });

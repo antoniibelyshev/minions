@@ -167,26 +167,18 @@ x
 `;
 
 describe('task file parser: plain scalars outside the summary cross-check', () => {
-  it('accepts plain list items that js-yaml reads as the same string', () => {
-    for (const v of ['docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b']) expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
-  });
-
   // Regression (task-24.1 QA): documentation and dependencies are not in the `task list` summary, so the
   // cross-check cannot catch these. Backlog.md (js-yaml) resolves them to a number, a Date, a mapping or a
   // comment-stripped string, so `task view` reports e.g. "80", "Infinity", "[object Object]", "TASK-1".
   // Keeping the literal text would give a different Task, a different version, and CONFLICT on update, so
   // each must return null (fall back to task view).
-  it('returns null for a YAML-ambiguous plain list item', () => {
+  it('returns null for a plain list item js-yaml reads as something else, or outside the allowlist', () => {
     for (const [name, v] of [
       ['sexagesimal', '1:20'], ['underscore int', '1_000'], ['.inf', '.inf'], ['.NaN', '.NaN'], ['date', '2026-10-23'],
       ['timestamp', '2026-10-23 10:00:00'], ['colon-tab mapping', 'a:\tb'], ['trailing colon mapping', 'TASK-1:'],
       ['tab comment', 'a\t#c'],
-    ] as const) expect(parseTaskFile(doc(v)), name).toBeNull();
-  });
+      // The allowlist's rules, one case per kind of refused first character, reserved word, `#`, `:` or character.
 
-  // The allowlist's rules, with one case per kind of refused first character: a refused first character, a reserved word, `#`, `:`, a character no class allows.
-  it('returns null for another plain list item outside the allowlist', () => {
-    for (const [name, v] of [
       ['colon-space mapping', 'a: b'], ['hash', 'a#b'], ['hex', '0x1F'], ['signed', '+1'], ['dot float', '.5'],
       ['-.inf', '-.inf'], ['value key', '='], ['flow map', '{a}'], ['backslash start', '\\x'],
       ['bool', 'True'], ['tilde', '~'], ['yes', 'yes'], ['merge key', '<<'], ['anchor', '&a'], ['alias', '*a'], ['tag', '!x'],
@@ -195,7 +187,7 @@ describe('task file parser: plain scalars outside the summary cross-check', () =
   });
 
   it('accepts conservative plain items and quoted forms, decoding js-yaml \\U escapes', () => {
-    for (const v of ['task-1.2', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
+    for (const v of ['task-1.2', 'docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
       expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
     expect(parseTaskFile(doc('TASK-3 \t'))?.documentation).toEqual(['TASK-3']);
     expect(parseTaskFile(doc("'1:20'"))?.documentation).toEqual(['1:20']);
@@ -204,9 +196,6 @@ describe('task file parser: plain scalars outside the summary cross-check', () =
     expect(parseTaskFile(doc('"\\\\U0001F680"'))?.documentation).toEqual(['\\U0001F680']);
     for (const bad of ['"\\U00110000"', '"\\U0000D800"', '"\\x41"', '"\\e"', '"\\N"', '"\\_"', '"\\U0001F68"'])
       expect(parseTaskFile(doc(bad))).toBeNull();
-  });
-
-  it('returns null for a dependency followed by a tab comment', () => {
-    expect(parseTaskFile(doc('ok').replace('  - TASK-2', '  - TASK-2\t# blocked on auth'))).toBeNull();
+    expect(parseTaskFile(doc('ok').replace('  - TASK-2', '  - TASK-2\t# blocked on auth'))).toBeNull(); // the dependency list too
   });
 });

@@ -179,6 +179,10 @@ describe('answers', () => {
     expect(view().blocked[0]).toMatchObject({ goalId: 'elo-gain', taskId: a.task!.id, poll: { choice: 'run-now' } });
     // Recording the same job again keeps the owner's choice: no new poll.
     expect((await compute()).poll).toBeNull();
+    // It is a real job task: `work job start` accepts it once its earlier job ended.
+    await expect(queueJob(db, backlog, a.task!.id)).rejects.toThrow(/already has job/);
+    db.exec("UPDATE jobs SET state = 'failed'");
+    await expect(queueJob(db, backlog, a.task!.id, { now: T0 })).resolves.toMatchObject({ task_id: a.task!.id, state: 'queued' });
   });
 
   it('overnight records the next window start; an answer for an older job or a goal that is not blocked is refused', async () => {
@@ -189,15 +193,6 @@ describe('answers', () => {
     expect(activeJobOf(db, o.task!.id)).toMatchObject({ state: 'queued', not_before: '2026-11-15T00:00:00.000Z' });
     await expect(answerCompute(deps(), 'elo-gain', 'run-now', 'f'.repeat(16))).rejects.toThrow(/earlier job/);
     await expect(answerCompute(deps(), 'faster-search', 'skip')).rejects.toThrow(/not blocked on compute/);
-  });
-
-  it('a job task from an answer is a real job task: work job start accepts it once its earlier job ended', async () => {
-    await compute();
-    const a = await answerCompute(deps(), 'elo-gain', 'run-now');
-    const job = activeJobOf(db, a.task!.id)!;
-    await expect(queueJob(db, backlog, a.task!.id)).rejects.toThrow(/already has job/);
-    db.exec("UPDATE jobs SET state = 'failed' WHERE id = ?", job.id);
-    await expect(queueJob(db, backlog, a.task!.id, { now: T0 })).resolves.toMatchObject({ task_id: a.task!.id, state: 'queued' });
   });
 
   it('changing the answer moves a queued job; a skip cancels a job that has not started', async () => {

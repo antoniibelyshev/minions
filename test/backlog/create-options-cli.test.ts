@@ -12,8 +12,10 @@ import { cliState, runCli } from './harness.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
+// One state for the file: the program keeps its first DB open for the whole process.
+const state = cliState({ ...defaults(), workflows: { docs: ['engineer', 'reviewer'] }, communication: { ...defaults().communication, channel: 'telegram' } }, { 'goals.md': '## Elo\n' });
+
 describe('job tasks on the CLI', () => {
-  cliState();
   const SPEC = JSON.stringify({ command: 'make sprt', ref: 'base', wallMinutes: 240, exclusive: true });
 
   it('create --job refuses an invalid spec and a workflow beside it', async () => {
@@ -47,8 +49,6 @@ describe('job tasks on the CLI', () => {
 });
 
 describe('backlog --workflow', () => {
-  cliState({ ...defaults(), workflows: { docs: ['engineer', 'reviewer'] } });
-
   it('create refuses an unconfigured workflow name', async () => {
     const r = await runCli(['backlog', 'create', '--title', 'X', '--workflow', 'research', '--key', 'wf-unknown']);
     expect(r.body.error).toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/Unknown workflow "research" \(configured: default, docs\)/) });
@@ -91,7 +91,6 @@ describe('backlog --workflow', () => {
 });
 
 describe('backlog --regression-of', () => {
-  cliState(defaults(), { 'goals.md': '## Elo\n' });
   type Shown = { id: string; version: string; labels: string[]; regressionOf?: string };
   const create = async (key: string, ...args: string[]) => runCli(['backlog', 'create', '--title', key, '--key', key, ...args]);
   const created = async (key: string, ...args: string[]) => {
@@ -142,7 +141,6 @@ describe('backlog --regression-of', () => {
 });
 
 describe('backlog update|create on agent ideas: no caps', () => {
-  const state = cliState({ ...defaults(), communication: { ...defaults().communication, channel: 'telegram' } });
   const create = async (key: string, extra: string[] = []) => {
     const r = await runCli(['backlog', 'create', '--title', `Idea ${key}`, '--provenance', 'agent-hypothesis', '--key', key, ...extra]);
     expect(r.code, r.out).toBe(0);
