@@ -1097,6 +1097,7 @@ change becomes its own task.
 **23. Remove the sync code behind it.** Depends: 22. Size: src 120, tests 190.
 - `syncFromContainer`, its fast-forward helpers and their tests are gone; the CLI refresh half of `upgrade-source.ts`
   is unchanged.
+- Built: as written. `fastForwardBase` and `untrackedInTheWay` stay; `/update` and the team base still use them.
 
 **24. Remove `--server`: the switch.** Depends: 20. Size: src 80, tests 230.
 - The option and the switch half of `migrate-server.ts` are gone.
