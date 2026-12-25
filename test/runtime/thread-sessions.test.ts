@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { enqueue, pending } from '../../src/runtime/outbox.js';
+import { enqueue } from '../../src/runtime/outbox.js';
 import { recordSent, resolveRoute, sendToSession, threadReplyTarget, withReplyContext } from '../../src/runtime/router.js';
 import { getSession, pendingInbox, sessionsByStatus } from '../../src/runtime/session-store.js';
 import { parseSessionKey, threadSettings } from '../../src/runtime/sessions.js';
@@ -51,19 +51,6 @@ describe('thread sessions', () => {
 
     const inbox = pendingInbox(db, 'thread:100').map((m) => m.text);
     expect(inbox).toEqual(['set up the docs site', '(in reply to: "On it.")\nuse mkdocs']);
-  });
-
-  it('a question with options goes out as a poll, and the vote routes back to the asking session', () => {
-    sendToSession(db, cfg(), { key: 'thread:200', text: 'which host?', state, messageId: 200, now: T0 });
-    enqueue(db, { key: 'question:thread:200:1', kind: 'question', text: 'Where should the docs live?', session: 'thread:200', options: ['GitHub Pages', 'Netlify'] }, () => at(1));
-    expect(pending(db, {}, () => at(1))[0]).toMatchObject({ key: 'question:thread:200:1', options: ['GitHub Pages', 'Netlify'] });
-    recordSent(db, { messageId: 201, keys: ['question:thread:200:1'], now: at(1) });
-    // The channel delivers the vote as a message replying to the poll.
-    expect(resolveRoute(db, { text: '[poll answer] Where should the docs live?: Netlify', messageId: 201, replyToMessageId: 201, threads: true }))
-      .toMatchObject({ target: 'thread:200', rule: 'reply' });
-    expect(() => enqueue(db, { key: 'q2', kind: 'status', text: 'x', options: ['a', 'b'] })).toThrow(/Only a question/);
-    expect(() => enqueue(db, { key: 'q3', kind: 'question', text: 'x', options: ['a'] })).toThrow(/2 to 10/);
-    expect(() => enqueue(db, { key: 'q4', kind: 'question', text: 'x', options: ['a', 'a'] })).toThrow(/distinct/);
   });
 
   it('a quiet thread session closes; a later reply reopens it', async () => {

@@ -242,7 +242,7 @@ gets every group message. Option 2 would need `channel_post`, `edited_channel_po
 
 ### Prompt and template changes
 
-- `threadSessionNote` (src/runtime/router-prompt.ts): "You are the Telegram topic «name». Every owner message in it
+- `THREAD_SESSION_NOTE` (src/runtime/router-prompt.ts): "You are the Telegram topic «name». Every owner message in it
   comes to you; your answers go into it." The first-turn duty stays (sessions index, then handover or
   `coordinator topic`), and the note adds that `coordinator topic` renames the Telegram topic. The `(in reply to: ...)`
   header now appears only for explicit replies.
@@ -288,7 +288,7 @@ additions:
    session's topic (lazy task topics via `created_by_session`, Digest and Notices topics); `✓ ` mark at
    `done`/`cancelled`; `coordinator topic` renames bot-made or implicitly named topics; a `gone` topic is recreated;
    ref footer off in topics mode; tests with the fake sender for each rule; typecheck and unit tests pass. Depends: 1.
-3. **Prompts, doctor and docs.** Criteria: `threadSessionNote`, the general note, `threadingGuidance` and the task
+3. **Prompts, doctor and docs.** Criteria: `THREAD_SESSION_NOTE`, the general note, `threadingGuidance` and the task
    skill updated as in [Prompt and template changes](#prompt-and-template-changes); doctor `telegram.topics` and the
    probe item; docs/design/telegram-channel.md and autonomy.md Decision 6 updated to the built shape; prompt snapshot
    tests updated; typecheck and unit tests pass. Depends: 2.
