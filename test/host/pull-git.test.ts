@@ -1,6 +1,6 @@
-// `minions pull`: the base fast-forward against real temp git repos (integration tier: runs git). Untracked files do
-// not block it unless the incoming range adds a path one occupies; tracked changes still do. And the pull of the owner's
-// `/update`: there the build, the fleet upgrade and the runtimes are fakes.
+// The base fast-forward of `/update` against real temp git repos (integration tier: runs git). Untracked files do
+// not block it unless the incoming range adds a path one occupies; tracked changes still do. And the whole
+// `/update` of the owner: there the build, the fleet upgrade and the runtimes are fakes.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';

@@ -150,10 +150,10 @@ function deliveryGuidance(cfg: MinionsConfig): string {
   if (localIntegrationEnabled(cfg)) return localIntegrationGuidance(cfg);
   const b = cfg.git.baseBranch;
   const base = code(b);
-  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the runtime workspace (the agents\' own clone, separate from the user\'s checkout). Nothing is pushed; the user fetches branches with `minions pull` on the host';
+  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the runtime workspace (worktrees of the user\'s repository, separate from their checkout). Nothing is pushed; the user finds the branches in their own repository';
   if (cfg.mode === 'supervised') return `${delivered}. Never merge into the local ${base}: the user integrates. Say "delivered", never "merged".`;
   return [
-    `${delivered} (the integrated base arrives as \`minions/${b}\`).`,
+    `${delivered} (the integrated base is \`minions/${b}\`).`,
     '',
     `Then integrate each delivered branch into the local ${base} yourself, one at a time, in the runtime workspace (your working directory) with ${base} checked out and a clean tree, never while draining:`,
     '',
@@ -188,7 +188,7 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
   const base = code(b);
   const askAll = can(cfg, 'base.merge') === 'ask';
   return [
-    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user fetches with \`minions pull\` on the host (the integrated base arrives as \`minions/${b}\`).`,
+    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user finds the integrated base in their repository as \`minions/${b}\`.`,
     '',
     `- Landed: the task becomes \`done\` with the note "merged into ${b} at <sha>". Say "delivered" until the task is \`done\`, "merged into ${base}" after. Dependents start only once their dependency is \`done\`.`,
     `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval. A conflict gets a cheaper merge stage: the normal engineer only merges ${base} and resolves, and the reviewer reviews only what came after the approved head; if that attempt fails, the normal repair rules apply.`,

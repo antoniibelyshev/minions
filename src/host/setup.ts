@@ -465,13 +465,13 @@ async function publishStep(o: { interactive: boolean; io?: WizardIO; remoteUrl: 
       return { id: 'publish', status: 'failed', detail: `the host service could not be installed: ${errMsg(e, 'service install failed')}; ${what}`, later: `Rerun ${o.inRepo('minions setup')}, or run \`minions settings requests serve\` under a supervisor of your own.` };
     }
   };
-  if (!o.remoteUrl) return ensure(`no git remote (origin): publishing is unavailable; approved work stays local (fetch it with ${o.inRepo('minions pull')})`, undefined, 'Add a remote (`git remote add origin <url>`) and rerun setup.');
+  if (!o.remoteUrl) return ensure('no git remote (origin): publishing is unavailable; approved work stays local', undefined, 'Add a remote (`git remote add origin <url>`) and rerun setup.');
   if (ref) return ensure(`publisher bot ${ref.botId}; approved publishes go to ${o.remoteUrl}`, 'kept');
   if (!o.interactive) return ensure(`publishing not set up: approved work is not pushed to ${o.remoteUrl}`);
   const io = o.io!;
   io.info('  Optional: approved work is pushed to your git remote only after you tap OK in Telegram (a separate publisher bot asks).');
   if (!await yesNo(io, `Publish approved work to ${o.remoteUrl} after your OK in Telegram (a separate publisher bot asks you; nothing is pushed without a tap)?`, true)) {
-    return ensure(`publishing not set up; push by hand with ${o.inRepo('minions pull && git push')}`);
+    return ensure('publishing not set up; push by hand with `git push`');
   }
   try {
     const defaults = await loadDefaults();

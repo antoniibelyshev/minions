@@ -78,7 +78,7 @@ export async function exportWorkspace(outPath: string, opts: { base: string; lay
   return { path, refs };
 }
 
-/** A delivered or landed task and its agent branch, for `minions pull` (docs/design/autonomy.md Decision 13). */
+/** A delivered or landed task and its agent branch, for exportRepo (src/host/transfer.ts). */
 export interface TaskBranch { taskId: string; branch: string; status: 'delivered' | 'done' }
 
 /**

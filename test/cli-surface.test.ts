@@ -199,16 +199,17 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('a bare `minions export` is refused with a one-line hint to `minions pull`; `export --state` stays', async () => {
+  it('a bare `minions export` is refused with a one-line hint; `minions pull` is gone (server build 21)', async () => {
     for (const args of [['export'], ['export', '--dry-run']]) {
       const { out, code } = await run([...args, '--json']);
       expect(code, args.join(' ')).not.toBe(0);
       const error = (JSON.parse(out) as { error: { code: string; hint: string } }).error;
       expect(error.code).toBe('PRECONDITION');
-      expect(error.hint).toContain('`minions pull`');
+      expect(error.hint).toContain('`minions export --state [file]`');
       expect(error.hint).not.toContain('\n');
     }
     expect(buildProgram().commands.find((c) => c.name() === 'export')?.options.map((o) => o.long)).toContain('--state');
+    expect(buildProgram().commands.map((c) => c.name())).not.toContain('pull');
   });
 });
 

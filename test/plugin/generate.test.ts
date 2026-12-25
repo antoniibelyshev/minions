@@ -154,7 +154,7 @@ describe('generatePlugin', () => {
     const [base, a] = [defaults(), await gen()];
     const coord = await a.read('coordinator.md');
     expect(coord).toContain(`At most ${base.execution.maxActiveTasks} active tasks and ${base.execution.maxEngineers} concurrent engineers`);
-    expect(coord).toContain('minions pull');
+    expect(coord).not.toContain('minions pull');
 
     const hash = (g: Awaited<ReturnType<typeof gen>>) => g.files.find((f) => f.path.endsWith('coordinator.md'))!.sha256;
     const more = await gen({ ...base, execution: { ...base.execution, maxActiveTasks: 5, maxEngineers: 4 } });

@@ -1555,7 +1555,7 @@ export function register(program: Command): void {
     .action(action(async (out: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
       const w = await exportWorkspace(out, { base: (await getConfig()).git.baseBranch });
-      // The delivered/landed tasks' branches, so the host can name them minions/task-<id> (`minions pull`); best effort.
+      // The delivered/landed tasks' branches, so the host can name them minions/task-<id> (exportRepo); best effort.
       let tasks: TaskBranch[] = [];
       try {
         const b = await getBacklog();

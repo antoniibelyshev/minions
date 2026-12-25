@@ -389,7 +389,7 @@ minions/main. Your main has uncommitted changes, so I left it alone. When ready:
 **Publishing** plans from `minions/main` in the owner's repository; the bundle export before it goes. After a direct
 push, `publishCommit` (`src/host/publish.ts`) calls `fastForwardBase` from `pull.ts` to move the owner's checkout. For a
 checkout project it calls the landing's step 4, `moveMain()`, instead: the same six conditions, one implementation. The
-old call goes with `minions pull`.
+old call went with `minions pull` (task 21).
 
 ### Sandbox
 
@@ -1082,6 +1082,10 @@ change becomes its own task.
 - The command and its docs are gone; `untrackedInTheWay` lives in `team-base.ts`; publishing still works, with
   `moveMain()` as its only checkout step.
 - A leftover project without the layout gets a refusal that names the last CLI version able to migrate it.
+- Built: the refusal is at the publish step (`CLONE_LAYOUT_REFUSED` in `src/host/project.ts`, naming the commit
+  `LAST_CLONE_COMMIT`, since every version is 0.1.0). Other commands still accept such a project, because `upgrade --server`
+  needs its team started, and `setup` without a group or the hub still makes one. `untrackedInTheWay` is in
+  `src/runtime/team-base.ts`. `fastForwardBase` stays in `src/host/pull.ts` for `/update` of a linked checkout.
 
 **22. Remove the `--from-container` option.** Depends: 20. Size: src 45, tests 190.
 - The option, its request payload, the sync step of `upgrade` and the docs are gone; an old stored request with the

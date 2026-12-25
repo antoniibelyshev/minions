@@ -54,6 +54,15 @@ export const runtimeOf = (p: { runtime?: RuntimeKind }): RuntimeKind => (p.runti
 export const LAST_DOCKER_COMMIT = '410c1cbc5646a4e77f8d85f72e80920e9efb6b00';
 export const DOCKER_RUNTIME_REFUSED = 'This project was set up for Docker, which this minions version no longer supports.';
 
+/**
+ * A commit on main that can still move a project without `layout` onto the minions server (`upgrade --server`, with the
+ * bundle export and import it uses). The last known one; the refusal below names it.
+ */
+export const LAST_CLONE_COMMIT = 'a57cd68dac0fbf5d3284653d502cc79dfeeebe0d';
+export const CLONE_LAYOUT_REFUSED = 'its agents still work in a private clone, which this minions version no longer publishes from. '
+  + 'Move it onto the minions server: run `minions upgrade --server` in its repository. The last minions version able to do that is '
+  + `github:antoniibelyshev/minions#${LAST_CLONE_COMMIT} (npm install -g)`;
+
 /** The migration steps for a Docker project (docs/design/host-only-runtime.md, "Migration of a Docker project"). */
 export function dockerMigrationHint(projectId: string): string {
   const volumes = Object.values(volumeNames(projectId));

@@ -2,19 +2,18 @@
 // owner's branch to refs/remotes/minions/<branch>, ensureTeamRef() creates that ref, and moveMain() fast-forwards the
 // owner's branch when that is safe. swapTeamRef() lands on that ref (the integrator, its only writer). The shared
 // point and the last landed commit live in the runtime DB (teamRecord): callers pass them in and store what is returned.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { MinionsError } from '../core/errors.js';
-import { run } from '../core/exec.js';
+import { run, type RunResult } from '../core/exec.js';
 import { gateGit } from './git-hardening.js';
 import type { RuntimeDb } from './db.js';
 import { checkoutGit, land, type LandResult } from './integration.js';
 import { isolatedMergeTree, withEmptyHome, withIsolatedRepo } from './isolated-git.js';
 import { parseWorktreeList } from './worktree.js';
 import { HOST_GIT } from '../host/discovery.js';
-import { inTheWayList, untrackedInTheWay } from '../host/pull.js';
 
 export interface TeamState {
   /** The owner's branch (`main`). */
@@ -294,4 +293,33 @@ export async function moveMain(repo: string, o: { branch: string; to: string; ag
   } catch (e) {
     return wait(null, `${branch} was not moved: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
   }
+}
+
+/** `a, b, c` (the first five, then a count). */
+export const inTheWayList = (paths: string[]): string => `${paths.slice(0, 5).join(', ')}${paths.length > 5 ? ` and ${paths.length - 5} more` : ''}`;
+
+/**
+ * Paths the range `from..to` adds that already exist in the working tree `dir` and are not tracked at `from`: an
+ * untracked or ignored file (or directory) at an added path, or an untracked file where an added path needs a
+ * directory. A fast-forward would have to overwrite them. Unreadable diff: [] (the merge itself still refuses).
+ */
+export async function untrackedInTheWay(git: (args: string[]) => Promise<RunResult>, dir: string, from: string, to: string): Promise<string[]> {
+  const d = await git(['diff', '--name-only', '--no-renames', '--diff-filter=A', '-z', from, to]);
+  if (d.code !== 0) return [];
+  const exists = (p: string) => { try { return lstatSync(join(dir, p)); } catch { return null; } };
+  const hits = new Set<string>();
+  for (const path of d.stdout.split('\0').filter(Boolean)) {
+    if (exists(path)) { hits.add(path); continue; }
+    const parts = path.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const parent = parts.slice(0, i).join('/');
+      const st = exists(parent);
+      if (!st) break;
+      if (st.isDirectory()) continue;
+      // A file where the range needs a directory: an obstacle unless it is tracked at `from` (the range replaces it).
+      if ((await git(['cat-file', '-e', `${from}:${parent}`])).code !== 0) hits.add(parent);
+      break;
+    }
+  }
+  return [...hits].sort();
 }
