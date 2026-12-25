@@ -50,6 +50,7 @@ import { autostartPass } from './autostart.js';
 import { sleepPass } from './sleep.js';
 import { updatePass } from './update-pass.js';
 import { fileTasksPass, fleetPass } from './fleet-pass.js';
+import { readRuntime, tickReads, type TickReads } from './tick-reads.js';
 import { HUB_UPDATES, TopicHub, socketPathProblem } from './topic-hub.js';
 import { GENERAL_MENU, GeneralBot, handleGeneral, here, hereGroup } from './general.js';
 import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
@@ -145,13 +146,13 @@ export const fileStateStore: StateStore = {
 // ---------------------------------------------------------------- per-project operations
 
 /** `project`: the project.json loaded by this pass's projects() (realOps reads it from here; a new pass reloads it). */
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; intake?: boolean; topicId?: number; project?: ProjectJson }
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; sleeping?: boolean; intake?: boolean; topicId?: number; project?: ProjectJson }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
   projects(): Promise<PublisherProject[]>;
-  /** Open upgrade and publish requests (proposed, confirmed, failed), or null when the runtime cannot be reached. */
-  requests(p: PublisherProject): Promise<ChangeRequestView[] | null>;
+  /** Open upgrade and publish requests (proposed, confirmed, failed), or null when the runtime cannot be reached; `reads`: this tick's shared read. */
+  requests(p: PublisherProject, reads?: TickReads): Promise<ChangeRequestView[] | null>;
   mark(p: PublisherProject, id: string, status: 'confirmed' | 'applied' | 'failed' | 'rejected', detail: string): Promise<void>;
   /** Exports the agents' refs and plans publishing `sha` (default: the agents' current base head). */
   prepare(p: PublisherProject, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }>;
@@ -280,13 +281,13 @@ export class PublisherCore {
   }
 
   /** The publish pass for one project (the host service's first per-project pass). Never throws for the project's own problems. */
-  async scanOne(project: PublisherProject): Promise<void> {
+  async scanOne(project: PublisherProject, reads?: TickReads): Promise<void> {
     const st = await this.state.load();
     const cutoff = this.now().getTime() - PROMPT_TTL_MS;
     st.prompts = st.prompts.filter((p) => Date.parse(p.askedAt) >= cutoff);
     try {
       this.lastErrors.set(project.projectId, null);
-      await this.scanProject(st, project);
+      await this.scanProject(st, project, reads);
     } catch (e) {
       const msg = redact((e as Error).message ?? String(e)).slice(0, 300);
       this.lastErrors.set(project.projectId, msg);
@@ -295,8 +296,8 @@ export class PublisherCore {
     await this.state.save(st);
   }
 
-  private async scanProject(st: PublisherState, project: PublisherProject): Promise<void> {
-    const open = await this.o.ops.requests(project);
+  private async scanProject(st: PublisherState, project: PublisherProject, reads?: TickReads): Promise<void> {
+    const open = await this.o.ops.requests(project, reads);
     if (open === null) return; // runtime down: nothing to read, prompts stay
     const openIds = new Set(open.filter((r) => r.status === 'proposed' || (r.kind === 'publish' && r.status === 'confirmed')).map((r) => r.id));
     // A prompt whose request is no longer open (superseded, rejected elsewhere; an upgrade taken or applied on the host) loses its buttons.
@@ -477,7 +478,7 @@ export class PublisherCore {
   }
 
   /** The merge approval pass for one project: asks once per (task, head) that waits, retires questions that no longer apply. */
-  async scanApprovals(project: PublisherProject): Promise<void> {
+  async scanApprovals(project: PublisherProject, reads?: TickReads): Promise<void> {
     const mine = async () => ((await this.state.load()).approvals ?? []).filter((a) => a.projectId === project.projectId);
     const cutoff = this.now().getTime() - PROMPT_TTL_MS;
     for (const a of await mine()) {
@@ -486,7 +487,7 @@ export class PublisherCore {
       if (a.status === 'approving') await this.closeApproval(a, `${what}: the approval was interrupted; it may not be recorded. If the task still waits, approve it yourself. ${hostApprove(a)}`, true);
       else if (Date.parse(a.askedAt) < cutoff) await this.closeApproval(a, `${what}: this question expired; nothing was approved. ${hostApprove(a)}`, true);
     }
-    const waiting = await waitingApprovals(this.approvals, project);
+    const waiting = await waitingApprovals(this.approvals, project, reads);
     if (waiting === null) return; // runtime down: nothing to read, questions stay
     // Landed, approved on the host, or a new head: the old buttons stop working.
     for (const a of await mine()) {
@@ -638,14 +639,14 @@ export function realOps(): PublisherOps {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.intake ? { intake: true } : {}), ...(entry.topicId ? { topicId: entry.topicId } : {}), project: pj });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.sleeping ? { sleeping: true } : {}), ...(entry.intake ? { intake: true } : {}), ...(entry.topicId ? { topicId: entry.topicId } : {}), project: pj });
       }
       return out;
     },
-    async requests(p) {
+    async requests(p, reads) {
       const h = await runtimeHandle(await load(p));
       if (!h) return null;
-      const d = lastJson<{ requests?: ChangeRequestView[] }>(await h.exec(['minions', 'settings', 'requests', '--json']));
+      const d = lastJson<{ requests?: ChangeRequestView[] }>(await readRuntime(reads, p, 'requests', h.exec));
       if (!d) throw new MinionsError('INTERNAL', 'settings requests: unexpected output from the runtime');
       return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r && (r.kind === 'publish' || r.kind === 'upgrade') && typeof r.id === 'string');
     },
@@ -672,6 +673,8 @@ export interface PassContext {
   publisher: PublisherCore | null; log: (line: string) => void;
   /** Every project of this tick (set by runProjectPasses). */
   projects?: PublisherProject[];
+  /** The runtime reads the passes of this tick share (set by runProjectPasses). */
+  reads?: TickReads;
   /** Where slow work goes; absent: it runs inside the pass. */
   queue?: BackgroundQueue;
 }
@@ -696,7 +699,7 @@ export interface ProjectPass { name: string; run(project: PublisherProject, ctx:
 /** Requests: asks about new publish and upgrade requests. Off (nothing to do) until `minions auth publisher` is done. */
 export const publishPass: ProjectPass = {
   name: 'publish',
-  run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project); },
+  run: async (project, ctx) => { if (ctx.publisher) await ctx.publisher.scanOne(project, ctx.reads); },
 };
 
 /** Team watch: keeps the projects marked by `minions start` running (src/host/autostart.ts). */
@@ -725,8 +728,8 @@ export const markIn = (h: Exec, id: string, status: 'applied' | 'rejected', deta
 const ackIn = (h: Exec, id: string, text: string) => inRuntime(h, ['minions', 'notify', 'enqueue', '--key', `observation:${id}`, '--kind', 'status'], 'notify enqueue', text);
 
 /** Open observation requests the service files (proposed, not recorded by the terminal form). */
-export async function openObservations(h: Exec): Promise<ChangeRequestView[]> {
-  const d = await inRuntime<{ requests?: ChangeRequestView[] }>(h, ['minions', 'settings', 'requests'], 'settings requests');
+export async function openObservations(p: PublisherProject, h: Exec, reads?: TickReads): Promise<ChangeRequestView[]> {
+  const d = parseEnvelope<{ requests?: ChangeRequestView[] }>(await readRuntime(reads, p, 'requests', h.exec), 'settings requests');
   return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r?.kind === 'observation' && r.status === 'proposed' && r.payload?.via !== 'terminal');
 }
 
@@ -758,7 +761,7 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
       const o = d();
       const sh = await o.handle(project);
       if (!sh) return; // runtime down: read next pass
-      const open = await openObservations(sh);
+      const open = await openObservations(project, sh, ctx.reads);
       if (!open.length) return;
       const projects = await o.projects();
       for (const r of open) {
@@ -781,9 +784,10 @@ export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(),
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
+  const reads = tickReads();
   for (const project of projects) {
     for (const pass of passes) {
-      try { await pass.run(project, { ...ctx, projects }); } catch (e) {
+      try { await pass.run(project, { ...ctx, projects, reads }); } catch (e) {
         ctx.log(`host service: ${project.name}: ${pass.name} pass failed: ${redact((e as Error)?.message ?? String(e)).slice(0, 300)}`);
       }
     }

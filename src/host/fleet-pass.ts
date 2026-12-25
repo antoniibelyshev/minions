@@ -23,6 +23,7 @@ import { loadProjectJson } from './project.js';
 import { markIn, realOps, runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 import { collectStatusAll, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
+import { readRuntime } from './tick-reads.js';
 import { parseEnvelope } from './transfer.js';
 
 export const FLEET_REFRESH_MS = 3600_000;
@@ -117,7 +118,7 @@ export function fileTasksPass(deps: Partial<FileTaskDeps> = {}): ProjectPass {
     async run(project, ctx) {
       const sh = await d.handle(project);
       if (!sh) return;
-      const list = parseEnvelope<{ requests?: ChangeRequestView[] }>(await sh.exec(['minions', 'settings', 'requests', '--json']), 'settings requests').requests;
+      const list = parseEnvelope<{ requests?: ChangeRequestView[] }>(await readRuntime(ctx.reads, project, 'requests', sh.exec), 'settings requests').requests;
       const open = (Array.isArray(list) ? list : []).filter((r) => r?.kind === 'file-task' && r.status === 'proposed' && isChangeRequestId(r.id));
       if (!open.length) return;
       const projects = await d.projects();
