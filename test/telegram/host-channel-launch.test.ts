@@ -95,7 +95,7 @@ describe('host coordinator launch with the minions channel server', () => {
     const s = settingsOf(args);
     expect(s.permissions.allow).toContain('mcp__minions-telegram__reply');
     expect(s.permissions.allow.some((a) => a.startsWith('mcp__plugin_telegram'))).toBe(false);
-    expect(s.hooks!.PreToolUse).toEqual([expect.objectContaining({ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [expect.objectContaining({ command: TELEGRAM_HOOK_COMMAND })] })]);
+    expect(s.hooks!.PreToolUse).toEqual([expect.objectContaining({ matcher: MINIONS_TELEGRAM_HOOK_MATCHER, hooks: [expect.objectContaining({ command: TELEGRAM_HOOK_COMMAND })] }), expect.objectContaining({ matcher: 'Bash' })]);
     expect(s.enabledPlugins).toBeUndefined();
   });
 

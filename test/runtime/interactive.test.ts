@@ -17,6 +17,7 @@ import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../
 import { saveRegistry } from '../../src/host/registry.js';
 import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
+import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND } from '../../src/runtime/read-block.js';
 import { tmp } from './fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
@@ -108,6 +109,8 @@ describe('the terminal session launch', () => {
     expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
     const s = settingsOf(args);
     expect(s.hooks).toEqual({
+      PreToolUse: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PRE_READ_HOOK_COMMAND })] }],
+      PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PERMISSION_REQUEST_HOOK_COMMAND })] }],
       UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }],
       SessionStart: [{ hooks: [expect.objectContaining({ type: 'command', command: READY_HOOK_COMMAND })] }],
     });
@@ -138,8 +141,12 @@ describe('the terminal session launch', () => {
     expect(claude.env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION });
     for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
     expect(claude.args.join(' ')).not.toContain('--channels');
-    // The gateway sends the notifications: only the ready signal.
-    expect(settingsOf(claude.args).hooks).toEqual({ SessionStart: [{ hooks: [expect.objectContaining({ command: READY_HOOK_COMMAND })] }] });
+    // The gateway sends the notifications: no notices hook.
+    expect(settingsOf(claude.args).hooks).toEqual({
+      PreToolUse: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PRE_READ_HOOK_COMMAND })] }],
+      PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PERMISSION_REQUEST_HOOK_COMMAND })] }],
+      SessionStart: [{ hooks: [expect.objectContaining({ command: READY_HOOK_COMMAND })] }],
+    });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
   });
 

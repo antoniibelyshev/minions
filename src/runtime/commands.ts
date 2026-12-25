@@ -23,6 +23,7 @@ import { delegateToRuntime, invalidConfigWarning } from '../host/delegate.js';
 import { outsideRepo, projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
+import { startReadBlockCount } from './read-block.js';
 import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
@@ -1198,6 +1199,10 @@ export function register(program: Command): void {
     .action(async () => { await runHook('pre-file', async () => { throw new Error('pre-file needs no runtime context'); }); exitHook(); });
   hook.command('pre-ssh').description('PreToolUse(Bash) hook: a call to one of coordinator.sshHosts in a form that would stay sandboxed is refused with the form to use')
     .action(async () => { await runHook('pre-ssh', async () => ({ sshHosts: (await getConfig()).coordinator?.sshHosts ?? [] })); exitHook(); });
+  hook.command('pre-read').description('PreToolUse(Bash) hook of sandboxed sessions: a relative path read after cd is refused with the form to use')
+    .action(async () => { await runHook('pre-read', async () => { throw new Error('pre-read needs no runtime context'); }); exitHook(); });
+  hook.command('permission-request').description('PermissionRequest(Bash) hook of the sandboxed terminal session: counts the prompts the read block may have caused')
+    .action(async () => { await runHook('permission-request', async () => ({ db: getDb() })); exitHook(); });
   hook.command('pre-telegram').description('PreToolUse(Telegram tools) hook: only the coordinator itself may use them, never a subagent')
     .action(async () => { await runHook('pre-telegram', hookLoader); exitHook(); });
   hook.command('session-start').description('SessionStart hook of the terminal session: records that Claude Code got past its startup prompts')
@@ -1256,6 +1261,7 @@ export function register(program: Command): void {
           } catch (e) { l(`minions: process-run recovery failed: ${(e as Error).message.slice(0, 300)}`); open = openRunsSync(runtimePaths().state); }
           // Coordinator token tracking (task-57.1): the previous session's last turns, from its transcript, and why it ended.
           try { completeOpenSessions({ db: getDb(), config: c }); } catch { /* best-effort */ }
+          if (runtimeMode() === 'host-runtime' && c.coordinator?.sandbox !== false) startReadBlockCount(getDb());
           // Restart/crash recovery: drop the scratch dirs of leases that ended (active ones, and unreaped runs, keep theirs).
           await sweepScratchOnStart(getDb(), runtimePaths(), l, open);
         },
