@@ -24,6 +24,7 @@ import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProje
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
+import { formatMigrate, migrateToServer, realMigrateDeps } from './migrate-server.js';
 import { realStatusAllOps } from './status-all.js';
 import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
@@ -427,10 +428,17 @@ export function register(program: Command): void {
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
-    .action(action(async (o: UpgradeFlags & { all?: boolean }, cmd: Command) => {
+    .addOption(new Option('--server', 'move this project onto the minions server').hideHelp())
+    .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text> [--sync [branch]]`.');
+      }
+      if (o.server) {
+        if (Object.keys(o).some((k) => k !== 'server' && k !== 'dryRun')) throw new MinionsError('PRECONDITION', '--server goes with no other option of `upgrade` than --dry-run.');
+        const project = await loadHostProject((await projectForPath(process.cwd())).projectId);
+        emit(await migrateToServer(project, realMigrateDeps(project, { confirm, log: (m) => say(json, m) }), { dryRun }), { json, human: formatMigrate });
+        return;
       }
       const outside = await outsideRepo();
       const fleet = !!o.all || outside;
