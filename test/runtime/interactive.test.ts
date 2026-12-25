@@ -17,6 +17,7 @@ import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../
 import { saveRegistry } from '../../src/host/registry.js';
 import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
+import { PERMISSION_REQUEST_HOOK_COMMAND, PRE_READ_HOOK_COMMAND } from '../../src/runtime/read-block.js';
 import { tmp } from './fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
@@ -91,6 +92,10 @@ function tmuxRunner() {
 }
 
 const group = (command: string) => ({ hooks: [expect.objectContaining({ type: 'command', command })] });
+const readBlockHooks = {
+  PreToolUse: [{ matcher: 'Bash', ...group(PRE_READ_HOOK_COMMAND) }],
+  PermissionRequest: [{ matcher: 'Bash', ...group(PERMISSION_REQUEST_HOOK_COMMAND) }],
+};
 /** The terminal session's hooks with and without Telegram. */
 const sessionHooks = { SessionStart: [group(READY_HOOK_COMMAND)], Stop: [group(TURN_END_HOOK_COMMAND)], Notification: [{ matcher: 'idle_prompt', ...group(TURN_END_HOOK_COMMAND) }] };
 
@@ -112,6 +117,7 @@ describe('the terminal session launch', () => {
     expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
     const s = settingsOf(args);
     expect(s.hooks).toEqual({
+      ...readBlockHooks,
       UserPromptSubmit: [group(TURN_START_HOOK_COMMAND), group(NOTICES_HOOK_COMMAND)], ...sessionHooks,
     });
     // Fail open: a broken hook never blocks the owner's prompt.
@@ -143,8 +149,8 @@ describe('the terminal session launch', () => {
     expect(claude.env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION });
     for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
     expect(claude.args.join(' ')).not.toContain('--channels');
-    // The gateway sends the notifications: only the ready signal and the turn marker.
-    expect(settingsOf(claude.args).hooks).toEqual({ UserPromptSubmit: [group(TURN_START_HOOK_COMMAND)], ...sessionHooks });
+    // The gateway sends the notifications: no notices hook.
+    expect(settingsOf(claude.args).hooks).toEqual({ ...readBlockHooks, UserPromptSubmit: [group(TURN_START_HOOK_COMMAND)], ...sessionHooks });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
   });
 

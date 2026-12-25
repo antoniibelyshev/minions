@@ -50,15 +50,15 @@ export type RuntimeKind = 'docker' | 'host';
 /** 'host' only for an explicit "host" (H2): a missing field means a project set up for Docker. */
 export const runtimeOf = (p: { runtime?: RuntimeKind }): RuntimeKind => (p.runtime === 'host' ? 'host' : 'docker');
 
-/** The last minions release that runs projects in Docker (the migration steps need it). */
-export const LAST_DOCKER_VERSION = '0.1.0';
+/** The last commit on main that runs projects in Docker, the parent of the F-1 merge 03b00664a (the migration steps need it). */
+export const LAST_DOCKER_COMMIT = '410c1cbc5646a4e77f8d85f72e80920e9efb6b00';
 export const DOCKER_RUNTIME_REFUSED = 'This project was set up for Docker, which this minions version no longer supports.';
 
 /** The migration steps for a Docker project (docs/design/host-only-runtime.md, "Migration of a Docker project"). */
 export function dockerMigrationHint(projectId: string): string {
   const volumes = Object.values(volumeNames(projectId));
   return [
-    `Move it to the host runtime with the last Docker-capable release, from the repository checkout: npm install -g minions@${LAST_DOCKER_VERSION};`,
+    `Move it to the host runtime with the last Docker-capable release, from the repository checkout: npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#${LAST_DOCKER_COMMIT};`,
     'minions pause --drain (wait until `minions status` shows no active workers); minions pull; minions export --state (note the archive path);',
     'minions down; switch the project to the host runtime (the command is in docs/design/host-only-runtime.md, "Migration of a Docker project"); minions start --no-attach; minions import --state <archive>; minions resume.',
     'Then install this release again and run `minions upgrade`.',

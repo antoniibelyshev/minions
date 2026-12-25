@@ -1,12 +1,19 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorSettings, runCoordinator } from '../../src/runtime/coordinator.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { bypassAccepted, ownFolders, prepareStartup, trustFolders } from '../../src/runtime/startup-prompts.js';
 import { defaults } from '../helpers.js';
+
+// Runs before each attempt to take the lock, so a test can act as another process between the two reads.
+const hook = vi.hoisted(() => ({ beforeLock: undefined as (() => void) | undefined }));
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, mkdir: ((path: string, ...rest: []) => { if (path.endsWith('.lock')) hook.beforeLock?.(); return fs.mkdir(path, ...rest); }) as typeof fs.mkdir };
+});
 
 let root: string, paths: { workspace: string; state: string; repo: string }, env: NodeJS.ProcessEnv, file: string;
 beforeEach(() => {
@@ -16,7 +23,7 @@ beforeEach(() => {
   env = { CLAUDE_CONFIG_DIR: join(root, 'claude'), HOME: join(root, 'home') };
   file = join(root, 'claude', '.claude.json');
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => { hook.beforeLock = undefined; vi.unstubAllGlobals(); rmSync(root, { recursive: true, force: true }); });
 
 const trusted = (f = file) => Object.entries((JSON.parse(readFileSync(f, 'utf8')) as { projects: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects)
   .filter(([, p]) => p.hasTrustDialogAccepted).map(([k]) => k).sort();
@@ -66,6 +73,39 @@ describe('trusted folders', () => {
     await expect(trustFolders([paths.state], env)).rejects.toThrow(/EEXIST/);
     expect(readFileSync(file, 'utf8')).toBe('{}');
     expect(existsSync(`${file}.lock`)).toBe(true); // another process holds it
+  });
+
+  it('writes nothing when another launch trusted the folders before it got the lock', async () => {
+    writeFileSync(file, '{}');
+    const theirs = JSON.stringify({ projects: { [paths.state]: { hasTrustDialogAccepted: true } } }); // not our formatting
+    hook.beforeLock = () => writeFileSync(file, theirs);
+    expect(await trustFolders([paths.state], env)).toBe(false);
+    expect(readFileSync(file, 'utf8')).toBe(theirs);
+    expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  const staleLock = () => {
+    mkdirSync(`${file}.lock`, { recursive: true });
+    const old = new Date(Date.now() - 31_000);
+    utimesSync(`${file}.lock`, old, old);
+  };
+
+  it('breaks a lock its holder left behind', async () => {
+    writeFileSync(file, '{}');
+    staleLock();
+    expect(await trustFolders([paths.state], env)).toBe(true);
+    expect(trusted()).toEqual([paths.state]);
+    expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
+  it('gives up on a lock that comes back after it was broken', async () => {
+    writeFileSync(file, '{}');
+    vi.stubGlobal('setTimeout', (f: () => void) => setImmediate(f)); // no real waiting
+    let absent = 0;
+    hook.beforeLock = () => { if (!existsSync(`${file}.lock`)) absent++; staleLock(); };
+    await expect(trustFolders([paths.state], env)).rejects.toThrow(/EEXIST/);
+    expect(absent).toBe(2); // before the first attempt, and after the one removal
+    expect(readFileSync(file, 'utf8')).toBe('{}');
   });
 });
 

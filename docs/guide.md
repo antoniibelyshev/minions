@@ -452,17 +452,19 @@ The old bot answers again, and the work done since the move is in the old clone.
 
 ## Publishing
 
-The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat, or in General once you [bound a group](#one-telegram-group-for-every-project)):
+The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat, or in General once you [bound a group](#one-telegram-group-for-every-project)), or through [telegram-hub](#one-bot-for-every-project-telegram-hub) in the server's topic **fleet**:
 
 > Publish 4 commits (tasks task-12, task-13) to main at 3f2a9c1?  [Publish] [Not now]
 
 The message also shows the project, the remote, how it will be published, the full commit SHA, the newest commit subjects and the coordinator's summary (quoted as the coordinator's words). The commit count, base and SHA are computed by the publisher from git, never taken from the request. One tap on **Publish** pushes exactly that commit; **Not now** drops the request (the coordinator asks again with the next batch). You can also send `/publish <project>` to the bot at any time to be asked about the agents' current base, and `/publish` lists the projects.
 
-**Set it up once per Mac** (it serves every registered project): `minions setup` offers it when the project has a git remote, or run `minions auth publisher`:
+**Set it up once per Mac** (it serves every registered project): `minions setup` offers it when the project has a git remote, or run `minions auth publisher`. With a bot of its own:
 
 1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable, unless you want to [bind a group](#one-telegram-group-for-every-project).
 2. `minions defaults set telegram.owner <your numeric Telegram user id>` if you have not (`@userinfobot` tells you the id). Only presses from that account count.
 3. `minions auth publisher` stores the token (hidden prompt or `--stdin`; Keychain, Secret Service or a 0600 file) and installs the publisher service: a launchd agent on macOS, a systemd user unit on Linux. Then send `/start` to the new bot so it can message you.
+
+**If you run telegram-hub**, run `minions auth publisher --hub` instead. Steps 1 and 2 do not apply: there is no second bot to create, and `telegram.owner` is not needed because the hub has one paired account. The command stores a hub key in place of the bot token and installs the same service; there is no `/start` to send. The server becomes the hub project `fleet`, and publish questions arrive in its topic. See [One bot for every project](#one-bot-for-every-project-telegram-hub), also for what happens to projects with a topic in a group.
 
 In a repository, `minions doctor` reports the `publish*` checks: the remote, the token, the owner id, the service, and whether the running service can authenticate a push. Without an `origin` remote it reports only that publishing is unavailable. Outside a repository it checks the minions server itself, whatever the projects' remotes: whether the service is installed and running (`server.service`), its last heartbeat (`server.heartbeat`), the stored credential (`server.credential`), and the mode (`server.mode`: its own bot with the owner and group, or telegram-hub).
 

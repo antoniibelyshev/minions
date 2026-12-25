@@ -106,7 +106,7 @@ describe('coordinator command', () => {
     const c = await buildCoordinatorCommand(cfg, paths);
     expect(c.cmd).toBe('tmux');
     expect(c.args).toEqual(['-u', 'new-session', '-A', '-s', 'coordinator', '-c', join(root, 'ws', 'repo'), '--', 'minions', 'coordinator', 'run']);
-    expect((await buildCoordinatorCommand(cfg, paths, { detached: true })).args.slice(0, 3)).toEqual(['-u', 'new-session', '-d']);
+    expect((await buildCoordinatorCommand(cfg, paths, { detached: true })).args).toEqual(c.args.map((a) => (a === '-A' ? '-d' : a)));
     const cc = await buildClaudeCommand(cfg, paths);
     expect(cc.cmd).toBe('claude');
     const claude = cc.args;

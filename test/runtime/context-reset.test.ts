@@ -113,9 +113,10 @@ describe('handoff file (capped, redacted, replaced on write)', () => {
     await writeHandoff({ db, path }, 'keep me');
     await expect(writeHandoff({ db, path }, 'x'.repeat(HANDOFF_MAX_BYTES + 1))).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/4097 bytes; the cap is 4096\. The previous handoff is kept/) });
     // Multi-byte text counts in bytes, not characters.
-    await expect(writeHandoff({ db, path }, 'é'.repeat(2049))).rejects.toMatchObject({ code: 'PRECONDITION' });
+    await expect(writeHandoff({ db, path }, 'é'.repeat(2048) + 'a')).rejects.toMatchObject({ code: 'PRECONDITION' });
     expect((readHandoff(path) as { text: string }).text).toBe('keep me');
     expect((await writeHandoff({ db, path }, 'y'.repeat(HANDOFF_MAX_BYTES))).bytes).toBe(4096); // exactly at the cap
+    expect((await writeHandoff({ db, path }, 'é'.repeat(2048))).bytes).toBe(4096);
     await expect(writeHandoff({ db, path }, ' \n\t ')).rejects.toMatchObject({ code: 'PRECONDITION', message: 'The handoff is empty.' });
   });
 
@@ -137,7 +138,8 @@ describe('handoff file (capped, redacted, replaced on write)', () => {
     ].join('\n');
     const r = await writeHandoff({ db, path }, note);
     const stored = readFileSync(path, 'utf8');
-    for (const s of secrets) expect(stored, s).not.toContain(s);
+    const events = db.all<{ data_json: string }>('SELECT data_json FROM events').map((e) => e.data_json).join('');
+    for (const s of secrets) for (const text of [stored, events]) expect(text, s).not.toContain(s);
     expect(r.redactions).toBeGreaterThanOrEqual(8);
     expect(stored).toContain('total 1.2M tokens; token budget 5M');
     expect(stored).toContain('https://bob:[REDACTED]@example.com');
@@ -395,6 +397,7 @@ describe('self-restart (coordinator restart --detach)', () => {
     expect(() => scheduleDetachedRestart({ activeLeases: () => [{ id: 'lease-1' }], drain: () => null, log: join(dir, 'logs', 'context-reset.log'), cwd: dir, spawn: f.spawn }, { recover: true }))
       .toThrow(expect.objectContaining({ code: 'PRECONDITION', message: 'Coordinator restart refused: 1 active worker lease(s) (lease-1).' }));
     expect(f.calls).toHaveLength(0);
+    expect(existsSync(join(dir, 'logs'))).toBe(false); // refused before anything was opened
   });
 
   it('refuses in-band during a drain (no leases) and opens/spawns nothing; --force passes through to the detached restart', () => {
@@ -489,30 +492,6 @@ describe('Telegram survives a restart (pairing, inbound queue, outbox)', () => {
 });
 
 describe('edge cases (tester, task-45)', () => {
-  it('handoff cap is in bytes: multi-byte text exactly at the cap is stored, one byte over is refused', async () => {
-    const db = freshDb();
-    const path = join(tmp('minions-handoff-'), 'coordinator-handoff.json');
-    const atCap = 'é'.repeat(HANDOFF_MAX_BYTES / 2); // 2 bytes each
-    expect((await writeHandoff({ db, path }, atCap)).bytes).toBe(HANDOFF_MAX_BYTES);
-    expect((readHandoff(path) as { text: string }).text).toBe(atCap);
-    await expect(writeHandoff({ db, path }, atCap + 'a')).rejects.toMatchObject({ code: 'PRECONDITION' });
-    await expect(writeHandoff({ db, path }, '€'.repeat(1366))).rejects.toMatchObject({ code: 'PRECONDITION' }); // 4098 bytes
-    expect((readHandoff(path) as { text: string }).text).toBe(atCap); // previous kept
-  });
-
-  it('a secret embedded in normal text is masked, the cap applies to the redacted text, and the DB never sees it', async () => {
-    const db = freshDb();
-    const path = join(tmp('minions-handoff-'), 'coordinator-handoff.json');
-    const key = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789';
-    const note = `Owner said the deploy (see task-4) failed; they pasted ${key} in chat, then asked about spend.`;
-    const r = await writeHandoff({ db, path }, note);
-    expect(r.redactions).toBeGreaterThanOrEqual(1);
-    const stored = readFileSync(path, 'utf8');
-    expect(stored).not.toContain(key);
-    expect(stored).toContain('then asked about spend.');
-    expect(db.all<{ data_json: string }>("SELECT data_json FROM events").map((e) => e.data_json).join('')).not.toContain(key);
-  });
-
   it('a missing, unreadable or throwing transcript falls back (no throw, context unavailable)', () => {
     const db = freshDb();
     const cfg = withReset({ enabled: true, afterDelivery: false, handoffs: null });
@@ -546,22 +525,5 @@ describe('edge cases (tester, task-45)', () => {
     expect(off.due).toBe(false);
     expect(off.steps).toBeUndefined();
     expect(off.blockers[0]).toMatch(/off/);
-  });
-
-  it('detach refuses when a lease became active after the check; --force is the only bypass', () => {
-    const db = freshDb();
-    session(db);
-    delivered(db, 'task-1', 'lease-r1');
-    expect(check(db, defaults()).due).toBe(true);
-    addLease(db, 'lease-late', 'task-2'); // a worker starts between the check and the restart
-    const calls: string[][] = [];
-    const spawn: DetachedSpawn = (_c, args) => { calls.push(args); return { pid: 1, unref: () => undefined, on: () => undefined }; };
-    const dir = tmp('minions-detach-');
-    const deps = { activeLeases: () => db.activeLeases(), drain: () => db.drain(), log: join(dir, 'l.log'), cwd: dir, spawn };
-    expect(() => scheduleDetachedRestart(deps, { recover: true })).toThrow(expect.objectContaining({ code: 'PRECONDITION', message: expect.stringContaining('lease-late') }));
-    expect(calls).toHaveLength(0);
-    expect(existsSync(join(dir, 'l.log'))).toBe(false); // refused before anything was opened
-    scheduleDetachedRestart(deps, { recover: true, force: true });
-    expect(calls[0]).toEqual(['coordinator', 'restart', '--recover', '--force']);
   });
 });

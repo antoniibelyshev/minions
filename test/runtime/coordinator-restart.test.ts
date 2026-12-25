@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorRestartRecorder, register } from '../../src/runtime/commands.js';
 import {
-  buildClaudeCommand, buildCoordinatorCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, syncCoordinator, type SpawnLike,
+  buildClaudeCommand, buildTerminalCommand, channelServerLaunch, RECOVERY_PROMPT, restartCoordinator, runCoordinator, syncCoordinator, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import type { TelegramProbeReport } from '../../src/telegram/probe.js';
 import { hostChannelServerProbe } from '../../packages/telegram-channel/src/index.js';
@@ -152,14 +152,6 @@ describe('recovery prompt with Telegram enabled', () => {
     const args = await tgClaude();
     expect(args).not.toContain('--');
     expect(args.at(-2)).toBe('--settings');
-  });
-
-  it('attached and detached tmux argv without recover are unchanged', async () => {
-    const paths = layout();
-    const attached = await buildCoordinatorCommand(defaults(), paths);
-    expect(attached.args).toEqual(['-u', 'new-session', '-A', '-s', 'coordinator', '-c', paths.repo, '--', 'minions', 'coordinator', 'run']);
-    const detached = await buildCoordinatorCommand(defaults(), paths, { detached: true });
-    expect(detached.args).toEqual(['-u', 'new-session', '-d', '-s', 'coordinator', '-c', paths.repo, '--', 'minions', 'coordinator', 'run']);
   });
 });
 
