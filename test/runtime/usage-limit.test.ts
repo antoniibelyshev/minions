@@ -8,11 +8,14 @@ import { DISPATCH_HOLDER, Dispatcher, dispatchRunDir, readHolds, type DispatchHo
 import { claimWithBrief, submitResult } from '../../src/runtime/handoff.js';
 import { pending } from '../../src/runtime/outbox.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
-import { limitInLog, limitNotice, noteUsageLimit, resetTime, usageLimitPause, usageLimitText } from '../../src/runtime/usage-limit.js';
+import { limitInLog, limitNotice, noteUsageLimit as noteIn, resetTime, usageLimitPause, usageLimitText } from '../../src/runtime/usage-limit.js';
 import { commitFile, makeDbEnv, makeDefaultEnv, result } from './fixtures.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
 const NOTICE = "You've hit your 5-hour limit · resets 6pm (Europe/Oslo)";
+/** With a configured zone no test machine is in, so a backoff shown in the machine's zone fails everywhere. */
+const ZONE = 'Asia/Kathmandu';
+const noteUsageLimit = (db: Parameters<typeof noteIn>[0], text: string, by: Parameters<typeof noteIn>[2], now: Date, written?: Date) => noteIn(db, text, by, now, ZONE, written);
 const at = (iso: string) => new Date(iso);
 const T1754 = at('2026-12-23T16:54:00Z'); // 17:54 in Oslo
 const jsonl = (...events: unknown[]) => events.map((e) => JSON.stringify(e)).join('\n') + '\n';
@@ -103,6 +106,17 @@ describe('the pause', () => {
     expect(pending(db, { includeWaiting: true })).toHaveLength(2);
   });
 
+  it('shows a backoff in the zone of the notice, else of the episode, else the configured one', () => {
+    const none = "You've hit your weekly limit";
+    const text = (db: Parameters<typeof noteIn>[0], notice: string, now: Date) => usageLimitText(noteUsageLimit(db, notice, session(), now), now);
+    const { db } = makeDbEnv();
+    expect(text(db, none, T1754)).toBe('usage limit, resumes at 22:54 (Asia/Kathmandu)');
+    expect(text(db, NOTICE, at('2026-12-23T17:09:20Z'))).toBe('usage limit, resumes at 18:39 (Europe/Oslo)'); // just passed
+    expect(text(db, none, at('2026-12-23T17:39:40Z'))).toBe('usage limit, resumes at 19:39 (Europe/Oslo)');
+    expect(text(db, none, at('2026-12-23T23:00:00Z'))).toBe('usage limit, resumes at 05:00 (Asia/Kathmandu)'); // a new episode
+    expect(text(makeDbEnv().db, "You've hit your limit · resets 6pm (Mars/Base)", T1754)).toBe('usage limit, resumes at 22:54 (Asia/Kathmandu)');
+  });
+
   it('a notice found late counts from when it was written: over by now, it pauses nothing and undoes no pause', () => {
     const { db } = makeDbEnv();
     const unreadable = "You've hit your weekly limit";
@@ -185,6 +199,13 @@ describe('the dispatcher', () => {
     expect([s.env.backlog.status('task-1'), s.env.backlog.status('task-2')]).toEqual(['delivered', 'delivered']);
     expect(s.launches.filter((l) => l.stage.taskId === 'task-1').map((l) => [l.stage.role, l.claim.attempt])).toEqual([['engineer', 1], ['engineer', 1], ['reviewer', 1]]);
     expect([s.notified, readHolds(s.env.db), s.env.db.repairCycles('task-1')]).toEqual([[], {}, 0]);
+  });
+
+  it('a limit without a reset time is shown in routine.timezone', async () => {
+    const s = setup([{ log: jsonl(said("You've hit your weekly limit")) }]);
+    s.env.config.routine = { timezone: ZONE };
+    s.env.backlog.add({ id: 'task-1' });
+    expect((await s.drive(s.make())).blocked).toMatch(/resumes at 22:54 \(Asia\/Kathmandu\)/);
   });
 
   it('a worker that quotes the notice and submits nothing is held as before, and nothing pauses', async () => {

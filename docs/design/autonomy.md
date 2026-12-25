@@ -1201,7 +1201,8 @@ two sessions that were to decide about them. The limit reset 6 minutes later, bu
   is no repair cycle. It still counts as a claim for an owner budget set in attempts. A session's unanswered messages go
   back to its inbox, and its exit is no crash. Claude may answer several messages in one turn; they count as
   answered once the session has been silent for 10 seconds after a turn. A limit before that can deliver them twice.
-- **Shown** as `usage limit, resumes at HH:MM` in `minions status`. The owner gets one message per pause; a retry that hits
+- **Shown** as `usage limit, resumes at HH:MM (zone)` in `minions status`: the zone the notice names; for a wait without a
+  stated reset else the episode's, else `routine.timezone`. The owner gets one message per pause; a retry that hits
   the limit again at once without a new reset time sends none. Each stop is an event `usage-limit`.
 - **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
   reset.

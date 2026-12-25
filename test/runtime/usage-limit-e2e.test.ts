@@ -119,7 +119,7 @@ it.each(['message', 'error-exit'])('a worker and a decision session hit the limi
   clearHold(db, 'task-1', 'the session decided: run it again'); // what the session's `work autopilot resume` does
   await drive(d);
   show(`minions status: ${status()}`);
-  expect(status()).toMatch(/resumes at 18:31/); // the second limit, its reset time just passed: 30 min
+  expect(status()).toBe('usage limit, resumes at 18:31 (Europe/Oslo)'); // the second limit, its reset time just passed: 30 min
   now = new Date('2026-12-23T17:32:00Z');
   show('--- the clock passes the backoff ---');
   await drive(d);
