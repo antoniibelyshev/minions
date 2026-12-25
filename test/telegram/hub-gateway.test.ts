@@ -1,6 +1,6 @@
 // The gateway on telegram-hub (src/telegram/hub-gateway.ts, hub-client.ts): one shared bot in place of a bot of its own.
 // The hub is an in-memory stand-in behind `fetch`; it keeps an event until it is acknowledged, like the real one.
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { redact } from '../../src/core/output.js';
@@ -131,15 +131,24 @@ describe('connecting a project', () => {
   };
   const connect = () => connectHubProject({ name: 'demo', path: '/repo/demo', env: { TELEGRAM_HUB_DIR: state }, fetch: hub.fetch });
 
-  it('registers the repository with the admin key and returns the project key', async () => {
-    setUp();
-    expect(await connect()).toEqual({ credential: KEY, project: 'demo', bot: 'hub_bot', paired: true });
+  it.each([['{}', KEY], ['{"port":5000}', `${KEY}:5000`]])('registers the repository with the admin key and returns the project key, with a port that is not the default one (%s)', async (config, credential) => {
+    setUp(config);
+    expect(await connect()).toEqual({ credential, project: 'demo', bot: 'hub_bot', paired: true });
     expect(hub.calls[0]).toMatchObject({ method: 'POST', path: 'admin/projects', auth: 'Bearer admin-key', body: { name: 'demo', path: '/repo/demo' } });
     expect(hub.calls[1]).toMatchObject({ path: 'project', auth: `Bearer ${KEY}` });
   });
-  it('keeps a port that is not the default one with the key', async () => {
-    setUp('{"port":5000}');
-    expect((await connect()).credential).toBe(`${KEY}:5000`);
+  it.each([false, undefined])('for a team, refuses a project already at the path, unless the team stores its key (the hub says created: %s)', async (created) => {
+    setUp();
+    const file = join(state, 'keys', 'demo.key');
+    const team = (name: string, botId?: string) => connectHubProject({ name, path: '/repo/demo', team: { botId }, env: { TELEGRAM_HUB_DIR: state }, fetch: hub.fetch });
+    const answer = (was?: boolean) => { hub.on = (c) => (c.path === 'admin/projects' ? (writeFileSync(file, KEY), { status: 200, body: { name: 'demo', created: was } }) : undefined); };
+    answer(created);
+    // An app's project, also when it is named like the folder.
+    for (const [name, botId] of [['demo'], ['other'], ['demo', 'hub:00000000']] as const) await expect(team(name, botId)).rejects.toMatchObject({ code: 'CONFLICT', message: expect.stringMatching(/"demo" at \/repo\/demo.*consumer/), hint: expect.stringContaining('--hub-project <name>') });
+    expect((await team('demo', checkTelegramCredential(KEY).botId)).credential).toBe(KEY); // the team's own
+    rmSync(file);
+    answer(created === undefined ? undefined : true);
+    expect((await team('demo')).credential).toBe(KEY); // fresh: the hub writes its key now
   });
   it('says what to do when the hub is not set up or not running', async () => {
     await expect(connect()).rejects.toMatchObject({ hint: 'Run `telegram-hub setup` first.' });

@@ -76,6 +76,8 @@ export interface SetupOptions {
   io?: WizardIO;
   /** Tokens read from stdin by the CLI (never from argv). */
   tokens?: { telegram?: string };
+  /** --hub-project: the team's name on telegram-hub (new-project.ts connectTeam). */
+  hubProject?: string;
   runtime: SetupRuntime;
   runner?: Runner;
   fetch?: Fetch;
@@ -223,6 +225,9 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   if (interactive) say('\n== Project ==');
   // With a bound group, or a server on telegram-hub, a new project is one of the minions server's (new-project.ts): checkout layout and a topic.
   const onHub = await publisherOnHub();
+  if (opts.hubProject !== undefined && !onHub) {
+    throw new MinionsError('PRECONDITION', '--hub-project: the minions server is not on telegram-hub, so setup does not register the project there.', 'Omit it, and connect the project afterwards with `minions auth telegram --hub --hub-project <name>`.');
+  }
   const group = onHub || !!(await loadDefaults()).telegram?.group;
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
@@ -278,7 +283,19 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       const cred = await readPublisherToken();
       if (!cred) throw new MinionsError('PRECONDITION', 'The bot of the group has no stored token.', 'Run `minions auth publisher`.');
       const errors = { auth: { message: 'Telegram rejected the token of the group\'s bot.', hint: 'Store it again with `minions auth publisher`.' }, conflict: { message: 'Another process polls the bot.', hint: 'Try again.' } };
-      const link = await createTopic(onHub ? null : new BotApi({ token: cred.token, fetch: opts.fetch, errors }), projectId, basename(project.repoPath));
+      const folder = basename(project.repoPath);
+      const api = onHub ? null : new BotApi({ token: cred.token, fetch: opts.fetch, errors });
+      // The hub project at the repository's path may be an app's: the owner is asked for the team's own name.
+      const topic = async (): Promise<string> => {
+        for (let hubProject = opts.hubProject, i = 1; ; i++) {
+          try { return await createTopic(api, projectId, folder, hubProject); } catch (e) {
+            if (!onHub || !interactive || !(e instanceof MinionsError && e.code === 'CONFLICT') || i >= TOKEN_TRIES) throw e;
+            say(`  ${e.message}`);
+            hubProject = (await io!.ask('Name of the team\'s own telegram-hub project', `${folder}-minions`)).trim();
+          }
+        }
+      };
+      const link = await topic();
       if (!had) channel = telegramChannel;
       step({ id: 'telegram', status: had ? 'kept' : 'done', detail: `the project's topic: ${link}${opts.tokens?.telegram ? unused('telegram') : ''}` });
     } catch (e) {

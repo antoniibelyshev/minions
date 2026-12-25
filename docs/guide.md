@@ -684,6 +684,8 @@ minions channel set auto           # only if the command says the channel is "te
 minions down && minions start
 ```
 
+If the repository already is a hub project, for example because its app uses telegram-hub, the team must not share that project's topic and key, so the command refuses. Give the team a name of its own: `minions auth telegram --hub --hub-project <name>`, and repeat the option whenever you run the command again. `minions setup` asks for the name, or takes the same option.
+
 There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe`, `/dashboard` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
 
 The minions server can use the same bot, instead of a publisher bot and a group:
