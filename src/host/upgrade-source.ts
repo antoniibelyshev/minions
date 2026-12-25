@@ -3,9 +3,6 @@
 //         rebuilds/reinstalls, or prints the exact command and stops before the container steps.
 // Decision record: docs/design/bootstrap.md, "Upgrade from the container".
 //
-// - syncFromContainer has no caller left (minions-server.md task 23 removes it). It only ever moves a host branch
-//   forward: `merge --ff-only` where it is checked out, else `update-ref <ref> <new> <old>`; a dirty tree or a
-//   divergence refuses with the reason and changes nothing.
 // - The running CLI never continues on a package it just replaced: after a rebuild/reinstall the rest of
 //   the upgrade is handed off to the newly installed CLI (a fresh process). Kinds where npm cannot
 //   replace the install in place (git-URL installs, unknown installs) are never reinstalled here: the
@@ -19,147 +16,14 @@ import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
 import { MinionsError } from '../core/errors.js';
 import { run, type RunResult } from '../core/exec.js';
 import { backupInstalledCli } from './cli-backup.js';
-import { HOST_GIT } from './discovery.js';
-import { TRACKED_STATUS } from './pull.js';
-import { inTheWayList, untrackedInTheWay } from '../runtime/team-base.js';
 import type { Runner } from '../core/exec.js';
 import { shellQuote } from './setup.js';
-import type { ExportResult } from './transfer.js';
 
 /** Set in the environment of the CLI that continues an upgrade after a reinstall (no second reinstall). */
 export const HANDOFF_ENV = 'MINIONS_UPGRADE_HANDOFF';
 const BUILD_DEPS = ['esbuild', 'zod', 'commander'];
 
 export interface SourceStep { id: 'cli'; status: 'done' | 'skipped' | 'failed' | 'planned'; detail: string }
-
-// ---------------------------------------------------------------- sync (unused, see above)
-
-export interface SyncResult {
-  /** The container's base. */
-  source: 'container';
-  branch: string;
-  /** Remote-tracking ref the branch is fast-forwarded to. */
-  target: string;
-  /** Commit of `target` (for `ahead`, `to` stays the branch head). */
-  targetSha: string;
-  from: string | null;
-  to: string | null;
-  action: 'fast-forward' | 'up-to-date' | 'ahead';
-  /** How the ref was (or would be) moved; null when nothing moves. */
-  method: 'merge --ff-only' | 'update-ref' | null;
-  /** Worktree where the branch is checked out (null: not checked out anywhere). */
-  worktree: string | null;
-  applied: boolean;
-  exported: ExportResult['changes'] | null;
-}
-
-export interface SyncOptions {
-  repo: string;
-  /** Host branch to move (default: the project's base branch). */
-  branch: string;
-  /** Container branch whose exported ref is the target (refs/remotes/minions/<baseBranch>). */
-  baseBranch: string;
-  /** Fetches the container's branches into refs/remotes/minions/* (skipped on --dry-run). */
-  exportRepo: () => Promise<ExportResult>;
-  dryRun?: boolean;
-  runner?: Runner;
-}
-
-const short = (sha: string | null) => sha?.slice(0, 12) ?? '(none)';
-
-type HostGit = (args: string[], cwd?: string) => Promise<RunResult>;
-const hostGit = (repo: string, runner: Runner): HostGit => (args, cwd = repo) => runner('git', [...HOST_GIT, ...args], { cwd, allowFailure: true, timeoutMs: 120_000 });
-
-/**
- * Strict fast-forward of host branch `branch` to `target` (merge --ff-only where it is checked out, else
- * update-ref with the old value). `label` prefixes every message; `rerun` is the command to retry.
- */
-async function fastForwardHost(git: HostGit, o: { repo: string; branch: string; target: string; label: string; reflog: string; rerun: string; dryRun: boolean; missingHint: string }):
-  Promise<Omit<SyncResult, 'source' | 'exported'>> {
-  const { branch, target, label } = o;
-  const sha = async (ref: string) => {
-    const r = await git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-    return r.code === 0 ? r.stdout.trim() : null;
-  };
-  const to = await sha(target);
-  if (!to) throw new MinionsError('PRECONDITION', `${label}: ${target} does not exist${o.dryRun ? ' (the dry run does not fetch)' : ''}.`, o.missingHint);
-  const from = await sha(`refs/heads/${branch}`);
-  if (!from) throw new MinionsError('PRECONDITION', `${label}: the host has no branch ${branch}.`, `Create it first (git branch ${shellQuote(branch)} ${target}) or choose another branch.`);
-  const base = { branch, target, targetSha: to, from, to, worktree: null };
-  if (from === to) return { ...base, action: 'up-to-date', method: null, applied: false };
-
-  const isAncestor = async (a: string, b: string) => {
-    const r = await git(['merge-base', '--is-ancestor', a, b]);
-    if (r.code > 1) throw new MinionsError('INTERNAL', `git merge-base --is-ancestor failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
-    return r.code === 0;
-  };
-  if (!(await isAncestor(from, to))) {
-    if (await isAncestor(to, from)) return { ...base, to: from, action: 'ahead', method: null, applied: false };
-    throw new MinionsError('CONFLICT',
-      `${label}: ${branch} (${short(from)}) and ${target} (${short(to)}) have diverged; refusing to move ${branch} (only strict fast-forwards are applied).`,
-      `Nothing was changed. Merge or rebase yourself, e.g. \`git merge ${target}\` on ${branch}, then rerun \`${o.rerun}\`.`);
-  }
-
-  // Where is the branch checked out? Every worktree of the repository counts, not only the main one.
-  const wt = await git(['worktree', 'list', '--porcelain']);
-  let worktree: string | null = null, current: string | null = null;
-  for (const line of wt.stdout.split('\n')) {
-    if (line.startsWith('worktree ')) current = line.slice('worktree '.length);
-    else if (line === `branch refs/heads/${branch}` && current) { worktree = current; break; }
-  }
-  // Clean trees only (no tracked change): the repository's own worktree always, and the one that has the branch.
-  // Untracked files do not block, as they do not block `git merge --ff-only` (src/host/pull.ts), unless the range
-  // adds a path one of them occupies in the worktree that is merged.
-  for (const dir of [...new Set([o.repo, ...(worktree ? [worktree] : [])])]) {
-    const dirty = await dirtyEntries(git, dir, label);
-    if (dirty.length) {
-      throw new MinionsError('PRECONDITION',
-        `${label}: the working tree at ${dir} has uncommitted changes to tracked files (${dirty.length}: ${dirty.slice(0, 5).map((l) => l.trim()).join(', ')}${dirty.length > 5 ? ', ...' : ''}); refusing to move ${branch}.`,
-        `Nothing was changed. Commit or stash the changes yourself, then rerun \`${o.rerun}\`.`);
-    }
-  }
-  if (worktree) {
-    const inTheWay = await untrackedInTheWay((args) => git(args, worktree!), worktree, from, to);
-    if (inTheWay.length) {
-      throw new MinionsError('PRECONDITION',
-        `${label}: ${target} adds ${inTheWayList(inTheWay)}, which an untracked file in the working tree at ${worktree} occupies; refusing to move ${branch}.`,
-        `Nothing was changed. Move the file(s) away (or commit them), then rerun \`${o.rerun}\`.`);
-    }
-  }
-  const method = worktree ? 'merge --ff-only' as const : 'update-ref' as const;
-  if (o.dryRun) return { ...base, worktree, action: 'fast-forward', method, applied: false };
-
-  const r = worktree
-    ? await git(['merge', '--ff-only', '--no-edit', to], worktree)
-    : await git(['update-ref', '-m', o.reflog, `refs/heads/${branch}`, to, from]);
-  if (r.code !== 0) {
-    throw new MinionsError('CONFLICT', `${label}: git ${method} on ${branch} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`,
-      'The branch was not moved; check the repository and rerun.');
-  }
-  const now = await sha(`refs/heads/${branch}`);
-  if (now !== to) throw new MinionsError('INTERNAL', `${label}: ${branch} is at ${short(now)} after ${method}, expected ${short(to)}.`);
-  return { ...base, worktree, action: 'fast-forward', method, applied: true };
-}
-
-async function dirtyEntries(git: HostGit, dir: string, label: string): Promise<string[]> {
-  const st = await git(TRACKED_STATUS, dir);
-  if (st.code !== 0) throw new MinionsError('PRECONDITION', `${label}: git status failed in ${dir}: ${(st.stderr || st.stdout).trim().slice(0, 300)}`);
-  return st.stdout.split('\n').filter(Boolean);
-}
-
-export async function syncFromContainer(opts: SyncOptions): Promise<SyncResult> {
-  const git = hostGit(opts.repo, opts.runner ?? run);
-  const branch = opts.branch;
-  const fmt = await git(['check-ref-format', `refs/heads/${branch}`]);
-  if (fmt.code !== 0 || branch.startsWith('-')) throw new MinionsError('PRECONDITION', `--from-container: "${branch}" is not a valid branch name.`);
-  const target = `refs/remotes/minions/${opts.baseBranch}`;
-  const exported = opts.dryRun ? null : (await opts.exportRepo()).changes;
-  const r = await fastForwardHost(git, {
-    repo: opts.repo, branch, target, label: '--from-container', reflog: 'minions upgrade --from-container: fast-forward', rerun: 'minions upgrade --from-container', dryRun: !!opts.dryRun,
-    missingHint: opts.dryRun ? 'Without --dry-run the upgrade fetches it first.' : `The runtime has no ${opts.baseBranch} branch to take.`,
-  });
-  return { source: 'container', ...r, exported };
-}
 
 // ---------------------------------------------------------------- cli (installed vs checkout)
 
