@@ -12,6 +12,7 @@
 //   restart): one whose pause would be over by now records the stop and pauses nothing.
 // - The owner gets one message per pause. A retry that hits the limit again at once, without a new reset time, continues
 //   the same episode and sends none.
+import { isTimeZone } from '../config/schema.js';
 import type { RuntimeDb } from './db.js';
 import { enqueue } from './outbox.js';
 import { localDate, localStamp, zonedTimeToUtc } from './zoned-time.js';
@@ -41,10 +42,11 @@ export function limitNotice(text: string | null): string | null {
   return NOTICE.test(t) ? t : null;
 }
 
-/** The time zone a notice names, else this machine's (the CLI prints local times). */
-function noticeZone(text: string): string {
-  return RESET.exec(text)?.[6]?.trim() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-}
+/** The time zone a notice names, or null. */
+const namedZone = (text: string): string | null => RESET.exec(text)?.[6]?.trim() ?? null;
+
+/** The zone to read a notice's reset time in: the one it names, else this machine's (the CLI prints local times). */
+const noticeZone = (text: string): string => namedZone(text) ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The instant a notice says the limit resets, or null when it cannot be read (or has just passed). */
 export function resetTime(text: string, now: Date): Date | null {
@@ -136,23 +138,25 @@ export function usageLimitText(p: UsageLimitPause, now: Date): string {
 
 /**
  * Records that the limit stopped a worker or session: the event, the pause and, for a new pause, the owner's message.
- * `written` is when the notice was printed; a pause that is over by `now` is returned but not recorded.
+ * A backoff is shown in the zone the notice names, else the episode's, else `zone` (routine.timezone), never the
+ * machine's. `written` is when the notice was printed; a pause that is over by `now` is returned but not recorded.
  */
-export function noteUsageLimit(db: RuntimeDb, text: string, by: { source: 'worker'; taskId: string; leaseId: string; role: string } | { source: 'session'; taskId: string | null; key: string }, now: Date, written: Date = now): UsageLimitPause {
+export function noteUsageLimit(db: RuntimeDb, text: string, by: { source: 'worker'; taskId: string; leaseId: string; role: string } | { source: 'session'; taskId: string | null; key: string }, now: Date, zone: string, written: Date = now): UsageLimitPause {
   return db.transaction(() => {
     const prev = read(db);
     const reset = resetTime(text, written);
     const stated = reset ? new Date(reset.getTime() + RESET_MARGIN_MS) : null;
-    const timezone = stated ? noticeZone(text) : Intl.DateTimeFormat().resolvedOptions().timeZone;
     let pause: UsageLimitPause;
     if (prev && Date.parse(prev.until) > now.getTime()) {
       // Already paused: the other processes the same limit stops change nothing, unless they know a (later) reset.
       const better = stated && stated > now && (!prev.known || stated.getTime() > Date.parse(prev.until));
-      pause = better ? { ...prev, text, until: stated.toISOString(), known: true, timezone } : prev;
+      pause = better ? { ...prev, text, until: stated.toISOString(), known: true, timezone: noticeZone(text) } : prev;
     } else {
       const sincePrev = prev ? written.getTime() - Date.parse(prev.until) : Infinity;
       const again = sincePrev <= SAME_EPISODE_MS ? prev : null;
       const tries = (again?.tries ?? 0) + 1;
+      const named = namedZone(text);
+      const timezone = stated ? noticeZone(text) : named && isTimeZone(named) ? named : again?.timezone ?? zone;
       const until = stated ?? new Date(written.getTime() + Math.min(BACKOFF_BASE_MS * 2 ** (tries - 1), BACKOFF_MAX_MS));
       pause = { text, since: again?.since ?? written.toISOString(), until: until.toISOString(), known: !!stated, tries, timezone };
       // Found late: its own wait is over, or it was written before a pause that has ended since.

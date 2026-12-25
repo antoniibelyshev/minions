@@ -71,6 +71,7 @@ import { supervisorAlive, systemLockView, type LockProcessView } from './supervi
 import { closeStaleIdle, idleNow, recordIdle, type IdleFacts } from './idle.js';
 import { recordOutcomes } from './outcomes.js';
 import { limitInLog, noteUsageLimit } from './usage-limit.js';
+import { routineSettings } from './routine.js';
 import { evaluateExperiments, experimentNote, type ExperimentRecord } from './experiments.js';
 
 export { DISPATCH_HOLDER };
@@ -274,7 +275,7 @@ export class Dispatcher {
     const cfg = await this.d.config();
     const sched = await this.d.scheduler(cfg);
     let outcome: 'recorded' | 'released';
-    const limited = await this.noteLimit(l, true);
+    const limited = await this.noteLimit(cfg, l, true);
     try {
       const r = await recordSubmitted(sched, this.d.paths, l.id, { correction: (rec?.corrections ?? 0) > 0, ...await this.masking() });
       outcome = 'recorded';
@@ -291,13 +292,13 @@ export class Dispatcher {
    * Records the pause when the Claude usage limit ended this worker's run (its output log says so). `late`: the worker
    * may have ended long ago, so the notice is as old as the log's last write.
    */
-  private async noteLimit(l: Pick<Lease, 'id' | 'task_id' | 'role'>, late = false): Promise<boolean> {
+  private async noteLimit(cfg: MinionsConfig, l: Pick<Lease, 'id' | 'task_id' | 'role'>, late = false): Promise<boolean> {
     const file = join(dispatchRunDir(this.d.paths.state), `${l.id}.log`);
     const text = limitInLog(await readFile(file, 'utf8').catch(() => ''));
     if (!text) return false;
     const now = this.now();
     const written = late ? await stat(file).then((s) => (s.mtime < now ? s.mtime : now), () => now) : now;
-    const p = noteUsageLimit(this.d.db, text, { source: 'worker', taskId: l.task_id, leaseId: l.id, role: l.role }, now, written);
+    const p = noteUsageLimit(this.d.db, text, { source: 'worker', taskId: l.task_id, leaseId: l.id, role: l.role }, now, routineSettings(cfg).timezone, written);
     this.log(`dispatch: ${l.task_id} ${l.role} (${l.id}) hit the usage limit; ${Date.parse(p.until) > now.getTime() ? `no new stage starts before ${p.until}` : 'it has reset since'}`);
     return true;
   }
@@ -608,7 +609,7 @@ export class Dispatcher {
     this.log(`dispatch: ${run.taskId} ${run.role} ended (${run.leaseId}, ${why}${exit.tokens !== null ? `, ${exit.tokens} tokens` : ''})`);
     if (!lease || lease.status !== 'active') return;
     const usage = exit.tokens !== null ? { tokens: exit.tokens, model: exit.model } : undefined;
-    const limited = await this.noteLimit(lease);
+    const limited = await this.noteLimit(cfg, lease);
     let r: RecordResponse;
     try {
       r = await recordSubmitted(sched, this.d.paths, run.leaseId, { correction: run.corrections > 0, ...(usage ? { usage } : {}), ...await this.masking() });
