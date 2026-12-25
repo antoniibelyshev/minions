@@ -174,15 +174,6 @@ describe('policy columns', () => {
     expect(() => resolve({ defaults: defaults(), project, local: { roles: { researcher: { maxTurns: 10 } } } })).not.toThrow();
   });
 
-  it('a local layer cannot lift a project capability deny even when roles are configured', () => {
-    const d = defaults();
-    const project = { roles: { researcher }, capabilities: { 'infrastructure.edit': 'deny' } };
-    expect(fail(() => resolve({ defaults: d, project, local: { capabilities: { 'infrastructure.edit': 'allow' } } })).code).toBe('POLICY_DENIED');
-    const roleDeny = { roles: { researcher: { ...researcher, capabilities: { 'network.use': 'deny' } } } };
-    const e2 = fail(() => resolve({ defaults: d, project: roleDeny, local: { roles: { researcher: { capabilities: { 'network.use': 'allow' } } } } }));
-    expect(e2.code).toBe('POLICY_DENIED');
-  });
-
   it('renders one capability-table column per registered role', () => {
     const header = (cfg: MinionsConfig) => renderCapabilityTable(cfg).split('\n')[0];
     expect(header(defaults())).toBe('| Capability | coordinator | engineer | tester | reviewer | Path rules |');

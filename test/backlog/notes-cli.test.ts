@@ -2,8 +2,7 @@
 // listings and exports stay without notes, and long notes keep only the most recent part.
 import { describe, expect, it, vi } from 'vitest';
 import { NOTES_MAX_CHARS, boundNotes, toTask } from '../../src/backlog/backlogmd.js';
-import { cliState } from '../cli-state.js';
-import { runCli } from './harness.js';
+import { cliState, runCli as cli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
@@ -24,6 +23,7 @@ describe('boundNotes / toTask notes', () => {
     expect(b).toMatch(/^\[\.\.\. \d+ earlier characters of notes omitted \.\.\.\]\n/);
     expect(b.endsWith('newest note')).toBe(true);
     expect(b).not.toContain('old note 0\n');
+    expect(toTask({ id: 'TASK-3', title: 'T', status: 'ready', implementationNotes: text }, { notes: true }).notes).toBe(b);
     // The cut lands on a line start, not mid-line.
     expect(b.split('\n')[1]).toMatch(/^(old note \d+)?$/);
   });
@@ -41,7 +41,6 @@ describe('boundNotes / toTask notes', () => {
 
 cliState();
 
-const cli = runCli;
 const data = <T>(out: string) => (JSON.parse(out) as { data: T }).data;
 
 describe('backlog show --json returns notes (in-memory backlog)', () => {

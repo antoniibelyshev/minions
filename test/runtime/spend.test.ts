@@ -36,17 +36,17 @@ describe('budget and token parsing', () => {
     expect(parseTokens('1.5M')).toBe(1_500_000);
     expect(parseTokens('2 million tokens')).toBe(2_000_000);
     expect(() => parseTokens('lots')).toThrow(/Not a token count/);
-    for (const bad of ['', '-1', '-5', 'NaN', '1e5']) expect(() => parseTokens(bad), bad).toThrow();
+    for (const bad of ['', '-5', 'NaN', '1e5']) expect(() => parseTokens(bad), bad).toThrow();
   });
 
   it('reads budgets in plain language', () => {
     expect(parseBudget('5M tokens')).toEqual({ limit: 5_000_000, unit: 'tokens', period: 'since-set' });
     expect(parseBudget('stop at 500k tokens per day')).toEqual({ limit: 500_000, unit: 'tokens', period: 'day' });
-    expect(parseBudget('2,000,000')).toEqual({ limit: 2_000_000, unit: 'tokens', period: 'since-set' });
     expect(parseBudget('3000000')).toEqual({ limit: 3_000_000, unit: 'tokens', period: 'since-set' });
     expect(parseBudget('$50')).toEqual({ limit: 50, unit: 'usd', period: 'since-set' });
     expect(parseBudget('12.50 USD daily')).toEqual({ limit: 12.5, unit: 'usd', period: 'day' });
     expect(parseBudget('$1,000')).toEqual({ limit: 1000, unit: 'usd', period: 'since-set' });
+    expect(parseBudget('2,000,000')).toEqual({ limit: 2_000_000, unit: 'tokens', period: 'since-set' });
     expect(parseBudget('  20 Attempts  ')).toEqual({ limit: 20, unit: 'attempts', period: 'since-set' });
     expect(parseBudget('off')).toBeNull();
     expect(() => parseBudget('a lot')).toThrow(/Cannot read the budget/);

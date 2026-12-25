@@ -36,21 +36,17 @@ describe('pull: task refs', () => {
 describe('pull: base fast-forward decision', () => {
   const facts = (o: Partial<FfFacts> = {}): FfFacts => ({ base: 'main', current: 'main', dirty: 0, from: 'a'.repeat(40), to: 'b'.repeat(40), canFastForward: true, contains: false, ...o });
 
-  it('fast-forwards a clean checkout on the base', () => {
+  it('fast-forwards a clean checkout on the base; up to date when equal or when the base already contains the agents\' base', () => {
     expect(ffDecision(facts())).toEqual({ action: 'fast-forward', reason: `main ${'a'.repeat(12)} -> ${'b'.repeat(12)}` });
-  });
-
-  it('is up to date when equal or when the base already contains the agents\' base', () => {
     expect(ffDecision(facts({ to: 'a'.repeat(40) })).action).toBe('up-to-date');
     expect(ffDecision(facts({ canFastForward: false, contains: true })).action).toBe('up-to-date');
   });
 
   it('never moves a dirty tree, another checked-out branch, a detached HEAD or a diverged base', () => {
-    expect(ffDecision(facts({ dirty: 3 }))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(/3 uncommitted change\(s\) to tracked files/) });
-    expect(ffDecision(facts({ inTheWay: ['.minions/goals.md'] }))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(/adds \.minions\/goals\.md, which an untracked file/) });
-    expect(ffDecision(facts({ current: 'feature' }))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(/on feature, not main/) });
-    expect(ffDecision(facts({ current: null }))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(/detached HEAD/) });
-    expect(ffDecision(facts({ canFastForward: false }))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(/diverged/) });
+    for (const [o, reason] of [
+      [{ dirty: 3 }, /3 uncommitted change\(s\) to tracked files/], [{ inTheWay: ['.minions/goals.md'] }, /adds \.minions\/goals\.md, which an untracked file/],
+      [{ current: 'feature' }, /on feature, not main/], [{ current: null }, /detached HEAD/], [{ canFastForward: false }, /diverged/],
+    ] as [Partial<FfFacts>, RegExp][]) expect(ffDecision(facts(o))).toMatchObject({ action: 'skipped', reason: expect.stringMatching(reason) });
     expect(ffDecision(facts({ to: null })).action).toBe('skipped');
     expect(ffDecision(facts({ from: null })).action).toBe('skipped');
   });

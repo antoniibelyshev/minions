@@ -1,20 +1,17 @@
 // `minions backlog goals propose|proposals|adopt|adopted` (docs/design/autonomy.md Decision 20): the CLI wiring, the
 // worker refusal, `backlog goals --json` with source and proposals, and the host's export interface
 // (`adopted --json`, `--mark-exported`). Runtime mode, temp state, an in-memory backlog.
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { openDb } from '../../src/runtime/db.js';
 import { recordPollVote } from '../../src/runtime/goal-intake.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { recordSent } from '../../src/runtime/router.js';
-import { cliState } from '../cli-state.js';
-import { runCli as cli } from './harness.js';
+import { defaults } from '../helpers.js';
+import { cliState, runCli as cli } from './harness.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-const { state } = cliState();
-beforeAll(() => writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n'));
+cliState(defaults(), { 'goals.md': '## Elo gain\nMeasure: +20 Elo\n' });
 
 const draft = (title: string) => JSON.stringify({ title, text: 'one\ntwo', measure: '55%' });
 

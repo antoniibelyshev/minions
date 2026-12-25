@@ -165,7 +165,6 @@ describe('Telegram poller ownership from ps', () => {
     expect(claudeOwner(4242, SELF, pc)).toBe('unknown'); // not in the table
   });
 
-
 });
 
 describe('supervisor and integration locks from ps and sysctl', () => {
@@ -207,12 +206,11 @@ describe('supervisor and integration locks from ps and sysctl', () => {
   });
 
   it('supervisorAlive follows the same rule with the `coordinator supervise` command line', async () => {
-    const h = fakeHost([launchd, { pid: SELF, ppid: 1, start: T0, cmd: 'node /Users/ada/minions/cli.js coordinator supervise' }]);
+    const h = fakeHost([launchd, integrator(T0, 'node /Users/ada/minions/cli.js coordinator supervise')]);
     const lock = await takeLock(h.facts);
-    const view = lockViewFor('darwin', h.facts);
-    expect(supervisorAlive(lock, view)).toBe(true);
+    expect(supervisorAlive(lock, lockViewFor('darwin', h.facts))).toBe(true);
     h.state.boot = { uuid: 'BOOT-2' };
-    expect(supervisorAlive(lock, view)).toBe(false);
+    expect(supervisorAlive(lock, lockViewFor('darwin', h.facts))).toBe(false);
   });
 });
 

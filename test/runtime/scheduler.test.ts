@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { MinionsError } from '../../src/core/errors.js';
 import type { TaskBrief } from '../../src/runtime/scheduler.js';
-import { commitFile, gitSync, makeEnv, result, type Env } from './fixtures.js';
+import { commitFile, gitSync, makeEnv, result, runStage, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -12,18 +12,8 @@ const code = async (p: Promise<unknown>) => {
   return 'OK';
 };
 
-/** Engineer claims, commits a file, records complete. Returns the brief and new head. */
-async function engineerPass(env: Env, id: string, file = 'a.txt', content = `work ${Math.random()}`) {
-  const brief = await env.sched.claim(id, 'engineer');
-  const head = commitFile(brief.worktree, file, content);
-  const r = await env.sched.record(brief.leaseId, result({ branch: brief.branch, headSha: head }));
-  return { brief, head, r };
-}
-async function testerPass(env: Env, id: string) {
-  const brief = await env.sched.claim(id, 'tester');
-  const r = await env.sched.record(brief.leaseId, result({ branch: brief.branch, headSha: brief.expectedHead }));
-  return { brief, r };
-}
+const engineerPass = (env: Env, id: string) => runStage(env, id, 'engineer', ['a.txt']);
+const testerPass = (env: Env, id: string) => runStage(env, id, 'tester');
 
 describe('scheduler claim', () => {
   it('returns a brief with the lease marker and required fields', async () => {
@@ -53,20 +43,13 @@ describe('scheduler claim', () => {
     expect(env.db.activeLeases()).toHaveLength(1);
   });
 
-  it('default config allows at most 2 active tasks and 2 engineers', async () => {
+  it('default config allows at most 2 active tasks', async () => {
     const env = makeEnv();
     for (const id of ['task-1', 'task-2', 'task-3']) env.backlog.add({ id });
     await env.sched.claim('task-1', 'engineer');
     await env.sched.claim('task-2', 'engineer');
     expect(await code(env.sched.claim('task-3', 'engineer'))).toBe('CAPACITY');
 
-    const env2 = makeEnv((c) => { c.execution.maxActiveTasks = 3; });
-    for (const id of ['task-1', 'task-2', 'task-3']) env2.backlog.add({ id });
-    await env2.sched.claim('task-1', 'engineer');
-    await env2.sched.claim('task-2', 'engineer');
-    const err = await env2.sched.claim('task-3', 'engineer').catch((e: MinionsError) => e);
-    expect((err as MinionsError).code).toBe('CAPACITY');
-    expect((err as MinionsError).message).toMatch(/Engineer limit/);
   });
 
   it('the engineer CAPACITY message and hint are unchanged, and a full engineer limit does not stop tester claims', async () => {
@@ -261,7 +244,7 @@ describe('scheduler record', () => {
     env.backlog.add({ id: 'task-1' });
     let last;
     for (let i = 1; i <= env.config.execution.maxRepairCyclesBeforeReplan; i++) {
-      await engineerPass(env, 'task-1', 'a.txt', `attempt ${i}`);
+      await engineerPass(env, 'task-1');
       await testerPass(env, 'task-1');
       const rev = await env.sched.claim('task-1', 'reviewer');
       last = await env.sched.record(rev.leaseId, result({ status: 'needs_changes', branch: rev.branch, headSha: rev.expectedHead, verdict: 'request-changes', findings: [`issue ${i}`] }));

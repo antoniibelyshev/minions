@@ -2,19 +2,9 @@
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { validateConfig } from '../../src/config/resolve.js';
-import type { MinionsConfig } from '../../src/config/schema.js';
-import { MinionsError } from '../../src/core/errors.js';
 import { resolveRolePrompt, roleTools } from '../../src/plugin/generate.js';
-import { defaults } from '../helpers.js';
-import { pluginRenderer } from './render.js';
+import { failure, gen, tmp, withRoles } from './harness.js';
 
-const { tmp, gen } = pluginRenderer();
-const withRoles = (roles: Record<string, unknown>): MinionsConfig => validateConfig({ ...defaults(), roles } as unknown as Record<string, unknown>, 'test');
-const failure = async (p: Promise<unknown>): Promise<MinionsError> => {
-  try { await p; } catch (e) { return e as MinionsError; }
-  throw new Error('expected a failure');
-};
 const fmBlock = (md: string) => /^---\n([\s\S]*?)\n---\n/.exec(md)![1]!;
 const fmLine = (md: string, key: string) => fmBlock(md).split('\n').filter((l) => l.startsWith(`${key}:`));
 const toolList = (md: string) => fmLine(md, 'tools')[0]!.slice('tools:'.length).split(',').map((s) => s.trim()).filter(Boolean);
@@ -23,7 +13,7 @@ const base = { description: 'Does things.', contract: 'producer', edits: 'any' }
 
 describe('prompt-file resolution stays inside the config dir', () => {
   it('rejects .., absolute and backslash-.. paths before touching the file system', async () => {
-    const configDir = await tmp();
+    const configDir = tmp('minions-sec-cfg-');
     for (const prompt of ['..', '../x.md', 'a/../../x.md', 'a/..', '..\\x.md', 'a\\..\\..\\x.md', '/etc/passwd', join(configDir, 'x.md')]) {
       const e = await failure(resolveRolePrompt({ name: 'r', prompt }, configDir));
       expect(e.code, prompt).toBe('INVALID_CONFIG');
@@ -32,8 +22,8 @@ describe('prompt-file resolution stays inside the config dir', () => {
   });
 
   it('does not follow a symlinked file or directory out of the config dir, nor accept the dir itself', async () => {
-    const configDir = await tmp();
-    const outside = await tmp();
+    const configDir = tmp('minions-sec-cfg-');
+    const outside = tmp('minions-sec-out-');
     writeFileSync(join(outside, 'secret.md'), 'host secret');
     mkdirSync(join(configDir, 'agents'));
     symlinkSync(outside, join(configDir, 'agents', 'linked-dir'));
@@ -50,10 +40,10 @@ describe('prompt-file resolution stays inside the config dir', () => {
   });
 
   it('accepts an in-dir symlink and a config dir that is itself reached through a symlink', async () => {
-    const real = await tmp();
+    const real = tmp('minions-sec-real-');
     writeFileSync(join(real, 'p.md'), 'Real prompt.');
     symlinkSync(join(real, 'p.md'), join(real, 'alias.md'));
-    const linkParent = await tmp();
+    const linkParent = tmp('minions-sec-link-');
     const linked = join(linkParent, 'cfg');
     symlinkSync(real, linked);
     expect(await resolveRolePrompt({ name: 'r', prompt: 'alias.md' }, real)).toBe('Real prompt.');
@@ -61,7 +51,7 @@ describe('prompt-file resolution stays inside the config dir', () => {
   });
 
   it('rejects a prompt file over the size limit', async () => {
-    const configDir = await tmp();
+    const configDir = tmp('minions-sec-cfg-');
     writeFileSync(join(configDir, 'big.md'), 'x'.repeat(64 * 1024 + 1));
     expect((await failure(resolveRolePrompt({ name: 'r', prompt: 'big.md' }, configDir))).message).toMatch(/larger than 64 KB/);
   });
@@ -69,7 +59,7 @@ describe('prompt-file resolution stays inside the config dir', () => {
 
 describe('leading frontmatter fence', () => {
   it('is rejected after a BOM, blank lines, spaces, tabs or CRLF, inline or from a file', async () => {
-    const configDir = await tmp();
+    const configDir = tmp('minions-sec-cfg-');
     const variants = ['---', '\uFEFF---\nx: y\n---\nbody', '\uFEFF\n\n---\nx', ' \t---\nx', '\r\n\r\n---\r\nx: y\r\n---\r\n', '\n \n\t\n---'];
     for (const [i, text] of variants.entries()) {
       expect((await failure(resolveRolePrompt({ name: 'r', promptText: text }))).message, JSON.stringify(text)).toMatch(/must not start with a frontmatter fence/);
@@ -115,24 +105,18 @@ describe('tool stripping: a project role never gets Agent, SendMessage, Task or 
     'Agent(worker)', 'Task(x)', 'SendMessage(x)', 'agent(x)',
     'mcp__plugin_telegram_telegram__reply', 'MCP__x__y', 'Mcp__x', 'mcp', 'mcp__x__*', '*', 'Agent*', 'A*'];
 
-  it('roleTools strips spaced and padded spellings but keeps tools that merely contain those words', () => {
+  it('roleTools strips every spelling, spaced and padded ones too, but keeps tools that merely contain those words', () => {
     const kept = ['TaskOutput', 'AgentLogs', 'tasklist', 'TaskStop', 'MySendMessage', 'Read'];
     const stripped = ['Agent (x)', ' agent', 'agent ', '\tTask', 'Task (x)', ' SendMessage (y)', 'SENDMESSAGE '];
-    expect(roleTools({ tools: [...stripped, ...kept], edits: 'any', worktree: 'branch' })).toEqual(kept);
+    expect(roleTools({ tools: [...hostile, ...stripped, ...kept], edits: 'any', worktree: 'branch' })).toEqual(kept);
   });
 
   it('resolveRolePrompt rejects a directory as the prompt file with INVALID_CONFIG', async () => {
-    const configDir = await tmp();
+    const configDir = tmp('minions-roles-dir-');
     mkdirSync(join(configDir, 'prompts'));
     const e = await failure(resolveRolePrompt({ name: 'r', prompt: 'prompts' }, configDir));
     expect(e.code).toBe('INVALID_CONFIG');
     expect(e.message).toMatch(/not a regular file/);
-  });
-
-  it('roleTools strips every spelling, keeps order, drops duplicates and, without edits, the edit tools', () => {
-    expect(roleTools({ tools: ['Read', ...hostile, 'Read', 'Bash'], edits: 'any', worktree: 'branch' })).toEqual(['Read', 'Bash']);
-    expect(roleTools({ tools: ['Read', 'Edit', 'MultiEdit'], edits: 'any', worktree: 'review' })).toEqual(['Read']);
-    expect(roleTools({ edits: 'none', worktree: 'branch' })).toEqual(['Read', 'Grep', 'Glob', 'Bash']);
   });
 
   it('the rendered frontmatter has none, for every contract and edits setting', async () => {

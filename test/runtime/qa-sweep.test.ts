@@ -15,6 +15,9 @@ describe('QA sweeps against the base branch', () => {
     env.backlog.add({ id: 'task-9', title: 'QA sweep after five merges', labels: ['qa-sweep'] });
     expect(await code(env.sched.claim('task-9', 'engineer'))).toBe('PRECONDITION');
     expect(await code(env.sched.claim('task-9', 'reviewer'))).toBe('PRECONDITION');
+    env.backlog.add({ id: 'task-8', labels: ['qa-sweep'], status: 'changes-requested' });
+    env.backlog.add({ id: 'task-7', labels: ['qa-sweep'], authorized: false });
+    expect([await code(env.sched.claim('task-8', 'engineer')), await code(env.sched.claim('task-7', 'tester'))]).toEqual(['PRECONDITION', 'POLICY_DENIED']);
 
     const b = await env.sched.claim('task-9', 'tester');
     expect(b).toMatchObject({ kind: 'qa-sweep', branch: 'main', baseBranch: 'main', expectedHead: env.baseSha, baseSha: env.baseSha });
@@ -58,12 +61,6 @@ describe('QA sweeps against the base branch', () => {
     expect(gitSync(e.worktree, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(e.branch);
   });
 
-  it('an unauthorized sweep is not started', async () => {
-    const env = makeDefaultEnv();
-    env.backlog.add({ id: 'task-9', labels: ['qa-sweep'], authorized: false });
-    expect(await code(env.sched.claim('task-9', 'tester'))).toBe('POLICY_DENIED');
-  });
-
   it('a commit made in the detached sweep worktree is rejected and leaves main untouched', async () => {
     const env = makeDefaultEnv();
     env.backlog.add({ id: 'task-9', labels: ['qa-sweep'] });
@@ -74,11 +71,5 @@ describe('QA sweeps against the base branch', () => {
     expect(bad.valid).toBe(false);
     expect(bad.errors!.join()).toMatch(/sweeps do not commit/);
     expect(env.backlog.status('task-9')).toBe('ready');
-  });
-
-  it('a sweep task cannot be claimed by an engineer even from changes-requested', async () => {
-    const env = makeDefaultEnv();
-    env.backlog.add({ id: 'task-9', labels: ['qa-sweep'], status: 'changes-requested' });
-    await expect(env.sched.claim('task-9', 'engineer')).rejects.toMatchObject({ code: 'PRECONDITION' });
   });
 });

@@ -12,6 +12,9 @@ const available = () => hostChannelServerProbe({ claudeVersion: '2.1.308 (Claude
 const noBun = () => hostChannelServerProbe({ claudeVersion: '2.0.1 (Claude Code)', token: 'ok', command: true });
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
+const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
+const cfg = (channel: ChannelSetting) => { const c = defaults(); c.communication.channel = channel; return c; };
+
 describe('resolution matrix: channel × token stored × runtime', () => {
   // The runtime only changes the answer for auto without a token.
   const cases: [ChannelSetting, ChannelFacts['token'], ChannelFacts['runtime'], 'terminal' | 'telegram', boolean, RegExp][] = [
@@ -56,13 +59,6 @@ describe('resolution matrix: channel × token stored × runtime', () => {
 });
 
 describe('coordinator launch decision uses the same resolution', () => {
-  const cfg = (channel: ChannelSetting) => {
-    const c = defaults();
-    c.communication.channel = channel;
-    return c;
-  };
-  const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
-
   it('mode default: independent auto, supervised terminal', () => {
     expect(defaults().communication.channel).toBe('auto');
     expect(defaults('supervised').communication.channel).toBe('terminal');
@@ -81,8 +77,6 @@ describe('coordinator launch decision uses the same resolution', () => {
 });
 
 describe('host runtime: the minions channel server decides, with a precise fallback reason', () => {
-  const cfg = (channel: ChannelSetting) => { const c = defaults(); c.communication.channel = channel; return c; };
-  const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
   const probe = (claudeVersion: string | null, command = true) => hostChannelServerProbe({ claudeVersion, token: 'ok', command });
 
   it('enables the minions server (not the plugin) when Claude Code is new enough and the shim exists', () => {

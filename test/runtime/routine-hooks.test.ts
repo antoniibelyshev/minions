@@ -64,29 +64,19 @@ describe('coordinatorWrapper: the routine clock hook', () => {
     expect(order).toEqual(['startup', 'clock-start', 'claude', 'claude-exit', 'clock-stop']);
   });
 
-  it('a clock that fails to start is logged and never keeps claude from starting', async () => {
-    const paths = layout();
+  it.each([
+    ['a clock that fails to start is logged and never keeps claude from starting', false],
+    ['the clock is stopped even when claude cannot be spawned', true],
+  ])('%s', async (_what, noClaude) => {
     const order: string[] = [];
     const logs: string[] = [];
-    const { spawn, calls } = fakeSpawn(order);
+    const { spawn } = fakeSpawn(order);
     const code = await coordinatorWrapper(async () => terminalCfg(), {
-      paths, spawn, permissionModes: autoModes, env: {}, log: (l) => logs.push(l), signals: noSignals,
-      routineClock: () => { throw new Error('timer broke'); },
-    });
-    expect(code).toBe(0);
-    expect(calls).toHaveLength(1);
-    expect(logs.join('\n')).toMatch(/the routine clock did not start: timer broke/);
-  });
-
-  it('the clock is stopped even when claude cannot be spawned', async () => {
-    const paths = layout();
-    const order: string[] = [];
-    const spawn: SpawnLike = () => { throw new Error('no claude binary'); };
-    await coordinatorWrapper(async () => terminalCfg(), {
-      paths, spawn, permissionModes: autoModes, env: {}, log: () => {}, signals: noSignals,
-      routineClock: () => { order.push('clock-start'); return () => { order.push('clock-stop'); }; },
-    }).catch(() => undefined);
-    expect(order).toEqual(['clock-start', 'clock-stop']);
+      paths: layout(), spawn: noClaude ? () => { throw new Error('no claude binary'); } : spawn, permissionModes: autoModes, env: {}, log: (l) => logs.push(l), signals: noSignals,
+      routineClock: () => { if (!noClaude) throw new Error('timer broke'); order.push('clock-start'); return () => { order.push('clock-stop'); }; },
+    }).catch(() => null);
+    expect(order).toEqual(noClaude ? ['clock-start', 'clock-stop'] : ['claude']);
+    if (!noClaude) expect([code, logs.join('\n')]).toEqual([0, expect.stringMatching(/the routine clock did not start: timer broke/)]);
   });
 });
 

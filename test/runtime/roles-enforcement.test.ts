@@ -96,9 +96,11 @@ describe('drain notice by contract variant (D10)', () => {
     requestDrain(env.db, { drainFlag: join(env.root, 'state', 'run', 'drain') }, 'upgrade');
     const load = () => ({ db: env.db, config: env.config });
     expect(context(await drainHook(worker('minions:researcher-deep', 'Edit', 'a1'), load))).toMatch(/Commit work in progress/);
-    for (const [i, t] of ['minions:engineer', 'minions:engineer-deep', 'minions:researcher'].entries()) expect((await drainHook(worker(t, 'Edit', `w${i}`), load)).stdout, t).toBeDefined();
     expect(context(await drainHook(worker('minions:auditor', 'Read', 'a2'), load))).toMatch(/stop the review now/);
     expect(context(await drainHook(worker('minions:analyst', 'Read', 'a3'), load))).toMatch(/Your role does not commit/);
+    for (const [t, id] of [['minions:engineer', 'a6'], ['minions:engineer-deep', 'a7'], ['minions:researcher', 'a8']] as const) {
+      expect((await drainHook(worker(t, 'Edit', id), load)).stdout, t).toBeDefined();
+    }
     // an unregistered type falls back to the lease-role match: no lease, nothing to do; an active lease of that role still gets the notice
     expect((await drainHook(worker('minions:writer', 'Edit', 'a4'), load)).reason).toMatch(/no active writer lease/);
     lease(env, 'writer', 'task-4');
@@ -106,6 +108,6 @@ describe('drain notice by contract variant (D10)', () => {
     // without the config (unreadable) the lease roles decide; the generic wording applies to project roles
     const dbOnly = () => ({ db: env.db });
     expect(context(await drainHook(worker('minions:researcher-deep', 'Edit', 'b1'), dbOnly))).toMatch(/If you changed tests, commit them/);
-    expect(env.db.drainNotices('task-1').map((n) => n.agentId)).toEqual(['a1', 'w2', 'b1']);
+    expect(env.db.drainNotices('task-1').map((n) => n.agentId)).toEqual(['a1', 'a8', 'b1']);
   });
 });

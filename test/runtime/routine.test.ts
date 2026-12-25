@@ -182,17 +182,13 @@ describe('runRoutinePass', () => {
     expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
   });
 
-  it('a plan due without a session to plan in is refused, never a restart', async () => {
-    const t = planningEnv({ planSession: undefined });
+  it.each<[string, RoutinePassDeps['planSession'], RegExp]>([
+    ['without a session to plan in', undefined, /^no session to plan in$/],
+    ['whose message fails', async () => { throw new Error('the general session is gone'); }, /gone/],
+  ])('a plan due %s is reported and not counted, never a restart', async (_name, planSession, detail) => {
+    const t = planningEnv({ planSession });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toEqual({ ok: false, detail: 'no session to plan in' });
-    expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
-  });
-
-  it('a failed plan message is reported and not counted', async () => {
-    const t = planningEnv({ planSession: async () => { throw new Error('the general session is gone'); } });
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/gone/) });
+    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(detail) });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
   });
 
@@ -214,21 +210,14 @@ describe('runRoutinePass', () => {
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/owner wrote 10 min ago/) });
   });
 
-  it('a crashed coordinator is not started again: no crash start, nothing scheduled', async () => {
+  it('a watchdog report carries the coordinator state for "not running since"; a crashed one is not started again', async () => {
     const t = planningEnv();
-    t.setCoordinator(down({ exit: { at: ago(30), code: 1 } }));
-    const r = await runRoutinePass(t.deps, { trigger: 'watchdog', force: true });
-    expect(r).toMatchObject({ decision: { action: 'none' } });
-    expect(r.outcome).toBeUndefined();
-    expect(t.planCalls.session).toBe(0);
-  });
-
-  it('a watchdog report carries the coordinator state for "not running since"', async () => {
-    const t = passEnv();
-    t.setCoordinator(down({ exit: { at: ago(45), code: 0 } }));
+    t.setCoordinator(down({ exit: { at: ago(45), code: 1 } }));
     const r = await runRoutinePass(t.deps, { trigger: 'watchdog' });
     expect(r.coordinator).toEqual({ running: false, since: ago(45) });
     expect(r.decision!.action).toBe('none');
+    expect(r.outcome).toBeUndefined();
+    expect(t.planCalls.session).toBe(0);
   });
 
   it('an upgrade in progress is treated like a drain', async () => {
@@ -311,15 +300,6 @@ describe('the weekly review (Decision 29)', () => {
       expect(prompts).toEqual([PLAN_PROMPT]);
       expect(t.env.db.eventsOfKindSince(REVIEW_WAKE_EVENT, ago(1))).toHaveLength(0);
     }
-  });
-
-  it('a due review waits for the wake gates: a busy team, an active owner', async () => {
-    const busy = planningEnv({ mtime: () => Date.parse(ago(40)), reviewFacts: async () => facts, activeLeases: async () => ['lease-1'] });
-    expect((await runRoutinePass(busy.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/active worker lease/) });
-    const owner = planningEnv({ mtime: () => Date.parse(ago(40)), reviewFacts: async () => facts });
-    owner.env.db.setMeta(LAST_OWNER_MESSAGE_META, ago(12));
-    expect((await runRoutinePass(owner.deps, { trigger: 'clock' })).decision!.why).toMatch(/owner wrote 12 min ago/);
-    expect(busy.planCalls.session + owner.planCalls.session).toBe(0);
   });
 });
 

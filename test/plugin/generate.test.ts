@@ -5,16 +5,15 @@ import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { PRE_BASH_HOOK_COMMAND, PRE_SSH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND } from '../../src/runtime/hooks.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { defaults, FAKE_MINIONS, runHookCommand } from '../helpers.js';
-import { pluginRenderer } from './render.js';
+import { gen as generate } from './harness.js';
 
-const renderer = pluginRenderer();
 /** Plugin output per distinct config, generated once per file (task-104.3): nothing here writes into it; `fresh` generates anew. */
-const generated = new Map<string, ReturnType<typeof renderer.gen>>();
+const generated = new Map<string, ReturnType<typeof generate>>();
 function gen(cfg: MinionsConfig = defaults(), o: { fresh?: boolean } = {}) {
   const key = JSON.stringify(cfg);
   const hit = o.fresh ? undefined : generated.get(key);
   if (hit) return hit;
-  const p = renderer.gen(cfg);
+  const p = generate(cfg);
   if (!o.fresh) generated.set(key, p);
   return p;
 }

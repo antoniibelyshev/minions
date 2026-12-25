@@ -182,17 +182,20 @@ describe('docs/troubleshooting.md', () => {
 });
 
 describe('importRepo runtime errors', () => {
-  it('a runtime that exits non-zero without JSON reports the exit code and the stderr tail, saying runtime', async () => {
+  it.each([
+    ['exits non-zero without JSON', { code: 3, stdout: '', stderr: 'Error: database is locked\n' },
+      { message: 'workspace import: unexpected output from the runtime (exit 3: Error: database is locked).', details: { code: 3, stderr: 'Error: database is locked\n' } }],
+    ['returns an error envelope', { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'busy' } }), stderr: '' },
+      { message: 'workspace import failed in the runtime: busy' }],
+  ])('a runtime that %s is reported with its error', async (_name, answer, want) => {
     const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
     const target: TransferTarget = {
-      dirs: { import: '/x/import', exports: '/x/exports' }, hostFs: true,
-      exec: async () => ({ code: 3, stdout: '', stderr: 'Error: database is locked\n' }),
+      dirs: { import: '/x/import', exports: '/x/exports' }, exec: async () => answer,
       putFile: async () => undefined, getFile: async () => undefined,
     };
     const err = await importRepo(project, { runner, repoPath: '/repo', target }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(MinionsError);
-    expect((err as Error).message).toBe('workspace import: unexpected output from the runtime (exit 3: Error: database is locked).');
-    expect((err as MinionsError).details).toMatchObject({ code: 3, stderr: 'Error: database is locked\n' });
+    expect(err).toMatchObject(want);
   });
 
   it('a shallow clone is refused up front with a clear message, before any bundle is built', async () => {
@@ -213,15 +216,5 @@ describe('importRepo runtime errors', () => {
     expect(calls.some((a) => a.includes('bundle'))).toBe(false);
     expect(target.putFile).not.toHaveBeenCalled();
     expect(target.exec).not.toHaveBeenCalled();
-  });
-
-  it('an error envelope says it failed in the runtime', async () => {
-    const runner: Runner = async (_cmd, args) => ({ code: 0, stderr: '', stdout: args.includes('rev-parse') ? `${'a'.repeat(40)}\n` : '' });
-    const target: TransferTarget = {
-      dirs: { import: '/x/import', exports: '/x/exports' },
-      exec: async () => ({ code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'busy' } }), stderr: '' }),
-      putFile: async () => undefined, getFile: async () => undefined,
-    };
-    await expect(importRepo(project, { runner, repoPath: '/repo', target })).rejects.toThrow('workspace import failed in the runtime: busy');
   });
 });

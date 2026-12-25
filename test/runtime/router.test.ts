@@ -85,16 +85,12 @@ describe('resolveRoute: the routing rules', () => {
   it('a bare number answers the one open question, back to the session that asked', () => {
     askedQuestion('question:task-57:1', 'task:task-57', 'task-57');
     expect(route('2')).toMatchObject({ target: 'task:task-57', rule: 'question', question: 'question:task-57:1' });
+    expect(route('Q1 2')).toMatchObject({ target: 'general', rule: 'general', question: null }); // no answer: a new topic
     // A question the single coordinator (or the router) asked has no session: the general session gets the answer.
     askedQuestion('question:general:1', null);
     const r = route('1');
     expect(r).toMatchObject({ target: null, rule: 'ambiguous' });
     expect(r.candidates.map((c) => [c.key, c.question])).toEqual([['task:task-57', 'question:task-57:1'], ['general', 'question:general:1']]);
-  });
-
-  it('`Q<n> <answer>` is no answer to an open question: a new topic', () => {
-    askedQuestion('question:task-57:1', 'task:task-57', 'task-57');
-    expect(route('Q1 2')).toMatchObject({ target: 'general', rule: 'general', question: null });
   });
 
   it('answered, undelivered and old questions are not open', () => {

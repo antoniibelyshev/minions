@@ -147,16 +147,20 @@ describe('settings set', () => {
     expect(existsSync(local)).toBe(false);
   });
 
-  it('a local override cannot lift a deny from the project layer', async () => {
-    const { project, file } = await install('private');
+  it('a local override cannot lift a deny from the project layer, nor a deny rule', async () => {
+    const { project, file, local } = await install('private');
     const cfg = readJson(file);
     cfg.capabilities['deploy.execute'] = 'deny';
+    cfg.capabilities['base.merge'] = { effect: 'ask', rules: [{ effect: 'deny', roles: ['reviewer'] }] };
     writeFileSync(file, JSON.stringify(cfg));
     const views = S.listSettings(await ctxOf(project));
     expect(views.find((v) => v.key === 'capabilities.deploy.execute')!.value).toBe('deny');
     const { runtime } = fakeRuntime();
-    await expect(SC.applySetting(await ctxOf(project), 'capabilities.deploy.execute', 'allow', { yes: true }, { runtime, confirm: async () => true }))
-      .rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    for (const key of ['capabilities.deploy.execute', 'capabilities.base.merge']) {
+      await expect(SC.applySetting(await ctxOf(project), key, 'allow', { yes: true }, { runtime, confirm: async () => true }), key)
+        .rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    }
+    expect(existsSync(local)).toBe(false);
     const plan = await S.planSetting(await ctxOf(project), 'capabilities.deploy.execute', 'deny');
     expect(plan.changed).toBe(false);
   });
@@ -319,17 +323,6 @@ describe('tester additions (task-23)', () => {
     const ts = await SC.applySetting(await ctxOf(project), 'coordinator.toolSearch', 'false', {}, { runtime, confirm: never });
     expect(ts).toMatchObject({ from: true, to: false, needsRestart: true, written: true });
     expect(calls).toEqual([]);
-  });
-
-  it('a local override cannot lift a project-level deny rule either (rule-level deny, plain allow attempt)', async () => {
-    const { project, file, local } = await install('private');
-    const cfg = readJson(file);
-    cfg.capabilities['base.merge'] = { effect: 'ask', rules: [{ effect: 'deny', roles: ['reviewer'] }] };
-    writeFileSync(file, JSON.stringify(cfg));
-    const { runtime } = fakeRuntime({ running: false });
-    await expect(SC.applySetting(await ctxOf(project), 'capabilities.base.merge', 'allow', { yes: true }, { runtime, confirm: async () => true }))
-      .rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    expect(existsSync(local)).toBe(false);
   });
 });
 

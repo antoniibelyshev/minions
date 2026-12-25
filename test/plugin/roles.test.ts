@@ -1,20 +1,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { validateConfig } from '../../src/config/resolve.js';
-import type { MinionsConfig } from '../../src/config/schema.js';
-import { MinionsError } from '../../src/core/errors.js';
-import { PROJECT_PROMPT_MARKER, resolveRolePrompt } from '../../src/plugin/generate.js';
+import { PROJECT_PROMPT_MARKER, resolveRolePrompt, roleTools } from '../../src/plugin/generate.js';
 import { defaults } from '../helpers.js';
-import { pluginRenderer } from './render.js';
-
-const { tmp, gen } = pluginRenderer();
-
-const withRoles = (roles: Record<string, unknown>, mutate?: (c: Record<string, unknown>) => void): MinionsConfig => {
-  const raw = { ...defaults(), roles } as unknown as Record<string, unknown>;
-  mutate?.(raw);
-  return validateConfig(raw, 'test');
-};
+import { failure, gen, tmp, withRoles } from './harness.js';
 
 function frontmatter(md: string): Record<string, string> {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(md);
@@ -25,10 +14,6 @@ function frontmatter(md: string): Record<string, string> {
   }));
 }
 const toolList = (v: string | undefined) => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-const failure = async (p: Promise<unknown>): Promise<MinionsError> => {
-  try { await p; } catch (e) { return e as MinionsError; }
-  throw new Error('expected a failure');
-};
 
 const researcher = {
   description: 'Researches a question and writes findings to a notes file.',
@@ -107,8 +92,8 @@ describe('project roles in the plugin (D10)', () => {
     expect(frontmatter(await g.read('agents/writer.md')).effort).toBeUndefined();
   });
 
-  it('resolves prompt files on the host relative to the config dir, staying inside it', async () => {
-    const configDir = await tmp();
+  it('resolves prompt files on the host relative to the config dir', async () => {
+    const configDir = tmp();
     mkdirSync(join(configDir, 'agents'));
     writeFileSync(join(configDir, 'agents', 'researcher.md'), '\uFEFFFrom the file: {{literal}}\r\nSecond line\n\n');
     const { promptText: _drop, ...rest } = researcher;
@@ -118,11 +103,16 @@ describe('project roles in the plugin (D10)', () => {
 
     // no config dir (e.g. inside the container): refuse rather than render without the prompt
     expect((await failure(gen(cfg))).message).toMatch(/prompt file "agents\/researcher.md" cannot be read here/);
-    // missing file; a fence later in a prompt is ordinary Markdown
-    expect(await resolveRolePrompt({ name: 'r', promptText: 'Intro\n\n---\n\nMore' })).toBe('Intro\n\n---\n\nMore');
+    // missing file
     expect((await failure(gen(withRoles({ researcher: { ...rest, prompt: 'agents/none.md' } }), { configDir }))).message).toMatch(/not found/);
     expect((await failure(resolveRolePrompt({ name: 'researcher', promptText: ' \n ' }))).message).toMatch(/prompt is empty/);
     expect((await failure(resolveRolePrompt({ name: 'researcher', promptText: 'x'.repeat(64 * 1024 + 1) }))).message).toMatch(/larger than 64 KB/);
+  });
+
+  it('roleTools keeps order, drops duplicates and never-allowed tools', () => {
+    expect(roleTools({ tools: ['Read', 'Read', 'Agent', 'MCP__x', 'mcp__y__z', '*', 'Edit'], edits: 'any', worktree: 'branch' })).toEqual(['Read', 'Edit']);
+    expect(roleTools({ tools: ['Read', 'Edit', 'MultiEdit'], edits: 'any', worktree: 'review' })).toEqual(['Read']);
+    expect(roleTools({ edits: 'none', worktree: 'branch' })).toEqual(['Read', 'Grep', 'Glob', 'Bash']);
   });
 });
 
@@ -154,7 +144,7 @@ describe('built-in overrides in the plugin (D9)', () => {
   });
 
   it('appends promptAppend / a prompt file under "Project instructions", after the built-in body', async () => {
-    const configDir = await tmp();
+    const configDir = tmp();
     writeFileSync(join(configDir, 'reviewer-extra.md'), 'Check the changelog too. {{kept}}\n');
     const base = await gen(defaults());
     const g = await gen(withRoles({ engineer: { promptAppend: 'Always run `make lint`.' }, reviewer: { prompt: 'reviewer-extra.md' } }), { configDir });

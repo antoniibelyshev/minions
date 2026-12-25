@@ -11,12 +11,11 @@ import { readGoalsState } from '../../src/runtime/goals.js';
 import { recordIdle, type IdleState } from '../../src/runtime/idle.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { defaults } from '../helpers.js';
-import { cliState } from '../cli-state.js';
-import { runCli as cli } from './harness.js';
+import { cliState, runCli as cli } from './harness.js';
 
 vi.mock('../../src/backlog/factory.js', async (orig) => (await import('./harness.js')).mockFactory(await orig()));
 
-const { state } = cliState();
+const state = cliState();
 
 type View = { present: boolean; path: string; goals: { id: string; status: string; fileStatus: string; measure: string | null; body: string }[]; counts: Record<string, number>; exhausted: unknown; retro: { due: boolean; doneSince: number; last?: { at: string } | null } | null; idle: Idle | null };
 type Idle = { since: string; minutes: Record<string, number>; intervals: { startedAt: string; endedAt: string | null; reason: string; minutes: number }[] };
@@ -31,14 +30,14 @@ const view = async () => { const r = await cli(['backlog', 'goals']); expect(r.c
 
 describe('backlog goals', () => {
   it('without a goals file: present false, and idle cannot be recorded', async () => {
-    expect(await view()).toMatchObject({ present: false, goals: [], path: join(state, 'goals.md'), idle: null });
+    expect(await view()).toMatchObject({ present: false, goals: [], path: join(state.dir, 'goals.md'), idle: null });
     const r = await cli(['backlog', 'goals', 'record', 'idle', '--reason', 'x']);
     expect(r.code).not.toBe(0);
     expect(r.out).toMatch(/no goals file/);
   });
 
   it('lists the goals with body and measure; set marks one and the file status still shows', async () => {
-    writeFileSync(join(state, 'goals.md'), '## Win more games\nMeasure: 55% vs level 5\n\nDetails here.\n\n## Faster search\nStatus: paused\n');
+    writeFileSync(join(state.dir, 'goals.md'), '## Win more games\nMeasure: 55% vs level 5\n\nDetails here.\n\n## Faster search\nStatus: paused\n');
     const v = await view();
     expect(v.goals.map((g) => [g.id, g.status, g.measure])).toEqual([['win-more-games', 'open', '55% vs level 5'], ['faster-search', 'paused', null]]);
     expect(v.goals[0]!.body).toContain('Details here.');
@@ -51,7 +50,7 @@ describe('backlog goals', () => {
     expect((await view()).retro).toMatchObject({ due: true }); // a goal marked done since the last retrospective
     // Setting it back to the file's own status drops the mark.
     expect((await cli(['backlog', 'goals', 'set', 'win-more-games', 'open', '--reason', 'regressed'])).code).toBe(0);
-    expect(readGoalsState(state).marks).toEqual({});
+    expect(readGoalsState(state.dir).marks).toEqual({});
 
     expect((await cli(['backlog', 'goals', 'set', 'nope', 'done', '--reason', 'x'])).body).toMatchObject({ ok: false, error: { code: 'NOT_FOUND', message: 'No goal "nope".' } });
     expect((await cli(['backlog', 'goals', 'set', 'win-more-games', 'finished', '--reason', 'x'])).out).toMatch(/Invalid status/);
@@ -60,19 +59,19 @@ describe('backlog goals', () => {
   it('record idle holds until the goals change; record retro resets the retrospective count', async () => {
     expect((await cli(['backlog', 'goals', 'record', 'idle', '--reason', 'every next step needs the owner'])).code).toBe(0);
     expect((await view()).exhausted).toMatchObject({ reason: 'every next step needs the owner' });
-    writeFileSync(join(state, 'goals.md'), '## Win more games\nMeasure: 60% vs level 5\n');
+    writeFileSync(join(state.dir, 'goals.md'), '## Win more games\nMeasure: 60% vs level 5\n');
     expect((await view()).exhausted).toBeNull();
 
     expect((await cli(['backlog', 'create', '--title', 'Done one', '--status', 'done', '--key', 'k1'])).code).toBe(0);
     expect((await view()).retro).toMatchObject({ doneSince: 1 });
     expect((await cli(['backlog', 'goals', 'record', 'retro', '--reason', 'two flaky tests filed'])).code).toBe(0);
     expect((await view()).retro).toMatchObject({ doneSince: 0, due: false });
-    expect(readGoalsState(state).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
+    expect(readGoalsState(state.dir).log.map((l) => l.what)).toEqual(['set done', 'set open', 'record idle', 'record retro']);
   });
 
   it('shows the host-written fleet snapshot; null when it is absent or malformed', async () => {
     const fleet = async () => ((await cli(['backlog', 'goals'])).body.data as { fleet: unknown }).fleet;
-    const file = join(state, 'fleet-outcomes.json');
+    const file = join(state.dir, 'fleet-outcomes.json');
     expect(await fleet()).toBeNull();
     const snapshot = { version: 1, writtenAt: '2026-12-23T10:00:00.000Z', projects: [{ projectId: 'p', name: 'shop', reachable: false, sinceReview: null, last30Days: null, experiments: [], controlExperiments: [], error: 'not running' }] };
     writeFileSync(file, JSON.stringify(snapshot));
@@ -100,7 +99,7 @@ describe('backlog goals', () => {
       const finding = 'docs/process/findings/0001-2026-01-05.md';
       const r = await cli(['backlog', 'goals', 'record', 'review', '--finding', finding]);
       expect(r.code, r.out).toBe(0);
-      const mark = readGoalsState(state).review!;
+      const mark = readGoalsState(state.dir).review!;
       expect(mark).toEqual({ at: expect.any(String), landed: 2, finding });
       expect(r.body.data).toEqual({ recorded: 'review', ...mark });
       const v = await review();
@@ -110,14 +109,14 @@ describe('backlog goals', () => {
       expect(days).toBeLessThan(8);
 
       expect((await cli(['backlog', 'goals', 'record', 'review'])).code).toBe(0); // the finding is optional
-      expect(readGoalsState(state).review).toMatchObject({ landed: 0, finding: null });
+      expect(readGoalsState(state.dir).review).toMatchObject({ landed: 0, finding: null });
     } finally { writeFileSync(config, JSON.stringify(defaults())); }
     expect((await cli(['backlog', 'goals', 'record', 'retro'])).out).toMatch(/`record retro` needs --reason/);
     expect((await cli(['backlog', 'goals', 'record', 'retro', '--reason', 'x', '--finding', 'y'])).out).toMatch(/--finding is only used/);
   });
 
   it('record blocked compute asks the owner once; record idle never covers the blocked goal; answer applies the choice', async () => {
-    writeFileSync(join(state, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n\n## Docs\n');
+    writeFileSync(join(state.dir, 'goals.md'), '## Elo gain\nMeasure: +20 Elo\n\n## Docs\n');
     const job = JSON.stringify({ command: 'scripts/sprt.sh', ref: 'base', wallMinutes: 240, exclusive: true });
     const r = await cli(['backlog', 'goals', 'record', 'blocked', 'elo-gain', '--reason', 'compute', '--detail', 'a 4 h SPRT', '--job', job, '--job-title', 'SPRT']);
     expect(r.code, r.out).toBe(0);
@@ -140,7 +139,7 @@ describe('backlog goals', () => {
   it('idle with open goals: per reason since the last retrospective (intervals clipped to it), newest first, and the human line', async () => {
     // Before the retrospective just recorded: entirely excluded from the window.
     writeIdle([['paused', new Date('2024-01-01T00:00:00Z')], ['exhausted', new Date('2024-01-01T01:30:00Z')], [null, new Date('2024-01-01T02:15:00Z')]]);
-    const retroAt = readGoalsState(state).retro!.at;
+    const retroAt = readGoalsState(state.dir).retro!.at;
     const t = Date.parse(retroAt);
     // pending spans the retrospective (30 min before, 20 after): only the 20 after count; then 75 min blocked-owner
     // (closed, so the wall clock does not matter).

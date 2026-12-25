@@ -87,28 +87,20 @@ describe('plugin refresh from the installed package', () => {
     expect(await refreshDerived(project, config)).toEqual([]);
   });
 
-  it('keeps a plugin file the user edited (warning) and the check keeps reporting it', async () => {
-    const { project, config, dir } = await initOld();
-    writeFileSync(join(dir, 'coordinator.md'), 'my own coordinator\n');
-    process.env.MINIONS_TEMPLATES = newPkg;
-    const warnings = await refreshDerived(project, config);
-    expect(warnings).toEqual([`${join(dir, 'coordinator.md')} was edited since generation; using it as is.`]);
-    expect(readFileSync(join(dir, 'coordinator.md'), 'utf8')).toBe('my own coordinator\n');
-    expect(readFileSync(join(dir, 'agents', 'engineer.md'), 'utf8')).toContain(NEW_LINE);
-    const c = await checkPlugin(project, config);
-    expect(c).toMatchObject({ matches: false, differs: ['coordinator.md'], missing: [], extra: [] });
-    expect(pluginDoctorCheck(c, true).hint).toContain('minions down && minions start');
-  });
-
-  it('keeps an edited file the new package no longer generates (warning), and still reports it as extra', async () => {
+  it('keeps a file the user edited, also one the new package no longer generates (warnings), and the check keeps reporting them', async () => {
     const { project, config, dir } = await initOld();
     const gone = join(dir, 'skills', 'maintain-context', 'SKILL.md');
+    writeFileSync(join(dir, 'coordinator.md'), 'my own coordinator\n');
     writeFileSync(gone, 'my skill\n');
     process.env.MINIONS_TEMPLATES = newPkg;
-    const warnings = await refreshDerived(project, config);
-    expect(warnings).toEqual([`${gone} is no longer generated but was edited; left in place.`]);
+    expect((await refreshDerived(project, config)).sort()).toEqual([
+      `${join(dir, 'coordinator.md')} was edited since generation; using it as is.`, `${gone} is no longer generated but was edited; left in place.`]);
+    expect(readFileSync(join(dir, 'coordinator.md'), 'utf8')).toBe('my own coordinator\n');
     expect(readFileSync(gone, 'utf8')).toBe('my skill\n');
-    expect((await checkPlugin(project, config)).extra).toEqual([join('skills', 'maintain-context', 'SKILL.md')]);
+    expect(readFileSync(join(dir, 'agents', 'engineer.md'), 'utf8')).toContain(NEW_LINE);
+    const c = await checkPlugin(project, config);
+    expect(c).toMatchObject({ matches: false, differs: ['coordinator.md'], missing: [], extra: [join('skills', 'maintain-context', 'SKILL.md')] });
+    expect(pluginDoctorCheck(c, true).hint).toContain('minions down && minions start');
   });
 
   it('refresh recreates a missing or partially written plugin dir; the check reports it without throwing', async () => {
