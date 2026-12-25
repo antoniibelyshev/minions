@@ -26,6 +26,7 @@ import { run } from '../core/exec.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRoot } from '../core/paths.js';
+import { recordedClaudeDir } from './auth.js';
 import { parseErrorEnvelope } from '../core/output.js';
 import { bootIdFrom, systemCommandRunner } from '../runtime/process-facts.js';
 import { ownRunState } from './bot-guard.js';
@@ -76,6 +77,12 @@ async function runtimeExec(p: PublisherProject, args: string[], input: string): 
   return (await host.prepared()) && (await host.exec(args, opts)).code === 0;
 }
 
+/** The service's environment for `minions start`, with the recorded Claude config dir: `start` records the one it gets. */
+export function startEnv(project: Parameters<typeof recordedClaudeDir>[0], base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const dir = recordedClaudeDir(project);
+  return dir ? { ...base, CLAUDE_CONFIG_DIR: dir } : base;
+}
+
 /** Waits until no update replaces the CLI. The lock is not held: the service's own update runs in the same queue (update-pass.ts). */
 export async function updateEnded(): Promise<void> {
   let release: (() => void) | null;
@@ -92,12 +99,13 @@ export function realAutostartDeps(): AutostartDeps {
     async start(p) {
       await updateEnded();
       if (!(await loadRegistry()).projects[p.projectId]?.autostart) return { ok: false, detail: 'asleep', asleep: true };
-      const bad = await ownerRepoProblem(await loadProjectJson(p.projectId));
+      const project = await loadProjectJson(p.projectId);
+      const bad = await ownerRepoProblem(project);
       if (bad) return { ok: false, detail: `${bad.message}. ${bad.hint}` };
       // Outside a repository `minions start` installs the server and succeeds: it must not pass for this team's start.
       if (!existsSync(p.repoPath) || await outsideRepo(p.repoPath)) return { ok: false, detail: `repo not found at ${p.repoPath}. Mount its volume or put it back. After a move, run \`minions init --attach\` in the new place.` };
       const [bin, ...args] = cli();
-      const r = await run(bin!, [...args, '--json', 'start', '--no-attach'], { cwd: p.repoPath, allowFailure: true, timeoutMs: 30 * 60_000 });
+      const r = await run(bin!, [...args, '--json', 'start', '--no-attach'], { cwd: p.repoPath, env: startEnv(project), allowFailure: true, timeoutMs: 30 * 60_000 });
       if (r.code === 0) return { ok: true, detail: 'started' };
       const err = parseErrorEnvelope(r.stdout);
       return { ok: false, detail: err?.message ?? ((r.stderr || r.stdout).trim().split('\n').at(-1) || `exit ${r.code}`) };

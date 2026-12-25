@@ -12,6 +12,7 @@ vi.mock('../../src/core/exec.js', async (orig) => {
 });
 vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] }));
 import { parseErrorEnvelope } from '../../src/core/output.js';
+import { loadDefaults } from '../../src/host/auth.js';
 import { realAutostartDeps } from '../../src/host/autostart.js';
 import { setTopic } from '../../src/host/registry.js';
 import { buildProgram } from '../../src/program.js';
@@ -19,7 +20,7 @@ import { initFromTemplate, withHome } from './fixtures.js';
 
 let home: ReturnType<typeof withHome>;
 beforeEach(() => { home = withHome(); });
-afterEach(() => { vi.restoreAllMocks(); home.cleanup(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); home.cleanup(); });
 
 it('fails with the cause for a project with a topic, which the watch may start; others keep exit 0', async () => {
   const { repo, projectId } = await initFromTemplate(home.root);
@@ -32,7 +33,9 @@ it('fails with the cause for a project with a topic, which the watch may start; 
   const start = () => { out = ''; return buildProgram().parseAsync(['node', 'minions', '--json', 'start', '--no-attach']); };
 
   expect(await realAutostartDeps().startsDetached(project)).toBe(false);
+  vi.stubEnv('CLAUDE_CONFIG_DIR', '/Users/me/.claude-personal');
   await start();
+  expect((await loadDefaults()).claude).toEqual({ configDir: '/Users/me/.claude-personal' });
   expect(JSON.parse(out)).toMatchObject({ ok: true, data: { coordinator: null } });
 
   await setTopic(projectId, 11);

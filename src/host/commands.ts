@@ -9,7 +9,7 @@ import { emit } from '../core/output.js';
 import { CONTAINER, projectPaths } from '../core/paths.js';
 import { DB_NAME, PRE_RESTORE_KEEP, STATE_BACKUP_DIRS, STATE_BACKUP_FILES } from '../runtime/state-backup.js';
 import { orphanStopLines, stopStateDirOrphans } from './helper-orphans.js';
-import { registerAuth } from './auth-cli.js';
+import { recordClaudeDir, registerAuth } from './auth-cli.js';
 import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import {
@@ -139,6 +139,11 @@ async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: stri
   if (isKeyAuth(auth) && opts.provision) {
     say(json, `Refreshing the Claude key on the host (${auth.method === 'helper' ? `running \`${auth.command[0]}\`` : 'reading the configured source'})…`);
     await refreshKey(p.project.projectId, auth);
+  }
+  if (opts.provision) {
+    const r = await recordClaudeDir(p.project);
+    p.project = r.project;
+    if (r.recorded) say(json, `Recorded the Claude config dir ${r.recorded}: the minions server starts the team with it.`);
   }
   const host = new HostRuntime(p.project);
   await prepareHostRuntime(p.project);
