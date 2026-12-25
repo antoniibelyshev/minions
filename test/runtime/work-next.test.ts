@@ -51,16 +51,6 @@ describe('work next: runnable stages from the stage machine', () => {
     expect(n.stuck).toEqual([]);
   });
 
-  it('a repair is listed as a repair cycle of the repair target', async () => {
-    const e = env();
-    e.backlog.add({ id: 'task-1' });
-    await stageIn(e, 'task-1', 'engineer');
-    await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
-    const r = (await e.sched.next()).runnable[0]!;
-    expect(r).toMatchObject({ taskId: 'task-1', role: 'engineer', position: 0, status: 'changes-requested' });
-    expect(r.reason).toMatch(/^changes-requested: repair \(cycle 1\) at stage 1\/2 \(engineer\)/);
-  });
-
   it('excludes leased tasks and ready tasks that are not startable (unauthorized, unmet dependency)', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
@@ -182,12 +172,15 @@ describe('work next: suggested model and agent type', () => {
     expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer-deep', suggestedModel: 'opus', modelRule: 'repair-after-failure' });
   });
 
-  it('the second repair cycle (the first repair did not fix the findings) escalates the engineer', async () => {
+  it('a repair is listed as a repair cycle of the repair target; the second one escalates the engineer', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });
     await stageIn(e, 'task-1', 'engineer');
     await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
-    expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer', modelRule: 'default' });
+    expect((await e.sched.next()).runnable[0]).toMatchObject({
+      taskId: 'task-1', role: 'engineer', position: 0, status: 'changes-requested', agentType: 'minions:engineer', modelRule: 'default',
+      reason: expect.stringMatching(/^changes-requested: repair \(cycle 1\) at stage 1\/2 \(engineer\)/),
+    });
     await stageIn(e, 'task-1', 'engineer', ['b.txt']);
     await stageIn(e, 'task-1', 'reviewer', [], { status: 'needs_changes', verdict: 'request-changes', modifiedPaths: [] });
     expect((await e.sched.next()).runnable[0]).toMatchObject({ agentType: 'minions:engineer-deep', suggestedModel: 'opus', modelRule: 'repair-after-failure' });

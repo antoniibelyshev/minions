@@ -24,6 +24,8 @@ type Budgets = MinionsConfig['budgets'];
 const cfg = (budgets: Budgets, timezone?: string): MinionsConfig => ({ ...defaults(), budgets, ...(timezone ? { routine: { timezone } } : {}) });
 const off: Budgets = { dailyUsd: null, taskUsd: null };
 const ctx = (budgets: Budgets, billing: 'api-key' | 'subscription' = 'api-key', now = NOW, timezone?: string) => ({ db, billing, config: cfg(budgets, timezone), now });
+/** The cap lines of the human status. */
+const line = (budgets: Partial<Budgets>, billing: 'api-key' | 'subscription') => humanSpend(spendReport(ctx({ ...off, ...budgets }, billing))).split('\n').slice(2);
 
 describe('USD caps', () => {
   it('measures today (local day) and per task, and lists tasks at the per-task cap', () => {
@@ -54,12 +56,10 @@ describe('USD caps', () => {
 
   it('status shows the caps and the tasks at the per-task cap', () => {
     usage('task-1', 'l1', 2_000_000);
-    const line = (budgets: Budgets, billing: 'api-key' | 'subscription' = 'api-key') =>
-      humanSpend(spendReport(ctx(budgets, billing))).split('\n').slice(2);
-    expect(line({ dailyUsd: 40, taskUsd: 5 })).toEqual(['spend caps: daily ~$6.00 of $40; per-task $5 (reached: task-1 ~$6.00)']);
-    expect(line({ dailyUsd: 5, taskUsd: null })).toEqual(['spend caps: daily ~$6.00 of $5 (reached: new stages wait); per-task off']);
+    expect(line({ dailyUsd: 40, taskUsd: 5 }, 'api-key')).toEqual(['spend caps: daily ~$6.00 of $40; per-task $5 (reached: task-1 ~$6.00)']);
+    expect(line({ dailyUsd: 5, taskUsd: null }, 'api-key')).toEqual(['spend caps: daily ~$6.00 of $5 (reached: new stages wait); per-task off']);
     expect(line({ dailyUsd: 40, taskUsd: null }, 'subscription')).toEqual(['spend caps: daily ~$6.00 of $40; per-task off (not enforced: subscription billing)']);
-    expect(line(off)).toEqual(['budget: none']);
+    expect(line(off, 'api-key')).toEqual(['budget: none']);
   });
 });
 
@@ -135,12 +135,10 @@ describe('token caps', () => {
   it('status says enforced when token caps are set and keeps the USD display', () => {
     usage('task-9', 'l9', 6_100_000);
     usage('task-2', 'l2', 1_000_000);
-    const line = (budgets: Partial<Budgets>, billing: 'api-key' | 'subscription' = 'subscription') =>
-      humanSpend(spendReport(ctx({ ...off, ...budgets }, billing))).split('\n').slice(2);
-    expect(line({ dailyUsd: 40, taskUsd: 25, dailyTokens: 20_000_000, taskTokens: 4_000_000 })).toEqual([
+    expect(line({ dailyUsd: 40, taskUsd: 25, dailyTokens: 20_000_000, taskTokens: 4_000_000 }, 'subscription')).toEqual([
       'spend caps (day from Europe/Berlin midnight): daily 7.1M of 20M tokens, ~$21.30 of $40; per-task 4M tokens, $25 (reached: task-9 6.1M tokens ~$18.30) (token caps enforced; USD not enforced: subscription billing)',
     ]);
-    expect(line({ dailyTokens: 5_000_000 })).toEqual(['spend caps (day from Europe/Berlin midnight): daily 7.1M of 5M tokens (reached: new stages wait); per-task off (enforced)']);
+    expect(line({ dailyTokens: 5_000_000 }, 'subscription')).toEqual(['spend caps (day from Europe/Berlin midnight): daily 7.1M of 5M tokens (reached: new stages wait); per-task off (enforced)']);
     expect(line({ taskTokens: 4_000_000, taskUsd: 25 }, 'api-key')).toEqual(['spend caps (day from Europe/Berlin midnight): daily off; per-task 4M tokens, $25 (reached: task-9 6.1M tokens ~$18.30) (enforced)']);
     const json = spendReport(ctx({ ...off, dailyTokens: 20_000_000 }, 'subscription')).caps!;
     expect(json).toMatchObject({ enforced: false, timezone: 'Europe/Berlin', day: { capTokens: 20_000_000, tokens: 7_100_000, exhausted: false } });

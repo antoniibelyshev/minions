@@ -183,25 +183,21 @@ describe('layering and provenance', () => {
     }
   });
 
-  it('records the source of every field', () => {
+  it('records the source of every field; arrays are replaced', () => {
     const { config, provenance } = resolve({
       defaults: defaults(),
-      project: { execution: { maxActiveTasks: 3 }, verification: { commands: ['npm test'] } },
+      project: { execution: { maxActiveTasks: 3 }, verification: { commands: ['npm test'] }, models: { allowed: ['sonnet'] } },
       local: { communication: { progress: 'quiet' } },
       session: { execution: { maxEngineers: 1 } },
     });
     expect(config.execution).toMatchObject({ maxActiveTasks: 3, maxEngineers: 1 });
+    expect(config.models.allowed).toEqual(['sonnet']); // an array replaces, never concatenates
     expect(provenance['execution.maxActiveTasks']).toBe('project');
     expect(provenance['verification.commands']).toBe('project');
     expect(provenance['communication.progress']).toBe('local');
     expect(provenance['execution.maxEngineers']).toBe('session');
     expect(provenance['models.default']).toBe('default');
     expect(provenance['capabilities.base.merge']).toBe('default');
-  });
-
-  it('replaces arrays instead of concatenating', () => {
-    const { config } = resolve({ defaults: defaults(), project: { models: { allowed: ['sonnet'] } } });
-    expect(config.models.allowed).toEqual(['sonnet']);
   });
 
   it('session override cannot widen', () => {
@@ -220,27 +216,25 @@ describe('layering and provenance', () => {
     expect(provenance['capabilities.base.merge']).toBe('session');
   });
 
-  it('local overrides cannot remove a project deny', () => {
-    const e = fail(() => resolve({ defaults: defaults(), project: {}, local: { capabilities: { 'deploy.execute': 'allow' } } }));
-    expect(e.code).toBe('POLICY_DENIED');
+  it('local overrides cannot remove a deny of the defaults or of the project layer', () => {
+    for (const [cap, project] of [['deploy.execute', {}], ['infrastructure.edit', { capabilities: { 'infrastructure.edit': 'deny' } }]] as const) {
+      expect(fail(() => resolve({ defaults: defaults(), project, local: { capabilities: { [cap]: 'allow' } } })).code).toBe('POLICY_DENIED');
+    }
   });
 });
 
 describe('models.effort and models.coordinator', () => {
   const base = () => { const c = defaults(); c.models = { ...c.models, default: 'claude-opus-5-5', allowed: ['claude-opus-5-5', 'sonnet', 'opus', 'haiku'] }; return c; };
 
-  it('accepts a full model id, effort levels and an allowed coordinator model', () => {
-    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
-      expect(validateConfig({ ...base(), models: { ...base().models, effort, coordinator: 'claude-opus-5-5' } }, 'x').models).toMatchObject({ effort, coordinator: 'claude-opus-5-5' });
+  it('accepts a full model id, effort levels, per-role effort (all keys optional) and an allowed coordinator model', () => {
+    const models = (m: object) => validateConfig({ ...base(), models: { ...base().models, ...m } }, 'x').models;
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+      expect(models({ effort, coordinator: 'claude-opus-5-5' })).toMatchObject({ effort, coordinator: 'claude-opus-5-5' });
     }
-    expect(validateConfig(base(), 'x').models.effort).toBeUndefined();
-  });
-
-  it('accepts per-role effort (all keys optional)', () => {
-    const roles = { engineer: 'low', engineerDeep: 'high', tester: 'medium', reviewer: 'medium', coordinator: 'medium' } as const;
-    expect(validateConfig({ ...base(), models: { ...base().models, effort: 'medium', effortByRole: roles } }, 'x').models.effortByRole).toEqual(roles);
-    expect(validateConfig({ ...base(), models: { ...base().models, effortByRole: {} } }, 'x').models.effortByRole).toEqual({});
-    expect(validateConfig(base(), 'x').models.effortByRole).toBeUndefined();
+    const effortByRole = { engineer: 'low', engineerDeep: 'high', tester: 'medium', reviewer: 'medium', coordinator: 'medium' };
+    expect(models({ effort: 'medium', effortByRole }).effortByRole).toEqual(effortByRole);
+    expect(models({ effortByRole: {} }).effortByRole).toEqual({});
+    expect([models({}).effort, models({}).effortByRole]).toEqual([undefined, undefined]);
   });
 
   it('rejects unknown effort levels or roles and a coordinator model outside models.allowed', () => {

@@ -13,42 +13,38 @@ vi.mock('../../src/runtime/runner/record.js', async (orig) => ({ ...(await orig<
 
 const invalid = new Error('Invalid config: budgets.dailyTokens: unknown field');
 
-function files() {
+function guarded() {
   const dir = tmp('minions-stale-');
   const cli = join(dir, 'cli.js');
   const config = join(dir, 'config.json');
   writeFileSync(cli, '// build 1\n');
   writeFileSync(config, JSON.stringify({ configRevision: 4 }));
-  return { cli, config };
+  return { cli, config, stale: staleConfigGuard({ configPath: config, started: codeStamp(cli) }) };
 }
 
 describe('stale config guard', () => {
   it('unchanged code and revision: keep retrying (a restart would load the same file with the same code)', () => {
-    const f = files();
-    const g = staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) });
+    const { stale: g, ...f } = guarded();
     expect(g.invalid(invalid)).toBeNull();
     g.valid({ configRevision: 4 });
     expect(g.invalid(invalid)).toBeNull();
   });
 
   it('the CLI bundle was replaced or rewritten since the start: exit', () => {
-    const f = files();
-    const g = staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) });
+    const { stale: g, ...f } = guarded();
     writeFileSync(f.cli, '// build 2, a little longer\n');
     expect(g.invalid(invalid)).toMatch(/budgets\.dailyTokens: unknown field.*cli\.js\) changed on disk since it started/);
   });
 
   it('the config revision moved past the last one this process loaded: exit', () => {
-    const f = files();
-    const g = staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) });
+    const { stale: g, ...f } = guarded();
     g.valid({ configRevision: 4 });
     writeFileSync(f.config, JSON.stringify({ configRevision: 5, budgets: { dailyTokens: 1 } }));
     expect(g.invalid(invalid)).toMatch(/configRevision 5\) does not load.*last loaded configRevision 4/);
   });
 
   it('a revision change before any valid load, or an unreadable file, is not enough', () => {
-    const f = files();
-    const g = staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) });
+    const { stale: g, ...f } = guarded();
     writeFileSync(f.config, '{ half-written');
     expect(rawConfigRevision(f.config)).toBeNull();
     expect(g.invalid(invalid)).toBeNull();
@@ -84,10 +80,9 @@ describe('dispatcher: exits instead of looping', () => {
   });
 
   it('the config stops loading after the bundle changed: exit stale and release the lock', async () => {
-    const f = files();
-    const stale = staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) });
+    const f = guarded();
     const env = makeDefaultEnv();
-    const r = run({ stale, configs: [() => { writeFileSync(f.cli, '// build 2, replaced by npm install -g\n'); return structuredClone(env.config); }, () => { throw invalid; }] });
+    const r = run({ stale: f.stale, configs: [() => { writeFileSync(f.cli, '// build 2, replaced by npm install -g\n'); return structuredClone(env.config); }, () => { throw invalid; }] });
     const out = await r.done;
     expect(out.exit).toBe('stale');
     expect(r.lines.join('\n')).toMatch(/minions dispatcher: the runtime config does not load .*exiting so the coordinator wrapper starts the installed build/);
@@ -97,8 +92,7 @@ describe('dispatcher: exits instead of looping', () => {
   });
 
   it('a config that never loaded with unchanged code keeps logging "pass failed" (no exit)', async () => {
-    const f = files();
-    const r = run({ stale: staleConfigGuard({ configPath: f.config, started: codeStamp(f.cli) }), configs: [() => { throw invalid; }] });
+    const r = run({ stale: guarded().stale, configs: [() => { throw invalid; }] });
     await expect(r.done).rejects.toThrow(/still looping/);
     expect(r.lines.filter((l) => /pass failed: Invalid config/.test(l)).length).toBeGreaterThan(1);
   });
