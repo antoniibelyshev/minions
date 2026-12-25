@@ -12,7 +12,7 @@ export const SUPPORTED = {
 /** Features deferred in v0.1; doctor and the wizard report them as unavailable. */
 export const DEFERRED_FEATURES = [
   'config plan/apply transactions', 'backlog migration', 'upgrade plan and schema migration',
-  'shared backlog versioned in Git',
+  'companion services', 'shared backlog versioned in Git',
 ] as const;
 
 export interface Unavailable { path: string; value: unknown; reason: string }

@@ -121,6 +121,7 @@ describe('runtime selection is host-controlled', () => {
     // The communication line names `minions auth telegram` on purpose.
     const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|^Communication:/.test(l));
     expect(own.join('\n')).not.toMatch(/container|BotFather|minions auth telegram|DM your bot|pair/i);
+    expect(r.plan.unavailable.features).toContain('companion services'); // still deferred, still reported
     expect(text).toContain('Claude authorization: login: your Claude Code login on this Mac');
     expect(text).toMatch(/Communication: auto \(Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal\)/);
     expect(r.plan.writes.map((w) => w.path)).not.toContain(projectPaths(r.plan.projectId).composeYaml);
