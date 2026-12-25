@@ -75,6 +75,8 @@ describe('minions status of every project', () => {
     expect(text).toContain('alpha (host): outcomes since the last retrospective: 3 landed, 1 cancelled');
     expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers; base abcdef012345 (halted)');
     expect(text).toMatch(/gamma \(host\): not running/);
+    const unchecked = humanStatusAll(await collectStatusAll({ ...o, runState: async () => ({ state: 'unknown', reason: 'the check could not run' }) }));
+    expect(unchecked).toMatch(/alpha \(host\): the check could not run; outcomes[^]*gamma \(host\): the check could not run\n/);
     expect(text).toContain('total: 3 projects (2 reachable), 5 landed, 1 cancelled, 1 blocked, tokens today 75k');
   });
 

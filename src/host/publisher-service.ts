@@ -26,6 +26,7 @@ import { hostRoot, publisherPaths } from '../core/paths.js';
 import { pidAlive } from '../runtime/db.js';
 import type { Runner } from '../core/exec.js';
 import { packageRoot } from '../core/paths.js';
+import { resolveOnPath } from './auth.js';
 
 /** Exit code of the publisher after a CLI reinstall (EX_TEMPFAIL): "start me again on the new CLI". */
 export const PUBLISHER_RESTART_EXIT_CODE = 75;
@@ -239,10 +240,14 @@ const launchdTarget = (host: ServiceHost, label: string) => `gui/${host.uid ?? 0
 const SYSTEMD_HINT = '`systemctl --user` needs your user session (a login, or `sudo loginctl enable-linger "$USER"`). Fix that and rerun `minions auth publisher`.';
 const LAUNCHD_HINT = 'Run it from a terminal of your logged-in macOS user (launchd agents live in the gui/<uid> domain).';
 
+/** What the service and its children (the teams it starts and checks) run from its PATH. */
+const SERVICE_TOOLS = ['tmux', 'claude', 'git', 'node'] as const;
+
 /**
  * Installs the publisher service, or brings it up to date (rerunnable): writes the unit file only when its content
  * changed, records it, then loads and (re)starts it. `restart`: restart a running publisher even when the file is
- * unchanged (a new token).
+ * unchanged (a new token). An existing file is never replaced by one whose PATH lacks a tool of SERVICE_TOOLS: the
+ * service goes on with the file it has, and a warning says why.
  */
 export async function installPublisherService(host: ServiceHost, o: { restart?: boolean; now?: Date } = {}): Promise<ServiceResult> {
   const kind = serviceKind(host.platform);
@@ -251,12 +256,29 @@ export async function installPublisherService(host: ServiceHost, o: { restart?: 
       'Run `minions settings requests serve` under a supervisor of your own.');
   }
   if (kind === 'launchd' && host.uid === null) throw new MinionsError('PRECONDITION', 'Cannot tell the user id for the launchd gui domain.', LAUNCHD_HINT);
-  const path = serviceFile(kind, host);
+  let path = serviceFile(kind, host);
   const names = serviceNames(host.env);
   const name = kind === 'launchd' ? names.label : names.unit;
-  const content = renderService(kind, host);
+  let content = renderService(kind, host);
   const warnings: string[] = [];
   const before = await loadServiceRecord(host).catch(() => null);
+  const pathEnv = serviceEnvironment(host).PATH;
+  const missing: string[] = [];
+  for (const t of SERVICE_TOOLS) if (!(await resolveOnPath(t, pathEnv))) missing.push(t);
+  if (missing.length) {
+    // The file in use: the recorded one, which may be elsewhere (another XDG_CONFIG_HOME), else the one at the usual path.
+    let kept: string | null = null;
+    for (const f of [before?.kind === kind && before.name === name ? before.path : path, path]) {
+      const text = await readFile(f, 'utf8').catch(() => null);
+      if (text !== null) { kept = text; path = f; break; }
+    }
+    const lacks = `${missing.join(', ')} not found on the PATH of this shell (${pathEnv})`;
+    const fix = 'run `minions setup` from a shell where `tmux`, `claude`, `git` and `node` are on PATH';
+    if (kept !== null && kept !== content) {
+      content = kept;
+      warnings.push(`the host service was not updated and keeps its previous file: ${lacks}; ${fix}`);
+    } else warnings.push(`the host service cannot start or check teams: ${lacks}; ${fix}`);
+  }
   if (before && (before.path !== path || before.name !== name || before.kind !== kind)) {
     await unload(host, before.kind, before.name);
     await rm(before.path, { force: true });

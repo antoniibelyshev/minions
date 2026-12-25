@@ -10,6 +10,7 @@
 // - A wide table that does not fit without cutting figures falls back to the stacked layout.
 import type { Task, TaskStatus } from '../backlog/types.js';
 import { stripControlChars, truncateCodePoints } from '../core/control-chars.js';
+import type { SessionFirstCall } from './coordinator-usage.js';
 import type { RuntimeDb } from './db.js';
 import { readBlockPrompts } from './read-block.js';
 import { readHolds } from './dispatch-state.js';
@@ -64,6 +65,8 @@ export interface DashboardModel {
   today: { since: string; tokens: number; attempts: number };
   /** Permission prompts the read block may have caused, per UTC day (task-302; empty: not counted here). */
   readBlockPrompts: { day: string; count: number }[];
+  /** `--sessions <n>` only: the headless coordinator sessions, newest first (task-290.1). */
+  sessionFirstCalls?: SessionFirstCall[];
 }
 
 // ---------------------------------------------------------------- model
@@ -312,6 +315,15 @@ function block(r: DashboardRow, width: number): string[] {
   ];
 }
 
+/** One line per headless session: what its first call wrote to and read from the prompt cache, and its total. */
+function firstCallLines(calls: SessionFirstCall[], width: number): string[] {
+  const k = (n: number) => shortTokens(Math.round(n));
+  const mean = (f: (c: SessionFirstCall) => number) => k(calls.reduce((a, c) => a + f(c), 0) / calls.length);
+  return ['', ...wrap(['session first calls:', ...(calls.length ? [`mean cache write ${mean((c) => c.first.cacheWrite)},`, `read ${mean((c) => c.first.cacheRead)}`, `(${calls.length})`] : ['none'])], ' ', width),
+    ...calls.flatMap((c) => wrap([c.startedAt.slice(0, 16).replace('T', ' '), ascii(c.key), ascii(c.model ?? '?'), `write ${k(c.first.cacheWrite)}`, `read ${k(c.first.cacheRead)}`,
+      `total ${k(c.total.input + c.total.cacheRead + c.total.cacheWrite + c.total.output)}`, `x${c.calls}`], GAP, width))];
+}
+
 /** The dashboard as text: a table, or stacked blocks at NARROW_WIDTH and below. No line is longer than `width`. */
 export function renderDashboard(m: DashboardModel, o: { width: number; now: Date }): string {
   const { width } = o;
@@ -330,6 +342,7 @@ export function renderDashboard(m: DashboardModel, o: { width: number; now: Date
     ...wrap([`shown: ${count(m.totals.tasks, 'task')}`, `${shortTokens(m.totals.tokens)} tokens`, formatDuration(m.totals.wallMs), count(m.totals.attempts, 'attempt'), count(m.totals.repairCycles, 'repair')], ' | ', width),
     ...wrap([`today (UTC): ${shortTokens(m.today.tokens)} tokens`, count(m.today.attempts, 'attempt')], ' | ', width),
     ...(m.readBlockPrompts.length ? wrap(['read-block prompts (UTC):', ...m.readBlockPrompts.map((p) => `${p.day.slice(5)}: ${p.count}`)], ' ', width) : []),
+    ...(m.sessionFirstCalls ? [...firstCallLines(m.sessionFirstCalls, width), ''] : []),
     ...wrap(['xN = attempts', 'rN = repair cycles'], ' | ', width),
   ].map((l) => cut(l, width)).join('\n');
 }

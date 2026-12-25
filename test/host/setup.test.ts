@@ -237,7 +237,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
           const { provisionPublisherToken } = await import('../../src/host/credentials.js');
           return { token: await provisionPublisherToken({ token, verify }), service: service('installed'), owner: null, warnings: [] };
         },
-        ensureService: async () => { calls.push('ensureService'); return service('unchanged'); },
+        ensureService: async () => { calls.push('ensureService'); return { ...service('unchanged'), warnings: ['tmux not found'] }; },
       },
     };
   }
@@ -306,6 +306,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: fakeRuntime().runtime, publisher: pub.publisher });
     expect(pub.calls).toEqual(['ensureService']);
     expect(step(r, 'publish')).toMatchObject({ status: 'kept', detail: expect.stringMatching(/^service unchanged; no git remote \(origin\): publishing is unavailable/) });
+    expect(formatSetup(r)).toContain('warning: tmux not found'); // a service file kept because of a bad PATH
     // The --json id stays `publish`; the summary names it the host service.
     expect(formatSetup(r)).toMatch(/^ {2}host service kept {5}service unchanged; no git remote/m);
     expect(formatSetup(r)).not.toMatch(/^ {2}publish /m);

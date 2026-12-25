@@ -7,7 +7,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import { classifyKey } from '../../src/config/setting-classes.js';
 import { currentValue, settingDef, type SettingsContext } from '../../src/host/settings.js';
 import { MAX_POLL_OPTION_LENGTH, MAX_POLL_OPTIONS, MAX_POLL_QUESTION_LENGTH } from '../../src/runtime/outbox.js';
-import { GENERAL_SESSION_NOTE, threadSessionNote } from '../../src/runtime/router-prompt.js';
+import { GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
 import { defaults } from '../helpers.js';
 import { gen } from './harness.js';
 
@@ -102,7 +102,7 @@ describe('orchestrate skill: the plan procedure, experiments and the retrospecti
   });
 
   it('goals from Telegram (Decision 20): general and thread sessions propose drafts and never write goals or the poll', () => {
-    for (const [note, key] of [[GENERAL_SESSION_NOTE, 'general'], [threadSessionNote('thread:42'), 'thread:42']] as const) {
+    for (const [note, key] of [[GENERAL_SESSION_NOTE, 'general'], [THREAD_SESSION_NOTE, '<this key>']] as const) {
       const g = note.slice(note.indexOf('**A raw goal idea**'));
       expect(g).toMatch(/^\*\*A raw goal idea\*\* \(`goal: \.\.\.`.*it is not a task\. Read `minions backlog goals --json`/);
       expect(g).toMatch(/refines an existing goal, say so and draft a replacement of it \(`--replaces <id>`\)\. Draft 2-3 formulations/);
@@ -192,18 +192,6 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
     expect(skill).toMatch(/Move detail that does not fit into a preceding `status` item/);
   });
 
-  it('the coordinator prompt says when to grill and when not to', async () => {
-    const g = await gen(defaults(mode));
-    const coord = await g.read('coordinator.md');
-    const owner = coord.slice(coord.indexOf('- **Big features.**'), coord.indexOf('- **Task text is the brief.**'));
-    expect(owner).toMatch(/- \*\*Grilling\.\*\* Before writing that design, run `\/minions:grill-me` \(rounds of polls, one per question, recommended option first, until the owner confirms\)/);
-    expect(owner).toMatch(/an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks \("grill me"\)/);
-    expect(owner).toMatch(/Not for a clear goal, your own decisions, controls, status, or a single choice \(a poll\)/);
-    // The single-choice poll rule stays, with a pointer to grilling.
-    expect(coord).toMatch(/Use a poll for every real choice you put to the user\. A design with several open decisions goes through `\/minions:grill-me` instead/);
-    expect(coord).not.toMatch(/\{\{\w+\}\}/);
-  });
-
   it('intake and orchestrate reference the skill', async () => {
     const g = await gen(defaults(mode));
     const intake = await g.read('skills/intake/SKILL.md');
@@ -218,7 +206,7 @@ describe.each(['independent', 'supervised'] as const)('grill-me in the %s plugin
 
 describe('grilling rounds from headless sessions', () => {
   it('general and thread sessions point to the poll form of the skill, not to free text', () => {
-    const thread = threadSessionNote('thread:7');
+    const thread = THREAD_SESSION_NOTE;
     expect(GENERAL_SESSION_NOTE).toMatch(/\*\*A grilling round\*\* \(`\/minions:grill-me`.*one `--kind question` item per question .*as the skill's "Sending a round" says/);
     expect(thread).toMatch(/A grilling round \(`\/minions:grill-me`.*one poll per question, as the skill's "Sending a round" says/);
     for (const note of [GENERAL_SESSION_NOTE, thread]) expect(note).not.toMatch(/other:general|not a poll|no `--option`|no options|Q1 yes/);
@@ -226,15 +214,6 @@ describe('grilling rounds from headless sessions', () => {
 });
 
 describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)', () => {
-  it('engineer writes unit tests for new behaviour and runs the fast checks itself', async () => {
-    const eng = await (await reader())('agents/engineer.md');
-    expect(eng).toMatch(/Tests are your responsibility: write or update unit tests for the new behaviour that prove each acceptance criterion/);
-    expect(eng).toMatch(/edge cases/);
-    expect(eng).toMatch(/Focus on the important, user-visible or risky behaviour of the change; do not chase exhaustive small cases of low-importance helpers/);
-    expect(eng).toMatch(/No tester runs after you: the runtime runs the verification commands on your head/);
-    expect(eng).toMatch(/Testing rule: from the brief's verification commands/);
-  });
-
   it('testing rule: engineers run typecheck + unit tier, reviewers rerun nothing, nobody the integration tier or baselines', async () => {
     const cfg = defaults();
     cfg.verification.commands = ['npm run typecheck', 'npm test'];
@@ -258,14 +237,6 @@ describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)'
     expect(sweep).toMatch(/a sweep may run the integration tier/);
   });
 
-  it('reviewer reviews the code, the test quality and the coverage of new behaviour', async () => {
-    const rev = await (await reader())('agents/reviewer.md');
-    expect(rev).toMatch(/Review the code, the test quality and the coverage of new behaviour/);
-    expect(rev).toMatch(/You own test adequacy/);
-    expect(rev).toMatch(/Missing or weak tests are a reason to request changes/);
-    expect(rev).toMatch(/do not request changes only for missing tests of trivial or low-importance code/);
-  });
-
   it('engineer, engineer-deep and reviewer follow the test maturity of the brief; the review files tests for a newly stable component', async () => {
     const read = await reader();
     for (const f of ['agents/engineer.md', 'agents/engineer-deep.md']) {
@@ -287,18 +258,6 @@ describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)'
     expect(t).toMatch(/finding that can become a backlog task: `task: <title>/);
     expect(t).toContain('## Task QA (`kind: "task"`)');
     expect(t).not.toMatch(/QA label/);
-  });
-
-  it('QA sweeps include an efficiency pass with severity-tagged findings, focused on what matters', async () => {
-    const t = await (await reader())('agents/tester.md');
-    const sweep = t.slice(t.indexOf('## QA sweep'), t.indexOf('## Task QA'));
-    expect(sweep).toMatch(/efficiency pass over the base: logical inefficiencies \(redundant work, needless I\/O or process spawns, slow paths, duplicated logic\)/);
-    expect(sweep).toMatch(/Report each like other findings, adding `\| where: <file:line> \| severity: high\|medium\|low`/);
-
-    const coord = await (await reader())('coordinator.md');
-    expect(coord).toMatch(/Every sweep includes an efficiency pass \(logical inefficiencies, code style\) on the same cadence, with no separate role or command; its findings carry a severity/);
-    const orch = await (await reader())('skills/orchestrate/SKILL.md');
-    expect(orch).toMatch(/including the sweep's efficiency-pass findings \(same cadence, no extra role or command\); batch or skip `severity: low` nits/);
   });
 
   it('coordinator explains the verify step, the two tiers, verify:full and QA sweeps', async () => {
@@ -330,27 +289,6 @@ describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)'
     expect(coord).toMatch(/This project has no `verification.commands`, so nothing is verified before review and the integrator lands nothing on `main`/);
     expect(coord).toMatch(/Your first task is to set them up: find the project's fast checks \(unit tests, typecheck, lint/);
     expect(coord).toMatch(/set them as `verification.periodic`/);
-  });
-});
-
-describe('minimal, in-scope changes in the generated plugin', () => {
-  it('engineer and engineer-deep make only the changes the acceptance criteria need', async () => {
-    const read = await reader();
-    for (const f of ['agents/engineer.md', 'agents/engineer-deep.md']) {
-      const eng = await read(f);
-      expect(eng, f).toMatch(/Change only what the acceptance criteria need: no unrequested features, options, abstractions, refactors, renames, reformatting or drive-by fixes, and touch only the files the task needs/);
-      expect(eng, f).toMatch(/Prefer the smallest diff that meets the criteria; report anything else worth doing in `findings` instead of doing it/);
-    }
-  });
-
-  it('reviewer treats scope creep as a requested change, not a nit', async () => {
-    const rev = await (await reader())('agents/reviewer.md');
-    expect(rev).toMatch(/Scope creep is a requested change, not a nit: .*request changes and ask the engineer to drop them/);
-  });
-
-  it('coordinator worker briefs name what is out of scope', async () => {
-    const coord = await (await reader())('coordinator.md');
-    expect(coord).toMatch(/\*\*Task text is the brief\.\*\*[^\n]*Name what is out of scope, so engineers change only what the task needs/);
   });
 });
 

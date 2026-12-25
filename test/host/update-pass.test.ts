@@ -43,6 +43,8 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     /** A project's status; tests replace it to be busy or unhealthy (by the installed build). */
     status: (_p: PublisherProject): unknown => healthy(),
     action: (kind === 'link' ? 'rebuild' : 'reinstall') as CliCheck['action'],
+    /** How blog's restart waited for its terminal coordinator's turn. */
+    turnWait: '',
     applyError: '', checkouts: [] as string[], backups: [] as { only?: string[] }[], fail: (_cmd: string) => false, sendFails: false, bot: true, dirty: '',
   };
   const deps: UpdateDeps = {
@@ -66,7 +68,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
       w.cmds.push(line);
       if (cmd === 'npm' && args[0] === 'install') w.build = args.at(-1)!.endsWith('.tgz') ? 'old' : 'new';
       if (cmd === 'tar') w.build = 'old';
-      if (args.at(-1) === 'upgrade') return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done' })) });
+      if (args.at(-1) === 'upgrade') return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done', ...(p.name === 'blog' && w.turnWait ? { turnWait: w.turnWait } : {}) })) });
       return { code: 0, stdout: '0.1.0', stderr: '' };
     },
     installed: async () => ({ path: root, realPath: root, kind, version: '0.1.0', stamp: { version: '0.1.0', source: w.build, kind: 'source' }, resolved: o.resolved ?? null, running: true }),
@@ -97,6 +99,7 @@ describe('refresh by install kind', () => {
   it('link: builds the checkout in place even when dirty and diverged, upgrades every project, reports once', async () => {
     const w = world('link');
     w.dirty = ' M src/a.ts';
+    w.turnWait = 'waited 2 min for the terminal coordinator\'s turn to end';
     await w.tick();
     await w.tick();
     expect(w.checkouts).toEqual([w.root]);
@@ -105,7 +108,7 @@ describe('refresh by install kind', () => {
     expect(w.first().status).toBe('applied');
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]).toContain('0.1.0 (source old) -> 0.1.0 (source new)');
-    expect(w.sent[0]).toContain('Projects upgraded: shop, blog');
+    expect(w.sent[0]).toContain('Projects upgraded: shop, blog\nblog: waited 2 min for the terminal coordinator\'s turn to end');
     expect(w.sent[0]).toContain('built as it is: uncommitted changes; diverged from its upstream: 1 ahead, 2 behind');
     expect(w.sent[0]).toMatch(/Took \d+ min/);
   });

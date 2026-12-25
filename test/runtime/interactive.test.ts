@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import type { RunResult } from '../../src/core/exec.js';
 import {
-  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, READY_HOOK_COMMAND, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
+  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, READY_HOOK_COMMAND, NOTICES_HOOK_COMMAND, TURN_END_HOOK_COMMAND, TURN_START_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
@@ -91,6 +91,14 @@ function tmuxRunner() {
   return { calls, runner };
 }
 
+const group = (command: string) => ({ hooks: [expect.objectContaining({ type: 'command', command })] });
+const readBlockHooks = {
+  PreToolUse: [{ matcher: 'Bash', ...group(PRE_READ_HOOK_COMMAND) }],
+  PermissionRequest: [{ matcher: 'Bash', ...group(PERMISSION_REQUEST_HOOK_COMMAND) }],
+};
+/** The terminal session's hooks with and without Telegram. */
+const sessionHooks = { SessionStart: [group(READY_HOOK_COMMAND)], Stop: [group(TURN_END_HOOK_COMMAND)], Notification: [{ matcher: 'idle_prompt', ...group(TURN_END_HOOK_COMMAND) }] };
+
 describe('the terminal session launch', () => {
   it('without Telegram: one claude scoped as session:terminal, no gateway, the notices hook, no Telegram tools', async () => {
     const paths = hostLayout(null);
@@ -109,11 +117,11 @@ describe('the terminal session launch', () => {
     expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
     const s = settingsOf(args);
     expect(s.hooks).toEqual({
-      PreToolUse: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PRE_READ_HOOK_COMMAND })] }],
-      PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PERMISSION_REQUEST_HOOK_COMMAND })] }],
-      UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }],
-      SessionStart: [{ hooks: [expect.objectContaining({ type: 'command', command: READY_HOOK_COMMAND })] }],
+      ...readBlockHooks,
+      UserPromptSubmit: [group(TURN_START_HOOK_COMMAND), group(NOTICES_HOOK_COMMAND)], ...sessionHooks,
     });
+    // Fail open: a broken hook never blocks the owner's prompt.
+    for (const c of [TURN_START_HOOK_COMMAND, TURN_END_HOOK_COMMAND]) expect(c).toMatch(/minions hook turn-.*\|\| exit 0$/);
     expect(NOTICES_HOOK_COMMAND).toContain('minions hook prompt');
     expect(s.permissions.allow.some((r) => r.startsWith(MINIONS_TELEGRAM_TOOL_PREFIX))).toBe(false);
     expect(t.calls).toEqual([]); // no gateway window
@@ -142,11 +150,7 @@ describe('the terminal session launch', () => {
     for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
     expect(claude.args.join(' ')).not.toContain('--channels');
     // The gateway sends the notifications: no notices hook.
-    expect(settingsOf(claude.args).hooks).toEqual({
-      PreToolUse: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PRE_READ_HOOK_COMMAND })] }],
-      PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: PERMISSION_REQUEST_HOOK_COMMAND })] }],
-      SessionStart: [{ hooks: [expect.objectContaining({ command: READY_HOOK_COMMAND })] }],
-    });
+    expect(settingsOf(claude.args).hooks).toEqual({ ...readBlockHooks, UserPromptSubmit: [group(TURN_START_HOOK_COMMAND)], ...sessionHooks });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
   });
 

@@ -15,6 +15,7 @@ import {
 } from '../../src/host/publisher-service.js';
 import { telegramCredentialCheck } from '../../src/host/doctor.js';
 import type { ProjectJson } from '../../src/host/project.js';
+import { connectTeam } from '../../src/host/new-project.js';
 import { enablePublishing, publishingChecks, registerAuthPublisher, serverChecks } from '../../src/host/publisher-cli.js';
 import { loadRegistry, saveRegistry, setTopic } from '../../src/host/registry.js';
 import { projectTopic } from '../../src/telegram/topic.js';
@@ -70,6 +71,27 @@ describe('publisher service unit', () => {
     expect(gone).toMatchObject({ action: 'removed', kind: 'launchd' });
     expect(existsSync(r.path!)).toBe(false);
     expect(existsSync(publisherPaths().serviceJson)).toBe(false);
+  });
+
+  it('a PATH without tmux, claude, git or node: a first install warns, a working service file is kept (also at another path)', async () => {
+    const dir = (name: string, tools: string[]) => {
+      mkdirSync(join(home.root, name), { recursive: true });
+      for (const t of tools) writeFileSync(join(home.root, name, t), '', { mode: 0o755 });
+      return join(home.root, name);
+    };
+    const { host, calls } = fakeHost('linux');
+    const on = (PATH: string, xdg = 'x'): ServiceHost => ({ ...host, nodeDir: dir('node', ['node']), env: { ...host.env, PATH, SSH_AUTH_SOCK: '/agent', XDG_CONFIG_HOME: join(home.root, xdg) } });
+    const [good, bad] = [dir('good', ['tmux', 'claude', 'git']), dir('bad', ['git'])];
+    const lacks = expect.stringMatching(/tmux, claude not found on the PATH of this shell \(.*bad\)/);
+    expect(await installPublisherService(on(bad))).toMatchObject({ action: 'installed', warnings: [lacks] });
+    const { path } = await installPublisherService(on(good));
+    const file = readFileSync(path!, 'utf8');
+    calls.length = 0;
+    for (const xdg of ['x', 'y']) expect(await installPublisherService(on(bad, xdg))).toMatchObject({ action: 'unchanged', path, warnings: [lacks] });
+    expect(calls.filter((c) => /restart|disable|reload/.test(c))).toEqual([]);
+    await installPublisherService(on(bad), { restart: true }); // a new token: restarted on the file it had
+    expect(calls.filter((c) => c.includes(' restart '))).toHaveLength(1);
+    expect(readFileSync(path!, 'utf8')).toBe(file);
   });
 
   it('systemd: enables and restarts the user unit, and warns about linger and a missing ssh-agent', async () => {
@@ -250,13 +272,14 @@ describe('the server moves from a group to telegram-hub (task-283)', () => {
     down = '';
     const hub = join(home.root, 'hub');
     mkdirSync(join(hub, 'keys'), { recursive: true });
-    for (const [name, k] of [['_admin', 'admin'], ['a', key('a')], ['b', key('b')]]) writeFileSync(join(hub, 'keys', `${name}.key`), `${k}\n`);
+    writeFileSync(join(hub, 'keys', '_admin.key'), 'admin\n');
     vi.stubEnv('TELEGRAM_HUB_DIR', hub);
     vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
-    vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit = {}) => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit = {}) => {
       const name = init.body ? (JSON.parse(String(init.body)) as { name: string }).name : 'x';
+      if (init.body && name !== down) writeFileSync(join(hub, 'keys', `${name}.key`), `${key(name)}\n`); // registered now
       return name === down ? Response.json({ error: { message: 'no such folder' } }, { status: 400 }) : Response.json({ name, bot: 'hub_bot', paired: true });
-    });
+    }));
     for (const n of ['a', 'b', 'own']) mkdirSync(repo(n), { recursive: true });
     const entry = (n: string) => ({ gitCommonDir: join(repo(n), '.git'), repoPath: repo(n), visibility: 'private' as const });
     await saveRegistry({ version: 1, projects: { [A]: { ...entry('a'), topicId: 11 }, [B]: { ...entry('b'), topicId: 12 }, [OWN]: entry('own') } });
@@ -276,6 +299,12 @@ describe('the server moves from a group to telegram-hub (task-283)', () => {
       expect(readFileSync(projectPaths(id).telegramTokenFile, 'utf8').trim()).toBe(k);
     }
     expect(r.warnings.filter((w) => w.includes('minions down && minions start')).map((w) => w.split(' moved ')[0])).toEqual([repo('a'), repo('b')]);
+  });
+
+  it('a name chosen for the hub (--hub-project) registers the team by its own directory, not by the repository an app may own', async () => {
+    writeFileSync(join(home.root, 'hub', 'keys', 'a.key'), key('a')); // the app's
+    const h = await connectTeam({ projectId: A, repoPath: repo('a'), name: 'a', hubProject: 'c' });
+    expect([h.credential, vi.mocked(fetch).mock.calls[0]![1]!.body]).toEqual([key('c'), JSON.stringify({ name: 'c', path: projectPaths(A).dir })]);
   });
 
   it('when a project cannot move, the server is not switched and the refusal says what to do', async () => {
