@@ -346,6 +346,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
       const explicit = d.path === repoPaths(repoPath).configJson && sharedConfigDesired && (identity.replacesSharedId || opts.configFile || reconfigure);
       action = explicit ? 'update' : 'conflict';
       note = explicit ? 'explicitly requested (--new-identity/--config/reconfigure)' : 'exists and is not owned by minions; not overwritten';
+      // Committed next to the shared config, possibly by another minions version with another template text.
+      if (sharedExists && d.path === repoPaths(repoPath).readme) { action = 'keep'; note = 'existing README of the shared configuration; left unchanged'; }
     } else if (recorded === cur) action = 'update';
     else { action = 'drift'; note = 'edited since generation; left unchanged — reconcile manually (or delete it and rerun init)'; }
     writes.push({ path: d.path, action, inRepo: d.inRepo, sha256: want, ...(note ? { note } : {}) });

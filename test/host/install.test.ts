@@ -138,6 +138,19 @@ describe('init', () => {
     expect(Object.keys((await loadRegistry()).projects)).toEqual([]);
   });
 
+  it('attaches to a shared config whose README came from another minions version, and keeps that README', async () => {
+    const repo = makeRepo(env.root);
+    const id = (await init(repo, { visibility: 'shared' })).plan.projectId;
+    rmSync(env.home, { recursive: true, force: true }); // another machine: no manifest, only the committed files
+    const readme = repoPaths(repo).readme;
+    writeFileSync(readme, 'older template\n');
+    const r = await init(repo);
+    expect(r.plan.projectId).toBe(id);
+    expect(r.plan.writes.find((w) => w.path === readme)!.action).toBe('keep');
+    expect(readFileSync(readme, 'utf8')).toBe('older template\n');
+    expect(readFileSync(projectPaths(id).manifestJson, 'utf8')).not.toContain(readme); // uninstall leaves it too
+  });
+
   it('rolls back created files when apply fails midway', async () => {
     const repo = makeRepo(env.root);
     const first = await init(repo, { visibility: 'shared' });
