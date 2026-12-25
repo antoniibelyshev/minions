@@ -237,4 +237,21 @@ describe('host runtime processes', () => {
     expect(by('workspace.worktrees')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/no repository yet/) });
     expect(calls).not.toContain('docker');
   });
+
+});
+
+describe('minions upgrade on the host runtime', () => {
+  it('help: --rebuild-cli is offered and --from-container does not promise a host build', async () => {
+    const { Command } = await import('commander');
+    const { register } = await import('../../src/host/commands.js');
+    const program = new Command();
+    register(program);
+    const up = program.commands.find((c) => c.name() === 'upgrade')!;
+    const opt = (flag: string) => up.options.find((o) => o.long === flag);
+    expect(opt('--rebuild-cli')?.description).toMatch(/rebuilding\/reinstalling the global CLI .*review it first/);
+    expect(opt('--from-container')?.description).toMatch(/^first export the agents' branches from the runtime workspace .*strict fast-forward on a clean tree only$/);
+    expect(opt('--from-container')?.description).not.toMatch(/built|install/);
+    expect(opt('--timeout')).toBeDefined();
+    expect(opt('--now')).toBeDefined();
+  });
 });

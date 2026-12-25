@@ -171,7 +171,11 @@ describe('publisher token', () => {
     expect(await runPublisher({ log: () => undefined, cliChanged: () => true })).toBe(75);
   });
 
-  it('without a remote or a token: visits every project each minute with publishing off, and says so once', async () => {
+  it('without a remote or a token: installs, visits every project each minute with publishing off, and says so once', async () => {
+    // A registered project with no git remote, no publisher token: the unit is installed all the same.
+    const { host, calls } = fakeHost('darwin', (cmd, args) => (args[0] === 'print' ? { code: 113 } : {}));
+    expect(await installPublisherService(host)).toMatchObject({ action: 'installed', kind: 'launchd', started: true });
+    expect(calls.some((c) => c.startsWith('launchctl bootstrap gui/501 '))).toBe(true);
     const { runPublisher } = await import('../../src/host/publisher.js');
     const { readHeartbeat } = await import('../../src/host/publisher-service.js');
     const p = { projectId: '44444444-4444-4444-8444-444444444444', name: 'local-only', repoPath: '/r/local-only', baseBranch: 'main' };
