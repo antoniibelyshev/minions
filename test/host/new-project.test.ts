@@ -13,7 +13,7 @@ vi.mock('../../src/plugin/generate.js', async () => {
 const { loadDefaults, saveDefaults } = await import('../../src/host/auth.js');
 const { loadCredentialRefs, provisionPublisherToken, readTelegramToken } = await import('../../src/host/credentials.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
-const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
+const { runInit } = await import('../../src/host/install.js');
 const { GOALS_QUESTION, newProject } = await import('../../src/host/new-project.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
@@ -190,20 +190,12 @@ it('setup gives a new project the checkout layout and a topic when a group is bo
   expect(project.layout).toBe('checkout');
 });
 
-it('setup without a server gives a new project the checkout layout and no topic; a project of the old kind keeps it', async () => {
+it('setup without a server gives a new project the checkout layout and no topic', async () => {
   const repo = makeRepo(env.root);
-  const d = await loadDefaults();
-  await saveDefaults({ ...d, telegram: { owner: '42' } });
+  await saveDefaults({ ...await loadDefaults(), telegram: { owner: '42' } });
   expect(await setup(repo)).toMatchObject({ calls: [], telegram: { status: 'skipped' } });
-  const { projectId, layout, ...old } = (await only()).project;
-  expect(layout).toBe('checkout');
-  await writeGenerated(projectId, projectPaths(projectId).projectJson, projectJsonBytes({ projectId, ...old }));
-  for (const bound of [false, true]) {
-    if (bound) await saveDefaults(d);
-    expect(await setup(repo)).toMatchObject({ calls: [], telegram: { status: 'skipped' } });
-    const { entry, project } = await only();
-    expect([entry.topicId, entry.autostart, project.layout]).toEqual([undefined, undefined, undefined]);
-  }
+  const { entry, project } = await only();
+  expect([entry.topicId, entry.autostart, project.layout]).toEqual([undefined, undefined, 'checkout']);
 });
 
 it('with the server on telegram-hub the project gets a hub topic of its own, once', async () => {

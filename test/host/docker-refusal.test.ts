@@ -71,7 +71,7 @@ describe('a Docker project through the CLI', () => {
     const file = projectPaths(projectId).projectJson;
     const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     expect(raw.runtime).toBe('host'); // init writes the host runtime
-    delete raw.runtime; // a project.json written by a Docker-era release
+    delete raw.runtime; delete raw.layout; // a project.json written by a Docker-era release
     await writeJson(file, raw);
     return { repo, projectId };
   }

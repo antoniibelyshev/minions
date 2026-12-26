@@ -11,7 +11,7 @@ const { loadProjectJson, loadEffectiveConfig, projectConfigPath } = await import
 const { runModeSet } = await import('../../src/host/mode-cli.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { loadDefaults } = await import('../../src/host/auth.js');
-const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
+const { runInit } = await import('../../src/host/install.js');
 const { runtimeProjectFacts } = await import('../../src/runtime/change-requests.js');
 const { seedOwnerAccess } = await import('../../packages/telegram-channel/src/index.js');
 const { initFromTemplate, makeRepo, homeEachTest } = await import('./fixtures.js');
@@ -86,16 +86,10 @@ describe('minions defaults', () => {
     expect(readJson(join(projectPaths(project.projectId).runtimeDir, 'project.json')).telegramOwner).toBe('42');
   });
 
-  it('a repeated init keeps `layout: "checkout"`, and the runtime reads it', async () => {
-    const init = () => runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
-    const repo = makeRepo(env.root);
-    const { projectId } = (await init()).plan;
-    const { projectJson, runtimeDir } = projectPaths(projectId);
-    expect(runtimeProjectFacts(join(runtimeDir, 'config.json')).checkout).toBeUndefined();
-    await writeGenerated(projectId, projectJson, projectJsonBytes({ ...await loadProjectJson(projectId), layout: 'checkout' }));
-    await init();
+  it('init writes `layout: "checkout"`, and the runtime reads it', async () => {
+    const { projectId } = (await runInit({ mode: 'independent', path: makeRepo(env.root), yes: true, visibility: 'private' })).plan;
     expect((await loadProjectJson(projectId)).layout).toBe('checkout');
-    expect(runtimeProjectFacts(join(runtimeDir, 'config.json')).checkout).toBe(true);
+    expect(runtimeProjectFacts(join(projectPaths(projectId).runtimeDir, 'config.json')).checkout).toBe(true);
   });
 });
 

@@ -12,8 +12,8 @@ vi.mock('../../src/plugin/generate.js', async () => {
 });
 
 const { EXIT_CODES } = await import('../../src/core/errors.js');
-const { hostRuntimePaths, projectPaths, registryPath } = await import('../../src/core/paths.js');
-const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
+const { hostRuntimePaths, registryPath } = await import('../../src/core/paths.js');
+const { runInit } = await import('../../src/host/install.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { realOps } = await import('../../src/host/publisher.js');
 const { hostRuntimeEnv, prepareHostRuntime } = await import('../../src/host/runtime.js');
@@ -50,7 +50,6 @@ async function setup() {
   mkdirSync(join(repo, '.git', 'hooks'), { recursive: true });
   for (const h of HOOKS) writeFileSync(join(repo, '.git', 'hooks', h), `#!/bin/sh\necho ${h} >> '${mark}'\n`, { mode: 0o755 });
   const { projectId } = (await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'shared' })).plan;
-  await writeGenerated(projectId, projectPaths(projectId).projectJson, projectJsonBytes({ ...await loadProjectJson(projectId), layout: 'checkout' }));
   const project = await loadProjectJson(projectId);
   const hp = hostRuntimePaths(projectId);
   await prepareHostRuntime(project);
@@ -196,9 +195,14 @@ it('repoState names another repository, a shallow clone and a missing base branc
   const shallow = join(env.root, 'shallow');
   git(env.root, 'clone', '-q', '--depth', '1', `file://${s.repo}`, shallow);
   expect(await state({ repoPath: shallow, gitCommonDir: join(shallow, '.git') })).toBe('unsupported');
-  // A clone left in workspace/repo is not replaced.
+});
+
+it('a leftover private clone in workspace/repo is refused at the start, also without `layout` in project.json, and stays', async () => {
+  const s = await setup();
   git(env.root, 'clone', '-q', s.repo, s.hp.repo);
-  await expect(s.start()).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('is not a worktree of') });
+  const { layout: _, ...old } = s.project;
+  await expect(addRepoWorktree(old)).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('is not a worktree of'), hint: expect.stringContaining('Move it aside') });
+  expect(git(s.hp.repo, 'rev-parse', '--git-common-dir')).toBe('.git');
 });
 
 it('publishes from minions/main and moves the owner\'s main with moveMain(); there is nothing to pull', async () => {

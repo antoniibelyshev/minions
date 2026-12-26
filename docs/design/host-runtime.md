@@ -52,7 +52,7 @@ What exists:
 | - | - | - |
 | Selection | `src/host/runtime-kind.ts`, `src/host/runtime-cli.ts` | `runtime` lives in `project.json` / `defaults.json` only, so a repository cannot pick it. `runtime set host` prints a warning, asks for a typed confirmation, and refuses while the old runtime runs. |
 | Environment | `src/host/runtime.ts` (`hostRuntimeEnv`, `minionsShim`, `PASS_ENV`, `DROP_ENV`) | Builds an allowlisted env. The `host/bin/minions` shim pins `MINIONS_RUNTIME=host` and the paths, and execs the **globally installed** CLI. |
-| Layout | `src/core/paths.ts` (`hostRuntimePaths`) | `<MINIONS_HOME>/projects/<id>/host/{workspace,state,bin,logs,transfer}`, all 0700. The clone is seeded from a bundle. |
+| Layout | `src/core/paths.ts` (`hostRuntimePaths`) | `<MINIONS_HOME>/projects/<id>/host/{workspace,state,bin,logs,transfer}`, all 0700. `workspace/repo` is a worktree of the owner's repository ([minions-server.md S3](minions-server.md#s3-agents-work-from-the-owners-checkout)). |
 | Lifecycle | `src/host/commands.ts` (`ensureHost`, `startHost`), `HostRuntime` | The coordinator runs in `tmux -L minions-<id8>`. `down` kills that server. |
 | Hardening | `src/runtime/coordinator.ts` (`hostSettings`, `HOST_CLAUDE_FLAGS`, `hostPromptNote`) | Claude sandbox (Seatbelt) for Bash, `allowUnsandboxedCommands: false`, `denyRead` on the data root and secret dirs, Edit/Read denies, a git subcommand allowlist, `--setting-sources= --strict-mcp-config`. |
 | Git outside the sandbox | `src/runtime/git-hardening.ts` | Neutralizes the clone's config for git calls minions itself makes. |

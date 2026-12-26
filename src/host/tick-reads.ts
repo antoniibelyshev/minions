@@ -21,7 +21,7 @@ export interface TickReads { read(p: PublisherProject, what: Read, exec: Exec): 
 export const readRuntime = (reads: TickReads | null | undefined, p: PublisherProject, what: Read, exec: Exec): Promise<RunResult> =>
   reads ? reads.read(p, what, exec) : exec([...COMMANDS[what]]);
 
-const asleep = (p: PublisherProject) => !p.autostart && !p.sleeping && (p.topicId !== undefined || !!p.project?.layout);
+const asleep = (p: PublisherProject) => !p.autostart && !p.sleeping;
 
 /** Identity, size and mtime of the DB and of a WAL with content (reading leaves an empty one); null: no DB. */
 function dbState(db: string): string | null {

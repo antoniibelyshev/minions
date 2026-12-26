@@ -35,7 +35,7 @@ import { gateRefusal, seatbeltGate } from '../runtime/gate-sandbox.js';
 import { runtimePaths } from '../runtime/paths.js';
 import { ISOLATION_FIX, isolationStatus } from '../runtime/isolation.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
-import { HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
+import { HostRuntime, hostTools, prepareHostRuntime, runtimeOf } from './runtime.js';
 import type { ProjectJson } from './project.js';
 import { projectPaths } from '../core/paths.js';
 import { access } from 'node:fs/promises';
@@ -195,23 +195,6 @@ export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | unde
 }
 
 /**
- * workspace.worktrees (task-3): the coordinator sandbox cannot create <repo>/.git/worktrees, so `minions work claim`
- * fails without it. A missing directory is created here, outside the sandbox, and reported.
- */
-export async function worktreesDirCheck(repo: string, add: Add): Promise<WorktreesDirState> {
-  const dir = `${repo}/.git/worktrees`;
-  const before = await hostWorktreesDirState(repo);
-  const after = before === 'missing' ? await ensureHostWorktreesDir(repo).catch((): WorktreesDirState => 'missing') : before;
-  const start = 'Run `minions start --no-attach` (it creates the directory outside the sandbox).';
-  if (after === 'no-repo') add('workspace.worktrees', 'warn', 'skipped: the host workspace has no repository yet', start);
-  else if (after === 'invalid') add('workspace.worktrees', 'fail', `${dir} (or .git) is a symlink or not a directory; worker worktrees cannot be created`, `Remove it, then ${start[0]!.toLowerCase()}${start.slice(1)}`);
-  else if (after === 'missing') add('workspace.worktrees', 'fail', `${dir} is missing and could not be created; \`minions work claim\` fails in the sandbox`, `Create it on the host: mkdir '${dir}'`);
-  else if (before === 'missing') add('workspace.worktrees', 'warn', `${dir} was missing (sandboxed \`git worktree add\` cannot create it); created it`);
-  else add('workspace.worktrees', 'ok', `${dir} exists; worker worktrees can be created from the sandbox`);
-  return after;
-}
-
-/**
  * The `login` method: whether the Claude config dir that a team started by the minions server gets has a login
  * (`claude auth status` in the runtime's environment; the login itself is never read), and whether the running server
  * starts the team with it. The server's own environment has no CLAUDE_CONFIG_DIR, so this shell's one does not count.
@@ -256,17 +239,15 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   add('hooks.hangGuard', guard.code === 0 ? 'ok' : 'fail',
     guard.code === 0 ? `hook hang guard works (${via === 'timeout' ? 'coreutils timeout' : 'perl watchdog'})` : `hook hang guard failed (exit ${guard.code}): neither coreutils timeout nor perl works, so every worker hook blocks`,
     guard.code === 0 ? undefined : 'Install perl or coreutils (`brew install coreutils` provides gtimeout; link it as `timeout` on PATH).');
-  if (project.layout) {
-    const bad = await ownerRepoProblem(project);
-    const guarded = /^(\/Volumes\/|.*\/(Desktop|Documents|Downloads|Library\/Mobile Documents)\/)/.test(project.repoPath);
-    add('repository', bad ? 'fail' : guarded ? 'warn' : 'ok', bad?.message ?? (guarded ? `${project.repoPath}: macOS privacy rules can block the host service there` : `${project.repoPath} is usable`),
-      bad?.hint ?? (guarded ? 'Move the repository to another folder, then run `minions init --attach` there.' : undefined));
-    const env = host.env();
-    const g = await seatbeltGate({ hardening: () => hostHardeningFromEnv(env, runtimePaths(env)), exec: runner })({ repo: project.repoPath, dir: join(host.paths.workspace, 'integration'), runDir: join(host.paths.state, 'run', 'integration') });
-    const no = 'problem' in g ? gateRefusal(g.problem) : null;
-    add('verification.sandbox', no ? 'fail' : 'ok', no ? `${no}; nothing is verified or landed` : 'verification commands run under a Seatbelt profile',
-      no ? 'It needs macOS with /usr/bin/sandbox-exec and a usable repository; run doctor from a normal terminal, not from a sandboxed one.' : undefined);
-  } else await worktreesDirCheck(host.paths.repo, add);
+  const bad = await ownerRepoProblem(project);
+  const guarded = /^(\/Volumes\/|.*\/(Desktop|Documents|Downloads|Library\/Mobile Documents)\/)/.test(project.repoPath);
+  add('repository', bad ? 'fail' : guarded ? 'warn' : 'ok', bad?.message ?? (guarded ? `${project.repoPath}: macOS privacy rules can block the host service there` : `${project.repoPath} is usable`),
+    bad?.hint ?? (guarded ? 'Move the repository to another folder, then run `minions init --attach` there.' : undefined));
+  const env = host.env();
+  const g = await seatbeltGate({ hardening: () => hostHardeningFromEnv(env, runtimePaths(env)), exec: runner })({ repo: project.repoPath, dir: join(host.paths.workspace, 'integration'), runDir: join(host.paths.state, 'run', 'integration') });
+  const no = 'problem' in g ? gateRefusal(g.problem) : null;
+  add('verification.sandbox', no ? 'fail' : 'ok', no ? `${no}; nothing is verified or landed` : 'verification commands run under a Seatbelt profile',
+    no ? 'It needs macOS with /usr/bin/sandbox-exec and a usable repository; run doctor from a normal terminal, not from a sandboxed one.' : undefined);
   // Supervisor/dispatcher processes of this project that are not the lock holders (e.g. after a state restore).
   // ps in UTC and the C locale, as the locks record start times (process-facts.ts parsePsLine); local time would
   // make every live holder look like an orphan.
@@ -375,9 +356,9 @@ export async function runDoctor(opts: {
     projectId = ref.projectId;
     const project = pre ?? await loadProjectJson(ref.projectId);
     add('project', 'ok', `${project.projectId} (${project.visibility}, ${project.mode}) at ${project.repoPath}`);
-    // Agents can read the git config only in the checkout layout; elsewhere the URL blocks setup and the move to the server.
+    // Agents can read the git config.
     const remote = await remoteUrlProblem(ref.repoPath);
-    if (remote) add('remote.credentials', project.layout ? 'fail' : 'warn', remote.message, remote.hint);
+    if (remote) add('remote.credentials', 'fail', remote.message, remote.hint);
     const auth = authOf(project);
     await hostAuthChecks(project.projectId, auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.

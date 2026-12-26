@@ -34,7 +34,7 @@ import type { StatusReport } from '../runtime/commands.js';
 import { takeFileLock } from '../runtime/db.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT, sanitizeRemoteUrl } from './discovery.js';
-import { CLONE_LAYOUT_REFUSED, loadProjectJson } from './project.js';
+import { loadProjectJson } from './project.js';
 import { publishEnv } from './publish.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { fastForwardBase } from './pull.js';
@@ -125,8 +125,7 @@ const realDeps = (timeoutMs = 120_000): UpdateDeps => ({
   runner: run, installed: () => detectInstalled(), check: checkCli, apply: applyCli, backup: backupInstalledCli,
   async agentsMissing(p) {
     const host = await hostOf(p);
-    if (!host || !(await host.prepared())) return 'the project was never started.';
-    return host.project.layout ? null : `${CLONE_LAYOUT_REFUSED}.`;
+    return host && await host.prepared() ? null : 'the project was never started.';
   },
   now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
@@ -336,7 +335,7 @@ async function survey(o: UpdateDeps, projects: PublisherProject[], idle: boolean
   const registry = (await loadRegistry()).projects;
   for (const p of projects) {
     const e = registry[p.projectId];
-    if (idle && e && !e.autostart && !e.sleeping && (e.topicId || p.project?.layout)) continue; // asleep: a lease that a reboot left there is taken over on wake
+    if (idle && e && !e.autostart && !e.sleeping) continue; // asleep: a lease that a reboot left there is taken over on wake
     let s: Partial<StatusReport>;
     try {
       const exec = await o.handle(p);

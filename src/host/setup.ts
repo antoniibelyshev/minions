@@ -229,7 +229,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
     configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity,
-    io: interactive ? io : undefined, skipIntegrations: true, reconfigure, layout: 'checkout',
+    io: interactive ? io : undefined, skipIntegrations: true, reconfigure,
     runner: opts.runner, fetch: opts.fetch,
   });
   const projectId = init.plan.projectId;
@@ -273,9 +273,8 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const hostRuntime = (await opts.runtime.kind?.(projectId)) === 'host';
   // auto already means Telegram once a bot token is stored: storing one keeps auto.
   const telegramChannel = channel === 'auto' ? 'auto' : 'telegram';
-  const onServer = !!project.layout && group;
   const had = onHub ? !!tg?.botId.startsWith('hub:') : await topicIdOf(projectId) !== undefined;
-  if (onServer && (had || !opts.configFile || channel !== 'terminal')) { // a config file that selects the terminal is followed
+  if (group && (had || !opts.configFile || channel !== 'terminal')) { // a config file that selects the terminal is followed
     try {
       const cred = await readPublisherToken();
       if (!cred) throw new MinionsError('PRECONDITION', 'The bot of the group has no stored token.', 'Run `minions auth publisher`.');
@@ -412,7 +411,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       step(c ? { id: 'coordinator', status: c.action === 'started' ? 'done' : 'kept', detail: `coordinator ${c.action ?? 'running'}${c.reason ? ` (${c.reason})` : ''}` }
         : { id: 'coordinator', status: 'failed', detail: 'coordinator sync failed (see the warning above)', later: `Run ${cmds.inRepo('minions start')} to launch and attach it.` });
       ready = !!c;
-      if (c && onServer && (onHub ? !!(await loadCredentialRefs(projectId)).telegram : await topicIdOf(projectId) !== undefined)) await setAutostart(projectId, true); // the server keeps it running
+      if (c && group && (onHub ? !!(await loadCredentialRefs(projectId)).telegram : await topicIdOf(projectId) !== undefined)) await setAutostart(projectId, true); // the server keeps it running
     } catch (e) {
       const at: StepId = !steps.some((s) => s.id === 'container') ? 'container' : 'coordinator';
       step({ id: at, status: 'failed', detail: errFix(e, 'host runtime step failed'), later: LATER.container });

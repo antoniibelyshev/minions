@@ -91,7 +91,7 @@ export function projectPaths(projectId: string) {
 
 /**
  * Host runtime layout (`runtime: "host"` in project.json). The agents never work in the user's
- * checkout: they get worktrees of its repository under <project>/host/workspace (a project of the old layout: a clone).
+ * checkout: they get worktrees of its repository under <project>/host/workspace.
  */
 export function hostRuntimePaths(projectId: string) {
   const root = join(projectDir(projectId), 'host');

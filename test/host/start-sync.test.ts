@@ -1,5 +1,5 @@
-// `minions start --no-attach` when the coordinator sync fails, through the real program with every command faked: a
-// project on the minions server exits with the cause (the team watch puts it in its notice), any other one as before.
+// `minions start --no-attach` when the coordinator sync fails, through the real program with every command faked: it
+// exits with the cause (the team watch puts it in its notice).
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const SYNC_ERROR = JSON.stringify({ ok: false, error: { code: 'INCOMPATIBLE_RUNTIME', message: 'claude is not logged in' } });
@@ -11,6 +11,7 @@ vi.mock('../../src/core/exec.js', async (orig) => {
   } };
 });
 vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] }));
+vi.mock('../../src/host/transfer.js', async (orig) => ({ ...await orig<typeof import('../../src/host/transfer.js')>(), addRepoWorktree: async () => ({}) }));
 import { parseErrorEnvelope } from '../../src/core/output.js';
 import { loadDefaults } from '../../src/host/auth.js';
 import { realAutostartDeps } from '../../src/host/autostart.js';
@@ -22,7 +23,7 @@ let home: ReturnType<typeof withHome>;
 beforeEach(() => { home = withHome(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); home.cleanup(); });
 
-it('fails with the cause for a project with a topic, which the watch may start; others keep exit 0', async () => {
+it('fails with the cause, with and without a topic; the watch may start only a project with one', async () => {
   const { repo, projectId } = await initFromTemplate(home.root);
   const project = { projectId, name: 'repo', repoPath: repo, baseBranch: 'main' };
   vi.spyOn(process, 'cwd').mockReturnValue(repo);
@@ -34,9 +35,9 @@ it('fails with the cause for a project with a topic, which the watch may start; 
 
   expect(await realAutostartDeps().startsDetached(project)).toBe(false);
   vi.stubEnv('CLAUDE_CONFIG_DIR', '/Users/me/.claude-personal');
-  await start();
+  await expect(start()).rejects.toThrow('exit 1');
   expect((await loadDefaults()).claude).toEqual({ configDir: '/Users/me/.claude-personal' });
-  expect(JSON.parse(out)).toMatchObject({ ok: true, data: { coordinator: null } });
+  expect(parseErrorEnvelope(out)?.message).toContain('claude is not logged in');
 
   await setTopic(projectId, 11);
   expect(await realAutostartDeps().startsDetached(project)).toBe(true);

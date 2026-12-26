@@ -71,10 +71,10 @@ export function parseEnvelope<T>(out: string | RunResult, what: string): T {
 /** `imported`: the worktree was made now. */
 export interface RepoWorktree { commit: string; baseBranch: string; imported: boolean }
 
-/** Why a checkout project cannot use the owner's repository now (null: it can, or the project has its own clone). */
-export const ownerRepoProblem = async (p: ProjectJson): Promise<RepoProblem | null> => p.layout ? repoState(p.repoPath, p.baseBranch, p.gitCommonDir) : null;
+/** Why a checkout project cannot use the owner's repository now (null: it can). */
+export const ownerRepoProblem = async (p: ProjectJson): Promise<RepoProblem | null> => repoState(p.repoPath, p.baseBranch, p.gitCommonDir);
 
-/** `layout: "checkout"`: makes workspace/repo a detached worktree of the owner's repository; an existing one is only checked. */
+/** Makes workspace/repo a detached worktree of the owner's repository; an existing one is only checked. */
 export async function addRepoWorktree(p: ProjectJson): Promise<RepoWorktree> {
   const { repo } = hostRuntimePaths(p.projectId);
   const imported = !(await exists(repo));

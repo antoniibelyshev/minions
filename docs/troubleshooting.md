@@ -289,7 +289,6 @@ minions settings requests --all # the coordinator's publish requests and the pub
 - **"another process polls the publisher bot" (409).** Only one process may poll a bot: another minions home, another Mac, or a coordinator wrongly given this token. `minions auth publisher` refuses a coordinator bot, and `minions auth telegram` refuses the publisher bot, but a bot reused elsewhere cannot be detected. Stop the other poller or create a new bot.
 - **"not asking ... the outgoing range has N finding(s)".** The scan found a secret-like file, a secret-shaped added line or a file of 5 MiB or more in the commits to publish. Nothing was pushed and the request is `rejected`. The finding names the path and the kind, never the value. The fix belongs in a task (remove the file from history before it is ever published, or keep large assets out of the repository); if you are sure it is a false positive, publish by hand: `git merge --ff-only minions/<base>`, then `git push origin <base>`.
 - **"origin/<base> moved ... not a fast-forward".** Someone pushed to the remote since the agents last integrated. Merge the remote into your base: `git merge --ff-only minions/<base>` (your base to the agents'), `git pull --no-rebase origin <base>` (merge the remote's commits on top); the team continues from your base. Then send `/publish <project>` or let the coordinator propose again. The publisher never merges, rebases or forces.
-- **"its agents still work in a private clone".** The project was set up before the minions server, and publishing works only for projects on it. [Move it](guide.md#moving-a-project-onto-the-server); the message names the last minions version that can do that.
 - **The push failed: authentication.** `publish.auth` shows what the service sees. SSH remotes need an ssh-agent with your key in the service's session (launchd agents on macOS get the session's agent; a systemd user unit usually has none), or a repo-scoped deploy key with write access: `minions settings set publish.deployKey /absolute/path`. HTTPS remotes need a credential helper that answers without a prompt. The request is `failed`; the coordinator reports it and can propose again once it is fixed.
 - **Pull-request mode: "nothing was pushed: `gh pr list` failed".** minions first looks for its open pull request and pushes nothing when it cannot. Install the GitHub CLI and run `gh auth login` on the host, then publish again.
 - **Pull-request mode: "`gh pr create` failed".** Check `gh auth status` on the host. The branch `minions/publish-<sha>` is already pushed, so you can also open the pull request by hand.
@@ -318,7 +317,7 @@ then `minions settings restart`.
 
 ## Landings wait: the sandbox profile cannot be applied
 
-Only in a project with `layout: "checkout"`. Its verification commands run under `/usr/bin/sandbox-exec`; when that
+A project's verification commands run under `/usr/bin/sandbox-exec`; when that
 fails, the task's verify step ends as blocked, landings wait, and `minions doctor` shows `verification.sandbox` as
 failed with the reason. Run `doctor` from a normal terminal (a sandboxed one cannot apply a second profile). A
 repository with a separate git directory (`git init --separate-git-dir`) is refused. Queued landings continue by

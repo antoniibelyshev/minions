@@ -355,7 +355,8 @@ describe('host runtime environment (M4, L2, L3)', () => {
     expect(minionsShim(project, { node: '/n', cli: '/c' })).toMatch(/unset .*AWS|sed -n -E/);
     const out = execFileSync(shim, [], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', AWS_SESSION_TOKEN: 'x', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_COUNT: '1', NODE_OPTIONS: '--x', KEEP_ME: '1' } });
     const e = JSON.parse(out) as Record<string, string>;
-    for (const k of ['AWS_SESSION_TOKEN', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_COUNT', 'NODE_OPTIONS']) expect(e).not.toHaveProperty(k);
+    for (const k of ['AWS_SESSION_TOKEN', 'NODE_OPTIONS']) expect(e).not.toHaveProperty(k);
+    expect(e.GIT_CONFIG_KEY_0).toBe('user.name'); // the shim's own settings, not the injected one
     expect(e.KEEP_ME).toBe('1');
     expect(e.MINIONS_RUNTIME).toBe('host');
   });

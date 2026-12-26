@@ -77,7 +77,6 @@ describe('init', () => {
     expect(rebound).toMatchObject({ ...marks, repoPath: b });
     const { projectJson } = projectPaths(id);
     const project = () => JSON.parse(readFileSync(projectJson, 'utf8'));
-    writeFileSync(projectJson, JSON.stringify({ ...project(), layout: 'checkout' }, null, 2) + '\n');
     await init(b);
     expect((await loadRegistry()).projects[id]).toEqual(rebound);
     expect(project().layout).toBe('checkout');
