@@ -35,9 +35,8 @@ import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
-import { registerMode } from './mode-cli.js';
 import { registerDefaults } from './defaults-cli.js';
-import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, registerChannel } from './channel-cli.js';
+import { HOST_CHANNEL_NOTE, hostChannel } from './channel-cli.js';
 import { formatChannel } from '../telegram/channel.js';
 import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
@@ -45,7 +44,7 @@ import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
 import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
-import { registerSettings } from './settings-cli.js';
+import { formatSet, offerAutoChannel, registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
 
 const say = (json: boolean, msg: string) => { if (!json) process.stderr.write(msg + '\n'); };
@@ -561,7 +560,7 @@ export function register(program: Command): void {
           `Connected to telegram-hub as ${h.project}${h.bot ? ` (bot @${h.bot})` : ''}; its key is in ${backendLabel(r.backend)} (${r.ref}).`,
           ...(h.paired ? [] : ['warning: telegram-hub is not paired with your Telegram account yet: run `telegram-hub setup`.']),
           ...r.warnings.map((w) => `warning: ${w}`),
-          ...(channel.result ? [formatChannelSet(channel.result)] : []),
+          ...(channel.result ? [formatSet(channel.result)] : []),
           ...(channel.hint ? [`hint: ${channel.hint}`] : []),
           'It applies at the next `minions start` (`minions down && minions start` when running). No pairing here: only the owner paired with the hub reaches the coordinator.',
         ].join('\n') });
@@ -575,7 +574,7 @@ export function register(program: Command): void {
         : process.stdin.isTTY ? await readSecret('Telegram bot token (input hidden): ')
           : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the token.', 'Run in a terminal, or pipe it: `minions auth telegram --stdin < token-file`.'); })();
       const r = await provisionTelegramToken({ projectId: project.projectId, token, repoPath: ref.repoPath, verify: !!o.verify });
-      // Explicit "terminal" would leave the token unused: offer auto (same path as `minions channel set auto`).
+      // Explicit "terminal" would leave the token unused: offer auto (same path as `minions settings set communication.channel auto`).
       const interactive = !o.stdin && !json && !!process.stdin.isTTY;
       const channel = await offerAutoChannel(project, { interactive, confirm: confirmDefaultYes });
       const eff = await loadEffectiveConfig(project).catch(() => undefined);
@@ -586,11 +585,11 @@ export function register(program: Command): void {
         r.verification ? `Verification: ${r.verification.status} — ${r.verification.detail}` : 'Not checked with Telegram (pass --verify to call getMe).',
         ...r.warnings.map((w) => `warning: ${w}`),
         'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',
-        ...(channel.result ? [formatChannelSet(channel.result)] : []),
+        ...(channel.result ? [formatSet(channel.result)] : []),
         resolved ? `communication.channel: ${formatChannel(resolved)}` : '',
         ...(channel.hint ? [`hint: ${channel.hint}`] : []),
         ...(resolved?.effective === 'telegram' ? [
-          ...(channel.result ? [] : ['Start (or restart) with Telegram: `minions down && minions start` (relaunches the coordinator).']),
+          'Start (or restart) with Telegram: `minions down && minions start` (relaunches the coordinator).',
           'Then pair in a terminal on the host: DM your bot, run `minions telegram access pair <code>`, then `minions telegram access policy allowlist`.',
         ] : []),
       ].filter(Boolean).join('\n') });
@@ -612,9 +611,7 @@ export function register(program: Command): void {
 
   registerAuthPublisher(auth, { readSecret, readStdin: readStdinSecret, say });
 
-  registerMode(program);
   registerDefaults(program);
-  registerChannel(program, { confirm: confirmOrNull });
   registerSecrets(program);
 
   registerSettings(program, { confirm: confirmMarked });
