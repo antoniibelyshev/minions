@@ -305,8 +305,9 @@ export function pluginDoctorCheck(c: PluginCheck | Error, hostRuntime = false): 
   if (c instanceof Error) return { name: 'plugin', status: 'warn', detail: `could not compare the plugin with the installed package: ${short(c.message)}` };
   const mismatch = pluginMismatch(c);
   if (mismatch === null) return { name: 'plugin', status: 'ok', detail: `${c.files} file(s) match the installed package (minions ${VERSION})` };
-  return { name: 'plugin', status: 'warn', detail: `${c.dir}: ${mismatch}; the coordinator and workers run with these definitions`,
-    hint: `Run ${refresh} to regenerate it from the installed package; files you edited are kept (delete them to regenerate).` };
+  const kept = c.edited.length ? `; edited since generation, so minions keeps them: ${c.edited.join(', ')}` : '';
+  return { name: 'plugin', status: 'warn', detail: `${c.dir}: ${mismatch}${kept}; the coordinator and workers run with these definitions`,
+    hint: `Run ${refresh} to regenerate it from the installed package; files you edited are kept (delete them first to regenerate them).` };
 }
 
 export async function runDoctor(opts: {

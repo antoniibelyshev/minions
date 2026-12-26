@@ -390,7 +390,10 @@ learn from how the work went.
 - **The runtime sees only the owner's copy.** The host copies the file into the runtime config dir (`runtime/goals.md`,
   `/opt/minions/config/goals.md`, read-only) whenever it regenerates the derived files: `minions start`, `upgrade`,
   `settings set`. A worker branch that edits `.minions/goals.md` changes nothing (the same rule as role prompts); a
-  removed file removes the copy.
+  removed file removes the copy. The copy always follows the owner's file, also when it is not what the manifest
+  recorded (it is then backed up to `<project dir>/backups/` and the command says so; task-333). The same holds for
+  `runtime/config.json` and `runtime/project.json`: their sources are the project config, `config.local.json` and the
+  project record, and an old copy would keep old permissions in force. Only plugin files keep a hand edit.
 - **The coordinator's marks** live in `<state>/goals.json`, written by `minions backlog goals set <id> <status>` and
   `minions backlog goals record idle|retro` (folded into `backlog`; workers are refused). A mark applies while the goal's
   own status line is what it was when the mark was made, so an owner edit of that line wins. The coordinator tells the
