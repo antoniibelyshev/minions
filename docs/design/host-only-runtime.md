@@ -204,7 +204,7 @@ The owner confirmed on 2026-12-26 that no Docker project is left, so the migrati
 removed (task-324.7, row R5 of [smaller-minions.md](smaller-minions.md#removals-round-2)).
 
 **What the CLI does with a project that is not a host project** (`runtime` missing or not `"host"`): `start`, `upgrade`,
-`down`, `import`, `export`, `status`, `settings`, `auth` and `mode` refuse with `INCOMPATIBLE_RUNTIME` and one sentence:
+`down`, `import`, `export`, `status`, `settings` and `auth` refuse with `INCOMPATIBLE_RUNTIME` and one sentence:
 "This project was set up for Docker, which this minions version no longer supports." `doctor` reports the same as a
 `runtime` fail. `status --all` lists the project as `docker (migrate)`. `uninstall` works. Nothing is converted
 automatically. Projects created with the CLI are always host.
