@@ -486,8 +486,10 @@ async function readGoalsSource(project: Pick<ProjectJson, 'visibility' | 'repoPa
   try { return (await readFile(goalsSourcePath(project))).subarray(0, GOALS_MAX_BYTES); } catch { return null; }
 }
 
-/** Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. */
-/** A refused project gets here only through `doctor`: its plugin was generated for Docker, so it is compared with that. */
+/**
+ * Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. A refused
+ * project gets here only through `doctor`: its plugin was generated for Docker, so it is compared with that.
+ */
 async function renderPlugin(pluginDir: string, effective: MinionsConfig, project: ProjectJson): Promise<[string, Buffer][]> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   try {
