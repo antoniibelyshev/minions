@@ -1,4 +1,4 @@
-// The fakes the `minions setup` tests share: scripted prompts, the container runtime, and the two mocked modules (other host tests use `pluginMock` too). Use:
+// The fakes the `minions setup` tests share: scripted prompts, the host runtime, and the two mocked modules (other host tests use `pluginMock` too). Use:
 //
 //   vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 //   vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
@@ -38,12 +38,12 @@ export function scripted(answers: Record<string, string> = {}, secrets: string[]
   };
 }
 
-/** Fake container runtime: records calls, keeps state across reruns. */
-export function fakeRuntime(kind?: 'docker' | 'host') {
+/** Fake host runtime: records calls, keeps state across reruns. */
+export function fakeRuntime() {
   const state = { running: false, coordinator: false };
   const calls: string[] = [];
   const runtime: SetupRuntime = {
-    ...(kind ? { kind: async () => kind } : {}),
+    kind: async () => 'host',
     containerRunning: async () => { calls.push('running?'); return state.running; },
     start: async () => { calls.push('start'); state.running = true; },
     launchCoordinator: async () => {
@@ -51,7 +51,7 @@ export function fakeRuntime(kind?: 'docker' | 'host') {
       const was = state.coordinator; state.coordinator = true;
       return was ? { action: 'none', reason: 'already running' } : { action: 'started', reason: 'not running' };
     },
-    attachCommand: (id) => `docker compose -p minions-${id.slice(0, 8)} exec app minions coordinator`,
+    attachCommand: () => 'tmux attach -t coordinator',
   };
   return { runtime, calls, state };
 }

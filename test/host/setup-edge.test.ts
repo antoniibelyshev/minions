@@ -13,7 +13,7 @@ vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes
 
 const { runSetup, formatSetup } = await import('../../src/host/setup.js');
 const { runInit } = await import('../../src/host/install.js');
-const { loadCredentialRefs } = await import('../../src/host/credentials.js');
+const { loadCredentialRefs, provisionTelegramToken } = await import('../../src/host/credentials.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
 const { hostRuntimePaths, projectPaths, repoPaths } = await import('../../src/core/paths.js');
 const { formatStateBackup, register } = await import('../../src/host/commands.js');
@@ -52,10 +52,11 @@ describe('minions setup: idempotent reruns', () => {
   it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry and a stored token', async (visibility) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime, ...(visibility === 'private' ? { tokens: { telegram: TG_TOKEN } } : {}) });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime });
     expect(step(first, 'init').status).toBe('done');
     if (visibility === 'shared') expect(existsSync(repoPaths(repo).configJson)).toBe(true);
     else expect(existsSync(repoPaths(repo).dir)).toBe(false);
+    await provisionTelegramToken({ projectId: first.projectId, token: TG_TOKEN, repoPath: repo });
     const before = snapshot(env.home, repo);
 
     rt.calls.length = 0;
@@ -63,7 +64,6 @@ describe('minions setup: idempotent reruns', () => {
     expect(again.projectId).toBe(first.projectId);
     expect(again.rerun).toBe(true);
     expect(step(again, 'init').status).toBe('kept');
-    if (visibility === 'private') expect(step(again, 'telegram').status).toBe('kept');
     expect(again.init.applied!.written).toEqual([]);
     expect(again.init.applied!.removed).toEqual([]);
     expect(again.localConfig.changed).toEqual([]);
@@ -76,7 +76,7 @@ describe('minions setup: idempotent reruns', () => {
 });
 
 describe('minions setup: --dry-run', () => {
-  it('on an existing installation writes nothing, stores no piped token, and makes no container calls', async () => {
+  it('on an existing installation writes nothing, stores no piped token, and makes no runtime calls', async () => {
     const repo = repoNamed();
     const rt = fakeRuntime();
     const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'shared', runtime: rt.runtime });
@@ -143,14 +143,13 @@ describe('minions export --state', () => {
   });
 });
 
-describe('minions setup: secrets on error paths', () => {
-  it('a malformed piped Telegram token fails without echoing the value', async () => {
+describe('minions setup: a piped Telegram token', () => {
+  it('is neither used, stored nor echoed; setup continues', async () => {
     const repo = repoNamed();
-    const badTg = 'not:a-telegram-secret-value';
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: badTg }, runtime: fakeRuntime().runtime });
-    expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
-    expect(step(r, 'coordinator').status).toBe('done'); // no retry without a terminal, setup continues
-    expect(visible(r)).not.toContain(badTg);
+    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: TG_TOKEN }, runtime: fakeRuntime().runtime });
+    expect(step(r, 'telegram')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('--telegram-token-stdin was not used (nothing was stored)') });
+    expect(step(r, 'coordinator').status).toBe('done');
+    expect(visible(r)).not.toContain(TG_TOKEN);
     expect(existsSync(join(projectPaths(r.projectId).dir, 'credentials.json'))).toBe(false);
   });
 });
@@ -232,7 +231,7 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     return file;
   };
 
-  it('--config skips the init wizard and the questions the file covers; the container question is still asked', async () => {
+  it('--config skips the init wizard and the questions the file covers; the host runtime question is still asked', async () => {
     const repo = repoNamed();
     const cfg = await writeCfg('cfg.json');
     const a = scripted();
@@ -242,7 +241,7 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     for (const q of ['Installation visibility', 'Mode', 'Project configuration', 'Delivery mode', 'Set up Telegram', 'Communication channel']) {
       expect(a.asked.some((x) => x.startsWith(q)), q).toBe(false);
     }
-    expect(a.asked.some((x) => x.startsWith('Build and start the container'))).toBe(true);
+    expect(a.asked.some((x) => x.startsWith('Prepare the host runtime'))).toBe(true);
     expect(step(r, 'telegram').status).toBe('skipped');
 
     // Rerun with a changed file: applied without the keep/change question.
