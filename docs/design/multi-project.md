@@ -334,8 +334,8 @@ The rest of this part is the coordinator's design of what those decisions leave 
   repaired, and counts as a retry).
 - **Known misses.** The recent window is part of the 30 days, so a rise is diluted; a ratio cannot double when the window
   holds more than half of the landed tasks. A regression counts on the task that caused it, so one caused before the last
-  review shows only in the 30-day figure, which the weekly review reads. Queued work that no integrator picks up while the lock is free is not `integration-blocked`, which
-  needs a stale lock. Experiments may tune this.
+  review shows only in the 30-day figure, which the weekly review reads. Queued work that no integrator picks up
+  while the lock is free is not `integration-blocked`, which needs a stale lock. Experiments may tune this.
 
 ### Data
 
@@ -432,8 +432,8 @@ have to ask the other project, which it cannot reach.
 2. **Fleet watch pass and filing** (depends 1). The pass, the shared collection and the `fileObservation` overrides. AC, with
    fake runtimes: one task per cause across repeated passes, with the key, labels, status and provenance above; an
    open task blocks a second one and builds no bundle; after closure a live failure files generation 2, and a stamped cause
-   only with a new stamp; an edited label files no duplicate; a planted token (also one that straddles a cut) and home path in the error, the halt reason and
-   the bundle do not reach the description; a stopped project files nothing; no chat message is queued; `/observe` files as
+   only with a new stamp; an edited label files no duplicate; a planted token (also one that straddles a cut) and
+   home path in the error, the halt reason and the bundle do not reach the description; a stopped project files nothing; no chat message is queued; `/observe` files as
    before; a failed bundle still files the first line.
 
 After both, the goal's measure needs a live run: a real breach in another project filed here, and one fix landed from it.
