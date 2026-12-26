@@ -261,6 +261,13 @@ export function fakeGit(cwd0: string, args0: string[]): RunResult {
       return ok();
     }
     case 'config': return ok();
+    case 'show': {
+      const at = pos[0]!.indexOf(':');
+      const sha = resolveRef(repo, wt, pos[0]!.slice(0, at));
+      const text = sha ? repo.commits.get(sha)!.tree[pos[0]!.slice(at + 1)] : undefined;
+      return text === undefined ? fail(`fatal: path does not exist: ${pos[0]}`, 128) : ok(text);
+    }
+    case 'check-ignore': return (repo.commits.get(headSha(repo, wt))!.tree['.gitignore'] ?? '').split('\n').includes(pos[0]!) ? ok() : fail('', 1);
   }
   return fail(`fake git: unsupported command: git ${args.join(' ')}`, 129);
 }

@@ -88,6 +88,13 @@ describe('footprint', () => {
     expect(readdirSync(projects).sort()).toEqual([REGISTERED, GONE, 'not-a-project']);
   });
 
+  it('makes the read-only node_modules copies of an unregistered project writable in its removal command', async () => {
+    const deps = join(projects, GONE, 'host/deps');
+    put(join(deps, 'hash/node_modules/pkg/index.js'));
+    const quote = (p: string) => `'${p.replace("it's", "it'\\''s")}'`;
+    expect((await collectFootprint()).leftovers.map((l) => l.remove)).toEqual([`chmod -R u+w ${quote(deps)} && rm -rf -- ${quote(join(projects, GONE))}`]);
+  });
+
   it('never offers to remove a folder that contains a registered checkout', async () => {
     const repo = join(projects, GONE, 'repo');
     put(join(repo, 'a'));

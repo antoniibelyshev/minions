@@ -35,6 +35,9 @@ export function missingApprovalKeyReason(file: string, env: NodeJS.ProcessEnv = 
   return `no approval public key at ${file} (the host writes it on the first \`minions work approve\`)`;
 }
 
+/** The read-only node_modules copies the workers' worktrees link to (shared-deps.ts); no agent may write there. */
+export const sharedDepsDir = (projectDir: string) => join(projectDir, 'host', 'deps');
+
 /**
  * Agent runtime paths. Defaults are the container paths; the environment overrides them, which is how
  * the host runtime (MINIONS_RUNTIME=host, no Docker) points the same code at <project>/host/...:
@@ -84,6 +87,8 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     integration: join(workspace, 'integration'),
     /** The dispatcher's detached verification worktree (the verify step and the periodic run; src/runtime/verify-step.ts). */
     verify: join(workspace, 'verify'),
+    /** Host runtime: see sharedDepsDir (null elsewhere: every worktree installs its own). */
+    sharedDeps: hostProjectDir ? sharedDepsDir(hostProjectDir) : null,
     /** The Rust toolchains of gate runs and jobs; the project directory as hostHardeningFromEnv finds it. */
     rustStore: rustStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
     configJson: env.MINIONS_CONFIG || c.configJson,

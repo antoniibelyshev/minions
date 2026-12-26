@@ -26,7 +26,7 @@ import {
 import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
 import { runtimeProjectFacts } from './change-requests.js';
-import { runtimePaths, type RuntimePaths } from './paths.js';
+import { runtimePaths, sharedDepsDir, type RuntimePaths } from './paths.js';
 import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, waitForTurnEnd, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { permissionRequestHookCommand, PRE_READ_HOOK_COMMAND } from './read-block.js';
@@ -267,7 +267,7 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   if (root) readEdit(`${ruleAbs(root)}/service`);
   deny.push(`Read(${ruleAbs(h.projectDir)}/credentials.json)`,
     `Edit(${ruleAbs(h.projectDir)}/*.json)`, `Edit(${ruleAbs(h.projectDir)}/*.yaml)`, `Edit(${secretsAbs}/**)`);
-  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer', 'host/rust']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
+  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer', 'host/deps', 'host/rust']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
   // Telegram channel state (task-6): access.json (pairing), the lock and the offset. Outside allowWrite and under the
   // denied data root, so sandboxed Bash can neither read nor change it; these rules cover the file tools.
   readEdit(ruleAbs(h.telegramStateDir ?? join(h.projectDir, 'host', 'claude', 'channels', 'telegram')));
@@ -297,11 +297,11 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
       filesystem: {
         // Tool caches are redirected into the state dir (hostRuntimeVars), so no home paths are writable.
         allowWrite: [h.workspace, h.state, ...co.allowWrite],
-        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, ...co.denyWrite],
+        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, sharedDepsDir(h.projectDir), ...co.denyWrite],
         // The whole data root is unreadable; the agent's own dirs, the shim and its config/plugin are re-opened.
         denyRead: [...secretHome, ...(root ? [root] : []), h.credentialsDir, join(h.secretsDir, 'anthropic-api-key'), join(h.secretsDir, 'telegram-bot-token'), join(h.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE),
           join(h.secretsDir, 'env'), ...tmuxDirs, ...co.denyRead],
-        allowRead: [...new Set([h.workspace, h.state, join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
+        allowRead: [...new Set([h.workspace, h.state, sharedDepsDir(h.projectDir), join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
           ...(h.readable ?? []).filter((d) => !co.overlaps(d)), ...co.allowRead])],
       },
       network: {

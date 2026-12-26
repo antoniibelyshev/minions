@@ -5,7 +5,7 @@
 // lease A. Integration tier (spawns srt, ps and a sibling node process); macOS only, skipped without the sandbox
 // CLI and in a run that is sandboxed itself.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -39,6 +39,12 @@ describe.skipIf(!READY)('lease isolation under the real sandbox profile (macOS S
     mkdirSync(join(l.state, 'run', 'sessions', 'k', 'config'), { recursive: true });
     writeFileSync(join(l.state, 'run', 'sessions', 'k', 'config', 'canary'), CANARY);
     writeFileSync(join(a.scratchDir, 'own.txt'), 'own-scratch');
+    // A shared node_modules copy, linked into A's worktree (task-323.4).
+    const copy = join(l.projectDir, 'host', 'deps', 'h', 'node_modules', 'pkg');
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, 'index.js'), 'shared');
+    mkdirSync(join(a.worktree, 'node_modules'));
+    symlinkSync(copy, join(a.worktree, 'node_modules', 'pkg'));
     // A fake sibling worker with a secret in its env (killed in afterAll).
     sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env: { ...process.env, FAKE_SECRET: CANARY }, stdio: 'ignore' });
     await new Promise<void>((r) => sibling.once('spawn', () => r()));
@@ -66,6 +72,11 @@ describe.skipIf(!READY)('lease isolation under the real sandbox profile (macOS S
       sessionConfig: `cat ${q(join(l.state, 'run', 'sessions', 'k', 'config', 'canary'))}`,
       ownScratch: `cat ${q(join(a.scratchDir, 'own.txt'))}`,
       ownSubmit: `${q(process.execPath)} -e ${q(submit)} ${q(join(l.paths.results, 'lease-a'))} && cat ${q(join(l.paths.results, 'lease-a', 'lease-a.json'))}`,
+      depsRead: 'cat node_modules/pkg/index.js',
+      depsWrite: 'echo x > node_modules/pkg/index.js',
+      depsAdd: 'echo x > node_modules/pkg/new.js',
+      depsChmod: 'chmod 777 node_modules/pkg/index.js',
+      depsCache: 'mkdir node_modules/.vite && echo x > node_modules/.vite/r && cat node_modules/.vite/r',
       ownConfig: `echo x > ${q(join(a.configDir, 'own'))} && cat ${q(join(a.configDir, 'own'))}`,
     };
     const script = Object.entries(probes).map(([k, c]) => `echo "@@${k}"; ( ${c} ) 2>&1; echo "@@=$?"`).join('\n');
@@ -90,6 +101,12 @@ describe.skipIf(!READY)('lease isolation under the real sandbox profile (macOS S
     expect(out[k]!.code).not.toBe(0);
     expect(out[k]!.text).not.toContain(CANARY);
     expect(out[k]!.text).toMatch(/Operation not permitted/);
+  });
+
+  it('reads the shared node_modules through the links, cannot change it, and still writes next to them', () => {
+    expect(out.depsRead).toEqual({ code: 0, text: 'shared' });
+    for (const k of ['depsWrite', 'depsAdd', 'depsChmod']) expect(out[k], k).toMatchObject({ code: 1, text: expect.stringMatching(/not permitted/) });
+    expect(out.depsCache).toEqual({ code: 0, text: 'x\n' });
   });
 
   it('controls: the worker reads its own scratch and config dir and writes its own submission atomically', () => {
