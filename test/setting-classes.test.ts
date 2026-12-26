@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { isRemovedKey, REMOVED_KEYS, validateConfig } from '../src/config/resolve.js';
 import { MinionsConfigSchema, type MinionsConfig } from '../src/config/schema.js';
 import { KEY_CLASSES, SETTING_CLASSES, classifyKey, schemaKeyPaths } from '../src/config/setting-classes.js';
-import { SETTINGS, getPath, requireSetting, roleHarnessDef, setPath, type SettingDef } from '../src/host/settings.js';
+import { SETTINGS, getPath, requireSetting, setPath, type SettingDef } from '../src/host/settings.js';
 import { generatePlugin } from '../src/plugin/generate.js';
 import { defaults } from './helpers.js';
 
@@ -26,7 +26,7 @@ describe('schema walk', () => {
     for (const k of ['schemaVersion', 'execution.maxActiveTasks', 'execution.maxByRole', 'verification.commands', 'models.effortByRole.coordinator',
       'git.identity.name', 'git.baseBranch', 'capabilities.base.merge', 'capabilities.deploy.execute',
       'coordinator.contextReset.enabled', 'coordinator.contextReset.contextTokens', 'intake.scope.allowedPaths',
-      'roles.engineer.model', 'workflows', 'harnesses.codex.models.default', 'harnesses.network.tcpConnectPorts', 'budgets.dailyUsd']) {
+      'roles.engineer.model', 'workflows', 'budgets.dailyUsd']) {
       expect(paths, k).toContain(k);
     }
     expect(new Set(paths).size).toBe(paths.length);
@@ -78,8 +78,7 @@ describe('guard: every schema key has a class and a host-owned flag', () => {
       'coordinator.toolSearch']) expect([cls(k), owned(k)], k).toEqual(['restart', false]);
     for (const k of ['communication.channel', 'capabilities.base.merge', 'sensitivePaths', 'architecture', 'intake.startReady',
       'delivery.merge', 'verification.reviewerRequired', 'coordinator.permissionMode',
-      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'roles.engineer.tools', 'roles.researcher', 'workflows',
-      'harnesses.default']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
+      'coordinator.disallowedTools', 'coordinator.bundledSkills', 'roles.engineer.tools', 'roles.researcher', 'workflows']) expect([cls(k), owned(k)], k).toEqual(['restart', true]);
     for (const k of ['git.identity.name', 'git.identity.email']) expect([cls(k), owned(k)], k).toEqual(['restart', false]);
     for (const k of ['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility',
       'git.baseBranch']) expect(cls(k), k).toBe('fixed');
@@ -145,14 +144,6 @@ describe('classes match the code that applies the key', () => {
     // delivery.merge reaches the prompt only when local integration can run (verification commands configured).
     const probes: Record<string, { base: (c: MinionsConfig) => void; to: unknown }> = {
       'delivery.merge': { base: (c) => { c.verification.commands = ['npm test']; c.delivery.merge = 'disabled'; }, to: 'auto-when-eligible' },
-      // harnesses.default only reaches roles the phase allows (phase 1 b: project gates): compare with one configured.
-      'harnesses.default': {
-        base: (c) => {
-          c.harnesses = { codex: { models: { default: 'gpt-test', allowed: ['gpt-test'] } } };
-          c.roles = { 'codex-reviewer': { description: 'Second review.', promptText: 'Review.', contract: 'gate' } };
-        },
-        to: 'codex',
-      },
     };
     const prompt = SETTINGS.filter((d) => d.apply === 'prompt');
     expect(prompt.length).toBeGreaterThan(20);
@@ -169,21 +160,4 @@ describe('classes match the code that applies the key', () => {
     }
     expect(unchanged).toEqual([]);
   }, 60_000);
-});
-
-describe('per-role harness items (agent-runtimes D8)', () => {
-  it('roles.<r>.harness agrees with the classification and changes the generated plugin', async () => {
-    const d = roleHarnessDef('codex-reviewer');
-    const c = classifyKey(d.key)!;
-    expect({ class: d.class, hostOwned: d.hostOwned }).toEqual({ class: c.class, hostOwned: c.hostOwned });
-    expect(d).toMatchObject({ group: 'Agents', apply: 'prompt', type: 'enum', optional: true });
-    const base = defaults();
-    base.harnesses = { codex: { models: { default: 'gpt-test', allowed: ['gpt-test'] } } };
-    base.roles = { 'codex-reviewer': { description: 'Second review.', promptText: 'Review.', contract: 'gate' } };
-    const before = await pluginText(validateConfig(structuredClone(base), 'test'));
-    const after = await pluginText(validateConfig(setPath(structuredClone(base) as unknown as Record<string, unknown>, d.key, 'codex'), 'test'));
-    expect([...after].some(([k, v]) => before.get(k) !== v)).toBe(true);
-    expect(after.has('agents/codex-reviewer.md')).toBe(false);
-    expect(after.get('harness-prompts/codex-reviewer.md')).toBe('Review.\n');
-  });
 });

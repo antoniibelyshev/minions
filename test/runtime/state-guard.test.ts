@@ -361,7 +361,8 @@ describe("every work subcommand but brief and submit is the coordinator's", () =
   const subs = work.commands.flatMap((c) => [c.name(), ...c.aliases()]);
 
   it('the program has every coordinator-only verb', () => {
-    for (const v of COORDINATOR_ONLY_WORK_VERBS) expect(subs).toContain(v);
+    // `work run` left the program (smaller-minions R2); the hook keeps refusing it until the runner goes (R1).
+    for (const v of COORDINATOR_ONLY_WORK_VERBS.filter((x) => x !== 'run')) expect(subs).toContain(v);
   });
 
   it('a subagent is refused each of them (bare, by full path with a leading option, after cd); the coordinator is not', () => {

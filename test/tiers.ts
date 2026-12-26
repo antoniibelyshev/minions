@@ -43,8 +43,6 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/runtime/drain-hook-gate.test.ts',
   'test/runtime/gate-sandbox.test.ts',
   'test/runtime/handoff.test.ts',
-  'test/runtime/harness-cli-hardening-qa.test.ts',
-  'test/runtime/harness-cli.test.ts',
   'test/runtime/harness-upgrade-qa.test.ts',
   'test/runtime/headless.test.ts',
   'test/runtime/hook-commands-fail-closed.test.ts',

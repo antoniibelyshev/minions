@@ -13,8 +13,8 @@ import {
   type AuthState, type AuthSummary, type ClaudeAuth, type Runner, type SecretStatus,
 } from './auth.js';
 import {
-  checkClaudeTokenFormat, claudeHeadlessCredentialStatus, codexCredentialStatus, provisionClaudeHeadlessToken, removeClaudeHeadlessToken,
-  type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind, type CredentialStatus,
+  checkClaudeTokenFormat, claudeHeadlessCredentialStatus, provisionClaudeHeadlessToken, removeClaudeHeadlessToken,
+  type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind,
 } from './credentials.js';
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
 import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
@@ -267,8 +267,6 @@ export interface AuthShowResult {
   secret: SecretStatus | null;
   state: AuthState | null;
   globalDefault: AuthSummary | null;
-  /** The project's OpenAI API key for Codex process workers (presence, format, file mode; never the key). Null for --global. */
-  codex: CredentialStatus | null;
   /** The headless Claude token of the login method (presence, kind, file mode; never the token). Null for --global. */
   headless: ClaudeHeadlessCredentialStatus | null;
 }
@@ -276,7 +274,7 @@ export interface AuthShowResult {
 export async function runAuthShow(o: { global?: boolean }, deps: AuthDeps): Promise<AuthShowResult> {
   const defaults = await loadDefaults();
   if (o.global) {
-    return { scope: 'global', projectId: null, explicit: !!defaults.claudeAuth, auth: summarize(defaults.claudeAuth ?? { method: 'login' }), secret: null, state: null, globalDefault: null, codex: null, headless: null };
+    return { scope: 'global', projectId: null, explicit: !!defaults.claudeAuth, auth: summarize(defaults.claudeAuth ?? { method: 'login' }), secret: null, state: null, globalDefault: null, headless: null };
   }
   const { projectId } = await projectForPath(deps.cwd);
   const project = await loadHostProject(projectId);
@@ -287,8 +285,6 @@ export async function runAuthShow(o: { global?: boolean }, deps: AuthDeps): Prom
     secret: isKeyAuth(a) ? await secretStatus(projectId) : null,
     state: isKeyAuth(a) ? await loadAuthState(projectId) : null,
     globalDefault: defaults.claudeAuth ? summarize(defaults.claudeAuth) : null,
-    codex: await codexCredentialStatus(projectId, { runner: deps.runner })
-      .catch((e): CredentialStatus => ({ state: 'invalid', detail: `could not check (${redact(String((e as Error).message ?? e)).split('\n')[0]})` })),
     headless: await claudeHeadlessCredentialStatus(projectId, { runner: deps.runner })
       .catch((e): ClaudeHeadlessCredentialStatus => ({ state: 'invalid', detail: `could not check (${redact(String((e as Error).message ?? e)).split('\n')[0]})` })),
   };
@@ -308,7 +304,6 @@ export function formatAuthShow(r: AuthShowResult): string {
       ? `${r.headless.state} — ${r.headless.detail}${r.headless.state === 'ok' ? '' : ' (store one: `claude setup-token`, then `minions auth set login --headless-token`)'}`
       : `not needed (${r.auth.method}: headless runs reuse the key through apiKeyHelper)${r.headless.state === 'missing' ? '' : `; stored: ${r.headless.state}`}`}`);
   }
-  if (r.codex) L.push(`OpenAI API key (Codex): ${r.codex.state} — ${r.codex.detail}${r.codex.state === 'ok' ? '' : ' (set it with `minions auth codex`)'}`);
   return L.join('\n');
 }
 
@@ -324,10 +319,10 @@ const collect = (v: string, prev: string[] = []) => [...prev, v];
 
 /**
  * Registers the `minions auth …` group with the Claude subcommands (show/set/refresh) and returns it,
- * so host credential subcommands (telegram, codex) join the same group. `confirm` prints the plan and asks (TTY only).
+ * so host credential subcommands (telegram, remove) join the same group. `confirm` prints the plan and asks (TTY only).
  */
 export function registerAuth(program: Command, confirm: (plan: string) => Promise<boolean>, io: Pick<AuthDeps, 'readHeadlessToken' | 'applySecrets'> = {}): Command {
-  const auth = program.command('auth').description('Claude authorization (show/set/refresh), host-held Telegram/Codex credentials for this project, and the host-wide publisher bot');
+  const auth = program.command('auth').description('Claude authorization (show/set/refresh), the host-held Telegram credential of this project, and the host-wide publisher bot');
 
   auth.command('show')
     .description('Show the method, source, runtime env (masked) and secret file status; never the key')

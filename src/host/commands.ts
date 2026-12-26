@@ -1,7 +1,7 @@
 import { botLabel, hubDir } from '../telegram/hub-client.js';
 import { basename, join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { Option, type Command } from 'commander';
+import { Argument, Option, type Command } from 'commander';
 import { MODES, type Mode } from '../config/schema.js';
 import { action, globalOpts, requireMode, runtimeMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -14,7 +14,7 @@ import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import {
   backendLabel, clearSecrets, materializeSecrets, provisionTelegramToken,
-  removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
+  removeTelegramToken, telegramBotGuidance, removeCodexKey,
 } from './credentials.js';
 import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
 import { packageRoot } from '../core/paths.js';
@@ -595,36 +595,18 @@ export function register(program: Command): void {
       ].filter(Boolean).join('\n') });
     }));
 
-  auth.command('codex')
-    .description('Store the OpenAI API key for Codex process workers (prompted without echo; Keychain or a 0600 host file)')
-    .option('--stdin', 'read the key from piped stdin instead of the terminal prompt')
-    .option('--remove', 'delete the stored key and its reference')
-    .option('--dry-run', 'show the guidance and storage location without prompting')
-    .action(action(async (o: { stdin?: boolean; remove?: boolean }, cmd: Command) => {
+  // `auth codex` is gone (docs/design/smaller-minions.md R2); a key it stored must stay deletable.
+  auth.command('remove')
+    .description('Delete a credential minions no longer uses: codex (the OpenAI API key an earlier version stored for this project)')
+    .addArgument(new Argument('<credential>', 'what to delete').choices(['codex']))
+    .option('--dry-run', 'show what would be removed')
+    .action(action(async (_credential: string, _o: unknown, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      const ref = await projectForPath(process.cwd());
-      const project = await loadHostProject(ref.projectId);
-      // Nothing is applied to a running runtime here: the key is read at the next start.
-      if (o.remove) {
-        const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(project.projectId);
-        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: false }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key (Codex).'
-          : r.removed ? `Removed the OpenAI API key (${r.backend}).` : 'No OpenAI API key was stored.' });
-        return;
-      }
-      const guidance = codexKeyGuidance();
-      if (dryRun) { emit({ projectId: project.projectId, dryRun: true, guidance, mountedPath: CONTAINER.codexKeyFile }, { json, human: () => guidance.join('\n') }); return; }
-      say(json, guidance.join('\n'));
-      // The key is read only here, from the host terminal (no echo) or a pipe; never from argv.
-      const token = o.stdin ? await readStdinSecret()
-        : process.stdin.isTTY ? await readSecret('OpenAI API key (input hidden): ')
-          : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the key.', 'Run in a terminal, or pipe it: `minions auth codex --stdin < key-file`.'); })();
-      const r = await provisionCodexKey({ projectId: project.projectId, token, repoPath: ref.repoPath });
-      emit({ ...r, mountedPath: CONTAINER.codexKeyFile, appliedToRunningContainer: false }, { json, human: () => [
-        `Stored the OpenAI API key in ${backendLabel(r.backend)} (${r.ref}).`,
-        ...r.warnings.map((w) => `warning: ${w}`),
-        'It is read at the next `minions start`.',
-      ].join('\n') });
+      const { projectId } = await projectForPath(process.cwd());
+      const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(projectId);
+      emit({ projectId, dryRun, ...r }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key.'
+        : r.removed ? `Removed the OpenAI API key (${r.backend}).` : 'No OpenAI API key was stored.' });
     }));
 
   registerAuthPublisher(auth, { readSecret, readStdin: readStdinSecret, say });

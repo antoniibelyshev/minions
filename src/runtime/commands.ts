@@ -75,14 +75,7 @@ import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, 
 import { sharedDeps } from './shared-deps.js';
 import { workspaceLayout } from './worktree.js';
 import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
-import { containerPaths } from '../core/paths.js';
-import { formatWorkProbe, workProbe } from './sandbox/probe.js';
-import { containerProtectedPaths } from './sandbox/rules.js';
-import { cachedSandboxSelfTest, containerRealTargets, probeIdentity, runSandboxSelfTest } from './sandbox/selftest.js';
-import { SANDBOX_BIN } from './sandbox/rules.js';
-import { HARNESS_PROMPTS_DIR } from '../plugin/generate.js';
-import { PROCESS_ADAPTERS } from './runner/adapters.js';
-import { reapRun, recoverRuns, runLease, type ReapDeps, type RecoverySweep, type RunOutput } from './runner/run.js';
+import { reapRun, recoverRuns, type ReapDeps, type RecoverySweep } from './runner/run.js';
 import { hasOpenRun, isAlive, openRunsSync, procIdentity, withOpenRuns } from './runner/record.js';
 import { clearHold, DISPATCH_HOLDER, dispatcherLockState, readHolds, runDispatcher, type DispatchHold } from './dispatcher.js';
 import { launchWorker } from './dispatch-launch.js';
@@ -107,15 +100,13 @@ import { clearUsageLimit, usageLimitPause, usageLimitText, type UsageLimitPause 
 
 /** Human output of `minions work next`. */
 export function humanNext(r: NextReport): string {
-  const line = (x: NextStage) => x.launch.kind === 'run'
-    ? `  ${x.taskId} ${x.role} -> claim, then ${x.launch.command} (${x.launch.harness}, model ${x.launch.model}${x.launch.deep ? ', deep' : ''}): ${x.reason}`
-    : `  ${x.taskId} ${x.role} -> ${x.agentType}${x.agentModel ? ` (model ${x.agentModel})` : ''}: ${x.reason}`;
+  const line = (x: NextStage) =>
+    `  ${x.taskId} ${x.role} -> ${x.agentType}${x.agentModel ? ` (model ${x.agentModel})` : ''}: ${x.reason}`;
   return [
     r.message,
     ...r.runnable.map(line),
     ...(r.waiting.length ? ['waiting:', ...r.waiting.map((w) => `  ${w.taskId} ${w.role}: ${w.why}`)] : []),
     ...(r.stuck.length ? ['stuck:', ...r.stuck.map((t) => `  ${t.taskId} (${t.status}): ${t.reason}`)] : []),
-    ...(r.warnings ?? []).map((w) => `warning: ${w}`),
   ].join('\n');
 }
 
@@ -927,53 +918,8 @@ export function register(program: Command): void {
       const r = s.approveMerge(taskId, opts);
       emit(r, { json: globalOpts(cmd).json, human: (d) => d.message });
     }));
-  work.command('probe').description('Process-harness probe (no credentials, no model request): configured harness binaries and pinned versions, the minions-sandbox isolation self-test (cached), loopback listeners on allowed TCP connect ports')
-    .option('--refresh', 'run the isolation self-test again instead of using the cached result')
-    .action(action(async (o: { refresh?: boolean }, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd);
-      if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
-      }
-      const paths = runtimePaths();
-      const c = containerPaths();
-      const r = await workProbe({
-        config: await getConfig(),
-        cacheFile: join(paths.state, 'run', 'sandbox-probe.json'),
-        scratchRoot: paths.tmp,
-        protectedPaths: containerProtectedPaths({ state: paths.state, secretsDir: paths.secretsDir, configDir: c.configDir, pluginDir: paths.pluginDir, claudeHome: c.claudeHome, workspace: paths.workspace },
-          { commonDir: join(paths.repo, '.git') }),
-        real: await containerRealTargets({ db: paths.db, secretsDir: paths.secretsDir, claudeHome: c.claudeHome, repo: paths.repo, state: paths.state, worktrees: paths.worktrees }),
-        refresh: !!o.refresh,
-      });
-      emit(r, { json: globalOpts(cmd).json, human: formatWorkProbe });
-    }));
-  work.command('run <leaseId>').description('Coordinator: run the process-harness worker of a claimed lease (launch gate, isolated per-lease clone, supervision, post-exit checks, fast-forward fetch-back, submit by proxy); prints one JSON line when the worker ends')
-    .action(action(async (leaseId: string, _o: unknown, cmd: Command) => {
-      requireMode('runtime');
-      if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
-      }
-      const paths = runtimePaths();
-      const c = containerPaths();
-      const cfg = await getConfig();
-      const protectedPaths = containerProtectedPaths({ state: paths.state, secretsDir: paths.secretsDir, configDir: c.configDir, pluginDir: paths.pluginDir, claudeHome: c.claudeHome, workspace: paths.workspace },
-        { commonDir: join(paths.repo, '.git') });
-      const real = await containerRealTargets({ db: paths.db, secretsDir: paths.secretsDir, claudeHome: c.claudeHome, repo: paths.repo, state: paths.state, worktrees: paths.worktrees });
-      const r = await runLease(leaseId, {
-        db: getDb(), config: cfg, paths, commonDir: join(paths.repo, '.git'), adapters: PROCESS_ADAPTERS, rolePromptDir: join(paths.pluginDir, HARNESS_PROMPTS_DIR),
-        isolation: {
-          kind: 'sandbox', protectedPaths,
-          selfTest: async () => cachedSandboxSelfTest({
-            cacheFile: join(paths.state, 'run', 'sandbox-probe.json'), identity: await probeIdentity(SANDBOX_BIN),
-            run: () => runSandboxSelfTest({ parent: paths.tmp, protectedPaths, tcpConnectPorts: cfg.harnesses?.network?.tcpConnectPorts, real }),
-          }),
-        },
-      });
-      emit(r, { json: globalOpts(cmd).json, human: (d: RunOutput) => JSON.stringify(d) });
-      if (r.error) process.exitCode = 1;
-    }));
   // Task-82.2: the local integrator (src/runtime/integrator.ts). Hidden: phase 3 starts it detached after a local
-  // approval; the worker hooks refuse it to subagents like `work run`.
+  // approval; the worker hooks refuse it to subagents like `work claim`.
   work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (runtime only)')
     .option('--adopt-base', 'clear a halted queue and take the current base branch as the integration base (after checking the reset or rewrite is intended)')
     .action(action(async (o: { adoptBase?: boolean }, cmd: Command) => {
