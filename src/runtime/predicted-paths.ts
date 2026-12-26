@@ -29,6 +29,7 @@ function expandBraces(token: string): string[] {
  */
 export function predictedPaths(text: string, trackedFiles: readonly string[]): string[] {
   const named = new Set([...text.matchAll(TOKEN)].flatMap(([token]) => expandBraces(token))
+    .map((t) => t.replace(/\.+$/, '')) // before the filter: the full stop of "Update the docs." does not make a path
     .filter((t) => /[./]/.test(t)) // a plain word such as "docs" is prose
     .map((t) => t.replace(/^\.\//, '').replace(/[./]+$/, '')));
   const files = new Set(trackedFiles);

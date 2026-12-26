@@ -29,6 +29,7 @@ describe('predictedPaths', () => {
 
   it('returns a directory of tracked files once, with a trailing slash', () => {
     expect(predict('Under `src/runtime/`, src/runtime and .github/workflows.')).toEqual(['src/runtime/', '.github/workflows/']);
+    expect(predict('Under docs/.')).toEqual(['docs/']);
   });
 
   it('expands brace lists', () => {
@@ -42,6 +43,7 @@ describe('predictedPaths', () => {
 
   it('is empty for a brief that names no path', () => {
     expect(predict('Make the docs and/or the runtime clearer, e.g. for v1.2.')).toEqual([]);
+    expect(predict('Update the docs. Add a unit test. Clean up src...')).toEqual([]);
     expect(predict('')).toEqual([]);
   });
 });
