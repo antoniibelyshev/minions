@@ -25,7 +25,7 @@ import { ProjectJsonSchema, requireHostProject, loadEffectiveConfig, projectConf
 import { bindProject, gitCommonDir, loadRegistry, repoRoot, resolveIdentity, sharedProjectId, unbindProject, updateRegistry, RegistrySchema, type Identity, type Registry } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { askMode, modeRequired, runWizard, type WizardIO } from './wizard.js';
-import { HOST_RUNTIME_SHORT, runtimeOf, type RuntimeKind } from './runtime.js';
+import { HOST_RUNTIME_SHORT, type RuntimeKind } from './runtime.js';
 import { hostRuntimePaths } from '../core/paths.js';
 
 // ---------------------------------------------------------------- manifest + journal
@@ -319,7 +319,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   const cleanup = () => rm(staging, { recursive: true, force: true });
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: 'host' });
     for (const f of await walkFiles(staging)) add(join(paths.pluginDir, relative(staging, f)), await readFile(f));
   } catch (e) { await cleanup(); throw e; }
 
@@ -490,7 +490,7 @@ async function readGoalsSource(project: Pick<ProjectJson, 'visibility' | 'repoPa
 async function renderPlugin(pluginDir: string, effective: MinionsConfig, project: ProjectJson): Promise<[string, Buffer][]> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: 'host' });
     const out: [string, Buffer][] = [];
     for (const f of await walkFiles(staging)) out.push([join(pluginDir, relative(staging, f)), await readFile(f)]);
     return out;

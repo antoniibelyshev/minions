@@ -175,11 +175,6 @@ export function containerPaths(root = process.env.MINIONS_CONTAINER_ROOT ?? '') 
 export const CONTAINER = containerPaths('');
 
 export const shortId = (projectId: string) => projectId.slice(0, 8).toLowerCase();
-export const composeProjectName = (projectId: string) => `minions-${shortId(projectId)}`;
-export function volumeNames(projectId: string) {
-  const b = composeProjectName(projectId);
-  return { workspace: `${b}-workspace`, state: `${b}-state`, claude: `${b}-claude`, cache: `${b}-cache`, tools: `${b}-tools` };
-}
 
 /** Package root (directory with package.json named "minions"), resolved from the running CLI file. */
 export function packageRoot(from: string = fileURLToPath(import.meta.url)): string {
