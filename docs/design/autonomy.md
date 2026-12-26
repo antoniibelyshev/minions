@@ -1354,3 +1354,14 @@ decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 fr
 - **Result.** One open `fleet-watch` idea per cause and project in the intake project, with the redacted observation bundle.
   No message to the owner. `/observe` stays for free-text reports.
 - **No new state, setting or command.** The intake backlog's own tasks decide whether a cause is filed again.
+
+## Decision 35. Smaller minions, round 2 (owner votes, 2026-12-26)
+
+Status: **being built, one task per row** of [Inventory round 2](smaller-minions.md#inventory-round-2-2026-12); the
+measured result of each removal is under [Removals (round 2)](smaller-minions.md#removals-round-2).
+
+- **R11, dashboard: remove (built, task-324.11).** The owner's vote: remove it, finding 0003 can measure another way. Gone:
+  `minions status --dashboard` with its options, and `/dashboard` in the chat (now an ordinary message to the coordinator).
+- **Kept:** the data it read, and `status --json` unchanged. Finding 0003 reads the session transcripts directly.
+- **Trade-off accepted:** no command shows the tokens and time per stage of each task; the leases, evidence and usage
+  events in the runtime DB still hold them.

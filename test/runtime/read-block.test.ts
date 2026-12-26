@@ -3,10 +3,9 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { coordinatorSettings, hostPromptNote } from '../../src/runtime/coordinator.js';
-import { collectDashboard, renderDashboard } from '../../src/runtime/dashboard.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runHook } from '../../src/runtime/hooks.js';
-import { PRE_READ_HOOK_COMMAND, readBlockPrompts, relativeReadAfterCd, startReadBlockCount } from '../../src/runtime/read-block.js';
+import { PRE_READ_HOOK_COMMAND, relativeReadAfterCd } from '../../src/runtime/read-block.js';
 import { defaults, ownerCheckout } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -152,25 +151,11 @@ describe('the answer to a Bash prompt of the terminal session', () => {
     expect(await ask(bash('cat "$F"'), carried, noContext)).toBeUndefined();
   });
 
-  it('is counted per UTC day, answered apart from waiting', async () => {
+  it('is counted, answered apart from waiting', async () => {
     const d = db();
-    startReadBlockCount(d);
     for (const command of ['cat "$F"', 'npm install', 'uv run x']) await ask(bash(command), carried, async () => ({ db: d, sandbox: carried }));
     await ask('{}', carried, async () => ({ db: d, sandbox: carried }));
-    expect(readBlockPrompts(d, new Date()).at(-1)).toMatchObject({ answered: 2, waiting: 1 });
-  });
-
-  it('the dashboard shows both counts from the first counted day, 0 included; nothing when it never started', () => {
-    const d = db();
-    const now = new Date('2026-12-28T10:00:00Z');
-    const show = () => { const m = collectDashboard({ db: d, tasks: [], now }); return { prompts: m.readBlockPrompts, text: renderDashboard(m, { width: 100, now }) }; };
-    expect(show().prompts).toEqual([]);
-    expect(show().text).not.toContain('Bash prompts');
-    startReadBlockCount(d, new Date('2026-12-26T09:00:00Z'));
-    startReadBlockCount(d, new Date('2026-12-28T09:00:00Z')); // a later launch keeps the first day
-    d.addEvent('read-block-prompt', null, undefined, '2026-12-26T10:00:00Z'); // counted before the hook answered
-    for (const [at, answered] of [['2026-12-26T23:59:00Z', true], ['2026-12-28T01:00:00Z', true], ['2026-12-28T02:00:00Z', true]] as const) d.addEvent('read-block-prompt', null, { answered }, at);
-    expect(show().prompts).toEqual([{ day: '2026-12-26', answered: 1, waiting: 1 }, { day: '2026-12-27', answered: 0, waiting: 0 }, { day: '2026-12-28', answered: 2, waiting: 0 }]);
-    expect(show().text).toContain('Bash prompts answered/waiting (UTC): 12-26: 1/1 12-27: 0/0 12-28: 2/0');
+    const answers = d.all<{ data_json: string }>("SELECT data_json FROM events WHERE kind = 'read-block-prompt' ORDER BY id").map((r) => JSON.parse(r.data_json).answered);
+    expect(answers).toEqual([true, true, false]);
   });
 });

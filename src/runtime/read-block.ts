@@ -6,7 +6,7 @@
 // - The terminal session: `minions hook permission-request` answers Yes for a command that stays in the sandbox, which is
 //   the boundary for Bash (task-315, owner decision; `answersPrompt`). Claude Code runs PermissionRequest hooks only when
 //   it is about to ask, and does not pass the reason, so every kind of Bash prompt is answered and counted
-//   (`minions status --dashboard`; docs/design/agent-runtimes.md, "The read-block hooks").
+//   (`read-block-prompt` events; docs/design/agent-runtimes.md, "The read-block hooks").
 // - Headless sessions and workers have no prompt, so such a call is refused. `relativeReadAfterCd` finds the usual cause,
 //   a relative path read after `cd`: `minions hook pre-read` denies it with a hint the model acts on at once.
 import { basename } from 'node:path';
@@ -182,7 +182,6 @@ export function answersPrompt(command: string, sandbox: string | undefined): boo
 const PROMPT_EVENT = 'read-block-prompt';
 /** Meta key: when a launch first counted, so earlier days are not shown as 0. */
 const SINCE_META = 'read_block_prompts_since';
-const DAY_MS = 86_400_000;
 
 export function startReadBlockCount(db: Pick<RuntimeDb, 'getMeta' | 'setMeta'>, now: Date = new Date()): void {
   if (!db.getMeta(SINCE_META)) db.setMeta(SINCE_META, now.toISOString());
@@ -190,16 +189,4 @@ export function startReadBlockCount(db: Pick<RuntimeDb, 'getMeta' | 'setMeta'>, 
 
 export function recordReadBlockPrompt(db: Pick<RuntimeDb, 'addEvent'>, answered: boolean, now: Date = new Date()): void {
   db.addEvent(PROMPT_EVENT, null, { answered }, now.toISOString());
-}
-
-/** Bash prompts of one UTC day: answered by the hook, or left waiting for the owner (all of them before task-315). */
-export interface PromptDay { day: string; answered: number; waiting: number }
-
-/** Prompts per UTC day, oldest first: the last `days` days, none before the count started (empty: it never did). */
-export function readBlockPrompts(db: Pick<RuntimeDb, 'getMeta' | 'all'>, now: Date, days = 7): PromptDay[] {
-  const since = db.getMeta(SINCE_META)?.slice(0, 10);
-  if (!since) return [];
-  const counts = new Map(db.all<PromptDay>("SELECT day, SUM(yes) AS answered, SUM(1 - yes) AS waiting FROM (SELECT substr(at, 1, 10) AS day, COALESCE(json_extract(data_json, '$.answered'), 0) AS yes FROM events WHERE kind = ?) GROUP BY day", PROMPT_EVENT).map((r) => [r.day, r]));
-  return Array.from({ length: days }, (_, i) => new Date(now.getTime() - (days - 1 - i) * DAY_MS).toISOString().slice(0, 10))
-    .filter((day) => day >= since).map((day) => ({ day, answered: counts.get(day)?.answered ?? 0, waiting: counts.get(day)?.waiting ?? 0 }));
 }
