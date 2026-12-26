@@ -1570,11 +1570,15 @@ export const MINIONS_POLLER_RECOVERY_HINT = 'In the coordinator terminal (attach
 
 /**
  * Host runtime (task-6): the minions channel server polls only while it holds channel.lock for the running launch
- * (src/telegram/channel/server.ts); bot.pid does not apply. Never throws for a missing or foreign lock.
+ * (src/telegram/channel/server.ts); bot.pid does not apply. A lock that cannot be read (a sandboxed shell) is
+ * `unknown`, without the recovery hint: the channel may well be working. Never throws.
  */
 export async function minionsChannelPollerStatus(rec: LaunchRecord, paths: Pick<RuntimePaths, 'telegramStateDir'>, proc: Pick<ProcessControl, 'alive' | 'startTime'>): Promise<PollerCheck> {
   if (!proc.alive(rec.pid)) return { state: 'not-applicable', detail: 'coordinator is not running' };
-  const lock = await readChannelLock(join(paths.telegramStateDir, 'channel.lock'));
+  let lock: Awaited<ReturnType<typeof readChannelLock>>;
+  try { lock = await readChannelLock(join(paths.telegramStateDir, 'channel.lock')); } catch (e) {
+    return { state: 'unknown', detail: `cannot read channel.lock, so whether the minions channel server is polling is not known from here: ${(e as Error).message}` };
+  }
   const hint = MINIONS_POLLER_RECOVERY_HINT;
   if (!lock) return { state: 'missing', detail: 'the minions channel server holds no channel.lock, so the coordinator\'s channel is not receiving messages', hint };
   if (!rec.launchId || lock.launchId !== rec.launchId) return { state: 'missing', detail: 'channel.lock belongs to another coordinator launch; the running coordinator\'s channel server is not polling', hint };
