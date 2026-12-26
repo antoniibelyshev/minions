@@ -118,7 +118,7 @@ it('a path, also with spaces, registers the repository as it is', async () => {
   const repo = makeRepo(env.root, 'my code/Web Shop');
   const before = [git(repo, 'rev-parse', 'HEAD'), readdirSync(repo)];
   const { told } = await general().send(`shop ${repo}`);
-  expect(told).toEqual(["shop is ready: the topic web-shop in your chat with the hub's bot\nCommands in General know it by its folder: Web Shop."]);
+  expect(told).toEqual(["shop is ready: the topic shop in your chat with the hub's bot\nCommands in General know it by its folder: Web Shop."]);
   expect([git(repo, 'rev-parse', 'HEAD'), readdirSync(repo)]).toEqual(before);
   expect(git(repo, 'status', '--porcelain')).toBe('');
   expect((await only()).project).toMatchObject({ repoPath: repo, layout: 'checkout' });
