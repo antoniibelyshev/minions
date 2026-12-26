@@ -8,6 +8,7 @@ file directly. Each removal task writes its own decision record; this document o
 
 **Re-baselined 2026-12-24:** the owner retired the 20% target on 2026-11-27; the current numbers and the measure that
 replaces it are in [Re-baseline (2026-12-24)](#re-baseline-2026-12-24). The text below keeps the original goal as history.
+The next candidates, measured 2026-12-26, are in [Inventory round 2 (2026-12)](#inventory-round-2-2026-12).
 
 **Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
 ([autonomy.md](autonomy.md) Decision 24).
@@ -473,3 +474,119 @@ paths, 116 leaves (base 135 and 115): `settings requests publish` is gone, `sett
 requests apply` are new. Command 5 finds no alias. `minions help --all` differs from the base only in the `upgrade`
 description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
 `c7906aed`, `src/` grew by 115 lines (the table above).
+
+## Inventory round 2 (2026-12)
+
+Status: **inventory, nothing removed** (task-324). Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6
+above, after `npm ci` (it also builds).
+
+| Measure | Command | Now | Limit for 2027-04-01 | Gap |
+|---|---|---|---|---|
+| Non-test TypeScript lines under `src/` | 1 | **47,160** (180 files) | 41,701 | **+5,459** (must go) |
+| Top-level CLI commands, `help` included | 3 | **28**: 8 primary, 11 advanced, 9 internal | 29 | -1 (one to spare) |
+| Settings keys | 6 | **110** (26 sections) | 110 | 0 (none to spare) |
+
+The 29 of the re-baseline included `help`; `pull` is the command that went since. Command 2 gives 8,583 comment lines (18%),
+command 4 gives 142 command paths (122 leaves). `git diff --shortstat 5c6f7768 HEAD -- src`: +7,159, -1,700.
+
+**How to read the table.** Lines are `wc -l` of whole files, plus the line ranges of the named functions in shared files. They
+are an upper bound: imports, call sites and shared types are not counted, and some replacement code will be needed. Rows
+do not overlap. "Tests" are the lines of the test files that cover the flow; shared ones shrink instead of going.
+"Use" comes from callers, tests, docs and `docs/process/`. The runtime DB and the owner's settings were not read, so a
+feature without evidence in the repository says "unknown, ask the owner". What the owner is known to use: the host runtime
+on macOS, telegram-hub (Decision 33), the minions server and a Claude subscription (docs/process/reports/2026-12-24).
+
+| # | What | `src` lines | Tests and docs touched | Evidence of use or non-use | Surface removed | Risk | Approval |
+|---|---|---|---|---|---|---|---|
+| R1 | Execution of process harnesses (Codex) | 1,990 | ~3,600; agent-runtimes.md, guide.md | **Unreachable:** `work run` and `work probe` throw on the host runtime, the only runtime | none (both commands keep refusing) | medium | coordinator may file, after the vote on R2 |
+| R2 | Codex choices: setup step, key, settings, doctor checks | 739 | ~800; guide.md, cli.md, agent-runtimes.md | No effect: guide.md says Codex workers "cannot run" | 7 keys (`harnesses.*`, `roles.engineer.harness`); `auth codex`, `work run`, `work probe` | medium | owner vote needed |
+| R3 | Non-host branches of `minions setup` | 67 | setup, setup-edge, setup-harness (854) | **Unreachable:** the CLI's `kind()` always returns `host` | none | low | coordinator may file |
+| R4 | Exports without a caller in `src/` | 49 | bot-guard, fastpath-gate, host-hardening-29, host-channel-launch | Only tests use them, or nothing does | none | low | coordinator may file |
+| R5 | Remains of Docker projects | 39, plus call sites | docker-refusal (104); host-only-runtime.md | Refuses old projects with the migration steps; `minions uninstall` prints their Docker volumes. Whether one is left: unknown, ask the owner | none | low | coordinator may file, once the owner confirms no such project is left |
+| R6 | The bound Telegram group with topics | 649 | topic-hub, topic-gateway, general (1,187); guide.md, cli.md, troubleshooting.md, minions-server.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `/here`, `defaults unset telegram.group` | medium | owner vote needed |
+| R7 | A bot of its own per project | 172 | bot-guard, telegram (499); guide.md, troubleshooting.md, telegram.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `auth telegram` without `--hub`, `telegram access` | medium | owner vote needed |
+| R8 | `minions channel set` | 165 | channel (201); guide.md, cli.md, troubleshooting.md, telegram.md | Twin of `settings set communication.channel` | top-level `channel` | low | owner vote needed |
+| R9 | `minions mode set` | 78 | modes (113); guide.md, cli.md, autonomy.md | Not a twin: `mode` is not in the settings catalog. Use: unknown, ask the owner | top-level `mode` | low | owner vote needed |
+| R10 | State backup and restore | 754 | state-backup(-qa), state-restore(-command, -qa), state-transfer (1,117); troubleshooting.md, guide.md, cli.md | No caller but the commands; `upgrade` does not use it. Use: unknown, ask the owner | top-level `import` and `export`; `workspace state-export`, `state-import` | **high** | owner vote needed |
+| R11 | Dashboard | 384 | dashboard, gateway (811); guide.md, cli.md | **Used:** finding 0003 measures with it. `/dashboard` in the chat: unknown, ask the owner | `status --dashboard`, `/dashboard` | medium | owner vote needed |
+| R12 | Cost report | 339 | cost-report (172); cli.md | Used once in the repository, for the report of 2026-12-24 | `work spend --report` | low | owner vote needed |
+| R13 | Process experiments | 353 | experiments, commands-control (326 without the shared one); autonomy.md Decision 29 | **Used:** finding 0002 records experiment `h1` | `--experiment` on `control set` and `apply`, `control experiments` | medium | owner vote needed |
+| R14 | Long-running jobs and compute polls | 905 | jobs, goal-blocks (736); autonomy.md Decision 18 | Called by the dispatcher, scheduler and `sleep`; the prompts offer it. Runs so far: unknown, ask the owner | `dispatch.maxJobs`; `work job`, `backlog goals answer` | **high** | owner vote needed |
+| R15 | Observations and tasks across projects | 720 | observation, observation-filing, file-task, fleet-pass (833); multi-project.md, guide.md, cli.md | Finding 0003 cites "the task-290 observation", so observations are probably used. `file-task`: unknown, ask the owner | `/observe`, `settings requests observe`, `file-task`, `defaults intake` | medium | owner vote needed |
+| R16 | Goals drafted in chat and adopted by vote | 428 | goal-intake, goals-export, goals-intake-cli (421); autonomy.md Decision 20 | Called by the gateway, `minions start` and the intake skill. Use: unknown, ask the owner | `backlog goals propose`, `adopt`, `proposals`, `adopted` | medium | owner vote needed |
+| R17 | Publishing as a pull request | 37 | publish-git, publisher (680, shared); guide.md, troubleshooting.md | Not the default (`direct`). Use: unknown, ask the owner | `publish.mode` | low | owner vote needed |
+| R18 | Claude keys from the host: `api-key`, `helper`, `jbcentral` | 183 | auth (367); guide.md, cli.md | This project runs on a subscription. The others: unknown, ask the owner | three `auth set` methods, `auth refresh` | medium | owner vote needed |
+| R19 | Deploy key for publishing | 29 | control (1 line, the refusal), config-key-history.json; guide.md, troubleshooting.md, autonomy.md Decision 17 | Applies to every push, the default `direct` mode included; the docs advise it when the service has no ssh-agent. Use: unknown, ask the owner | `publish.deployKey` | medium | owner vote needed |
+
+### Files and notes per row
+
+- **R1** src/runtime/runner/{run,repo,codex,adapter,adapters}.ts (1,244), src/runtime/sandbox/*.ts (572), the escapee sweep in
+  runner/escapees.ts (66) and the run ownership in runner/record.ts (108). commands.ts still calls `reapRun` and
+  `recoverRuns`, but no run record can be created. Keep `harnessView` while doctor uses it, and `supervise.ts`, `procIdentity`,
+  `isAlive`, `groupMembers`, `ancestorsOf` and `hasEnvEntry`: jobs, integrator, supervisor and dispatcher use them.
+  Risk: it gives up the built base for Codex on a future host isolation, so ask R2 first.
+- **R2** host/harness-setup.ts (233), host/harness-checks.ts (65), config/harnesses.ts (141), config/launch.ts (49),
+  credentials.ts (74), roles.ts (77), schema.ts (24), `auth codex` (31), the two `work` commands (45). launch.ts
+  and harnesses.ts also describe the Claude launch, so a few of their lines stay. Risk: a config that
+  still has the keys must keep loading (`REMOVED_KEYS`), and a stored OpenAI key must still be deleted.
+- **R3** host/setup.ts: the bot question (54), the dry-run branch (7), `PAIRING_STEPS` (6). `runtimeOfProject` in
+  host/commands.ts refuses anything but `host`. Setup tests use a fake `docker` kind, so they need the host kind first.
+  `--telegram-token-stdin` has no effect left either; dropping the option belongs to the vote on R7.
+- **R4** `startBotCheck` (21), `backlogCliCheck` (14), `relayStripped` (6), `printChannelServer` (4),
+  `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH` and `imageTag` (4). Found with a script over every `export`, then `grep`.
+  `sumUsage` in runner/adapter.ts has no caller either; R1 counts it.
+- **R5** `requireHostProject`, `dockerMigrationHint` and the runtime kind in host/project.ts (34), the volume names in
+  core/paths.ts (5). `grep -rni docker src` finds 98 lines in 29 files, many of them comments. `volumeNames` has two
+  callers: the migration steps and host/uninstall.ts, which lists the kept volumes of a Docker project with the `docker volume rm`
+  command. Risk: an old Docker project gets a plain error instead of the migration steps, and its uninstall no longer names the
+  volumes left on disk. File it once the owner confirms that no such project is left, or keep `volumeNames` and the uninstall output.
+- **R6** host/topic-hub.ts (548), telegram/topic.ts (65), `here`, `hereGroup` and `GeneralBot` in host/general.ts (36). The other
+  fleet commands in general.ts stay: the hub's topic **fleet** uses them. Risk: a project with a `topicId` must be moved first.
+- **R7** the bot guard (69), token guidance and checks in credentials.ts (51), `auth telegram` (28), `telegram access` (24).
+  `ownRunState` in bot-guard.ts stays. Part of packages/telegram-channel (2,874 lines, not counted) would go too. R6 and R7
+  reverse part of Decision 33, one day old, so ask only if the owner wants to reopen it.
+- **R8** host/channel-cli.ts without the 20 lines other modules use. `auth telegram` offers `auto` through `setChannel` and
+  would write the setting directly.
+- **R9** host/mode-cli.ts. The keys the mode decides could still be set one by one; `init --mode` stays.
+- **R10** runtime/state-backup.ts without `stopHelperProcess`, `helperAlive` and `DB_NAME` (575), host/transfer.ts (89), the
+  commands (90). Risk: no supported way is left to save or move a project's backlog, notes and runtime DB.
+- **R11** runtime/dashboard.ts (348), gateway.ts (36). **R12** runtime/cost-report.ts. **R13** runtime/experiments.ts; without it a
+  process change has no automatic rollback.
+- **R14** runtime/jobs.ts (580), backlog/job-spec.ts (55), runtime/goal-blocks.ts (270; its record of a blocked goal must
+  stay in some form). Risk: a run longer than a worker's limits has no other home.
+- **R15** runtime/{observation,fleet,file-task}.ts (444), host/fleet-pass.ts (140), publisher.ts (74), settings-cli.ts (48),
+  gateway.ts (14). `repoName` has a caller outside the group (runtime/commands.ts). The weekly review reads the fleet snapshot. The vote can
+  split it: observations stay, `file-task` goes.
+- **R16** runtime/goal-intake.ts (262), host/goals-export.ts (144), gateway.ts (22). The owner would edit goals.md by hand.
+- **R17** `openPublishPrs` and helpers (20), the pull request end of `publishCommit` (17), in host/publish.ts. It frees 1 key.
+- **R18** presets, key fetch and refresh in host/auth.ts; the callers in auth-cli.ts, wizard.ts, doctor.ts and headless.ts are
+  not counted. Risk: a project without a subscription login could not run.
+- **R19** the lines that name the key (`grep -ciE 'deployKey|deploy.?key'`): publish.ts (10, plus `shellQuote`, 1), publisher.ts (9),
+  publisher-cli.ts (3), publisher-service.ts (2), settings.ts (2), schema.ts (2). About half would shrink, not go. Risk: with an SSH
+  remote (this repository has one) and no ssh-agent in the service's session, pushes fail without the key.
+
+### Checked, not candidates
+
+- **`parseEnvelope`** (host/transfer.ts): 11 other files under `src/host` use it for every `--json` answer of a runtime.
+- **GitHub intake:** already gone (Decision 8). `github` is left in remote URLs, `gh pr` (R17) and `REMOVED_KEYS`.
+- **`REMOVED_KEYS`** (config/resolve.ts): this repository's own `.minions/config.json` still holds `backlog`, `container`,
+  `intake.sources`, `intake.scope.externalAssignee` and `execution.oneActiveStagePerTask`. It fails to load without the list.
+- **Status views:** `status` (runtime/commands.ts), the fleet table (host/status-all.ts, also `status` in the chat) and the
+  dashboard (R11) show different data and share no copied renderer. The digest is gone (Decision 24).
+- **Settings keys never read:** none. Every key's last name segment occurs outside the schema, the classes, the mode defaults
+  and the settings catalog.
+
+### What it adds up to
+
+| Group | Lines | Commands | Keys |
+|---|---|---|---|
+| Coordinator may file: R1, R3, R4, R5 | 2,145 | 0 | 0 |
+| Vote, no known use: R2, R6 to R10 | 2,557 | -4 | -7 |
+| Vote, in use or unknown: R11 to R19 | 3,378 | 0 | -3 |
+| **All** | **8,080** | **-4** | **-10** |
+| Gap | 5,459 | | |
+
+The rows without a surface change close about 39% of the gap. With every row of the second group the total is 4,702, still
+**757 lines short**, and that needs R6 and R7 against Decision 33. So the measure of 2027-04-01 also needs features from the
+third group, or smaller files elsewhere, and any new code until then adds to the gap. Suggested order: R3 and R4 now, R5
+once the owner confirms that no Docker project is left, one vote on R2 (then R1), then a vote on R8 to R10, then R11 to R19.
