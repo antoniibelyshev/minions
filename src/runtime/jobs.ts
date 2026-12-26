@@ -185,6 +185,8 @@ export function exclusiveJobBlock(db: RuntimeDb, tasks: Task[], cfg: MinionsConf
 export interface ShimDeps {
   /** The shared Rust toolchain store (rust-toolchain.ts): filled before the command, read-only for it. */
   rustStore: string;
+  /** The shared npm cache of the gate (npm-cache.ts): a job does not use it and must not write it. */
+  npmStore: string;
   supervise?: typeof realSupervise;
   /** Poll interval of the cancel mark (default 2 s) and the kill grace (default 15 s). */
   pollMs?: number; killGraceMs?: number;
@@ -214,7 +216,7 @@ export async function runJobShim(state: string, jobId: string, d: ShimDeps): Pro
       .catch((e: unknown) => ({ problem: `the Rust toolchain could not be installed: ${(e as Error).message}` }));
     if (rust && 'problem' in rust) log.write(`minions job: ${rust.problem}\n`);
     out = rust ? { code: null, signal: null, stopped: 'stopped' in rust ? 'cancel' : null, stderrTail: '', spawnError: null } : await sup(
-      { argv: [...storeGuard(d.rustStore), 'sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
+      { argv: [...storeGuard(d.rustStore, d.npmStore), 'sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
       { timeoutMs: Math.max(1_000, input.wallMinutes * 60_000 - Math.floor((Date.now() - begin) / 1_000) * 1_000), pollMs: d.pollMs ?? 2_000, killGraceMs: d.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
       {
         onSpawn,

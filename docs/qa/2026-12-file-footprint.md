@@ -74,6 +74,51 @@ Steps 1 and 2 are read from the code. The first attempt at task-323 saw step 3 s
 and a `rust-toolchain.toml`, `cargo --version` begins an install. The owner saw one chess-bot toolchain that was installed
 again on 2026-12-24. How often it happens per day was not measured.
 
+## Download caches in a gate home
+
+Added by task-323.5. **What fills mailmind's gate homes is still not known**: a worker sandbox cannot list them. Instead,
+each tool ran in the sandbox on 2026-12-26 with an empty `HOME`, on a small project. npm ran without install scripts.
+
+| Tool, project | Files in `HOME` | What they are |
+|---|---|---|
+| npm 11.9.0, `npm ci` of minions (76 packages) | about 180 | `.npm/_cacache`: 90 content and 90 index files; 1 log |
+| uv 0.10.3, `uv sync` of `pytest` | 517 | `.cache/uv`: 488 in `archive-v0` (unpacked wheels), 29 others |
+| cargo 1.99.1, `cargo fetch` of `serde`, `itoa` (8 crates) | 337 | `.cargo/registry`: 316 in `src` (unpacked crates), 8 `.crate` files, 9 of the index; 4 others |
+| pip | not measured | pip could not check TLS certificates in the sandbox |
+
+npm keeps two files per package, uv and cargo every file of every package. Gate runs also delete `.venv` each time and keep
+`node_modules`, so a Python project fills its cache on every run, a Node project only when its lockfile changes. 7,200
+files therefore look more like uv than npm. That is a guess until the listing below is run.
+
+| Cache | Shared? | Why |
+|---|---|---|
+| npm `_cacache`, for a setup command `npm ci` | **Yes**, read-only, filled by minions | npm checks each tarball against the lockfile on every read: a changed one was refused as corrupt. It trusts the index, so gate commands must not write the cache. With a complete read-only cache `npm ci` passed. With one package missing it failed, with an empty one it had not ended after 10 minutes, so an incomplete cache is never used |
+| npm for `npx`, `npm install`, jobs, other registries, git packages | No | They need cache entries that no lockfile lists, or that minions cannot fetch without the candidate's settings; `npx` runs what is in `_npx` unchecked |
+| uv | No | It trusts what it unpacked: a changed `archive-v0` file was installed although `uv.lock` has the hashes, so no gate command may write it. And it does not start on a read-only cache (`Failed to initialize cache`) |
+| cargo registry | No | It trusts what is there: a changed file in `src` and a changed `.crate` were both compiled in spite of the checksums in `Cargo.lock`. cargo also writes its locks and index there |
+| pip | No | Not tested. By design it checks hashes only with `--require-hashes`, and it installs wheels it built earlier from its cache |
+
+Files in a gate home after a run in which setup ran:
+
+| Project | Before | After | Source |
+|---|---|---|---|
+| minions, `npm ci` | about 180 | 0 | Sandbox, 2026-12-26; the cache was made read-only with file permissions, not with the gate profile |
+| mailmind | 7,200 | **owner, to collect** | Before: owner, 2026-12-26 |
+
+The shared cache holds the same two files per package, but once per project: 152 files for minions. If mailmind's files are
+uv's, its number does not change. To collect it, let two gate runs finish after the upgrade, then run in a normal terminal:
+
+```bash
+M="${MINIONS_HOME:-$HOME/Library/Application Support/Minions}"
+for h in "$M"/projects/*/host/state/run/verify/home "$M"/projects/*/host/state/run/integration/home; do
+  [ -d "$h" ] || continue
+  echo "$h: $(find "$h" -type f | wc -l)"
+  (cd "$h" && find . -type f | cut -d/ -f2-4 | sort | uniq -c | sort -rn | head -10)
+done
+```
+
+Run it before the upgrade as well: the old homes still show what the 7,200 files are.
+
 ## Target
 
 Set on 2026-12-26, before any change of task-323 landed. A change that misses its number is recorded as a miss; the number
@@ -88,7 +133,8 @@ stays.
 | Worktree setup, both steps, median of 3 | 1.96 s | at most 1.96 s |
 
 - **Gate home**: the toolchain is about 66,000 of the 68,000 files. Nobody has listed the other 2,000 or so, so the shared
-  toolchain (task-323.3) alone may not get below 100; the shared caches (task-323.5) may be needed too.
+  toolchain (task-323.3) alone may not get below 100. cargo's registry is a likely part of them, and it cannot be shared
+  safely ([Download caches](#download-caches-in-a-gate-home)), so this target may be missed.
 - **Task worktree**: the 541 files outside `node_modules` stay. Only a `node_modules` that is not copied per worktree gets
   below 600; task-323.4 compares the options.
 - **Minions home**: the leftovers are the three retired workspaces and the unregistered project, 90,400 files, which leaves

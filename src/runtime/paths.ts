@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { APPROVAL_PUBLIC_KEY_NAME } from '../core/approval.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, containerPaths } from '../core/paths.js';
+import { npmStoreDir } from './npm-cache.js';
 import { rustStoreDir } from './rust-toolchain.js';
 
 /**
@@ -91,6 +92,8 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     sharedDeps: hostProjectDir ? sharedDepsDir(hostProjectDir) : null,
     /** The Rust toolchains of gate runs and jobs; the project directory as hostHardeningFromEnv finds it. */
     rustStore: rustStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
+    /** The npm download cache of gate runs. */
+    npmStore: npmStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
     configJson: env.MINIONS_CONFIG || c.configJson,
     /** Public key verifying host-signed publication approvals (see approvalPublicKeyPath). */
     approvalPublicKey: approvalPublicKeyPath(env),

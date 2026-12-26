@@ -30,11 +30,14 @@ async function probe(gated: boolean) {
   const rustStore = join(projectDir, 'host', 'rust');
   mkdirSync(rustStore);
   writeFileSync(join(rustStore, 'cargo'), 'tool');
+  const npmStore = join(projectDir, 'host', 'npm');
+  mkdirSync(npmStore);
+  writeFileSync(join(npmStore, 'index'), 'entry');
   const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions, checkout: { repoPath: repo, gitCommonDir: join(repo, '.git'), baseBranch: 'main' } });
   const config = join(repo, '.git', 'config');
   // A launchd job would run outside the profile.
   const [job, jobFile] = [`minions.test.gate.${process.pid}.${gated}`, join(root, 'job.txt')];
-  // Every probe but readHistory, readStore and ownFiles must fail under the gate.
+  // Every probe but readHistory, readStore, readNpm and ownFiles must fail under the gate.
   const probes: Record<string, string> = {
     readHistory: 'git show HEAD:README.md && git log -1',
     readTree: `cat '${repo}/README.md'`, listTree: `ls '${repo}'`, readSecond: `cat '${second}/README.md'`,
@@ -47,11 +50,12 @@ async function probe(gated: boolean) {
     launchdJob: `/bin/launchctl submit -l ${job} -- /usr/bin/touch '${jobFile}'; for i in 1 2 3 4 5 6 7 8; do [ -e '${jobFile}' ] && exit 0; sleep 0.25; done; exit 1`,
     readStore: `[ "$RUSTUP_HOME" = '${rustStore}' ] && cat "$RUSTUP_HOME/cargo"`, writeStore: `echo x > '${rustStore}/new'`,
     linkStore: `ln '${rustStore}/cargo' "$TMPDIR/cargo" && echo x >> "$TMPDIR/cargo"`,
+    readNpm: `cat '${npmStore}/index'`, writeNpm: `echo x > '${npmStore}/new'`, changeNpm: `echo x >> '${npmStore}/index'`,
     ownFiles: `echo x > own.txt && echo x > "$HOME/f" && echo x > /dev/null && '${process.execPath}' -e 'require("fs").realpathSync("own.txt")' && git init -q "$TMPDIR/r"`,
   };
   const script = Object.entries(probes).map(([k, c]) => `( ${c} ) >/dev/null 2>&1; echo "@@${k}=$?"`).join('\n');
   const before = readFileSync(config, 'utf8');
-  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), rustStore, logDir: join(root, 'logs'), gate: gated ? seatbeltGate({ hardening }) : async () => ({ argv: [] }) });
+  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), rustStore, npmStore, logDir: join(root, 'logs'), gate: gated ? seatbeltGate({ hardening }) : async () => ({ argv: [] }) });
   const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false })
     .finally(() => spawnSync('/bin/launchctl', ['remove', job]));
   expect(v).toEqual({ state: 'passed' });
@@ -62,19 +66,20 @@ async function probe(gated: boolean) {
 
 it.skipIf(!READY)('a command cannot write the owner\'s .git or read the working tree, but can use git history and its own files', async () => {
   const gated = await probe(true);
-  expect(gated.worked).toEqual(['readHistory', 'readStore', 'ownFiles']);
+  expect(gated.worked).toEqual(['readHistory', 'readStore', 'readNpm', 'ownFiles']);
   expect(gated.unchanged).toBe(true);
   const open = await probe(false);
   expect(open.worked).toEqual(open.all);
 });
 
-it.skipIf(!READY)('a job command cannot create, change or link into the Rust store, and can write elsewhere', () => {
+it.skipIf(!READY)('a job command cannot create, change or link into a shared store, and can write elsewhere', () => {
   const root = tmp('minions job é-');
   const store = join(root, 'rust');
   const works = (cmd: string) => spawnSync('/bin/sh', ['-c', cmd], { cwd: root }).status === 0;
-  const guarded = (cmd: string) => { const [bin, ...args] = [...storeGuard(store), 'sh', '-c', cmd]; return spawnSync(bin!, args, { cwd: root }).status === 0; };
+  const guarded = (cmd: string) => { const [bin, ...args] = [...storeGuard(store, join(root, 'npm')), 'sh', '-c', cmd]; return spawnSync(bin!, args, { cwd: root }).status === 0; };
   expect(guarded('echo x > other')).toBe(true);
   expect(guarded('mkdir rust')).toBe(false);
+  expect(guarded('mkdir npm')).toBe(false);
   expect(works('mkdir rust && echo tool > rust/cargo')).toBe(true);
   expect(guarded('cat rust/cargo')).toBe(true);
   expect(guarded('echo x > rust/new')).toBe(false);

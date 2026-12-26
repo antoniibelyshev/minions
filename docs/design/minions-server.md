@@ -459,6 +459,26 @@ Every gate run starts with an empty `HOME`, so rustup installed the toolchain ag
 - **`CARGO_HOME` is not shared.** cargo writes its registry and locks there, so a shared one would carry changes between
   candidates. It stays in the fresh `HOME`. The `cargo` and `rustup` binaries come from `PATH`, the tools from the store.
 
+#### The shared npm cache
+
+Of the download caches only npm's is shared (task-323.5, `npm-cache.ts`), as `<project>/host/npm`. The measurements, and
+why uv, pip and cargo keep their cache in the fresh `HOME`, are in the
+[file footprint](../qa/2026-12-file-footprint.md#download-caches-in-a-gate-home).
+
+- **Read-only, although npm checks content.** npm checks a tarball against the lockfile's hash on every read, but trusts
+  the cache's index and `_npx`, which it runs. So the gate profile, the job profile and the agents' `Edit` deny refuse
+  writes, as for the toolchain store.
+- **One writer.** When setup is due, minions runs `npm cache add` with the tarball URLs that the root lockfile names and
+  the store lacks. It runs outside the gate, in the store, and runs no package script. Only plain
+  `https://registry.npmjs.org/` tarball URLs are taken from the candidate, never through a link.
+- **Only for `npm ci`, only when complete.** npm writes what it does not find, which fails on a read-only cache. So the
+  store is used for a setup command that is `npm ci` (options without a value allowed) and only when it holds every
+  tarball for this machine. A lockfile with a git, other-registry or non-sha512 package keeps the cache in `HOME`; so do
+  all other commands and jobs.
+- **Never a reason to fail.** A failed fill, or an `npm ci` that fails or times out with the store, falls back to a run
+  with an empty cache in `HOME`, as before. The price is a second run of a setup command that is really broken.
+- **Growth.** Nothing removes old packages. Delete the folder while no gate runs; it fills again.
+
 #### Sandbox probes (task 1)
 
 2026-12-23, macOS, git 2.39.5. Method: throwaway repositories; `hostSettings()` plus the table's rows; each command run from
