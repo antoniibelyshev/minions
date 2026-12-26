@@ -10,14 +10,13 @@
 // - Secrets are read only through the non-echoing terminal prompt or from stdin (never argv), and never
 //   appear in the result, the notes, or any prompt text.
 import { basename } from 'node:path';
-import { BotApi } from '../../packages/telegram-channel/src/index.js';
 import { rm } from 'node:fs/promises';
 import type { MinionsConfig, Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { exists, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import {
-  backendLabel, loadCredentialRefs, loadPublisherCredentialRef, publisherOnHub, readPublisherToken, type CredentialsJson, type Fetch,
+  backendLabel, loadCredentialRefs, loadPublisherCredentialRef, publisherOnHub, type CredentialsJson, type Fetch,
 } from './credentials.js';
 import { run, type Runner } from '../core/exec.js';
 import { HOST_GIT } from './discovery.js';
@@ -29,7 +28,7 @@ import { formatPlan, runInit, type InitResult } from './install.js';
 import { loadEffectiveConfig, loadProjectJson } from './project.js';
 import { createTopic } from './new-project.js';
 import { remoteUrlProblem } from './discovery.js';
-import { findByCommonDir, gitCommonDir, loadRegistry, repoRoot, setAutostart, topicIdOf } from './registry.js';
+import { findByCommonDir, gitCommonDir, loadRegistry, repoRoot, setAutostart } from './registry.js';
 import type { RuntimeKind } from './runtime.js';
 import type { WizardIO } from './wizard.js';
 
@@ -205,12 +204,11 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     reconfigure = (await choose(io!, 'Project configuration: keep it or change it?', 'keep', ['keep', 'change'] as const)) === 'change';
   }
   if (interactive) say('\n== Project ==');
-  // With a bound group, or a server on telegram-hub, a project is one of the minions server's (new-project.ts): it gets a topic.
+  // With the server on telegram-hub, a project is one of the minions server's (new-project.ts): it gets a topic.
   const onHub = await publisherOnHub();
   if (opts.hubProject !== undefined && !onHub) {
     throw new MinionsError('PRECONDITION', '--hub-project: the minions server is not on telegram-hub, so setup does not register the project there.', 'Omit it, and connect the project afterwards with `minions auth telegram --hub --hub-project <name>`.');
   }
-  const group = onHub || !!(await loadDefaults()).telegram?.group;
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
     configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity,
@@ -232,7 +230,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     const conflicts = init.plan.writes.filter((w) => w.action === 'conflict').map((w) => w.path);
     const stops = [...(shallow ? [shallow] : []),
       ...(conflicts.length ? [`files not owned by minions are in the way: ${conflicts.join(', ')}. Move or delete them.`] : [])];
-    return dryRunResult(init, steps, priorId !== null, localPath, group && !priorId, stops);
+    return dryRunResult(init, steps, priorId !== null, localPath, onHub && !priorId, stops);
   }
   const unused = (name: string) => `; the token piped with --${name}-token-stdin was not used (nothing was stored)`;
 
@@ -258,19 +256,15 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const hostRuntime = (await opts.runtime.kind?.(projectId)) === 'host';
   // auto already means Telegram once a bot token is stored: storing one keeps auto.
   const telegramChannel = channel === 'auto' ? 'auto' : 'telegram';
-  const had = onHub ? !!tg?.botId.startsWith('hub:') : await topicIdOf(projectId) !== undefined;
-  if (group && (had || !opts.configFile || channel !== 'terminal')) { // a config file that selects the terminal is followed
+  const had = !!tg?.botId.startsWith('hub:');
+  if (onHub && (had || !opts.configFile || channel !== 'terminal')) { // a config file that selects the terminal is followed
     try {
-      const cred = await readPublisherToken();
-      if (!cred) throw new MinionsError('PRECONDITION', 'The bot of the group has no stored token.', 'Run `minions auth publisher`.');
-      const errors = { auth: { message: 'Telegram rejected the token of the group\'s bot.', hint: 'Store it again with `minions auth publisher`.' }, conflict: { message: 'Another process polls the bot.', hint: 'Try again.' } };
       const folder = basename(project.repoPath);
-      const api = onHub ? null : new BotApi({ token: cred.token, fetch: opts.fetch, errors });
       // The hub project at the repository's path may be an app's: the owner is asked for the team's own name.
       const topic = async (): Promise<string> => {
         for (let hubProject = opts.hubProject, i = 1; ; i++) {
-          try { return await createTopic(api, projectId, folder, hubProject); } catch (e) {
-            if (!onHub || !interactive || !(e instanceof MinionsError && e.code === 'CONFLICT') || i >= TOKEN_TRIES) throw e;
+          try { return await createTopic(projectId, folder, hubProject); } catch (e) {
+            if (!interactive || !(e instanceof MinionsError && e.code === 'CONFLICT') || i >= TOKEN_TRIES) throw e;
             say(`  ${e.message}`);
             hubProject = (await io!.ask('Name of the team\'s own telegram-hub project', `${folder}-minions`)).trim();
           }
@@ -334,7 +328,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       step(c ? { id: 'coordinator', status: c.action === 'started' ? 'done' : 'kept', detail: `coordinator ${c.action ?? 'running'}${c.reason ? ` (${c.reason})` : ''}` }
         : { id: 'coordinator', status: 'failed', detail: 'coordinator sync failed (see the warning above)', later: `Run ${cmds.inRepo('minions start')} to launch and attach it.` });
       ready = !!c;
-      if (c && group && (onHub ? !!(await loadCredentialRefs(projectId)).telegram : await topicIdOf(projectId) !== undefined)) await setAutostart(projectId, true); // the server keeps it running
+      if (c && onHub && (await loadCredentialRefs(projectId)).telegram) await setAutostart(projectId, true); // the server keeps it running
     } catch (e) {
       const at: StepId = !steps.some((s) => s.id === 'container') ? 'container' : 'coordinator';
       step({ id: at, status: 'failed', detail: errFix(e, 'host runtime step failed'), later: LATER.container });

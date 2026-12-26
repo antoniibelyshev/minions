@@ -43,9 +43,10 @@ let home: ReturnType<typeof withHome>;
 let teams: Record<'shop' | 'blog', Team>;
 let service: ReturnType<typeof server>;
 
-async function team(name: string, topicId: number | undefined): Promise<Team> {
+async function team(name: string): Promise<Team> {
   const { repo, projectId: id } = await initFromTemplate(home.root, { name });
-  await updateRegistry((r) => { Object.assign(r.projects[id]!, { autostart: true, ...(topicId ? { topicId } : {}) }); return r; });
+  await updateRegistry((r) => { r.projects[id]!.autostart = true; return r; });
+  await provisionTelegramToken({ projectId: id, token: `thub_${name.padEnd(32, '0')}`, repoPath: repo });
   const paths = hostRuntimePaths(id); // a runtime that was started before
   mkdirSync(paths.bin, { recursive: true });
   mkdirSync(join(paths.repo, '.git'), { recursive: true });
@@ -94,7 +95,7 @@ function server(update: Partial<UpdateDeps> = {}) {
   const idle = () => vi.waitFor(() => expect(queue.busy()).toBe(false));
   return {
     told, queue, idle,
-    say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue, api: {} as never, here: async () => '' }),
+    say: (text: string) => handleGeneral({ update_id: 1, message: { text } } as never, { core, queue }),
     minute: async () => { await runProjectPasses(await realOps().projects(), passes, { publisher: core, log: () => undefined, queue }); },
   };
 }
@@ -102,9 +103,10 @@ const entry = async (t: Team) => (await loadRegistry()).projects[t.id]!;
 
 beforeEach(async () => {
   home = withHome();
+  vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
   Object.assign(fake, { service: [], answer: 'y', worktree: async () => ({}) });
   fake.run = async () => '';
-  teams = { shop: await team('shop', 11), blog: await team('blog', 12) };
+  teams = { shop: await team('shop'), blog: await team('blog') };
   fake.run = async (cmd, args, cwd) => {
     const all = Object.values(teams);
     if (cmd === 'tmux' && args[0] === '-L') {
@@ -121,13 +123,8 @@ beforeEach(async () => {
 });
 afterEach(() => { for (const t of Object.values(teams)) t.db.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); home.cleanup(); });
 
-it.each(['a bound group', 'telegram-hub'])('a project on %s falls asleep with `down` and starts again', async (server) => {
+it('a project falls asleep with `down` and starts again', async () => {
   const { shop } = teams;
-  if (server === 'telegram-hub') {
-    vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
-    await provisionTelegramToken({ projectId: shop.id, token: `thub_${'a'.repeat(32)}`, repoPath: shop.repo }); // clears the topic
-  }
-  expect((await entry(shop)).topicId).toBe(server === 'telegram-hub' ? undefined : 11);
   expect(await cli(shop, 'down')).toContain('Asleep: the team is stopped');
   expect([shop.live, shop.db.paused().starts, (await entry(shop)).autostart]).toEqual([false, true, undefined]);
   await cli(shop, 'start', '--no-attach');

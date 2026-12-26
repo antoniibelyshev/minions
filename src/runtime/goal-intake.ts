@@ -165,7 +165,7 @@ export function recordPollVote(db: RuntimeDb, v: PollVote): number {
 
 /** The goal poll key a sent message carried (the runtime's `goal:<id>` question), else null. */
 export function goalQuestionOf(db: RuntimeDb, messageId: number): string | null {
-  return db.get<{ k: string }>("SELECT t.outbox_key AS k FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND t.chat_id IS ? AND o.kind = 'question' AND substr(t.outbox_key, 1, 5) = 'goal:' ORDER BY t.id DESC LIMIT 1", messageId, db.telegramChat())?.k ?? null;
+  return db.get<{ k: string }>("SELECT t.outbox_key AS k FROM tg_messages t JOIN outbox o ON o.dedup_key = t.outbox_key WHERE t.message_id = ? AND o.kind = 'question' AND substr(t.outbox_key, 1, 5) = 'goal:' ORDER BY t.id DESC LIMIT 1", messageId)?.k ?? null;
 }
 
 export type AdoptOutcome = 'adopted' | 'unchanged' | 'none' | 'closed' | 'retracted';
@@ -242,7 +242,7 @@ export function pollsToStop(db: RuntimeDb, state: string): { key: string; messag
   const out: { key: string; messageId: number }[] = [];
   for (const p of Object.values(readGoalsState(state).proposals ?? {})) {
     if (!p.closed || db.getMeta(`${STOPPED_META}${p.questionKey}`)) continue;
-    for (const r of db.all<{ message_id: number }>('SELECT DISTINCT message_id FROM tg_messages WHERE outbox_key = ? AND chat_id IS ?', p.questionKey, db.telegramChat())) out.push({ key: p.questionKey, messageId: r.message_id });
+    for (const r of db.all<{ message_id: number }>('SELECT DISTINCT message_id FROM tg_messages WHERE outbox_key = ?', p.questionKey)) out.push({ key: p.questionKey, messageId: r.message_id });
   }
   return out;
 }

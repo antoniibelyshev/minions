@@ -13,9 +13,10 @@ vi.mock('../../src/core/exec.js', async (orig) => {
 vi.mock('../../src/plugin/generate.js', () => ({ generatePlugin: async () => [] }));
 vi.mock('../../src/host/transfer.js', async (orig) => ({ ...await orig<typeof import('../../src/host/transfer.js')>(), addRepoWorktree: async () => ({}) }));
 import { parseErrorEnvelope } from '../../src/core/output.js';
-import { loadDefaults } from '../../src/host/auth.js';
+import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
 import { realAutostartDeps } from '../../src/host/autostart.js';
-import { setTopic } from '../../src/host/registry.js';
+import { provisionTelegramToken } from '../../src/host/credentials.js';
+import { loadRegistry, updateRegistry } from '../../src/host/registry.js';
 import { buildProgram } from '../../src/program.js';
 import { initFromTemplate, withHome } from './fixtures.js';
 
@@ -23,7 +24,7 @@ let home: ReturnType<typeof withHome>;
 beforeEach(() => { home = withHome(); });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); home.cleanup(); });
 
-it('fails with the cause, with and without a topic; the watch may start only a project with one', async () => {
+it('fails with the cause; the watch may start only a project on Telegram; a topic of the old group mode is refused until the project is on telegram-hub', async () => {
   const { repo, projectId } = await initFromTemplate(home.root);
   const project = { projectId, name: 'repo', repoPath: repo, baseBranch: 'main' };
   vi.spyOn(process, 'cwd').mockReturnValue(repo);
@@ -39,7 +40,14 @@ it('fails with the cause, with and without a topic; the watch may start only a p
   expect((await loadDefaults()).claude).toEqual({ configDir: '/Users/me/.claude-personal' });
   expect(parseErrorEnvelope(out)?.message).toContain('claude is not logged in');
 
-  await setTopic(projectId, 11);
+  await saveDefaults({ telegram: { owner: '42', group: '-1001234567890' } }); // still loads
+  await updateRegistry((r) => { r.projects[projectId]!.topicId = 11; return r; });
+  await expect(start()).rejects.toThrow('exit');
+  expect(JSON.parse(out).error).toMatchObject({ code: 'PRECONDITION', message: expect.stringMatching(/topic of a Telegram group.*telegram-hub is the only channel/), hint: expect.stringContaining('minions auth telegram --hub') });
+
+  vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
+  await provisionTelegramToken({ projectId, token: `thub_${'k'.repeat(32)}`, repoPath: repo }); // `minions auth telegram --hub`
+  expect((await loadRegistry()).projects[projectId]).not.toHaveProperty('topicId');
   expect(await realAutostartDeps().startsDetached(project)).toBe(true);
   await expect(start()).rejects.toThrow('exit 1');
   expect(parseErrorEnvelope(out)?.message).toBe('The coordinator sync failed: claude is not logged in');

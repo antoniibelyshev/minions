@@ -110,7 +110,7 @@ That one command asks everything it needs and runs the whole setup. You don't ne
 `minions setup` walks through these steps in order. Optional integrations default to **no**, and core steps default to **yes**:
 
 1. **Project.** The first question is the [mode](#modes): `independent` or `supervised` (no default). The mode decides everything else: visibility, runtime, channel, merging, limits and policy. The project step then asks only what [`minions defaults`](#host-defaults) does not answer (Claude authorization, the git identity of agent commits), shows the plan and applies it after you confirm.
-2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)). With a [bound Telegram group](#one-telegram-group-for-every-project) there is no question: a new project gets a topic in the group.
+2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)). With the minions server on [telegram-hub](#one-bot-for-every-project-telegram-hub) there is no question: a new project gets a topic there.
 3. **Runtime.** It prepares the host runtime, with worktrees of your repository for the agents, and sets up the coordinator. Then it prints exactly how to attach (`minions start`).
 4. **Attach.** Finally it offers to attach the coordinator.
 
@@ -158,7 +158,7 @@ Inside a project's repository, `start`, `status`, `upgrade` and `down` (and `doc
 | `minions status` | Queue, workers, pause state and channel. `minions doctor` checks the host tools, the runtime and Claude authorization; outside a repository it checks every project (host checks once, with the minions server's: `server.service`, `server.heartbeat`, `server.credential` and `server.mode`; then one line per project with its warnings and failures). |
 | `minions settings` | List every setting with its value, source and how a change takes effect: merge mode, testing, reporting, models, concurrency, permissions, tokens (shown only as provisioned/missing), pause/resume. `minions settings set <key> <value>` changes one. See [Changing settings](#changing-settings). |
 | `minions upgrade` | Move the running team onto the installed minions version without losing work. Running workers commit their progress and hand back; they continue after the upgrade. |
-| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. A project in the [Telegram group](#one-telegram-group-for-every-project) first finishes its running work; `--now` does not wait. |
+| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. The team first finishes its running work; `--now` does not wait. |
 | `minions uninstall` | Remove minions from the project, keeping task data unless you ask otherwise. |
 
 Everything else (pausing intake, credentials, channels, the agent runtime, and the commands the coordinator and workers use internally) is listed by `minions help --all` and in [docs/cli.md](cli.md). Most of it you can also do by asking the coordinator.
@@ -372,18 +372,9 @@ The gate runs the full suite while workers run theirs; see [The verification gat
 
 **Evidence is tied to commits.** Test results, the review verdict, and local checks are recorded against a head SHA and a config revision. A new commit invalidates stale evidence.
 
-## One Telegram group for every project
+## Commands to the minions server
 
-Optional ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there and gives every new project a topic of its own. A project you already have keeps its own bot until you [move it](#moving-a-project-onto-the-server).
-
-1. Create a Telegram group with only yourself and turn on **Topics** in its settings.
-2. Add the publisher bot (BotFather's `/setjoingroups` must allow it) and make it an administrator with **Manage Topics**; leave every other right off. Keep your own "Remain anonymous" off.
-3. In a terminal outside any repository, run `minions upgrade`, then `minions start`. If `minions doctor` there warns in `server.mode` that the owner is unset, run `minions defaults set telegram.owner <id>`. New projects are created in `~/projects`; `minions defaults set projects.dir <path>` changes that (`doctor` does not check it).
-4. Send `/here` in the General topic.
-
-The bot checks that the group is a supergroup with Topics and that it is an administrator with `can_manage_topics`, names what is missing, or binds the group and lists your projects. It binds one group; to move, run `minions defaults unset telegram.group` on the host and send `/here` in the other group. Questions that were open in the private chat are asked again in General, except one you started with `/publish`: send that again.
-
-Commands in General, with or without the `/`. Only messages from your account (`telegram.owner`) count, and no command changes a project's configuration:
+With the server on [telegram-hub](#one-bot-for-every-project-telegram-hub), send these in its topic **fleet**, called General below, with or without the `/`. Only messages from the hub's paired account count, and no command changes a project's configuration:
 
 | Command | What it does |
 | - | - |
@@ -394,20 +385,19 @@ Commands in General, with or without the `/`. Only messages from your account (`
 | `update` | Update minions and every running project ([how it differs from `/update` in a project's chat](#update-from-telegram)). It answers what it waits for; `status` shows that too, and one report follows here |
 | `publish [project]` | Ask now about publishing that project; without a name, the list |
 | `help` | The command list; any other text gets it too (no model reads General) |
-| `/here` | Check the group and the bot's rights again |
 
 ### A new project from the chat
 
-Send the command in General of the bound group. When the server is on [telegram-hub](#one-bot-for-every-project-telegram-hub), send it in the server's topic **fleet** instead: no group is needed, the project is registered with the hub, and "General" below means that topic.
+Send the command in the server's topic **fleet**. The project is registered with the hub.
 
 - `new project blog` creates `~/projects/blog`: a git repository with a README and one commit by your default identity, without a remote. The folder must not exist yet, or be empty. `minions defaults set projects.dir <directory>` chooses another directory.
 - `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow, and no remote URL may contain a password or token (use a credential helper or SSH).
 
-The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done, with a link.
+The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done.
 
 If a step fails, General says why: send the same command again and it goes on from there. Nothing that was created is deleted.
 
-`minions setup` in a terminal creates the same kind of project (worktrees of your repository); it gets a topic while the server is on telegram-hub or a group is bound.
+`minions setup` in a terminal creates the same kind of project (worktrees of your repository); it gets a topic while the server is on telegram-hub.
 
 ### Moving a project onto the server
 
@@ -418,7 +408,7 @@ Agents always work in git worktrees of your repository; the private clone that o
 
 ## Publishing
 
-The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat, or in General once you [bound a group](#one-telegram-group-for-every-project)), or through [telegram-hub](#one-bot-for-every-project-telegram-hub) in the server's topic **fleet**:
+The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat), or through [telegram-hub](#one-bot-for-every-project-telegram-hub) in the server's topic **fleet**:
 
 > Publish 4 commits (tasks task-12, task-13) to main at 3f2a9c1?  [Publish] [Not now]
 
@@ -426,11 +416,11 @@ The message also shows the project, the remote, how it will be published, the fu
 
 **Set it up once per Mac** (it serves every registered project): `minions setup` offers it when the project has a git remote, or run `minions auth publisher`. With a bot of its own:
 
-1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable, unless you want to [bind a group](#one-telegram-group-for-every-project).
+1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable.
 2. `minions defaults set telegram.owner <your numeric Telegram user id>` if you have not (`@userinfobot` tells you the id). Only presses from that account count.
 3. `minions auth publisher` stores the token (hidden prompt or `--stdin`; Keychain, Secret Service or a 0600 file) and installs the publisher service: a launchd agent on macOS, a systemd user unit on Linux. Then send `/start` to the new bot so it can message you.
 
-**If you run telegram-hub**, run `minions auth publisher --hub` instead. Steps 1 and 2 do not apply: there is no second bot to create, and `telegram.owner` is not needed because the hub has one paired account. The command stores a hub key in place of the bot token and installs the same service; there is no `/start` to send. The server becomes the hub project `fleet`, and publish questions arrive in its topic. See [One bot for every project](#one-bot-for-every-project-telegram-hub), also for what happens to projects with a topic in a group.
+**If you run telegram-hub**, run `minions auth publisher --hub` instead. Steps 1 and 2 do not apply: there is no second bot to create, and `telegram.owner` is not needed because the hub has one paired account. The command stores a hub key in place of the bot token and installs the same service; there is no `/start` to send. The server becomes the hub project `fleet`, and publish questions arrive in its topic. See [One bot for every project](#one-bot-for-every-project-telegram-hub).
 
 In a repository, `minions doctor` reports the `publish*` checks: the remote, the token, the owner id, the service, and whether the running service can authenticate a push. Without an `origin` remote it reports only that publishing is unavailable. Outside a repository it checks the minions server itself, whatever the projects' remotes: whether the service is installed and running (`server.service`), its last heartbeat (`server.heartbeat`), the stored credential (`server.credential`), and the mode (`server.mode`: its own bot with the owner and group, or telegram-hub).
 
@@ -633,7 +623,7 @@ If the repository already is a hub project, for example because its app uses tel
 
 There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
 
-The minions server can use the same bot, instead of a publisher bot and a group:
+The minions server can use the same bot, instead of a publisher bot:
 
 ```sh
 minions auth publisher --hub       # once per Mac: registers the server as "fleet" and starts it
@@ -641,7 +631,7 @@ minions auth publisher --hub       # once per Mac: registers the server as "flee
 
 Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key.
 
-The server then no longer serves a Telegram group, so the command first moves every project that has a topic there to the hub, and names it: restart its team if it is running. If one cannot move, the server is not switched; a project whose folder is missing is skipped with a warning. `minions doctor` reports a project that still uses the group; `minions auth telegram --hub` in its repository moves it.
+Older versions could serve a Telegram group with a topic per project; that is gone. `minions start` refuses a project that still has such a topic: run `minions auth telegram --hub` in its repository, then start it again. The hub's topics are the only ones.
 
 What you receive (the same on every channel). By default the coordinator reports at the feature level:
 
@@ -788,7 +778,7 @@ Send `/update` in the Telegram chat of any project. It updates minions and every
 
 **If an update is interrupted** (a reboot, a crash), send `/update` again: it finishes or rolls back the interrupted one and reports. If no chat answers because the CLI is gone, install the newest backup by hand: `npm install -g <minions home>/manager/cli-backup/<newest>.tgz`. The log is `<minions home>/service/update.log`.
 
-**`update` in [General](#one-telegram-group-for-every-project)** takes the same steps with three differences. It records an upgrade request, which the host service applies once no project has a running worker, drain or integration; `sleep <project>` lets a busy team finish, and Not now under the question about the request cancels it while it waits. It pulls nothing: a linked checkout is built as it is, and the report says when your base branch is behind `minions/<base>`. The report arrives in General. With a request open or an update running, `update` only answers its state. Chat is answered during the update, and a `sleep` or `wake` sent meanwhile finishes after it. A sleeping project is neither waited for nor started; it gets the new version on `wake`.
+**`update` in [General](#commands-to-the-minions-server)** takes the same steps with three differences. It records an upgrade request, which the host service applies once no project has a running worker, drain or integration; `sleep <project>` lets a busy team finish, and Not now under the question about the request cancels it while it waits. It pulls nothing: a linked checkout is built as it is, and the report says when your base branch is behind `minions/<base>`. The report arrives in General. With a request open or an update running, `update` only answers its state. Chat is answered during the update, and a `sleep` or `wake` sent meanwhile finishes after it. A sleeping project is neither waited for nor started; it gets the new version on `wake`.
 
 If you write "update" in plain words in a project's chat, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `git merge --ff-only minions/<base>`, `npm run build` in the checkout, then `minions upgrade` outside a repository.
 

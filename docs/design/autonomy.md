@@ -1050,7 +1050,7 @@ my projects".
 
 - **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
   projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
-- **One bot, one forum group.** General takes the fleet commands and publish taps, and each project has a topic. Only
+- **One bot, one forum group** (removed, Decision 36). General takes the fleet commands and publish taps, and each project has a topic. Only
   the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
   token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
   [telegram-threads.md](telegram-threads.md).
@@ -1338,10 +1338,8 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 - **Who the owner is.** The hub accepts one paired Telegram account, so `telegram.owner` is not needed.
 - **What is weaker.** An agent outside the sandbox (`coordinator.sandbox false`) could read the server's key and reword a
   question, though not press its button. Such an agent already acts as the owner's user (Decision 31).
-- **Opt-in.** A bot of its own and a bound group work as before.
-- **Projects with a topic in the group move along (task-283).** The gateway prefers `topicId`, which nothing serves once the
-  server is on the hub. So `minions auth publisher --hub` first gives each such project a hub key and clears its `topicId`,
-  and does not switch when one fails (a project whose folder is missing is skipped with a warning); storing a hub key for a project always clears it. `minions doctor` reports a leftover.
+- **Opt-in.** A bot of its own works as before. The bound group is removed ([Decision 36](#decision-36-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).
+- **Projects with a topic in the group** moved along with `minions auth publisher --hub` (task-283) until Decision 36.
 
 ## Decision 34. Fleet watch (owner, 2026-12-26)
 
@@ -1371,3 +1369,20 @@ measured result of each removal is under [Removals (round 2)](smaller-minions.md
   `minions auth set login`, which replaces the setting and deletes the old key file. A `defaults.json` with one is ignored.
 - **USD is only an estimate at API prices, never a bill.** The billing detection is gone: every tally has tokens and the
   estimate, a USD budget is refused, and USD caps are shown, not enforced. Token caps (Decision 15) are the real stop.
+
+## Decision 36. telegram-hub is the only channel (owner vote, 2026-12-26)
+
+Status: **built (task-324.8).** Amends Decision 33: the bound Telegram group with a topic per project is no longer an
+opt-in. The owner voted to remove it together with a project's own bot ("the hub is the only channel"). A bot of its own per
+project is a separate removal (smaller-minions R7) and works until then; so does the publisher's own bot.
+
+- **Removed for the owner:** `/here`, the default `telegram.group` (`defaults unset telegram.group`, its line in `defaults show`
+  and `telegram.group` in its `--json`), topics made in a group by `new project` and `setup`, and the move of such projects by
+  `auth publisher --hub`. No key of the project configuration changed, so `REMOVED_KEYS` has no new entry.
+- **The fleet commands need the hub.** With a publisher bot of its own the server answers `/publish` and `/help` in the private
+  chat, as it did without a group; questions open in a group are asked again there.
+- **Old projects.** A project whose registry entry still has a `topicId` is refused by `minions start`, which names
+  `minions auth telegram --hub`; storing the hub key clears the field. Nothing else reads it. Nothing is moved automatically.
+- **Old files load.** `telegram.group` in `defaults.json` is ignored, and the `chat_id` column of `tg_messages` stays, unused.
+- **Unchanged:** the hub key in the token's place, the fleet commands and publish taps on the hub, the gateway's lock, and
+  packages/telegram-channel with its own `groups` option.

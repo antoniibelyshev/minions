@@ -19,7 +19,7 @@ export const RegistryEntrySchema = z.object({
   sleeping: z.boolean().optional(),
   /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
   intake: z.boolean().optional(),
-  /** The project's topic in the owner's Telegram group (absent: the project has a bot of its own). */
+  /** Left by the removed Telegram group mode: `minions start` refuses the project until a hub key is stored (credentials.ts). */
   topicId: z.number().int().positive().optional(),
 }).strict();
 export type RegistryEntry = z.infer<typeof RegistryEntrySchema>;
@@ -33,9 +33,6 @@ export type Registry = z.infer<typeof RegistrySchema>;
 export async function loadRegistry(): Promise<Registry> {
   return (await readJsonIfExists(registryPath(), RegistrySchema)) ?? { version: 1, projects: {} };
 }
-
-/** The project's topic id; undefined: it has a bot of its own. */
-export const topicIdOf = async (projectId: string): Promise<number | undefined> => (await loadRegistry()).projects[projectId]?.topicId;
 
 export async function saveRegistry(reg: Registry): Promise<void> {
   await writeJson(registryPath(), reg, { mode: 0o600 });
@@ -76,14 +73,7 @@ export const setSleeping = (projectId: string, on: boolean): Promise<void> => up
   return reg;
 });
 
-/** Stores a project's topic (nothing when it is no longer registered). */
-export const setTopic = (projectId: string, topicId: number): Promise<void> => updateRegistry((reg) => {
-  if (!reg.projects[projectId]) return undefined;
-  reg.projects[projectId].topicId = topicId;
-  return reg;
-});
-
-/** Removes a project's topic: it talks through its own bot or hub key again. */
+/** Removes a project's leftover group topic: it is on telegram-hub now. */
 export const clearTopic = (projectId: string): Promise<void> => updateRegistry((reg) => {
   if (reg.projects[projectId]?.topicId === undefined) return undefined;
   delete reg.projects[projectId].topicId;

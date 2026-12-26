@@ -1,5 +1,5 @@
-// `new project` in General and the same kind of project from `minions setup` (docs/design/minions-server.md S4), on real
-// temporary repositories with a fake Telegram, start and runtime.
+// `new project` in the server's topic and the same kind of project from `minions setup` (docs/design/minions-server.md S4), on real
+// temporary repositories with a fake telegram-hub, start and runtime.
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ vi.mock('../../src/plugin/generate.js', async () => {
 });
 
 const { loadDefaults, saveDefaults } = await import('../../src/host/auth.js');
-const { loadCredentialRefs, provisionPublisherToken, readTelegramToken } = await import('../../src/host/credentials.js');
+const { loadCredentialRefs, provisionPublisherToken, readTelegramToken, removePublisherToken } = await import('../../src/host/credentials.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { runInit } = await import('../../src/host/install.js');
 const { GOALS_QUESTION, newProject } = await import('../../src/host/new-project.js');
@@ -26,29 +26,57 @@ const { buildProgram } = await import('../../src/program.js');
 
 let env: ReturnType<typeof withHome>;
 let projects: string;
+let hub: Awaited<ReturnType<typeof fakeHub>>;
 beforeEach(async () => {
   env = withHome();
   vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null'); // no identity but the one in the defaults
   vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
   projects = join(env.root, 'projects');
-  await saveDefaults({ claudeAuth: { method: 'login' }, git: { name: 'Owner', email: 'o@example.test' }, telegram: { owner: '42', group: '-1001234567890' }, projects: { dir: projects } });
+  await saveDefaults({ claudeAuth: { method: 'login' }, git: { name: 'Owner', email: 'o@example.test' }, telegram: { owner: '42' }, projects: { dir: projects } });
+  hub = await fakeHub();
 });
-afterEach(() => { vi.unstubAllEnvs(); env.cleanup(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); env.cleanup(); });
 
-/** General with a fake Telegram and team; `fail` names the step that fails. */
-function general(onHub = false) {
-  const s = { fail: '', topics: [] as unknown[], starts: [] as string[], asked: [] as string[] };
+/** A telegram-hub that knows a project by its path, as the real one: the same path returns the project it already is. */
+async function fakeHub(projects: Record<string, string> = {}) {
+  const state = { down: false };
+  const dir = join(env.root, 'hub');
+  mkdirSync(join(dir, 'keys'), { recursive: true });
+  const key = (name: string) => `thub_${name.replaceAll('-', '_').padEnd(32, '0')}`;
+  const write = (name: string) => writeFileSync(join(dir, 'keys', `${name}.key`), `${key(name)}\n`);
+  writeFileSync(join(dir, 'keys', '_admin.key'), 'admin\n');
+  Object.values(projects).forEach(write);
+  vi.stubEnv('TELEGRAM_HUB_DIR', dir);
+  vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
+    if (state.down) return Response.json({ error: { message: 'no such folder' } }, { status: 400 });
+    if (String(url).endsWith('/admin/projects')) {
+      const { name, path } = JSON.parse(String(init.body)) as { name: string; path: string };
+      const created = !projects[path];
+      if (created) write(projects[path] = name);
+      return Response.json({ name: projects[path], created });
+    }
+    const auth = new Headers(init.headers).get('authorization');
+    return Response.json({ name: Object.values(projects).find((n) => auth === `Bearer ${key(n)}`), bot: 'hub_bot', paired: true });
+  });
+  await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
+  /** The key the only minions project stores. */
+  const stored = async () => {
+    const id = Object.keys((await loadRegistry()).projects)[0]!;
+    return (await loadCredentialRefs(id)).telegram ? readTelegramToken(id) : null;
+  };
+  return Object.assign(state, { projects, key, stored });
+}
+
+/** The server's topic with a fake team; `fail` names the step that fails. */
+function general() {
+  const s = { fail: '', starts: [] as string[], asked: [] as string[] };
   const send = async (args: string) => {
     const jobs: (() => Promise<void>)[] = [];
     const told: string[] = [];
+    hub.down = s.fail === 'topic';
     const answer = await newProject(args, {
       queue: { add: (job) => { jobs.push(job); }, busy: () => jobs.length > 0 },
       tell: async (t) => { told.push(t); },
-      api: onHub ? null : { callRetry: async (method, body) => {
-        if (s.fail === 'topic') throw new Error('Bad Request: not enough rights');
-        s.topics.push([method, body]);
-        return { message_thread_id: 77 };
-      } },
       deps: {
         start: async (p) => { s.starts.push(p.repoPath); return s.fail === 'start' ? { ok: false, detail: 'no tmux' } : { ok: true, detail: '' }; },
         handle: async () => (s.fail === 'question' ? null : { exec: async (argv, input) => { s.asked.push(`${argv[4]} ${input}`); return { code: 0, stdout: '{"ok":true,"data":{}}', stderr: '' } as never; } }),
@@ -72,14 +100,15 @@ it('a name alone creates the repository, registers it, opens its topic, starts t
   const { answer, told } = await g.send('blog');
   const repo = join(projects, 'blog');
   expect(answer).toBe(`Creating blog in ${repo}. I tell you when its team runs.`);
-  expect(told).toEqual(['blog is ready: https://t.me/c/1234567890/77']);
+  expect(told).toEqual(["blog is ready: the topic blog in your chat with the hub's bot"]);
   expect(readFileSync(join(repo, 'README.md'), 'utf8')).toBe('# blog\n');
   expect(git(repo, 'log', '--format=%an <%ae>', 'main')).toBe('Owner <o@example.test>');
   expect(git(repo, 'status', '--porcelain') + git(repo, 'remote')).toBe('');
   const { entry, project } = await only();
-  expect(entry).toMatchObject({ repoPath: repo, visibility: 'private', topicId: 77, autostart: true });
+  expect(entry).toMatchObject({ repoPath: repo, visibility: 'private', autostart: true });
   expect(project).toMatchObject({ mode: 'independent', layout: 'checkout', baseBranch: 'main', telegramOwner: '42', claudeAuth: { method: 'login' } });
-  expect(g.topics).toEqual([['createForumTopic', { chat_id: -1001234567890, name: 'blog' }]]);
+  expect(hub.projects).toEqual({ [repo]: 'blog' });
+  expect(await hub.stored()).toBe(hub.key('blog'));
   expect(g.starts).toEqual([repo]);
   expect(g.asked).toEqual([`new-project:goals ${GOALS_QUESTION}`]);
 });
@@ -89,7 +118,7 @@ it('a path, also with spaces, registers the repository as it is', async () => {
   const repo = makeRepo(env.root, 'my code/Web Shop');
   const before = [git(repo, 'rev-parse', 'HEAD'), readdirSync(repo)];
   const { told } = await general().send(`shop ${repo}`);
-  expect(told).toEqual(['shop is ready: https://t.me/c/1234567890/77\nCommands in General know it by its folder: Web Shop.']);
+  expect(told).toEqual(["shop is ready: the topic shop in your chat with the hub's bot\nCommands in General know it by its folder: Web Shop."]);
   expect([git(repo, 'rev-parse', 'HEAD'), readdirSync(repo)]).toEqual(before);
   expect(git(repo, 'status', '--porcelain')).toBe('');
   expect((await only()).project).toMatchObject({ repoPath: repo, layout: 'checkout' });
@@ -121,13 +150,13 @@ it.each<[string, (root: string) => string | Promise<string>, RegExp]>([
   const { answer, told } = await g.send(args);
   expect(answer).toMatch(/^Not created: /);
   expect(answer).toMatch(why);
-  expect([told, g.topics, files()]).toEqual([[], [], before]);
+  expect([told, hub.projects, files()]).toEqual([[], {}, before]);
 });
 
 it.each([['the name alone', ''], ['a path', 'x']])('the same command goes on after each failure, with %s, and is refused once it is done', async (_, own) => {
   const args = own ? `blog ${makeRepo(env.root, 'blog')}` : 'blog';
   const g = general();
-  for (const [step, why] of [['topic', 'not enough rights'], ['start', 'no tmux'], ['question', 'not prepared']] as const) {
+  for (const [step, why] of [['topic', 'no such folder'], ['start', 'no tmux'], ['question', 'not prepared']] as const) {
     g.fail = step;
     expect((await g.send(args)).told).toEqual([expect.stringMatching(new RegExp(`^blog is not finished: .*${why}[^]*Send the same command again`))]);
   }
@@ -135,7 +164,7 @@ it.each([['the name alone', ''], ['a path', 'x']])('the same command goes on aft
   const { answer, told } = await g.send(args);
   expect(answer).toMatch(/^Going on with blog/);
   expect(told).toEqual([expect.stringMatching(/^blog is ready/)]);
-  expect(g.topics).toHaveLength(1);
+  expect(Object.keys(hub.projects)).toHaveLength(1);
   const { entry } = await only();
   expect(git(entry.repoPath, 'rev-list', '--count', 'main')).toBe('1');
   expect((await g.send(args)).answer).toMatch(/^Not created: blog is already registered/);
@@ -159,15 +188,10 @@ it('projects.dir is ~/projects unless set, stored absolute, and never inside the
   expect((await loadDefaults()).projects).toEqual({ dir: join(homedir(), 'code') });
 });
 
-/** `minions setup --yes` with a fake runtime, host service and Telegram. */
-async function setup(path: string, refuseTopic = false, extra: Partial<Parameters<typeof runSetup>[0]> = {}) {
-  const calls: string[] = [];
+/** `minions setup --yes` with a fake runtime and host service. */
+async function setup(path: string, extra: Partial<Parameters<typeof runSetup>[0]> = {}) {
   const r = await runSetup({
     path, mode: 'independent', visibility: 'private', yes: true,
-    fetch: (async (url: string) => {
-      calls.push(String(url).split('/').pop()!);
-      return new Response(JSON.stringify(refuseTopic ? { ok: false, error_code: 400, description: 'not enough rights' } : { ok: true, result: { message_thread_id: 88 } }), { status: refuseTopic ? 400 : 200 });
-    }) as never,
     publisher: { enable: async () => { throw new Error('unused'); }, ensureService: async () => ({ action: 'unchanged', kind: null, path: null, started: true, warnings: [] }) },
     runtime: {
       kind: async () => 'host', containerRunning: async () => false, start: async () => undefined,
@@ -175,55 +199,27 @@ async function setup(path: string, refuseTopic = false, extra: Partial<Parameter
     },
     ...extra,
   });
-  return { calls, telegram: r.steps.find((s) => s.id === 'telegram')! };
+  return { telegram: r.steps.find((s) => s.id === 'telegram')! };
 }
 
-it('setup gives a new project the checkout layout and a topic when a group is bound; a rerun goes on after a failure', async () => {
-  await provisionPublisherToken({ token: `1234567:${'A'.repeat(35)}` });
+it('setup gives a new project the checkout layout and a topic; a rerun goes on after a failure', async () => {
   const repo = makeRepo(env.root);
-  expect((await setup(repo, true)).telegram).toMatchObject({ status: 'failed', detail: expect.stringContaining('not enough rights') });
-  expect((await only()).entry).not.toHaveProperty('topicId');
-  expect(await setup(repo)).toMatchObject({ calls: ['createForumTopic'], telegram: { status: 'done', detail: expect.stringContaining('https://t.me/c/1234567890/88') } });
-  expect(await setup(repo)).toMatchObject({ calls: [], telegram: { status: 'kept' } });
+  hub.down = true;
+  expect((await setup(repo)).telegram).toMatchObject({ status: 'failed', detail: expect.stringContaining('no such folder') });
+  hub.down = false;
+  expect((await setup(repo)).telegram).toMatchObject({ status: 'done', detail: expect.stringContaining('the topic repo') });
+  expect((await setup(repo)).telegram.status).toBe('kept');
   const { entry, project } = await only();
-  expect(entry).toMatchObject({ topicId: 88, autostart: true });
+  expect(entry.autostart).toBe(true);
   expect(project.layout).toBe('checkout');
 });
 
-it('setup without a server gives a new project the checkout layout and no topic', async () => {
-  const repo = makeRepo(env.root);
-  await saveDefaults({ ...await loadDefaults(), telegram: { owner: '42' } });
-  expect(await setup(repo)).toMatchObject({ calls: [], telegram: { status: 'skipped' } });
+it('without a server on telegram-hub, setup gives a project no topic and `new project` says what to run', async () => {
+  await removePublisherToken();
+  expect((await general().send('blog')).answer).toMatch(/^Not created: .*minions auth publisher --hub/);
+  expect((await setup(makeRepo(env.root))).telegram).toMatchObject({ status: 'skipped' });
   const { entry, project } = await only();
-  expect([entry.topicId, entry.autostart, project.layout]).toEqual([undefined, undefined, 'checkout']);
-});
-
-it('with the server on telegram-hub the project gets a hub topic of its own, once', async () => {
-  const hub = join(env.root, 'hub');
-  mkdirSync(join(hub, 'keys'), { recursive: true });
-  writeFileSync(join(hub, 'keys', '_admin.key'), 'admin\n');
-  writeFileSync(join(hub, 'keys', 'blog.key'), `thub_${'b'.repeat(32)}\n`);
-  vi.stubEnv('TELEGRAM_HUB_DIR', hub);
-  const added: unknown[] = [];
-  vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
-    if (String(url).endsWith('/admin/projects')) added.push(JSON.parse(String(init.body)));
-    return Response.json({ name: 'blog', created: true, bot: 'hub_bot', paired: true });
-  });
-  try {
-    await saveDefaults({ ...await loadDefaults(), telegram: undefined });
-    await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
-    const g = general(true);
-    g.fail = 'start';
-    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/not finished: .*no tmux/)]);
-    g.fail = '';
-    expect((await g.send('blog')).told).toEqual([expect.stringMatching(/^blog is ready: a topic of its own in your chat with the hub's bot/)]);
-  } finally { vi.unstubAllGlobals(); }
-  const { entry, project } = await only();
-  expect(entry).toMatchObject({ autostart: true });
-  expect(entry).not.toHaveProperty('topicId');
-  expect(project.layout).toBe('checkout');
-  expect((await loadCredentialRefs(project.projectId)).telegram?.botId).toMatch(/^hub:/);
-  expect(added).toHaveLength(1);
+  expect([entry.autostart, project.layout]).toEqual([undefined, 'checkout']);
 });
 
 /** `minions auth telegram --hub <args>` in `repo`: the exit code and output. */
@@ -232,45 +228,14 @@ async function authHub(repo: string, ...args: string[]) {
   try { return await runProgram(buildProgram(), ['--json', 'auth', 'telegram', '--hub', ...args]); } finally { cwd.mockRestore(); }
 }
 
-/** A telegram-hub that knows a project by its path, as the real one: the same path returns the project it already is. */
-async function fakeHub(projects: Record<string, string> = {}) {
-  const dir = join(env.root, 'hub');
-  mkdirSync(join(dir, 'keys'), { recursive: true });
-  const key = (name: string) => `thub_${name.replaceAll('-', '_').padEnd(32, '0')}`;
-  const write = (name: string) => writeFileSync(join(dir, 'keys', `${name}.key`), `${key(name)}\n`);
-  writeFileSync(join(dir, 'keys', '_admin.key'), 'admin\n');
-  Object.values(projects).forEach(write);
-  vi.stubEnv('TELEGRAM_HUB_DIR', dir);
-  vi.stubGlobal('fetch', async (url: string | URL, init: RequestInit = {}) => {
-    if (String(url).endsWith('/admin/projects')) {
-      const { name, path } = JSON.parse(String(init.body)) as { name: string; path: string };
-      const created = !projects[path];
-      if (created) write(projects[path] = name);
-      return Response.json({ name: projects[path], created });
-    }
-    const auth = new Headers(init.headers).get('authorization');
-    return Response.json({ name: Object.values(projects).find((n) => auth === `Bearer ${key(n)}`), bot: 'hub_bot', paired: true });
-  });
-  await saveDefaults({ ...await loadDefaults(), telegram: undefined });
-  await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
-  /** The key the only minions project stores. */
-  const stored = async () => {
-    const id = Object.keys((await loadRegistry()).projects)[0]!;
-    return (await loadCredentialRefs(id)).telegram ? readTelegramToken(id) : null;
-  };
-  return { projects, key, stored };
-}
-
 describe('a repository that already is a hub project of an app', () => {
-  afterEach(() => { vi.unstubAllGlobals(); });
-
   // With the folder's name too: the name alone does not tell that the path was taken.
   it.each(['mailmind', 'repo'])('setup without a terminal refuses (the app is "%s"), and registers the team under --hub-project', async (app) => {
     const repo = makeRepo(env.root);
-    const hub = await fakeHub({ [repo]: app });
+    hub = await fakeHub({ [repo]: app });
     expect((await setup(repo)).telegram).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`already has the project "${app}".*consumer.*--hub-project <name>`)) });
     expect(await hub.stored()).toBeNull();
-    expect((await setup(repo, false, { hubProject: 'repo-minions' })).telegram).toMatchObject({ status: 'done', detail: expect.stringContaining('the topic repo-minions') });
+    expect((await setup(repo, { hubProject: 'repo-minions' })).telegram).toMatchObject({ status: 'done', detail: expect.stringContaining('the topic repo-minions') });
     const [id] = Object.keys((await loadRegistry()).projects);
     expect(hub.projects).toEqual({ [repo]: app, [projectPaths(id!).dir]: 'repo-minions' });
     expect(await hub.stored()).toBe(hub.key('repo-minions'));
@@ -279,17 +244,17 @@ describe('a repository that already is a hub project of an app', () => {
 
   it('setup in a terminal asks for the name', async () => {
     const repo = makeRepo(env.root);
-    const hub = await fakeHub({ [repo]: 'mailmind' });
+    hub = await fakeHub({ [repo]: 'mailmind' });
     const s = scripted({ 'Name of the team\'s own': 'mail-team' });
-    expect((await setup(repo, false, { yes: false, io: s.io })).telegram.status).toBe('done');
+    expect((await setup(repo, { yes: false, io: s.io })).telegram.status).toBe('done');
     expect(s.info.join('\n')).toContain('already has the project "mailmind"');
     expect(await hub.stored()).toBe(hub.key('mail-team'));
   });
 
   it('new project says how to connect it, and goes on after that', async () => {
     const repo = makeRepo(env.root, 'blog');
-    const hub = await fakeHub({ [repo]: 'mailmind' });
-    const g = general(true);
+    hub = await fakeHub({ [repo]: 'mailmind' });
+    const g = general();
     expect((await g.send(`blog ${repo}`)).told).toEqual([expect.stringMatching(/^blog is not finished: .*"mailmind".*consumer.*minions auth telegram --hub --hub-project <name>/)]);
     expect([await hub.stored(), g.starts]).toEqual([null, []]);
     expect(await authHub(repo, '--hub-project', 'blog-team')).toMatchObject({ code: 0 });
@@ -300,7 +265,7 @@ describe('a repository that already is a hub project of an app', () => {
   it('auth telegram --hub refuses it, registers a fresh path, and reuses the project of the same team', async () => {
     const repo = makeRepo(env.root);
     await runInit({ path: repo, mode: 'independent', visibility: 'private', yes: true });
-    const hub = await fakeHub({ [repo]: 'mailmind' });
+    hub = await fakeHub({ [repo]: 'mailmind' });
     const refused = await authHub(repo);
     expect(refused.code).not.toBe(0);
     expect(refused.out).toMatch(/already has the project \\"mailmind\\".*--hub-project <name>/s);
@@ -314,6 +279,7 @@ describe('a repository that already is a hub project of an app', () => {
 });
 
 it('setup refuses --hub-project before any write while the server is not on telegram-hub', async () => {
-  await expect(setup(makeRepo(env.root), false, { hubProject: 'x' })).rejects.toMatchObject({ code: 'PRECONDITION' });
+  await removePublisherToken();
+  await expect(setup(makeRepo(env.root), { hubProject: 'x' })).rejects.toMatchObject({ code: 'PRECONDITION' });
   expect((await loadRegistry()).projects).toEqual({});
 });

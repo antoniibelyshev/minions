@@ -22,7 +22,7 @@ import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir, credentialStoreFile, defaultsPath, projectPaths, publisherPaths } from '../core/paths.js';
 import { BOTFATHER_URL, checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
 import { botLabel, checkTelegramCredential } from '../telegram/hub-client.js';
-import { clearTopic, loadRegistry, topicIdOf } from './registry.js';
+import { clearTopic, loadRegistry } from './registry.js';
 
 export { BOTFATHER_URL, checkTelegramTokenFormat };
 import type { Runner } from '../core/exec.js';
@@ -531,7 +531,7 @@ export async function provisionTelegramToken(opts: TelegramProvisionOptions): Pr
   const { backend, ref } = await storeToken(opts, TELEGRAM_CREDENTIAL, token, runner);
   const refs = await loadCredentialRefs(opts.projectId);
   await saveCredentialRefs(opts.projectId, { ...refs, telegram: { backend, ref, botId, updatedAt: new Date().toISOString() } });
-  if (botId.startsWith('hub:')) await clearTopic(opts.projectId); // a topic in the group would win over the key
+  if (botId.startsWith('hub:')) await clearTopic(opts.projectId);
   return { projectId: opts.projectId, backend, ref, botId, verification, sharedWith, warnings };
 }
 
@@ -605,11 +605,10 @@ export async function materializeSecrets(projectId: string, runner: Runner = run
   await prepareSecretsDir(projectPaths(projectId).secretsDir);
   const out = { telegram: false, codex: false, claude: false } as Materialized;
   let failure: unknown;
-  const topic = await topicIdOf(projectId) !== undefined; // the server holds the bot: no token copy, also when one is still stored
   for (const kind of CREDENTIAL_KINDS) {
     const file = secretFile(projectId, kind);
     let token: string | null;
-    try { token = kind === CODEX_CREDENTIAL || (topic && kind === TELEGRAM_CREDENTIAL) ? null : await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
+    try { token = kind === CODEX_CREDENTIAL ? null : await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
     if (!token) { await rm(file, { force: true }); continue; }
     await atomicWrite(file, token + '\n', { mode: SECRET_FILE_MODE });
     out[kind.name] = true;
@@ -637,12 +636,6 @@ export interface TelegramCredentialStatus extends CredentialStatus { botId?: str
 
 /** Telegram bot token: presence, format, file mode, and one-bot-per-project. No network call; never includes the token. */
 export async function telegramCredentialStatus(projectId: string, opts: { runner?: Runner } = {}): Promise<TelegramCredentialStatus> {
-  const topic = await topicIdOf(projectId) !== undefined;
-  if (topic && await publisherOnHub()) {
-    return { state: 'invalid', detail: 'the project still uses a topic of the Telegram group, but the minions server is on telegram-hub and does not serve it',
-      hint: 'Run `minions auth telegram --hub` in this repository, then `minions down && minions start`.' };
-  }
-  if (topic) return { state: 'ok', detail: "not needed: the project's topic goes through the minions server" };
   const runner = opts.runner ?? run;
   let refs: CredentialsJson;
   try { refs = await loadCredentialRefs(projectId); } catch (e) {

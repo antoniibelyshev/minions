@@ -74,6 +74,10 @@ Your work is not lost: the clone, worktrees, backlog and runtime database live u
 `minions uninstall --delete-data` to "fix" a start: it deletes them. A project created for the removed
 Docker runtime is refused with `INCOMPATIBLE_RUNTIME`.
 
+## `minions start`: "this project uses a topic of a Telegram group"
+
+The Telegram group with a topic per project is gone. Run `minions auth telegram --hub` in the repository, then start again.
+
 ## A team does not stay up
 
 The host service keeps the coordinator of every awake project running, also after a reboot. When the
@@ -281,7 +285,6 @@ minions settings requests --all # the coordinator's publish requests and the pub
 ```
 
 - **No question arrives.** `publish` names what is missing: no git remote (publishing is unavailable; add `origin` and rerun `minions setup`), no publisher token (`minions auth publisher`), or no owner id (`minions defaults set telegram.owner <id>`; until then the publisher accepts no one). Send `/start` to the publisher bot once from your account: a bot cannot message you before that. `publish.service` not running: rerun `minions auth publisher` (it reinstalls and restarts the service). Its log is `<MINIONS_HOME>/publisher/publisher.log` on macOS and `journalctl --user -u minions-publisher` on Linux. The runtime must be running for its requests to be read (`minions start --no-attach`).
-- **`/here` gets no answer.** Another group is bound (`minions defaults show`; `minions defaults unset telegram.group` releases it), you sent it outside General, or your messages are anonymous (turn off "Remain anonymous" in your administrator rights). The publisher log names each dropped update once a group is bound.
 - **"another process polls the publisher bot" (409).** Only one process may poll a bot: another minions home, another Mac, or a coordinator wrongly given this token. `minions auth publisher` refuses a coordinator bot, and `minions auth telegram` refuses the publisher bot, but a bot reused elsewhere cannot be detected. Stop the other poller or create a new bot.
 - **"not asking ... the outgoing range has N finding(s)".** The scan found a secret-like file, a secret-shaped added line or a file of 5 MiB or more in the commits to publish. Nothing was pushed and the request is `rejected`. The finding names the path and the kind, never the value. The fix belongs in a task (remove the file from history before it is ever published, or keep large assets out of the repository); if you are sure it is a false positive, publish by hand: `git merge --ff-only minions/<base>`, then `git push origin <base>`.
 - **"origin/<base> moved ... not a fast-forward".** Someone pushed to the remote since the agents last integrated. Merge the remote into your base: `git merge --ff-only minions/<base>` (your base to the agents'), `git pull --no-rebase origin <base>` (merge the remote's commits on top); the team continues from your base. Then send `/publish <project>` or let the coordinator propose again. The publisher never merges, rebases or forces.
@@ -361,8 +364,7 @@ The unit tier runs in worker threads, without the fsync of atomic writes (`test/
 on 2026-12-25 (task-308, task-309): [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md#later-prunes-2026-12-25-task-308-and-task-309).
 
 **In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests
-write only below `os.tmpdir()`; a test of Unix sockets uses `withHome(true)`, because a longer path does not fit. Skipped there:
-the topic hub's socket tests (a worker cannot open sockets; the gate runs them), and in both the coordinator's startup prompts
+write only below `os.tmpdir()`. Skipped in both: the coordinator's startup prompts
 in tmux and the tests that apply a Seatbelt profile themselves (profiles do not nest). After a change to the sandbox rules, the
 gate's profile or the coordinator's start, run these from a normal terminal on a Mac: `npx vitest run --project integration
 test/runtime/lease-isolation.test.ts test/runtime/gate-sandbox.test.ts test/runtime/coordinator-ready-tmux.test.ts`.

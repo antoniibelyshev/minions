@@ -109,8 +109,8 @@ export const DefaultsSchema = z.object({
   /** Telegram user id that a new project's bot allowlists on its first start (no pairing). */
   telegram: z.object({
     owner: z.string().regex(/^\d{1,20}$/, 'must be a numeric Telegram user id').optional(),
-    /** The forum group the host service serves (topic-hub.ts); absent: no group is bound. */
-    group: z.string().regex(/^-\d{1,20}$/, 'must be a numeric Telegram group id').optional(),
+    /** Ignored (the bound group is gone, autonomy.md Decision 36); kept so older files still parse. */
+    group: z.string().optional(),
   }).strict().optional(),
   /** The `login` method: the CLAUDE_CONFIG_DIR of the owner's shell (recordClaudeDir); a project.json `claudeConfigDir` overrides it. */
   claude: z.object({ configDir: ClaudeDirSchema.optional() }).strict().optional(),
