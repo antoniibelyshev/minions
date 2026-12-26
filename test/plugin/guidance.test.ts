@@ -232,7 +232,7 @@ describe('testing in the generated plugin (docs/design/autonomy.md Decision 12)'
 
     // Evidence the worker sandbox refuses comes from CI, a job or the owner; it does not block, and the reviewer approves only on a record.
     for (const md of [eng, rev]) expect(md).toMatch(/\*\*Sandbox refusals\*\*.*Unix-socket `listen`, binding a port, `launchd`, opening an app.*no reason to report `blocked`.*name the refused operation.*the CI of the pull request, a job task, or the owner on the host/);
-    expect(rev).toMatch(/accept the pull request's CI or a host-run record \(a note on the task from the owner or a job\).*names the exact head.*do not approve while evidence a criterion needs is still missing.*return `needs_changes` with `evidence pending: <command> at <head>`/);
+    expect(rev).toMatch(/accept the pull request's CI or a host-run record \(a note on the task from the owner or a job\).*names the exact head.*do not approve while evidence a criterion needs is still missing.*return `needs_changes` with `evidence pending: <command> at <head>` as the only kind of entry in `findings`/);
     expect(rev).toMatch(/A recorded run that failed on this head is a requested change/);
 
     const t = await read('agents/tester.md');

@@ -47,13 +47,18 @@ const EVIDENCE_PENDING = /^\W*evidence pending:/i;
 
 /**
  * The line of a result that names a sandbox refusal (`blocked`) or evidence that is pending because of one
- * (`needs_changes`), clipped; null when the task waits for something else.
+ * (`needs_changes`, only when every finding is such a line: any other finding needs a repair), clipped; null when the
+ * task waits for something else.
  */
 export function sandboxRefusal(worker: StoredResult): string | null {
-  const pattern = worker.status === 'blocked' ? SANDBOX_REFUSAL : worker.status === 'needs_changes' ? EVIDENCE_PENDING : null;
-  if (!pattern) return null;
-  const lines = [worker.summary, ...(worker.findings ?? []), worker.nextAction].flatMap((t) => (typeof t === 'string' ? t.split('\n') : []));
-  const line = lines.find((l) => pattern.test(l))?.trim();
+  const findings = worker.findings ?? [];
+  let line: string | undefined;
+  if (worker.status === 'blocked') {
+    const lines = [worker.summary, ...findings, worker.nextAction].flatMap((t) => (typeof t === 'string' ? t.split('\n') : []));
+    line = lines.find((l) => SANDBOX_REFUSAL.test(l))?.trim();
+  } else if (worker.status === 'needs_changes' && findings.every((f) => typeof f === 'string' && EVIDENCE_PENDING.test(f))) {
+    line = (findings[0] as string | undefined)?.trim();
+  }
   if (!line) return null;
   return line.length > 300 ? `${line.slice(0, 299)}…` : line;
 }
