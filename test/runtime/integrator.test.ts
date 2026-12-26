@@ -7,7 +7,7 @@ import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { porcelainPaths } from '../../src/runtime/integration.js';
 import {
-  adoptIntegrationBase, enqueueIntegration, INTEGRATION_BASE_META, integrationHalt, integrationLock,
+  enqueueIntegration, INTEGRATION_BASE_META, integrationLock,
   integrationRows, integratorAlive, runIntegrator, runVerification, VERIFY_EVIDENCE, type IntegratorDeps,
 } from '../../src/runtime/integrator.js';
 import { pending } from '../../src/runtime/outbox.js';
@@ -44,6 +44,7 @@ function setup(o: { commands?: string[]; setupCommands?: string[] } = {}) {
   cfg.verification.setupCommands = o.setupCommands ?? [];
   const deps: IntegratorDeps = {
     db, repo, integrationDir: join(root, 'integration'), runDir: join(root, 'run', 'integration'), logDir: join(root, 'logs', 'integration'),
+    team: { agentsDir: root, gate: async () => ({ argv: [] }) },
     config: () => cfg, env: { PATH: process.env.PATH, TELEGRAM_BOT_TOKEN: 'secret-token', ANTHROPIC_API_KEY: 'secret-key' },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
   };
@@ -63,13 +64,14 @@ const waitFor = async (cond: () => boolean, ms = 10_000) => {
 };
 
 describe('runIntegrator: landing and the verify runner', () => {
-  it('merges, verifies in the integration worktree with the allowlisted env, and lands C on main', async () => {
+  it('merges, verifies in the integration worktree with the allowlisted env, and lands C on minions/main; main follows', async () => {
     const s = setup({ commands: ['mkdir -p node_modules && env > node_modules/env.txt', 'test -f base.txt && test -f task-1.txt'] });
     const H = s.queue('task-1');
     const r = await runIntegrator(s.deps);
     expect(r.exit).toBe('empty');
     expect(r.settled).toEqual([{ id: 1, taskId: 'task-1', phase: 'landed' }]);
     const C = mainOf(s.repo);
+    expect(gitSync(s.repo, 'rev-parse', 'refs/remotes/minions/main')).toBe(C);
     expect(gitSync(s.repo, 'rev-list', '--parents', '-n', '1', C).split(' ').slice(1)).toEqual([s.B, H]);
     expect(rowOf(s.db, 'task-1')).toMatchObject({ phase: 'landed', base_sha: s.B, candidate_sha: C, attempt: 1, verify_pid: null });
     expect(s.db.getMeta(INTEGRATION_BASE_META)).toBe(C);
@@ -97,8 +99,8 @@ describe('runIntegrator: landing and the verify runner', () => {
     const C2 = rowOf(s.db, 'task-2').candidate_sha!;
     const notes = pending(s.db, { includeWaiting: true }).filter((n) => n.key.startsWith('integrated:'));
     expect(notes.map((n) => [n.key, n.kind, n.taskId])).toEqual([[`integrated:task-1:${C1}`, 'other', 'task-1'], [`integrated:task-2:${C2}`, 'other', 'task-2']]);
-    expect(notes[0]!.text).toBe(`task-1 merged into main at ${C1}; 1 changed path: task-1.txt. ref: #task-1`);
-    expect(notes[1]!.text).toContain(`task-2 merged into main at ${C2}; 25 changed paths: src/f00.ts, `);
+    expect(notes[0]!.text).toBe(`task-1 merged into minions/main at ${C1}; 1 changed path: task-1.txt. ref: #task-1`);
+    expect(notes[1]!.text).toContain(`task-2 merged into minions/main at ${C2}; 25 changed paths: src/f00.ts, `);
     expect(notes[1]!.text).toContain('src/f19.ts, … +5 more. ref: #task-2');
     expect(notes[1]!.text).not.toContain('src/f20.ts');
   });
@@ -113,7 +115,6 @@ describe('runIntegrator: landing and the verify runner', () => {
     expect(row.phase).toBe('red');
     expect(row.detail).toMatch(/echo boom-from-tests; exit 3` failed twice: failed again on its rerun \(exit 3\)\nboom-from-tests/);
     expect(readFileSync(row.log_path!, 'utf8')).toContain('boom-from-tests');
-    expect(s.db.getMeta(INTEGRATION_BASE_META)).toBe(s.B);
   });
 
   it('a conflict ends as conflict with the paths and leaves main unchanged', async () => {
@@ -191,22 +192,6 @@ describe('runIntegrator: lock, pause, drain and halt', () => {
       expect(integrationLock(s.db)).toBeNull();
     });
   }
-
-  it('halts when main no longer descends from the integration base, until --adopt-base', async () => {
-    const s = setup();
-    s.queue('task-1');
-    const other = branchWith(s.repo, 'elsewhere', s.init, { 'e.txt': 'e\n' });
-    s.db.setMeta(INTEGRATION_BASE_META, other);
-    const r = await runIntegrator(s.deps);
-    expect(r.exit).toBe('halted');
-    expect(integrationHalt(s.db)?.reason).toMatch(/does not descend from the last integrated base/);
-    expect(rowOf(s.db, 'task-1').phase).toBe('queued');
-    expect((await runIntegrator(s.deps)).exit).toBe('halted');
-    await adoptIntegrationBase(s.db, s.repo, 'main');
-    expect(integrationHalt(s.db)).toBeNull();
-    expect((await runIntegrator(s.deps)).exit).toBe('empty');
-    expect(rowOf(s.db, 'task-1').phase).toBe('landed');
-  });
 });
 
 describe('queue and helpers', () => {

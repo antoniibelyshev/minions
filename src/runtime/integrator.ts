@@ -13,12 +13,12 @@
 // - Record: one `integrations` row per queued (task, head). `phase` is its state: queued -> merging -> verifying ->
 //   landing -> landed, or a terminal conflict | red | refused | awaiting-approval | transient | replayed (the branch
 //   started from a commit the owner removed and has a new head to review). A stop (drain,
-//   signal), a moved base, a dirty checkout and recovery put the row back to `queued` without counting an attempt;
+//   signal), a moved base and recovery put the row back to `queued` without counting an attempt;
 //   `outcome` and `detail` keep why. `attempt` counts runs; a transient failure (timeout, setup failure, git error)
 //   is retried once (MAX_INTEGRATION_ATTEMPTS), then the row ends `transient`.
-// - Base: meta `integration_base` is the last SHA the integrator landed or adopted. A fast-forward of the base made
-//   outside the integrator is adopted (`integration-base-adopted` event); anything else halts the queue (meta
-//   `integration_halted`) until `work integrate --adopt-base`. Fail closed.
+// - Base: the team base minions/<base> (team-base.ts; checkTeam below), the only place work lands. A rewritten owner's
+//   branch halts the queue (meta `integration_halted`) until `work integrate --adopt-base`. Fail closed. Meta
+//   `integration_base` is the last SHA the integrator landed or adopted.
 // - Verify runner: the detached worktree `/workspace/integration` (recreated when missing or broken), reset with
 //   `checkout --detach --force C` and `clean -ffdx -e node_modules` (hardened git, never in /workspace/repo).
 //   verification.setupCommands run only when they or the lockfile hash changed since the last successful setup.
@@ -54,7 +54,7 @@ import type { RuntimeDb, SupervisorLock } from './db.js';
 import { GATE_RUN_DIRS, gateRefusal, type Gate } from './gate-sandbox.js';
 import { allowlistedGit, gateGit } from './git-hardening.js';
 import { enqueue } from './outbox.js';
-import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION_TRAILER_TASK, land, replayOnto, revertOfRevertCheck } from './integration.js';
+import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION_TRAILER_TASK, replayOnto, revertOfRevertCheck } from './integration.js';
 import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } from './runner/record.js';
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
@@ -481,8 +481,8 @@ export interface IntegratorDeps {
   repo: string;
   /** The persistent integration worktree (/workspace/integration). */
   integrationDir: string;
-  /** Set for `layout: "checkout"`: land on minions/<base>; `agentsDir` holds the agents' worktrees (team-base.ts). Without a working `gate` nothing lands. */
-  team?: { agentsDir: string; gate: Gate };
+  /** The team base: work lands on minions/<base>; `agentsDir` holds the agents' worktrees (team-base.ts). Without a working `gate` nothing lands. */
+  team: { agentsDir: string; gate: Gate };
   /** <state>/run/integration. */
   runDir: string;
   /** <state>/logs/integration. */
@@ -505,7 +505,7 @@ export interface IntegratorDeps {
   log?: (line: string) => void;
 }
 
-export type IntegratorExit = 'empty' | 'waiting' | 'conflict' | 'paused' | 'draining' | 'stopped' | 'halted' | 'checkout-dirty' | 'held' | 'lock-lost';
+export type IntegratorExit = 'empty' | 'waiting' | 'conflict' | 'paused' | 'draining' | 'stopped' | 'halted' | 'held' | 'lock-lost';
 export interface IntegratorReport {
   exit: IntegratorExit;
   holder: IntegrationLock | null;
@@ -527,7 +527,7 @@ async function isAncestor(repo: string, a: string, b: string): Promise<boolean> 
 
 /**
  * The hidden `minions work integrate`: takes the lock, recovers what a dead holder left, then integrates the queue
- * one task at a time until it is empty (or every entry waits), a pause, drain or stop, a halt, or a dirty checkout.
+ * one task at a time until it is empty (or every entry waits), a pause, drain or stop, a halt, or held landings.
  */
 export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport> {
   const now = d.now ?? (() => new Date());
@@ -544,7 +544,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   const stopRequested = () => !!d.signal?.aborted || !!d.db.drain() || !holdsLock();
   const stopExit = (): IntegratorExit => d.signal?.aborted ? 'stopped' : d.db.drain() ? 'draining' : 'lock-lost';
   /** Where work lands, for texts. */
-  const targetOf = (branch: string) => d.team ? `minions/${branch}` : branch;
+  const targetOf = (branch: string) => `minions/${branch}`;
   const event = (kind: string, row: IntegrationRow, data: Record<string, unknown> = {}) => d.db.addEvent(kind, row.task_id, { id: row.id, head: row.head_sha, ...data });
 
   const settle = async (row: IntegrationRow, phase: (typeof TERMINAL_PHASES)[number], detail: string | null, extra: Partial<IntegrationRow> = {}): Promise<void> => {
@@ -592,15 +592,13 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   try {
     const cfg0 = await d.config();
     const target0 = targetOf(cfg0.git.baseBranch);
-    if (d.team) {
-      const left = d.db.getMeta(TEAM_VERIFY_META);
-      if (left) await reapVerifyGroup(JSON.parse(left) as VerifyGroup, { proc });
-      await finishSwap(d.repo, d.db, cfg0.git.baseBranch);
-    }
+    const left = d.db.getMeta(TEAM_VERIFY_META);
+    if (left) await reapVerifyGroup(JSON.parse(left) as VerifyGroup, { proc });
+    await finishSwap(d.repo, d.db, cfg0.git.baseBranch);
     // ---- recovery: every running row belongs to a dead holder (we hold the lock now)
     for (const row of d.db.all<IntegrationRow>(`SELECT * FROM integrations WHERE phase IN (${inList(RUNNING_PHASES)}) ORDER BY id`)) {
       const killed = await reapVerifyGroup(row, { proc, ...(d.timing?.reapGraceMs !== undefined ? { graceMs: d.timing.reapGraceMs } : {}) });
-      const main = await baseSha(d.repo, cfg0.git.baseBranch, d.team ? 'refs/remotes/minions' : undefined);
+      const main = await baseSha(d.repo, cfg0.git.baseBranch, 'refs/remotes/minions');
       if (row.candidate_sha && main && await isAncestor(d.repo, row.candidate_sha, main)) {
         d.db.setMeta(INTEGRATION_BASE_META, row.candidate_sha);
         await settle(row, 'landed', `recovered: ${target0} already contains ${row.candidate_sha}`);
@@ -618,10 +616,10 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     for (;;) {
       if (!holdsLock()) { report.exit = 'lock-lost'; break; }
       if (d.signal?.aborted) { report.exit = 'stopped'; break; }
-      if (integrationHalt(d.db) && !(d.team && teamRecord(d.db).adopt?.to)) { report.exit = 'halted'; break; }
+      if (integrationHalt(d.db) && !teamRecord(d.db).adopt?.to) { report.exit = 'halted'; break; }
       if (d.db.drain()) { report.exit = 'draining'; break; }
       if (d.db.paused().starts) { report.exit = 'paused'; break; }
-      const team = d.team ? await checkTeam(d.team) : undefined;
+      const team = await checkTeam(d.team);
       if (team === null) continue;
       if (typeof team === 'string') { report.exit = team; break; }
       const queue = integrationQueue(d.db);
@@ -662,7 +660,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       repo: d.repo, dir: d.integrationDir, runDir: d.runDir, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
       setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
       ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
-      shouldStop: stopRequested, ...(d.team ? { gate: d.team.gate } : {}),
+      shouldStop: stopRequested, gate: d.team.gate,
       onSpawn: async (pid) => spawned({ verify_pid: pid, verify_start: (await procIdentity(pid, proc))?.startTime ?? null, verify_boot: host?.bootId ?? null }),
     });
   }
@@ -671,7 +669,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
    * Checkout project: acts on the row of the team base's table (docs/design/minions-server.md). Returns the base to
    * land on, null to read again after a ref moved, or the exit reason while landings are held.
    */
-  async function checkTeam({ agentsDir, gate }: NonNullable<IntegratorDeps['team']>): Promise<TeamBase | IntegratorExit | null> {
+  async function checkTeam({ agentsDir, gate }: IntegratorDeps['team']): Promise<TeamBase | IntegratorExit | null> {
     const cfg = await d.config();
     const branch = cfg.git.baseBranch;
     // First: an unreadable minions/<branch> must not look like a swap that did not happen.
@@ -833,21 +831,11 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
   }
 
   /** One integration of `row`; returns an exit reason when the loop must stop. */
-  async function integrateOne(queued: IntegrationRow, team?: TeamBase): Promise<IntegratorExit | null> {
+  async function integrateOne(queued: IntegrationRow, team: TeamBase): Promise<IntegratorExit | null> {
     const cfg = await d.config();
     const branch = cfg.git.baseBranch;
     const target = targetOf(branch);
-    const B = team ? team.base : await baseSha(d.repo, branch);
-    if (!B) { halt(`refs/heads/${branch} cannot be read in ${d.repo}`, null, d.db.getMeta(INTEGRATION_BASE_META) ?? null); return 'halted'; }
-    // Step 1: the base must be the last integrated or adopted SHA, or a fast-forward of it.
-    const known = d.db.getMeta(INTEGRATION_BASE_META) ?? null;
-    if (!team && known !== B) {
-      if (known && !(await isAncestor(d.repo, known, B))) {
-        halt(`${branch} is at ${B}, which does not descend from the last integrated base ${known} (a reset or rewrite)`, B, known);
-        return 'halted';
-      }
-      d.db.transaction(() => { d.db.setMeta(INTEGRATION_BASE_META, B); d.db.addEvent('integration-base-adopted', null, { from: known, to: B }); });
-    }
+    const B = team.base!; // checkTeam holds the landings while there is none
     const logPath = join(d.logDir, `${queued.task_id.replace(/[^A-Za-z0-9._-]/g, '_')}-${queued.id}.log`);
     d.db.exec("UPDATE integrations SET phase = 'merging', attempt = attempt + 1, base_sha = ?, candidate_sha = NULL, started_at = ?, ended_at = NULL, log_path = ? WHERE id = ? AND phase = 'queued'",
       B, now().toISOString(), logPath, queued.id);
@@ -859,8 +847,8 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       return stopExit();
     };
 
-    const from = d.team ? await removedBase(row.head_sha, B) : null;
-    if (d.team && from) {
+    const from = await removedBase(row.head_sha, B);
+    if (from) {
       // A crash after the move left the branch at its replay: that head is the one to review.
       let to = await baseSha(d.repo, row.branch);
       if (!to || to === row.head_sha) {
@@ -923,9 +911,9 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
     // Landing: only a fast-forward of exactly B.
     d.db.exec("UPDATE integrations SET phase = 'landing' WHERE id = ?", row.id);
     row = getRow(d.db, row.id);
-    const l = team ? await swapTeamRef(d.repo, d.db, { branch, read: team, to: C }) : await land(d.repo, { candidate: C, base: B, baseBranch: branch });
+    const l = await swapTeamRef(d.repo, d.db, { branch, read: team, to: C });
     if (l.state === 'landed') {
-      if (team) await finishSwap(d.repo, d.db, branch);
+      await finishSwap(d.repo, d.db, branch);
       d.db.setMeta(INTEGRATION_BASE_META, C);
       // Only a landed candidate is "merged, but flaky": a requeue or transient failure must not report it.
       if (flaky.length) event('integration-flaky', row, { candidate: C, commands: flaky.map((f) => f.command), detail: flaky.map((f) => f.detail.slice(0, 500)) });
@@ -938,16 +926,8 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
       return null;
     }
     if (l.state === 'moved') { requeue(row, 'base-moved', `${branch} moved from ${l.expected} to ${l.current ?? '(none)'} before the landing`, true); return null; }
-    if (l.state === 'dirty' || l.state === 'refused') {
-      const why = l.state === 'dirty' ? `checkout not clean: ${l.checkout} has changes to ${l.paths.slice(0, 10).join(', ')}` : l.message;
-      requeue(row, 'checkout-dirty', why, true);
-      notice({ key: `integration-checkout-dirty:${row.id}:${B}`, kind: 'blocker', taskId: row.task_id, text: `Integration of ${row.task_id} paused: ${why}. ${branch} is unchanged; it lands once the checkout is clean (the integrator retries on its next start).` });
-      return 'checkout-dirty';
-    }
-    if (l.baseUnchanged) { await transient(row, l.message); return null; }
-    // The base moved in an unknown way during the landing: leave the row in `landing` for recovery and halt.
-    halt(`the landing of ${row.task_id} left ${branch} in an unexpected state: ${l.message}`, await baseSha(d.repo, branch), B);
-    return 'halted';
+    await transient(row, l.message);
+    return null;
 
     async function verifyCandidate(): Promise<VerifyResult> {
       d.db.exec("UPDATE integrations SET phase = 'verifying' WHERE id = ?", row.id);
@@ -961,29 +941,18 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
 }
 
 /**
- * `work integrate --adopt-base`: clears a halt and takes the current base as the integration base (the owner
- * checked that the reset or rewrite is intended). `team` (a checkout project): only records the accepted commit;
- * the integrator does the rest and clears the halt (adopt() above).
+ * `work integrate --adopt-base`: records the current base as accepted (the owner checked that the reset or rewrite
+ * is intended); the integrator does the rest and clears the halt (adopt() above).
  */
-export async function adoptIntegrationBase(db: RuntimeDb, repo: string, baseBranch: string, pc: LockProcessView = systemLockView, team = false): Promise<{ base: string; clearedHalt: IntegrationHalt | null; pending?: boolean }> {
+export async function adoptIntegrationBase(db: RuntimeDb, repo: string, baseBranch: string, pc: LockProcessView = systemLockView): Promise<{ base: string; pending: true }> {
   // A running integrator owns the base record: never move it under a live holder.
   const held = integrationLockState(db, pc);
   if (held.state === 'live') throw new MinionsError('CONFLICT', `the integrator is running (pid ${held.lock.pid}); adopt the base after it exits`);
   const base = await baseSha(repo, baseBranch);
   if (!base) throw new MinionsError('PRECONDITION', `refs/heads/${baseBranch} cannot be read in ${repo}`);
-  if (team) {
-    const { adopt } = teamRecord(db);
-    if (adopt?.to !== base) saveTeam(db, { adopt: { ...adopt, to: base, moved: false } });
-    return { base, clearedHalt: null, pending: true };
-  }
-  return db.transaction(() => {
-    const clearedHalt = integrationHalt(db);
-    db.deleteMeta(INTEGRATION_HALT_META);
-    const from = db.getMeta(INTEGRATION_BASE_META) ?? null;
-    db.setMeta(INTEGRATION_BASE_META, base);
-    db.addEvent('integration-base-adopted', null, { from, to: base, manual: true, clearedHalt });
-    return { base, clearedHalt };
-  });
+  const { adopt } = teamRecord(db);
+  if (adopt?.to !== base) saveTeam(db, { adopt: { ...adopt, to: base, moved: false } });
+  return { base, pending: true };
 }
 
 

@@ -55,6 +55,7 @@ function integrate(env: LocalEnv) {
   const deps: IntegratorDeps = {
     db: env.db, repo: env.layout.repo,
     integrationDir: join(env.root, 'integration'), runDir: join(env.root, 'run', 'integration'), logDir: join(env.root, 'logs', 'integration'),
+    team: { agentsDir: env.root, gate: async () => ({ argv: [] }) },
     config: () => env.config, env: { PATH: process.env.PATH },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
     approved: (row) => verifyAnyApproval(env.db.approvals(row.task_id, 'merge', row.head_sha).map((a) => a.signature), readFileSync(env.keys.publicKeyFile, 'utf8'),
