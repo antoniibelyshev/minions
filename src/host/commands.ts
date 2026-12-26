@@ -25,7 +25,6 @@ import { connectTeam, projectOnHub } from './new-project.js';
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
-import { formatMigrate, migrateToServer, realMigrateDeps } from './migrate-server.js';
 import { realStatusAllOps } from './status-all.js';
 import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
@@ -435,19 +434,10 @@ export function register(program: Command): void {
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
     .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
-    .option('--server', 'move this project onto the minions server: worktrees of your repository and a topic on telegram-hub or in the Telegram group (asks first; --dry-run only checks)')
-    .action(action(async (o: UpgradeFlags & { all?: boolean; server?: boolean }, cmd: Command) => {
+    .action(action(async (o: UpgradeFlags & { all?: boolean }, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text>`.');
-      }
-      if (o.server) {
-        if (Object.keys(o).some((k) => k !== 'server' && k !== 'dryRun')) throw new MinionsError('PRECONDITION', '--server goes with no other option of `upgrade` than --dry-run.');
-        const project = await loadHostProject((await projectForPath(process.cwd())).projectId);
-        const r = await migrateToServer(project, realMigrateDeps(project, { confirm, log: (m) => say(json, m) }), { dryRun });
-        emit(r, { json, human: formatMigrate });
-        if (r.problems?.length) process.exitCode = 1;
-        return;
       }
       const outside = await outsideRepo();
       const fleet = !!o.all || outside;

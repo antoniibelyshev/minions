@@ -199,6 +199,13 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
+  it('`minions upgrade --server` is an unknown option and not in the help (server build 24)', async () => {
+    const { out, code } = await run(['upgrade', '--server', '--dry-run', '--json']);
+    expect(code).not.toBe(0);
+    expect(out).toContain("unknown option '--server'");
+    expect((await run(['upgrade', '--help'])).out).not.toContain('--server');
+  });
+
   it('a bare `minions export` is refused with a one-line hint; `minions pull` is gone (server build 21)', async () => {
     for (const args of [['export'], ['export', '--dry-run']]) {
       const { out, code } = await run([...args, '--json']);
