@@ -1,12 +1,13 @@
 // host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project set up for Docker.
-// Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and the migration steps.
+// Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and one plain sentence.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
+vi.mock('../../src/plugin/generate.js', async () => ({ generatePlugin: vi.fn((await import('./setup-fakes.js')).pluginMock().generatePlugin) }));
 import { writeJson } from '../../src/core/fsutil.js';
-import { projectPaths, volumeNames } from '../../src/core/paths.js';
+import { projectPaths } from '../../src/core/paths.js';
 import { DOCKER_RUNTIME_REFUSED, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
+import { generatePlugin } from '../../src/plugin/generate.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { formatUninstall, runUninstall } from '../../src/host/uninstall.js';
 import { buildProgram } from '../../src/program.js';
@@ -14,9 +15,7 @@ import { runProgram } from '../run-cli.js';
 import { initFromTemplate, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-/** The last Docker-capable commit: later ones refuse Docker projects and have no `minions runtime set`. */
-const INSTALL = 'npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#410c1cbc5646a4e77f8d85f72e80920e9efb6b00;';
-const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
+const project = (runtime?: string): ProjectJson => ({
   version: 1, projectId: ID, repoPath: '/repos/alpha', gitCommonDir: '/repos/alpha/.git', visibility: 'private', mode: 'independent',
   baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'n', email: 'e@x' },
   ...(runtime ? { runtime } : {}),
@@ -24,22 +23,15 @@ const project = (runtime?: 'host' | 'docker'): ProjectJson => ({
 
 const home = homeEachTest();
 
-describe('Docker projects are refused (INCOMPATIBLE_RUNTIME with the migration steps)', () => {
-  it('runtime missing or "docker" refuses; only an explicit "host" passes', () => {
-    expect(runtimeOf(project())).toBe('docker');
-    expect(runtimeOf(project('docker'))).toBe('docker');
+describe('Docker projects are refused (INCOMPATIBLE_RUNTIME, no migration steps)', () => {
+  it('runtime missing, "docker" or unknown refuses; only an explicit "host" passes', () => {
+    expect(runtimeOf(project())).toBeNull();
+    expect(runtimeOf(project('docker'))).toBeNull();
     expect(runtimeOf(project('host'))).toBe('host');
-    for (const p of [project(), project('docker')]) {
+    for (const p of [project(), project('docker'), project('other')]) {
       let err: unknown;
       try { requireHostProject(p); } catch (e) { err = e; }
-      expect(err).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', message: DOCKER_RUNTIME_REFUSED });
-      const hint = (err as { hint: string }).hint;
-      expect(hint).toMatch(/^Move it to the host runtime /);
-      expect(hint).toContain(INSTALL);
-      expect(hint).not.toContain('minions@'); // `minions` on npm is an unrelated package
-      for (const step of ['minions pause --drain', 'minions pull', 'minions export --state', 'minions down', 'switch the project to the host runtime (the command is in docs/design/host-only-runtime.md',
-        'minions start --no-attach', 'minions import --state <archive>', 'minions resume', 'minions upgrade']) expect(hint).toContain(step);
-      expect(hint).toContain(`docker volume rm ${Object.values(volumeNames(ID)).join(' ')}`);
+      expect(err).toMatchObject({ code: 'INCOMPATIBLE_RUNTIME', message: DOCKER_RUNTIME_REFUSED, hint: undefined });
     }
     expect(requireHostProject(project('host')).runtime).toBe('host');
   });
@@ -76,29 +68,41 @@ describe('a Docker project through the CLI', () => {
     return { repo, projectId };
   }
 
-  it('start, upgrade, down, import, export, status, settings and auth refuse with INCOMPATIBLE_RUNTIME and the hint', async () => {
+  it('start, upgrade, down, import, export, status, settings and auth refuse with INCOMPATIBLE_RUNTIME', async () => {
     const { repo, projectId } = await dockerProject();
     for (const args of [['start', '--no-attach'], ['upgrade'], ['down'], ['import', '--state', 'archive.tar.gz'], ['export', '--state'], ['status'],
       ['settings', '--list'], ['auth', 'show'], ['settings', 'set', 'communication.channel', 'terminal']]) {
       const out = await cli(repo, args);
       expect(out, args.join(' ')).toContain('INCOMPATIBLE_RUNTIME');
       expect(out, args.join(' ')).toContain(DOCKER_RUNTIME_REFUSED);
-      expect(out, args.join(' ')).toContain(INSTALL);
-      expect(out, args.join(' ')).toContain('minions export --state');
     }
     expect(readFileSync(projectPaths(projectId).projectJson, 'utf8')).not.toContain('"runtime"'); // nothing rewrote it
   });
 
-  it('doctor reports a runtime fail with the migration hint', async () => {
-    const { repo, projectId } = await dockerProject();
+  it('doctor reports a runtime fail', async () => {
+    const { repo } = await dockerProject();
     const r = await runDoctor({ cwd: repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }) });
-    expect(r.checks.find((c) => c.name === 'runtime')).toMatchObject({ status: 'fail', detail: DOCKER_RUNTIME_REFUSED, hint: expect.stringContaining(`docker volume rm ${Object.values(volumeNames(projectId)).join(' ')}`) });
+    expect(r.checks.find((c) => c.name === 'runtime')).toEqual({ name: 'runtime', status: 'fail', detail: DOCKER_RUNTIME_REFUSED });
   });
 
-  it('uninstall still works and prints the data volume names', async () => {
+  it('doctor does not check the plugin and channel of a refused project as if it ran on the host runtime', async () => {
+    const { repo } = await dockerProject();
+    vi.mocked(generatePlugin).mockClear();
+    const r = await runDoctor({ cwd: repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }) });
+    expect(vi.mocked(generatePlugin).mock.calls.map((c) => c[2]?.runtime)).toEqual(['docker']);
+    expect(r.checks.find((c) => c.name === 'plugin')).toMatchObject({ status: 'ok' });
+    const channel = r.checks.find((c) => c.name === 'communication.channel');
+    expect(channel?.detail).toContain('effective terminal');
+    expect(channel?.detail).not.toContain('host runtime');
+  });
+
+  it('uninstall still works, without stopping a runtime or naming Docker volumes', async () => {
     const { repo, projectId } = await dockerProject();
-    const r = await runUninstall({ cwd: repo, yes: true, runner: async () => ({ code: 1, stdout: '', stderr: 'docker: not found' }) });
-    expect(r).toMatchObject({ runtime: 'docker', volumesKept: Object.values(volumeNames(projectId)) });
-    expect(formatUninstall(r)).toContain(`docker volume rm ${Object.values(volumeNames(projectId)).join(' ')}`);
+    const runner = vi.fn(async () => ({ code: 1, stdout: '', stderr: '' }));
+    const r = await runUninstall({ cwd: repo, yes: true, runner });
+    expect(r).toMatchObject({ projectId, runtime: null });
+    expect(r.removed.length).toBeGreaterThan(0);
+    expect(runner).not.toHaveBeenCalled();
+    expect(formatUninstall(r)).not.toMatch(/docker|volume/i);
   });
 });

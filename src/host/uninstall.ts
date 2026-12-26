@@ -1,11 +1,11 @@
 // `minions uninstall`: removes only manifest files unchanged since generation; keeps the host runtime data
-// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project set up for
-// Docker is not stopped; its data volume names are printed (host-only-runtime.md H3).
+// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project that is
+// not a host project is not stopped.
 import { readdir, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { sha256 } from '../core/fsutil.js';
-import { projectPaths, volumeNames } from '../core/paths.js';
+import { projectPaths } from '../core/paths.js';
 import { clearSecrets, loadCredentialRefs } from './credentials.js';
 import { removeApprovalKeys } from './approvals.js';
 import type { Runner } from '../core/exec.js';
@@ -14,7 +14,7 @@ import { loadManifest } from './install.js';
 import { projectForPath, updateRegistry } from './registry.js';
 import { readJsonIfExists } from '../core/fsutil.js';
 import { ProjectJsonSchema } from './project.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RuntimeKind } from './runtime.js';
 
 export interface UninstallOptions {
   cwd: string;
@@ -29,9 +29,8 @@ export interface UninstallResult {
   dryRun: boolean;
   removed: string[];
   kept: { path: string; reason: string }[];
-  /** Docker volumes of a project set up for Docker (never deleted here; printed for `docker volume rm`). */
-  volumesKept: string[];
-  runtime: 'docker' | 'host';
+  /** null: not a host project (or an unreadable project.json). */
+  runtime: RuntimeKind | null;
   /** Host runtime workspace/state (<project>/host): kept unless --delete-data. */
   hostData: { path: string; deleted: boolean } | null;
 }
@@ -51,8 +50,7 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
   const removed: string[] = [];
   const kept: UninstallResult['kept'] = [];
   const project = await readJsonIfExists(paths.projectJson, ProjectJsonSchema).catch(() => undefined);
-  const runtime = project ? runtimeOf(project) : 'docker';
-  const vols = runtime === 'docker' ? Object.values(volumeNames(projectId)) : [];
+  const runtime = project ? runtimeOf(project) : null;
   const hostDir = paths.hostDir;
   const hasHostData = await stat(hostDir).then(() => true, () => false);
 
@@ -103,7 +101,7 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
   }
   if (hasHostData && !opts.deleteData) kept.push({ path: hostDir, reason: 'host runtime workspace and state kept; `minions uninstall --delete-data` deletes them' });
   return {
-    projectId, dryRun: !!opts.dryRun, removed, kept, volumesKept: vols,
+    projectId, dryRun: !!opts.dryRun, removed, kept,
     runtime, hostData: hasHostData ? { path: hostDir, deleted: hostDeleted } : null,
   };
 }
@@ -112,6 +110,5 @@ export function formatUninstall(r: UninstallResult): string {
   const L = [`${r.dryRun ? 'Would remove' : 'Removed'} ${r.removed.length} generated file(s) for project ${r.projectId}.`];
   for (const k of r.kept) L.push(`  kept ${k.path} (${k.reason})`);
   if (r.hostData) L.push(r.hostData.deleted ? `Deleted host runtime data ${r.hostData.path}.` : `Host runtime data kept: ${r.hostData.path}.`);
-  if (r.volumesKept.length) L.push(`Data volumes kept: ${r.volumesKept.join(', ')}.`, `  To delete them later: docker volume rm ${r.volumesKept.join(' ')}`);
   return L.join('\n');
 }

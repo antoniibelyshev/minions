@@ -4,7 +4,6 @@ import { resolveChannel, type ChannelResolution, type ChannelFacts } from '../te
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';
 import type { ProjectJson } from './project.js';
 import { topicIdOf } from './registry.js';
-import { runtimeOf } from './runtime.js';
 
 /**
  * Host runtime with Telegram (task-6): the coordinator loads the minions channel server through the development channel
@@ -20,7 +19,7 @@ export async function telegramTokenStored(projectId: string): Promise<boolean> {
 /** Host-side channel facts: stored token reference and runtime. The plugin probe is left to the launch. */
 export async function hostChannelFacts(project: ProjectJson, opts: { token?: ChannelFacts['token']; probe?: ChannelFacts['probe'] } = {}): Promise<ChannelFacts> {
   const token = opts.token ?? ((await telegramTokenStored(project.projectId)) ? 'ok' : 'missing');
-  return { token, runtime: runtimeOf(project), ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
+  return { token, runtime: 'host', ...(opts.probe !== undefined ? { probe: opts.probe } : {}) };
 }
 
 /** communication.channel of a registered project, resolved on the host (prediction: the launch runs the plugin probe). */

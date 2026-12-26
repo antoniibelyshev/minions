@@ -233,9 +233,11 @@ describe('init', () => {
     expect(u.kept.map((k) => k.path)).toEqual([paths.configJson]);
     expect(existsSync(paths.composeYaml)).toBe(false);
     expect(existsSync(paths.configJson)).toBe(true);
-    expect(u.volumesKept).toEqual([]); // a host project has no Docker volumes
     expect(JSON.stringify(commandsOf(runner.mock.calls))).not.toContain('docker'); // no compose down (host-only-runtime.md B9)
-    expect(formatUninstall(u)).not.toMatch(/Container|docker volume rm/);
+    expect(formatUninstall(u).split('\n')).toEqual([
+      `Removed ${u.removed.length} generated file(s) for project ${r.plan.projectId}.`,
+      `  kept ${paths.configJson} (modified since generation)`,
+    ]);
     expect((await loadRegistry()).projects[r.plan.projectId]).toBeUndefined();
     expect(fsStatus(repo).join('\n')).toBe('');
   });
@@ -251,7 +253,6 @@ describe('init', () => {
     writeFileSync(join(runtimeDir, 'fleet-outcomes.json'), '{}'); // the host service's snapshot of the other projects
     const u = await runUninstall({ cwd: repo, deleteData: true, yes: true, runner });
     expect(existsSync(runtimeDir)).toBe(false);
-    expect(u.volumesKept).toEqual([]);
     expect(JSON.stringify(commandsOf(runner.mock.calls))).not.toContain('docker');
   });
 });

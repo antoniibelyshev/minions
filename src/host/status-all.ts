@@ -220,7 +220,7 @@ export function realStatusAllOps(): StatusAllOps {
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 /** The row error of a project set up for Docker. */
-export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports';
 
 /** The runtime column: a Docker project shows `docker (migrate)`. */
 const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);
