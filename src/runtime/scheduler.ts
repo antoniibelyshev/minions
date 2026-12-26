@@ -18,7 +18,6 @@ import { verifyApproval } from '../core/approval.js';
 import { MinionsError } from '../core/errors.js';
 import type { BuiltinLeaseRole, EvidenceRow, Lease, LeaseRole, PublicationState, RuntimeDb } from './db.js';
 import { removeLeaseFiles, type HandoffPaths } from './handoff.js';
-import { corruptRecordHint, hasOpenRun, readRunRecord, removeRunRecord } from './runner/record.js';
 import { sessionScope } from './session-scope.js';
 import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
@@ -62,8 +61,6 @@ export interface SchedulerDeps {
   billing?: Billing;
   /** Harness phase rules (docs/design/agent-runtimes.md D9); default CURRENT_PHASE. Tests inject later phases. */
   phase?: PhaseRules;
-  /** Process-harness run records (agent-runtimes D3b). Omitted: no run records are consulted (tests of other paths). */
-  runs?: RunControl;
   /**
    * Starts the local integrator (`minions work integrate`) detached after an integration was queued (local
    * integration on). Default: integrator.ts startIntegratorDetached. Tests inject one.
@@ -74,13 +71,6 @@ export interface SchedulerDeps {
   /** Links the shared node_modules into a claimed worktree (the dispatcher: shared-deps.ts). Omitted: workers install their own. */
   linkDeps?: LinkDeps;
 }
-
-/**
- * Run-record hooks of the scheduler (agent-runtimes D3b, task-14.5): `reap` (reapRun) runs before a release ends
- * the lease and may throw to refuse it; claims are refused while a lease of the task has a record that is not
- * `done`; `done` records are removed once their lease ended.
- */
-export interface RunControl { state: string; reap(leaseId: string): Promise<{ note: string | null }> }
 
 /** The worker's token total from the coordinator's task notification (`--usage`); cumulative per agent. */
 export interface UsageFlag { tokens: number; model?: string | null }
@@ -316,7 +306,6 @@ export class Scheduler {
   private readonly handoff: HandoffPaths | null;
   private readonly approvalPublicKeyFile: string;
   private readonly now: () => Date;
-  private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
   private readonly readMaturity: () => Promise<MaturityReport>;
   private readonly depsLinker: LinkDeps | undefined;
@@ -325,7 +314,6 @@ export class Scheduler {
 
   constructor(deps: SchedulerDeps) {
     this.startIntegratorFn = deps.startIntegrator ?? (() => { startIntegratorDetached({ log: join(runtimePaths().logs, 'integration', 'integrator.log'), cwd: this.layout.repo }); });
-    this.runs = deps.runs ?? null;
     this.db = deps.db; this.backlog = deps.backlog; this.config = deps.config;
     this.layout = deps.layout ?? workspaceLayout();
     this.handoff = deps.handoff ?? null;
@@ -868,7 +856,6 @@ export class Scheduler {
       throw new MinionsError('CONFLICT', `Task ${current.id} already has an active ${held.role} lease (${held.id}).`,
         'One active stage per task: wait for it, record its result, or release it.', { leaseId: held.id, role: held.role });
     }
-    await this.assertNoOpenRun(current.id);
     const sweep = isQaSweep(current);
     // A workflow assigned between stages resets the position by evidence at the head (D5); may update the status.
     const task = sweep ? current : await this.reconcileWorkflowChange(current);
@@ -1171,15 +1158,9 @@ export class Scheduler {
    * delete is logged as a `handoff-cleanup-error` event and never fails the transition.
    */
   private async cleanupLeaseFiles(leaseId: string): Promise<void> {
-    // A run that is not done keeps its scratch dir (the clone recovery still checkpoints); a done one is removed.
-    let keepScratch = false;
-    if (this.runs) {
-      keepScratch = await hasOpenRun(this.runs.state, leaseId);
-      if (!keepScratch) await removeRunRecord(this.runs.state, leaseId).catch(() => undefined);
-    }
     if (!this.handoff) return;
     let errors: string[];
-    try { errors = await removeLeaseFiles(this.handoff, leaseId, { keepScratch }); } catch (e) { errors = [(e as Error).message]; }
+    try { errors = await removeLeaseFiles(this.handoff, leaseId); } catch (e) { errors = [(e as Error).message]; }
     if (errors.length) {
       try { this.db.addEvent('handoff-cleanup-error', this.db.lease(leaseId)?.task_id ?? null, { leaseId, errors }); } catch { /* logging only */ }
     }
@@ -1196,43 +1177,20 @@ export class Scheduler {
     return lease;
   }
 
-  /**
-   * D3b re-claim gate: a task is refused while any of its leases has a run record that is not `done` (its
-   * post-exit checks must finish first), so a re-dispatched task never gets a second writer.
-   */
-  private async assertNoOpenRun(taskId: string): Promise<void> {
-    if (!this.runs) return;
-    for (const l of this.db.leases({ taskId, all: true })) {
-      if (await hasOpenRun(this.runs.state, l.id)) {
-        const corrupt = await readRunRecord(this.runs.state, l.id).then(() => null, (e: unknown) => e as Error);
-        if (corrupt) {
-          throw new MinionsError('POLICY_DENIED', `Task ${taskId} has a process run (${l.id}) whose record cannot be read (${corrupt.message.slice(0, 200)}); it counts as unfinished.`,
-            corruptRecordHint(this.runs.state, l.id), { leaseId: l.id });
-        }
-        throw new MinionsError('POLICY_DENIED', `Task ${taskId} has an unfinished process run (${l.id}): its post-exit checks must finish before the task is claimed again.`,
-          `Release ${l.id} if it is still active, or restart the coordinator (\`minions coordinator restart --recover\`), so recovery reaps it.`, { leaseId: l.id });
-      }
-    }
-  }
-
   /** Releases a lease without a result. The worktree and branch are always preserved. */
-  async release(leaseId: string, reason: string, opts: { usage?: UsageFlag } = {}): Promise<{ leaseId: string; taskId: string; worktree: string | null; branch: string | null; status: TaskStatus | null; run?: string } & Pick<RecordResponse, 'usage' | 'budget'>> {
-    let lease = await this.requireActive(leaseId);
-    // D3b: a process run is reaped (cancelled, or killed and checkpointed) before the lease ends; a failed reap
-    // refuses the release, so the lease never ends while its worker may still write.
-    const run = this.runs ? (await this.runs.reap(leaseId)).note : null;
-    if (this.runs) lease = await this.requireActive(leaseId);
+  async release(leaseId: string, reason: string, opts: { usage?: UsageFlag } = {}): Promise<{ leaseId: string; taskId: string; worktree: string | null; branch: string | null; status: TaskStatus | null } & Pick<RecordResponse, 'usage' | 'budget'>> {
+    const lease = await this.requireActive(leaseId);
     const usage = this.noteUsage(lease, undefined, opts.usage, 'release');
-    this.endLease(leaseId, 'released', { reason, ...(run ? { run } : {}) });
+    this.endLease(leaseId, 'released', { reason });
     await this.cleanupLeaseFiles(leaseId);
     let status: TaskStatus | null = null;
     try {
       status = (await this.restorePreClaim(lease)) ?? (await this.backlog.getTask(lease.task_id)).status;
-      await this.backlog.addNote(lease.task_id, `minions: ${lease.role} lease ${leaseId} released: ${reason}.${run ? ` Process run: ${run}.` : ''} Worktree kept at ${lease.worktree ?? '(none)'}.`);
+      await this.backlog.addNote(lease.task_id, `minions: ${lease.role} lease ${leaseId} released: ${reason}. Worktree kept at ${lease.worktree ?? '(none)'}.`);
     } catch (e) {
       this.db.addEvent('release-backlog-error', lease.task_id, { leaseId, error: (e as Error).message });
     }
-    return this.withBudget({ leaseId, taskId: lease.task_id, worktree: lease.worktree, branch: lease.branch, status, ...(run ? { run } : {}) }, usage);
+    return this.withBudget({ leaseId, taskId: lease.task_id, worktree: lease.worktree, branch: lease.branch, status }, usage);
   }
 
   /**

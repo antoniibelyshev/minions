@@ -1375,7 +1375,7 @@ export interface CoordinatorWrapperDeps extends RunCoordinatorDeps {
    */
   exitAfterSignal?: (code: number) => void;
   /**
-   * Startup work run once the lock is held, before claude starts (the CLI passes process-run recovery and the
+   * Startup work run once the lock is held, before claude starts (the CLI passes the usage tracking and the
    * scratch sweep). Failures are logged and never stop the coordinator. It runs inside the pre-spawn guard:
    * `stop` is aborted on a signal, and the wrapper does not wait for it after that.
    */

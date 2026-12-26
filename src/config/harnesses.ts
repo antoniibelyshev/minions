@@ -1,18 +1,15 @@
 /**
- * Harness ids and phase rules of the process runner (docs/design/agent-runtimes.md D1, D9). Every worker runs on
- * Claude Code: no config can choose another harness (REMOVED_KEYS in ./resolve.ts). What is left here is what the
- * unreachable runner (src/runtime/runner) and the claim rules still need; it goes with them.
+ * Harness ids and the claim rules by harness (docs/design/agent-runtimes.md). Every worker runs on Claude Code: no
+ * config can choose another harness (REMOVED_KEYS in ./resolve.ts), and the process runner is gone.
  */
 import type { MinionsConfig, RoleContract } from './schema.js';
 
 export const HARNESS_IDS = ['claude', 'codex'] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
-/** Wall clock per process-harness attempt when `harnesses.<id>.timeoutMinutes` is unset (D3.6). */
-export const DEFAULT_HARNESS_TIMEOUT_MINUTES = 60;
 
 /** Settings of one process harness; not in the config schema. */
-export interface ProcessHarnessConfig { models: { default: string; allowed: string[] }; timeoutMinutes?: number }
-export interface HarnessesConfig { codex?: ProcessHarnessConfig; network?: { tcpConnectPorts: number[] } }
+export interface ProcessHarnessConfig { models: { default: string; allowed: string[] } }
+export interface HarnessesConfig { codex?: ProcessHarnessConfig }
 
 export const isHarnessId = (v: unknown): v is HarnessId => typeof v === 'string' && (HARNESS_IDS as readonly string[]).includes(v);
 export const isProcessHarness = (id: HarnessId): id is 'codex' => id !== 'claude';

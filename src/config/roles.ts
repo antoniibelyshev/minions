@@ -92,7 +92,7 @@ const rolesOf = (cfg: RolesCfg): Entries => (cfg.roles ?? {}) as Entries;
 const ownEntry = <T>(obj: Record<string, T> | undefined, key: string): T | undefined => (obj && Object.hasOwn(obj, key) ? obj[key] : undefined);
 const overrideOf = (cfg: RolesCfg, name: BuiltinWorkerRole): BuiltinRoleOverride | undefined => ownEntry(rolesOf(cfg), name) as BuiltinRoleOverride | undefined;
 
-/** A role's harness. The schema has no `harness` field, so only the process runner's tests get anything but claude. */
+/** A role's harness. The schema has no `harness` field, so only the claim-rule tests get anything but claude. */
 const harnessOf = (cfg: RolesCfg, name: string): HarnessId => (ownEntry(rolesOf(cfg), name) as { harness?: HarnessId } | undefined)?.harness ?? 'claude';
 
 /** Configured project roles (not the built-in overrides), in config order. */

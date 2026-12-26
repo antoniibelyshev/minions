@@ -75,8 +75,7 @@ import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, 
 import { sharedDeps } from './shared-deps.js';
 import { workspaceLayout } from './worktree.js';
 import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
-import { reapRun, recoverRuns, type ReapDeps, type RecoverySweep } from './runner/run.js';
-import { hasOpenRun, isAlive, openRunsSync, procIdentity, withOpenRuns } from './runner/record.js';
+import { isAlive, procIdentity } from './runner/record.js';
 import { clearHold, DISPATCH_HOLDER, dispatcherLockState, readHolds, runDispatcher, type DispatchHold } from './dispatcher.js';
 import { launchWorker } from './dispatch-launch.js';
 import { liveRun, liveRunExitCode, type LiveRunReport } from './headless.js';
@@ -151,23 +150,9 @@ export const coordinatorRestartRecorder = (d: RuntimeDb) => (info: { at: string;
   d.addEvent('coordinator-restart', null, info);
 };
 
-/** reapRun in production: the real /proc, including the escapee sweep (agent-runtimes D3b). */
-const reapDeps = (): ReapDeps => ({ db: getDb(), paths: runtimePaths(), env: process.env, escapees: {} });
 const scheduler = async () => new Scheduler({
   ...(await context()), layout: workspaceLayout(), handoff: runtimePaths(),
-  runs: { state: runtimePaths().state, reap: (leaseId) => reapRun(leaseId, reapDeps()) },
 });
-
-/**
- * Restarts count process runs that are not `done` as running workers (D3b). Records whose lease already ended
- * are reaped first (the result is logged to stderr); what is left counts.
- */
-async function restartWorkers(d: RuntimeDb, o: { exceptSessions?: boolean } = {}): Promise<() => { id: string }[]> {
-  const r = await recoverRuns(reapDeps(), 'orphans');
-  logRecovery(r, (line) => process.stderr.write(line + '\n'));
-  const all = withOpenRuns(() => d.activeLeases(), runtimePaths().state); // contextResetCheck counts the same way
-  return leaseBlockers(d, all, o);
-}
 
 /** `notify enqueue --session`, else MINIONS_SESSION (a task or the general session; none records null). */
 function notifySession(explicit: string | undefined): string | null {
@@ -187,7 +172,7 @@ function notifySession(explicit: string | undefined): string | null {
 export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'lease'>, leases: () => T[], o: { exceptSessions?: boolean } = {}): () => T[] {
   // The dispatcher's workers (docs/design/autonomy.md Decision 1) are never the coordinator's: they run on without it.
   return () => leases().filter((l) => {
-    const holder = d.lease(l.id.split(' ')[0]!)?.holder;
+    const holder = d.lease(l.id)?.holder;
     return holder !== DISPATCH_HOLDER && !(o.exceptSessions && heldBySession(holder));
   });
 }
@@ -216,8 +201,7 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
   const d = getDb();
   const cfg = await getConfig();
   const paths = runtimePaths();
-  const all = withOpenRuns(() => d.activeLeases(), paths.state);
-  const leases = () => leaseBlockers(d, all, { exceptSessions: true })().map((l) => l.id);
+  const leases = () => leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true })().map((l) => l.id);
   return {
     db: d, config: cfg, now: () => new Date(), procStart: procStartTime,
     lockAlive: (l) => pidAlive(l.pid) && (!l.start || procStartTime(l.pid) === l.start),
@@ -395,11 +379,6 @@ function spawnDetachedMinions(args: string[], o: { cwd: string; log: string; env
   } finally { try { closeSync(fd); } catch { /* the child holds its own copy */ } }
 }
 
-function logRecovery(r: RecoverySweep, log: (line: string) => void): void {
-  for (const x of r.reaped) log(`minions: process run ${x.leaseId}: ${x.action}${x.note ? ` (${x.note})` : ''}`);
-  for (const e of r.errors) log(`minions: could not reap the process run of ${e.leaseId}: ${e.error}`);
-}
-
 async function readInput(file?: string, what = 'the worker result', hint = 'Pipe the JSON in, pass --result-file <path>, or (record) use --submitted.'): Promise<string> {
   if (file && file !== '-') return readFile(file, 'utf8');
   if (process.stdin.isTTY) throw new MinionsError('PRECONDITION', `Expected ${what} on stdin.`, hint);
@@ -537,7 +516,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { const running = listExperiments(d).filter((e) => !e.finishedAt); if (running.length) report.experiments = running; } catch { /* an older DB without experiments: omit */ }
   try {
-    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
+    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
   try { report.worktrees = keptWorktrees(d); } catch { /* status never fails on the worktrees */ }
@@ -855,7 +834,7 @@ export function register(program: Command): void {
       const r = o.submitted
         ? await recordSubmitted(await scheduler(), runtimePaths(), leaseId, opts)
         : await (await scheduler()).record(leaseId, await readInput(o.resultFile), opts);
-      const out = withContextReset(r, { db: getDb(), config: await getConfig(), state: runtimePaths().state });
+      const out = withContextReset(r, { db: getDb(), config: await getConfig() });
       emit(out, { json: globalOpts(cmd).json, human: (d: typeof out) => [d.message, ...(d.errors ?? []).map((e: string) => `  - ${e}`), ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
     }));
   work.command('release <leaseId>').description('Release a lease without a result (worktree is kept)')
@@ -864,8 +843,8 @@ export function register(program: Command): void {
     .option('--model <name>', 'model the worker ran on (for the USD estimate with API-key billing)')
     .action(action(async (leaseId: string, o: { reason: string; usage?: string; model?: string }, cmd: Command) => {
       requireMode('runtime');
-      const r = withContextReset(await (await scheduler()).release(leaseId, o.reason, { usage: usageFlag(o) }), { db: getDb(), config: await getConfig(), state: runtimePaths().state });
-      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [`Released ${d.leaseId} (${d.taskId}); worktree kept at ${d.worktree ?? '-'}`, ...(d.run ? [`process run: ${d.run}`] : []), ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
+      const r = withContextReset(await (await scheduler()).release(leaseId, o.reason, { usage: usageFlag(o) }), { db: getDb(), config: await getConfig() });
+      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [`Released ${d.leaseId} (${d.taskId}); worktree kept at ${d.worktree ?? '-'}`, ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
     }));
   work.command('spend').description('Spend tally and owner budget: show it, set the budget in plain language, or record usage after the fact')
     .option('--budget <amount>', 'set the budget, e.g. "5M tokens", "500k tokens per day", "$50" (API-key billing), "20 attempts"; "off" clears it')
@@ -978,7 +957,7 @@ export function register(program: Command): void {
         config: () => loadRuntimeConfig(),
         stale: staleConfigGuard({ configPath: paths.configJson }),
         stopOrphans: async () => orphanStopLines(await stopStateDirOrphans(paths.state, paths.db, ['dispatcher'])),
-        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) }, ...linkDeps }),
+        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, ...linkDeps }),
         launch: launchWorker(d, { paths, log }),
         secretValues: () => knownSecretValues(paths),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,
@@ -1210,18 +1189,11 @@ export function register(program: Command): void {
         readyWatch: wrapperReadyWatch,
         prepareStartup,
         onStart: async (c, l, stop) => {
-          // D3b: no process run of the previous session outlives it. Every record that is not done is reaped
-          // (cancel or kill, escapee sweep, wip: checkpoint) before anything else touches its scratch dir.
-          let open: string[] = [];
-          try {
-            logRecovery(await recoverRuns(reapDeps(), 'all'), l);
-            open = openRunsSync(runtimePaths().state);
-          } catch (e) { l(`minions: process-run recovery failed: ${(e as Error).message.slice(0, 300)}`); open = openRunsSync(runtimePaths().state); }
           // Coordinator token tracking (task-57.1): the previous session's last turns, from its transcript, and why it ended.
           try { completeOpenSessions({ db: getDb(), config: c }); } catch { /* best-effort */ }
           if (runtimeMode() === 'host-runtime' && c.coordinator?.sandbox !== false) startReadBlockCount(getDb());
-          // Restart/crash recovery: drop the scratch dirs of leases that ended (active ones, and unreaped runs, keep theirs).
-          await sweepScratchOnStart(getDb(), runtimePaths(), l, open);
+          // Restart/crash recovery: drop the scratch dirs of leases that ended (active ones keep theirs).
+          await sweepScratchOnStart(getDb(), runtimePaths(), l);
         },
         exitAfterSignal: (c) => process.exit(c),
       });
@@ -1234,7 +1206,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       const waitMs = parseTurnWait(o.wait);
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: true });
+      const workers = leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true });
       const r = await syncCoordinator(await getConfig(), {
         activeLeases: workers,
         recordRestart: (info) => d.setMeta('coordinator_restart', JSON.stringify(info)),
@@ -1251,12 +1223,12 @@ export function register(program: Command): void {
       requireMode('runtime');
       const waitMs = parseTurnWait(o.wait);
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: true });
+      const workers = leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true });
       if (o.detach) {
         const paths = runtimePaths();
         const s = scheduleDetachedRestart({ activeLeases: workers, drain: () => d.drain(), log: join(paths.logs, 'context-reset.log'), cwd: paths.state }, o);
         // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held, under its key.
-        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state, session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
+        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
         emit(s, { json: globalOpts(cmd).json, human: (x: typeof s) => `coordinator: ${x.action} (${x.reason})` });
         return;
       }
@@ -1287,7 +1259,7 @@ export function register(program: Command): void {
         return;
       }
       if (o.check) {
-        const c = contextResetCheck({ db: getDb(), config: await getConfig(), state: paths.state });
+        const c = contextResetCheck({ db: getDb(), config: await getConfig() });
         emit(c, { json, human: (d: typeof c) => [d.reason, ...(d.steps ?? []).map((x, i) => `  ${i + 1}. ${x}`)].join('\n') });
         return;
       }
@@ -1388,7 +1360,7 @@ export function register(program: Command): void {
       }
       const { json, dryRun } = globalOpts(cmd);
       const d = getDb();
-      const workers = dryRun ? withOpenRuns(() => d.activeLeases(), runtimePaths().state) : await restartWorkers(d);
+      const workers = dryRun ? () => d.activeLeases() : leaseBlockers(d, () => d.activeLeases());
       const r = await liveRun(claudeArgs, { cwd: o.cwd, keepDir: o.keepDir, dryRun }, {
         activeLeases: workers, method: runtimeAuthMethod(), paths: runtimePaths(), log: (line) => process.stderr.write(line + '\n'),
       });
@@ -1515,13 +1487,8 @@ export function register(program: Command): void {
       resetRuntimeHandles();
       // The restored leases have no worker here, and `coordinator restart` refuses while any is active.
       const s = r.restoredActiveLeases.length ? await scheduler().catch(() => null) : null;
-      const state = runtimePaths().state;
-      const rel = await releaseRestoredLeases(getDb(), s ? (id, why) => s.release(id, why) : null, undefined, (id) => hasOpenRun(state, id));
+      const rel = await releaseRestoredLeases(getDb(), s ? (id, why) => s.release(id, why) : null);
       for (const f of rel.failed) r.warnings.push(`Lease ${f.leaseId} was ended directly in the DB (${f.error}); check its task's backlog status.`);
-      for (const k of rel.kept) {
-        r.warnings.push(`Lease ${k.leaseId} stays active: it has an unfinished process run and its release failed (${k.error}). `
-          + `Run \`minions work release ${k.leaseId} --reason restored\` once that is fixed (or \`minions coordinator restart --recover\`).`);
-      }
       const out = { ...r, releasedLeases: rel.released };
       emit(out, { json: globalOpts(cmd).json, human: (d: typeof out) => [`Restored ${d.restored.files} files from a backup of ${d.restored.createdAt} (schema ${d.restored.schemaVersion}).`,
         ...(d.previous ? [`Previous state moved to ${d.previous}`] : []), ...(d.releasedLeases.length ? [`Released restored lease(s): ${d.releasedLeases.join(', ')}`] : []),

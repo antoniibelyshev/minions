@@ -1,6 +1,6 @@
 // Process harnesses at run time (docs/design/agent-runtimes.md D1, D9): `harness` in the brief, the phase rules at claim,
 // and the lease that records its harness, which the phase 1 producer cap counts by. No loaded config can name a process
-// harness; these set one behind validateConfig, for the unreachable runner.
+// harness; these set one behind validateConfig, for the claim rules.
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { PHASE_RULES } from '../../src/config/harnesses.js';

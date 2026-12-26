@@ -38,8 +38,7 @@ export function writeProjectFacts(configJson: string): void {
 }
 
 /**
- * Whether this host has the Linux /proc the runtime's process code reads. Container-only code (the process runner and
- * its recovery, the session supervisor, the integrator's verify group) identifies processes and the host by /proc
+ * Whether this host has the Linux /proc the runtime's process code reads. Container-only code (the session supervisor, the integrator's verify group) identifies processes and the host by /proc
  * (boot id, start times) and fails closed without it; the runtime always runs in the Linux container. Tests of those
  * paths skip on the macOS host gate (task-105) until the host runtime has a ps-based view (docs/design/host-runtime.md).
  */

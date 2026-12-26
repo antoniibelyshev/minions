@@ -459,7 +459,7 @@ export const MinionsConfigSchema = z.object({
   }).optional(),
 }).strict();
 
-/** `harnesses` is not in the schema, so no loaded config has it; only the unreachable process runner still reads it. */
+/** `harnesses` is not in the schema, so no loaded config has it; only the claim rules (./harnesses.ts) still read it. */
 export type MinionsConfig = z.infer<typeof MinionsConfigSchema> & { harnesses?: HarnessesConfig };
 
 export function configJsonSchema(): Record<string, unknown> {
