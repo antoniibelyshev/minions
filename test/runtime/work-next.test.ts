@@ -60,8 +60,42 @@ describe('work next: runnable stages from the stage machine', () => {
     await e.sched.claim('task-1');
     const n = await e.sched.next();
     expect(n.runnable).toEqual([]);
-    expect(n.waiting).toEqual([]);
-    expect(n.message).toBe('Nothing runnable: no ready task and no task waiting for its next stage.');
+    expect(n.waiting).toEqual([expect.objectContaining({ taskId: 'task-3', role: 'engineer', waitingOn: 'dependency-blocked', blockedOn: ['task-4'], why: 'dependency-blocked: task-4 (blocked)' })]);
+    expect(n.message).toBe('Nothing runnable: 1 stage(s) waiting (dependency-blocked).');
+    expect(n.stall).toBeNull(); // task-1 runs
+  });
+
+  it('stall: every ready task waits on a blocked or cancelled task, also through a ready one', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', status: 'blocked' });
+    e.backlog.add({ id: 'task-2', status: 'cancelled' });
+    e.backlog.add({ id: 'task-3', dependencies: ['task-1'] });
+    e.backlog.add({ id: 'task-4', dependencies: ['task-3', 'task-2'] });
+    e.backlog.add({ id: 'task-5', authorized: false }); // cannot start anyway
+    const n = await e.sched.next();
+    expect(n.stall).toEqual([{ taskId: 'task-1', status: 'blocked', blocks: ['task-3', 'task-4'] }, { taskId: 'task-2', status: 'cancelled', blocks: ['task-4'] }]);
+    expect(n.waiting.map((w) => [w.taskId, w.blockedOn])).toEqual([['task-3', ['task-1']], ['task-4', ['task-1', 'task-2']]]);
+    e.backlog.add({ id: 'task-6' }); // runnable
+    expect((await e.sched.next()).stall).toBeNull();
+  });
+
+  it.each(['implementing', 'reviewing', 'merging', 'awaiting-human'] as const)('no stall while a dependency is %s', async (status) => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', status });
+    e.backlog.add({ id: 'task-2', status: 'blocked' });
+    e.backlog.add({ id: 'task-3', dependencies: ['task-1'] });
+    e.backlog.add({ id: 'task-4', dependencies: ['task-1', 'task-2'] });
+    const n = await e.sched.next();
+    expect(n.stall).toBeNull();
+    expect(n.waiting.filter((w) => w.waitingOn === 'dependency-blocked').map((w) => w.taskId)).toEqual(['task-4']);
+  });
+
+  it('no stall is reported while starts are paused', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1', status: 'blocked' });
+    e.backlog.add({ id: 'task-2', dependencies: ['task-1'] });
+    e.db.setPaused({ starts: true });
+    expect((await e.sched.next()).stall).toBeNull();
   });
 
   it('orders tasks under way before new ones, then by priority', async () => {
