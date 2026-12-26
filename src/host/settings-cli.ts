@@ -21,6 +21,7 @@ import { emit, redact } from '../core/output.js';
 import { readJson } from '../core/fsutil.js';
 import { openBacklog } from '../backlog/factory.js';
 import { validateConfig } from '../config/resolve.js';
+import type { MinionsConfig } from '../config/schema.js';
 import { withControl } from '../runtime/control.js';
 import { recordObservation } from '../runtime/observation.js';
 import { formatFileTask, recordFileTask, reportToOf } from '../runtime/file-task.js';
@@ -201,6 +202,29 @@ async function maybeRestart(project: ProjectJson, o: SetOptions, deps: SettingsA
   return restartCoordinator(project, deps.runtime);
 }
 
+// ---------------------------------------------------------------- `minions auth telegram` follow-up
+
+export interface AutoOffer { configured: MinionsConfig['communication']['channel']; offered: boolean; switched: boolean; hint: string | null; result?: SetResult }
+
+/**
+ * After a bot token is stored: when communication.channel is explicitly "terminal", offer (default yes) to switch to
+ * "auto" through the same code path as `minions settings set communication.channel auto`. Without a terminal
+ * (--stdin, no TTY, --json) only a hint is returned. Never restarts the coordinator.
+ */
+export async function offerAutoChannel(project: ProjectJson, o: { interactive: boolean; confirm?: (q: string) => Promise<boolean> }): Promise<AutoOffer> {
+  const eff = await loadEffectiveConfig(project).catch(() => null);
+  const configured = eff?.config.communication.channel ?? 'terminal';
+  if (configured !== 'terminal') return { configured, offered: false, switched: false, hint: null };
+  const hint = 'communication.channel is "terminal", so the stored token is not used: run `minions settings set communication.channel auto` (Telegram when a token is stored) to use it.';
+  if (!o.interactive || !o.confirm) return { configured, offered: false, switched: false, hint };
+  if (!(await o.confirm('communication.channel is "terminal". Switch to "auto" (Telegram whenever a bot token is stored)? (Y/n)'))) {
+    return { configured, offered: true, switched: false, hint };
+  }
+  const result = await applySetting(await loadSettingsContext(project), 'communication.channel', 'auto', { restart: false },
+    { runtime: defaultSettingsRuntime, confirm: async () => null });
+  return { configured, offered: true, switched: result.written, hint: null, result };
+}
+
 // ---------------------------------------------------------------- output
 
 export function formatList(views: SettingView[]): string {
@@ -379,7 +403,7 @@ export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = fals
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
   const repo = runtimePaths().repo;
   const base = facts.baseBranch;
-  const ref = `${facts.checkout ? 'refs/remotes/minions' : 'refs/heads'}/${base}`;
+  const ref = `refs/remotes/minions/${base}`;
   let sha = o.sha?.trim().toLowerCase();
   if (!sha) {
     sha = (await revParse(repo, ref)) ?? undefined;

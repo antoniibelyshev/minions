@@ -12,7 +12,6 @@ import { deliverDue, type GatewayDeps } from '../../src/runtime/gateway.js';
 import { claimWithBrief, submissionPath, submitResult, type HandoffPaths } from '../../src/runtime/handoff.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { enqueue } from '../../src/runtime/outbox.js';
-import { redactSecrets } from '../../src/runtime/runner/run.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import { grantedEnvValues, knownSecretValues } from '../../src/runtime/secrets.js';
 import { defaults } from '../helpers.js';
@@ -50,13 +49,12 @@ describe('maskValues', () => {
     expect(maskValues('x éééé y', ['éééé'])).toEqual({ text: 'x [REDACTED] y', masked: 1 });
   });
 
-  it('keeps JSON valid when a value needing escapes sits inside a string; redactSecrets uses it', () => {
+  it('keeps JSON valid when a value needing escapes sits inside a string', () => {
     const v = canary(true);
     const doc = { summary: `used ${v}`, findings: ['token: abc', `b64 ${b64(v)}`] };
     const r = maskJsonText(JSON.stringify(doc), [v]);
     expect(r.masked).toBe(2);
     expect(JSON.parse(r.text)).toEqual({ summary: 'used [REDACTED]', findings: ['token: [REDACTED]', 'b64 [REDACTED]'] });
-    expect(redactSecrets(JSON.stringify(doc), [v])).toBe(r.text);
   });
 });
 

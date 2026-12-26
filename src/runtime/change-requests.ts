@@ -152,15 +152,15 @@ export function markChangeRequest(db: RuntimeDb, id: string, status: string, det
 const PUBLISH_NOTE = 'Recorded only: nothing was pushed. The owner approves it with one tap in Telegram (the host publisher bot), which pushes exactly this commit; never say it was published until the request is `applied`.';
 
 /** The runtime's project.json (beside config.json): the base branch and the sanitized origin URL the host recorded at setup. */
-export function runtimeProjectFacts(configJson: string = runtimePaths().configJson): { baseBranch: string | null; remoteUrl: string | null; checkout?: boolean; repoPath?: string; gitCommonDir?: string } {
+export function runtimeProjectFacts(configJson: string = runtimePaths().configJson): { baseBranch: string | null; remoteUrl: string | null; repoPath: string; gitCommonDir: string } {
   try {
-    const v = JSON.parse(readFileSync(join(dirname(configJson), 'project.json'), 'utf8')) as { baseBranch?: unknown; remoteUrl?: unknown; layout?: unknown; repoPath?: unknown; gitCommonDir?: unknown };
+    const v = JSON.parse(readFileSync(join(dirname(configJson), 'project.json'), 'utf8')) as { baseBranch?: unknown; remoteUrl?: unknown; repoPath?: unknown; gitCommonDir?: unknown };
     return {
       baseBranch: typeof v.baseBranch === 'string' && BRANCH_RE.test(v.baseBranch) ? v.baseBranch : null,
       remoteUrl: typeof v.remoteUrl === 'string' && v.remoteUrl ? v.remoteUrl : null,
-      ...(v.layout === 'checkout' ? { checkout: true, repoPath: String(v.repoPath ?? ''), gitCommonDir: String(v.gitCommonDir ?? '') } : {}),
+      repoPath: String(v.repoPath ?? ''), gitCommonDir: String(v.gitCommonDir ?? ''),
     };
-  } catch { return { baseBranch: null, remoteUrl: null }; }
+  } catch { return { baseBranch: null, remoteUrl: null, repoPath: '', gitCommonDir: '' }; }
 }
 
 export const NO_REMOTE_MESSAGE = 'Publishing is unavailable: this project has no git remote (origin), so there is nowhere to push.';

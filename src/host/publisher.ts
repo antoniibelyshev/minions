@@ -8,8 +8,8 @@
 //   the credential store), never materialized into a project's secrets, never mounted, and under the host runtime's
 //   sandbox read deny. Only this process polls the bot, so only it sees the button presses.
 // - A press counts only from the owner (`telegram.owner` in `minions defaults`, a numeric user id Telegram itself puts
-//   on every update) in the chat the questions go to: General of the bound group (general.ts), or the owner's private
-//   chat while no group is bound. Anything else is dropped without a reply. Forwarded messages never
+//   on every update) in the chat the questions go to: the server's telegram-hub topic, or the owner's private
+//   chat with the publisher's own bot. Anything else is dropped without a reply. Forwarded messages never
 //   count as commands.
 // - The buttons carry only a random nonce. The nonce maps to a prompt this process stored (state.json, 0600, under the
 //   data root): project, base, the exact SHA, the mode and the commit count, all computed here from git when the prompt
@@ -21,7 +21,7 @@
 //   for the task and full head this process stored when it asked.
 //
 // Commands to the bot (owner only): /publish <project> (ask now for the agents' current base), /publish (list the
-// projects), /help. While a forum group is bound the same poll also feeds the projects' topics (topic-hub.ts).
+// projects), /help. On telegram-hub also the fleet commands (general.ts).
 // The loop polls the projects' open requests every POLL_REQUESTS_MS between long polls.
 import { randomBytes } from 'node:crypto';
 import { stat } from 'node:fs/promises';
@@ -34,7 +34,7 @@ import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import { hostRuntimePaths, projectPaths, publisherPaths } from '../core/paths.js';
 import { OWNER_APPROVED, publishPayloadOf, quotedReason, requestSummary, UPGRADE_NEXT, type ChangeRequestView } from '../runtime/change-requests.js';
-import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type BotApiOptions, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
+import { BotApi, OffsetFile, isForwarded, nextOffset, oneLine, retryAfterMs, type Fetch, type InlineKeyboard, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { loadDefaults } from './auth.js';
 import { publisherOnHub, readPublisherToken } from './credentials.js';
 import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
@@ -50,10 +50,10 @@ import { parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { sleepPass } from './sleep.js';
 import { updatePass } from './update-pass.js';
-import { fileTasksPass, fleetPass } from './fleet-pass.js';
+import { fileTasksPass, fleetPass, type FleetCollection } from './fleet-pass.js';
+import { fleetWatchPass } from './fleet-watch.js';
 import { readRuntime, tickReads, type TickReads } from './tick-reads.js';
-import { HUB_UPDATES, TopicHub, socketPathProblem } from './topic-hub.js';
-import { GENERAL_MENU, GeneralBot, handleGeneral, here, hereGroup } from './general.js';
+import { GENERAL_MENU, handleGeneral } from './general.js';
 import { approvalPass, approvalText, realApprovalDeps, signAndQueue, waitingApprovals, type ApprovalDeps } from './approval-pass.js';
 
 /** How often the open publish requests of every project are read (between long polls). */
@@ -149,7 +149,7 @@ export const fileStateStore: StateStore = {
 // ---------------------------------------------------------------- per-project operations
 
 /** `project`: the project.json loaded by this pass's projects() (realOps reads it from here; a new pass reloads it). */
-export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; sleeping?: boolean; intake?: boolean; topicId?: number; project?: ProjectJson }
+export interface PublisherProject { projectId: string; name: string; repoPath: string; baseBranch: string; autostart?: boolean; sleeping?: boolean; intake?: boolean; project?: ProjectJson }
 
 /** What the publisher does to a project; the real implementation reaches the runtime and git, tests fake it. */
 export interface PublisherOps {
@@ -224,7 +224,7 @@ export function findProject<P extends { projectId: string; name: string }>(proje
 export interface PublisherCoreOptions {
   bot: PublisherBot;
   ownerId: number;
-  /** Where questions go and presses count: the bound group (its General topic), or HUB_CHAT on telegram-hub; default the owner's private chat. */
+  /** Where questions go and presses count: HUB_CHAT on telegram-hub; default the owner's private chat. */
   chat?: number;
   ops: PublisherOps;
   /** Merge approvals: signing and the runtime (tests fake them). */
@@ -264,7 +264,7 @@ export class PublisherCore {
   }
 
   /**
-   * After the chat changed (`/here`, or the group was unbound): the open questions are dropped, and the next pass asks the
+   * After the chat changed (the server moved to telegram-hub): the open questions are dropped, and the next pass asks the
    * coordinators' requests and merges again here. A press that a crash interrupted stays, so it is never repeated.
    */
   async moveQuestions(): Promise<void> {
@@ -632,7 +632,7 @@ export function realOps(): PublisherOps {
       const out: PublisherProject[] = [];
       for (const [id, entry] of Object.entries((await loadRegistry()).projects)) {
         const pj = await loadProjectJson(id).catch(() => null);
-        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.sleeping ? { sleeping: true } : {}), ...(entry.intake ? { intake: true } : {}), ...(entry.topicId ? { topicId: entry.topicId } : {}), project: pj });
+        if (pj) out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, baseBranch: pj.baseBranch, ...(entry.autostart ? { autostart: true } : {}), ...(entry.sleeping ? { sleeping: true } : {}), ...(entry.intake ? { intake: true } : {}), project: pj });
       }
       return out;
     },
@@ -726,15 +726,21 @@ export async function openObservations(p: PublisherProject, h: Exec, reads?: Tic
   return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r?.kind === 'observation' && r.status === 'proposed' && r.payload?.via !== 'terminal');
 }
 
+export interface FiledTask { id: string; status?: string; description?: string }
+/** `backlog create` of one observation in the target runtime, as an idea; `created: false`: the key's earlier task. */
+export async function createObservation(ih: Exec, o: { key: string; title: string; labels: string[]; provenance?: string }, description: string): Promise<{ created: boolean; task: FiledTask }> {
+  const r = await inRuntime<{ created?: boolean; task?: Partial<FiledTask> }>(ih, ['minions', 'backlog', 'create', '--key', o.key, '--title', o.title,
+    ...o.labels.flatMap((l) => ['--label', l]), '--status', 'idea', ...(o.provenance ? ['--provenance', o.provenance] : []), '--description-file', '-'], 'backlog create', description);
+  if (typeof r.task?.id !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
+  return { created: r.created !== false, task: r.task as FiledTask };
+}
+
 /** Files one request into the intake project (idempotent by the key), marks it applied and acks in the source thread. */
 export async function fileObservation(source: PublisherProject, sh: Exec, intake: PublisherProject, ih: Exec, r: ChangeRequestView): Promise<string> {
   const bundle = typeof r.payload.bundle === 'string' && r.payload.bundle ? r.payload.bundle : `Observation: ${r.reason ?? '(no text)'}`;
   const label = displayText(source.name).replace(/[,\s]+/g, '-');
-  const created = await inRuntime<{ task?: { id?: string } }>(ih, ['minions', 'backlog', 'create', '--key', `obs-${source.projectId.slice(0, 8)}-${r.id}`,
-    '--title', `Observation from ${label}: ${oneLine(displayText(r.reason ?? 'no text'), 80)}`, '--label', 'observation', '--label', `source:${label}`,
-    '--status', 'idea', '--description-file', '-'], 'backlog create', bundle);
-  const taskId = created.task?.id;
-  if (typeof taskId !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
+  const { task: { id: taskId } } = await createObservation(ih, { key: `obs-${source.projectId.slice(0, 8)}-${r.id}`,
+    title: `Observation from ${label}: ${oneLine(displayText(r.reason ?? 'no text'), 80)}`, labels: ['observation', `source:${label}`] }, bundle);
   await markIn(sh, r.id, 'applied', `filed as ${taskId} in ${intake.name}`);
   if (r.payload.reportTo === undefined) await ackIn(sh, r.id, `Filed as ${taskId} in ${intake.name}`).catch(() => undefined);
   return taskId;
@@ -772,8 +778,11 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
   };
 }
 
+/** The hourly status collection, shared by the two fleet passes. */
+const fleetCollection: FleetCollection = {};
+
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(), startPass, observationPass(), fileTasksPass(), fleetPass(), approvalPass(), updatePass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(), startPass, observationPass(), fileTasksPass(), fleetPass({}, fleetCollection), fleetWatchPass(fleetCollection), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {
@@ -834,7 +843,7 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
       if (cliChanged()) { log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
       let credError: string | null = null;
       const cred = await readPublisherToken().catch((e: unknown) => { credError = redact((e as Error).message); return null; });
-      const { owner, group } = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram ?? {};
+      const owner = (await loadDefaults().catch(() => ({} as Awaited<ReturnType<typeof loadDefaults>>))).telegram?.owner;
       const onHub = !!cred && !!parseHubCredential(cred.token); // paired there: no owner id needed
       if (!cred || (!owner && !onHub)) {
         const why = credError ?? (!cred ? 'no publisher bot token (`minions auth publisher`)' : 'no owner id (`minions defaults set telegram.owner <id>`)');
@@ -846,35 +855,24 @@ export async function runPublisher(o: RunPublisherOptions = {}): Promise<number>
         continue;
       }
       offLogged = null;
-      const ended = new AbortController();
-      const code = await serve({ ended: ended.signal, token: cred.token, botId: cred.botId, ownerId: owner ? Number(owner) : -1, group: group ? Number(group) : null, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, queue, cliChanged, beat }).finally(() => ended.abort());
+      const code = await serve({ token: cred.token, botId: cred.botId, ownerId: owner ? Number(owner) : -1, log, sleep, signal: o.signal, fetch: o.fetch, ops, passes, queue, cliChanged, beat });
       if (code !== null) return code;
     }
   } finally { release(); }
 }
 
 async function serve(o: {
-  /** Aborts when this call has returned. */
-  ended: AbortSignal;
-  token: string; botId: string; ownerId: number; group: number | null; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
+  token: string; botId: string; ownerId: number; log: (l: string) => void; sleep: (ms: number, s?: AbortSignal) => Promise<void>; signal?: AbortSignal; fetch?: Fetch;
   ops: PublisherOps; passes: readonly ProjectPass[]; queue: BackgroundQueue; cliChanged: () => boolean; beat: (state: Heartbeat['state'], detail: string, botId: string | null, projects?: Heartbeat['projects']) => Promise<void>;
 }): Promise<number | null> {
   if (parseHubCredential(o.token)) return serveOnHub(o);
-  const problem = o.group === null ? null : socketPathProblem();
-  if (problem) { o.log(`publisher: not started: ${problem}`); await o.beat('error', problem, o.botId); return 1; }
-  const bot: BotApiOptions = {
+  return poll(o, new BotApi({
     token: o.token, fetch: o.fetch, sleep: o.sleep,
     errors: {
       auth: { message: 'The publisher bot token was rejected by Telegram (revoked or mistyped).', hint: 'Store it again with `minions auth publisher`.' },
       conflict: { message: 'Another process polls the publisher bot (Telegram getUpdates 409 Conflict), or a webhook is set.', hint: 'Stop the other publisher (another minions home on this or another machine), or remove the webhook.' },
     },
-  };
-  const api = new BotApi(bot);
-  const hub = o.group === null ? null : new TopicHub({ group: o.group, ownerId: o.ownerId, log: o.log, token: o.token, fetch: o.fetch,
-    sleep: o.sleep,
-    tell: (chat, topic, text) => api.call('sendMessage', { chat_id: chat, message_thread_id: topic, text }) });
-  for (const s of [o.ended, o.signal]) s?.addEventListener('abort', () => hub?.stop(), { once: true });
-  try { return await poll(o, api, hub, hub ? new GeneralBot(bot, hub) : api); } finally { await hub?.close(); }
+  }));
 }
 
 /** What differs between serving on the publisher's own bot and on telegram-hub. */
@@ -882,10 +880,8 @@ interface Transport {
   core: PublisherCore;
   /** The heartbeat's detail while it runs. */
   detail(): string;
-  /** False: the stored credential or group changed, so it is served again from the start. */
-  current(): Promise<boolean>;
-  /** Before the project passes. */
-  listen?(): Promise<void>;
+  /** False: the stored credential changed, so it is served again from the start. */
+  current?(): Promise<boolean>;
   /** One long poll, and the handling of what it brought. */
   receive(): Promise<void>;
   /** Added to a rejected credential's heartbeat. */
@@ -905,9 +901,8 @@ async function serveLoop(o: Parameters<typeof serve>[0], t: Transport): Promise<
   for (;;) {
     if (o.signal?.aborted) return 0;
     if (o.cliChanged()) { o.log('publisher: the installed CLI changed; exiting for a restart on the new version'); return PUBLISHER_RESTART_EXIT_CODE; }
-    if (!(await t.current())) return null;
+    if (t.current && !(await t.current())) return null;
     try {
-      await t.listen?.();
       // Also while Telegram or the hub is down: the teams are started and watched from here.
       if (Date.now() >= nextScan) {
         const projects = await o.ops.projects();
@@ -932,38 +927,28 @@ async function serveLoop(o: Parameters<typeof serve>[0], t: Transport): Promise<
   }
 }
 
-async function poll(o: Parameters<typeof serve>[0], api: BotApi, hub: TopicHub | null, bot: BotApi): Promise<number | null> {
-  const core = new PublisherCore({ bot, ownerId: o.ownerId, chat: o.group ?? undefined, ops: o.ops, log: o.log });
+async function poll(o: Parameters<typeof serve>[0], api: BotApi): Promise<number | null> {
+  const core = new PublisherCore({ bot: api, ownerId: o.ownerId, ops: o.ops, log: o.log });
   const offsetFile = new OffsetFile(publisherPaths().offsetJson, o.botId);
   let offset = await offsetFile.load().catch(() => undefined);
-  await api.setMyCommands(hub ? GENERAL_MENU : [{ command: 'publish', description: 'Publish a project now: /publish <project>' }, { command: 'help', description: 'What this bot does' }]).catch(() => undefined);
+  await api.setMyCommands([{ command: 'publish', description: 'Publish a project now: /publish <project>' }, { command: 'help', description: 'What this bot does' }]).catch(() => undefined);
   await core.moveQuestions();
   o.log(`publisher: serving bot ${o.botId} for owner ${o.ownerId}`);
   return serveLoop(o, {
     core,
-    detail: () => `bot ${o.botId}${hub?.warning ? `; ${hub.warning}` : ''}`,
-    // `/here`, `defaults unset telegram.group` or a migrated group: served again from the start.
-    current: async () => (await loadDefaults().then((d) => (d.telegram?.group ? Number(d.telegram.group) : null), () => o.group)) === o.group,
-    listen: async () => { await hub?.listen(); },
+    detail: () => `bot ${o.botId}`,
     conflictWaitMs: 60_000,
     maxBackoffMs: 120_000,
     receive: async () => {
-      const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: hub ? HUB_UPDATES : ['message', 'callback_query'], signal: o.signal });
-      // The projects' updates are on disk before the offset moves; when that fails, Telegram sends them again.
-      const split = hub ? await hub.accept(updates) : { publisher: updates, general: [] };
+      const updates = await api.getUpdates({ offset, timeoutSecs: LONG_POLL_SECS, allowed: ['message', 'callback_query'], signal: o.signal });
       const next = nextOffset(offset, updates);
       if (next !== offset) { offset = next; await offsetFile.save(offset!); } // saved before handling: a crash never replays a press
-      const failed = (u: TelegramUpdate) => (e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`);
-      for (const u of split.general) await handleGeneral(u, { core, queue: o.queue, api: bot, here: () => here(api, o.botId, u.message!.chat!.id) }).catch(failed(u));
-      for (const u of split.publisher) {
-        const group = hub ? null : hereGroup(u, o.ownerId);
-        await (group === null ? core.handleUpdate(u) : here(api, o.botId, group).then((text) => api.sendMessage(group, text))).catch(failed(u));
-      }
+      for (const u of updates) await core.handleUpdate(u).catch((e: unknown) => o.log(`publisher: update ${u.update_id}: ${redact((e as Error).message)}`));
     },
   });
 }
 
-/** The same loop on telegram-hub: the hub owns the bot and the topics, so nothing is routed here (server-hub.ts). */
+/** The same loop on telegram-hub: the hub owns the bot and the topics (server-hub.ts). */
 async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null> {
   const hub = new HubClient({ ...parseHubCredential(o.token)!, consumer: HUB_SERVER_CONSUMER, fetch: o.fetch as typeof fetch | undefined });
   const bot = new HubBot(hub);
@@ -984,7 +969,7 @@ async function serveOnHub(o: Parameters<typeof serve>[0]): Promise<number | null
         await hub.ack([e.id]); // before handling: a crash never replays a tap
         const u = hubUpdate(e, o.ownerId);
         if (!u) continue;
-        await (u.callback_query ? bot.tap(() => core.handleUpdate(u)) : handleGeneral(u, { core, queue: o.queue, api: null }))
+        await (u.callback_query ? bot.tap(() => core.handleUpdate(u)) : handleGeneral(u, { core, queue: o.queue }))
           .catch((err: unknown) => o.log(`publisher: hub event ${e.id}: ${redact((err as Error).message)}`));
       }
     },

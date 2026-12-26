@@ -2,6 +2,7 @@
 // gate-sandbox.test.ts.
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostHardening } from '../../src/runtime/coordinator.js';
+import { ownerCheckout } from '../helpers.js';
 
 const git = vi.hoisted(() => ({ common: '/o/repo/.git' }));
 vi.mock('../../src/runtime/git-hardening.js', async (original) => ({ ...await original<object>(), gateGit: async (_cwd: string, args: string[]) =>
@@ -9,7 +10,7 @@ vi.mock('../../src/runtime/git-hardening.js', async (original) => ({ ...await or
 const { seatbeltGate } = await import('../../src/runtime/gate-sandbox.js');
 
 const W = '/m/projects/p/host/workspace';
-const h: HostHardening = { home: '/h', workspace: W, state: '/m/projects/p/host/state', secretsDir: '/m/projects/p/secrets', credentialsDir: '/m/credentials', projectDir: '/m/projects/p', hostRoot: '/m', readable: ['/h/.nvm'] };
+const h: HostHardening = { home: '/h', workspace: W, state: '/m/projects/p/host/state', secretsDir: '/m/projects/p/secrets', credentialsDir: '/m/credentials', projectDir: '/m/projects/p', hostRoot: '/m', readable: ['/h/.nvm'], checkout: ownerCheckout() };
 const dirs = { repo: `${W}/repo`, dir: `${W}/integration`, runDir: '/m/projects/p/host/state/run/integration' };
 const gate = (code: number, stderr = '') => seatbeltGate({ hardening: () => h, exec: async () => ({ code, stdout: '', stderr }) })(dirs);
 afterEach(() => { git.common = '/o/repo/.git'; vi.unstubAllEnvs(); });
@@ -34,6 +35,16 @@ it('writes only the worktree and run directories; denies secrets, the data root 
   const order = [at('(deny file-read*', '/h/.ssh', '/m', '/m/credentials'), at('(allow file-read*', '/h/.nvm'), at('(deny file-read*', '/o/repo', '/o/second'), at('(allow file-read* (subpath', '/o/repo/.git', dirs.dir, ...run)];
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(lines[order[2]!]).not.toContain(W);
+});
+
+it('lets a gate read the Rust toolchain store and the npm cache but not write them', async () => {
+  const g = await gate(0);
+  if ('problem' in g) throw new Error(g.problem);
+  const lines = g.argv[2]!.split('\n');
+  for (const store of ['rust', 'npm']) {
+    const naming = lines.filter((l) => l.includes(`"/m/projects/p/host/${store}"`)).map((l) => l.split(' (')[0]);
+    expect(naming).toEqual(['(deny file-write*', '(allow file-read*']);
+  }
 });
 
 it('gives no command prefix when the profile cannot be applied or the owner\'s working tree is unknown', async () => {

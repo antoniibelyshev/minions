@@ -58,7 +58,7 @@ const REPO: Repo = {
 const withMaturity = (m: NonNullable<NonNullable<MinionsConfig['testing']>['maturity']>) => ({ ...defaults(), testing: { maturity: m } });
 const table = async (cfg = defaults(), repo = REPO) => {
   useRepo(repo);
-  return Object.fromEntries((await maturityReport('/repo', cfg, NOW)).components.map((c) => [c.name, `${c.class} ${c.source} ${c.tasks.length}`]));
+  return Object.fromEntries((await maturityReport('/repo', cfg, NOW, { shared: null, landed: null })).components.map((c) => [c.name, `${c.class} ${c.source} ${c.tasks.length}`]));
 };
 
 describe('maturityReport', () => {

@@ -53,7 +53,7 @@ describe('protectedStatePath', () => {
   });
 
   it('leaves the worktree, the scratch dir and the host tool caches open', () => {
-    for (const p of [join(worktree, 'src', 'a.ts'), 'src/a.ts', join(state, 'cache', 'tmp', 'leases', 'lease-1', 'r.json'), join(state, 'cache', 'npm', 'x'), `${state}ful/x`]) {
+    for (const p of [join(worktree, 'src', 'a.ts'), 'src/a.ts', join(state, 'cache', 'tmp', 'leases', 'lease-1', 'r.json'), join(state, 'cache', 'npm', 'x'), join(state, 'cache', 'artifacts', 'task-1', 'fix.patch'), `${state}ful/x`]) {
       expect(protectedStatePath(p, worktree, host)).toBe(false);
     }
   });
@@ -361,7 +361,8 @@ describe("every work subcommand but brief and submit is the coordinator's", () =
   const subs = work.commands.flatMap((c) => [c.name(), ...c.aliases()]);
 
   it('the program has every coordinator-only verb', () => {
-    for (const v of COORDINATOR_ONLY_WORK_VERBS) expect(subs).toContain(v);
+    // `work run` left the program (smaller-minions R2); the hook keeps refusing it until the runner goes (R1).
+    for (const v of COORDINATOR_ONLY_WORK_VERBS.filter((x) => x !== 'run')) expect(subs).toContain(v);
   });
 
   it('a subagent is refused each of them (bare, by full path with a leading option, after cd); the coordinator is not', () => {
@@ -474,7 +475,7 @@ describe('coordinator settings (container): Edit denies for the state only minio
     const deny = containerStateDenies('/state');
     expect(deny).toEqual(expect.arrayContaining(['Edit(//state/minions.db)', 'Edit(//state/minions.db-*)', 'Edit(//state/backlog/**)', 'Edit(//state/briefs/**)', 'Edit(//state/results/**)', 'Edit(//state/run/**)']));
     expect(deny.some((r) => r.includes('notes'))).toBe(false);
-    const s = coordinatorSettings(defaults(), { host: null, auth: 'login' }) as { permissions: { deny: string[] } };
+    const s = coordinatorSettings(defaults(), { host: null }) as { permissions: { deny: string[] } };
     expect(s.permissions.deny).toEqual(expect.arrayContaining(containerStateDenies(runtimePaths().state)));
   });
 });

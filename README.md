@@ -6,6 +6,8 @@ A small Claude Code development team for your Git project. A **coordinator** tak
 
 [minions-chess-bot](https://github.com/antoniibelyshev/minions-chess-bot): a Rust chess engine with NNUE evaluation, a self-play training loop, an Elo harness and a web UI. It plays at about 2600 Elo (approximate) and was built in 35 tasks over two weeks. The team now plans its own next steps from standing goals.
 
+[mailmind](https://github.com/antoniibelyshev/mailmind): a Python tool that reads your Gmail read-only, triages mail with Claude, and sends alerts, digests and answers to questions over a Telegram bot. Built by the team in about four weeks, from the first commit to a working background service.
+
 ## Install
 
 Requires macOS (Linux is not supported for now), git, Node.js 22.13+, tmux, the Claude Code CLI, Backlog.md and a Claude account ([runtime tools](docs/guide.md#the-runtime)). Telegram is optional: without it you talk to the team in the terminal.

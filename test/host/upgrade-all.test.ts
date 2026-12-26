@@ -62,6 +62,14 @@ describe('upgrade of every project', () => {
     expect(formatFleetUpgrade(r)).toContain('Upgrade: 3 upgraded.');
   });
 
+  it('names the derived files a project kept, also when its upgrade failed', async () => {
+    const { f } = ops([proj('a', 'alpha'), proj('b', 'beta')], {
+      a: result('a', { warnings: ['x.md is kept'] }), b: result('b', { ok: false, steps: [step('workspace', 'failed', 'disk full')], warnings: ['y.md is kept'] }),
+    });
+    const text = formatFleetUpgrade(await runFleetUpgrade(f));
+    expect(text).toContain('alpha (a): upgraded (done)\n  ! x.md is kept\nbeta (b): failed at workspace: disk full\n  ! y.md is kept');
+  });
+
   it('one failure does not stop the rest; failed carries the step and message; exit is failure', async () => {
     const thrown = new MinionsError('INTERNAL', 'Upgrade failed while regenerating the host runtime shims: EACCES', undefined, {
       steps: [step('preflight', 'done'), step('pause', 'done'), step('drain', 'done'), step('shim', 'failed', 'EACCES')],

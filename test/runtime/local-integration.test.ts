@@ -54,7 +54,7 @@ async function approveTask(env: Env, id: string, file = `${id}.txt`, content = `
 function integrate(env: LocalEnv) {
   const deps: IntegratorDeps = {
     db: env.db, repo: env.layout.repo,
-    integrationDir: join(env.root, 'integration'), runDir: join(env.root, 'run', 'integration'), logDir: join(env.root, 'logs', 'integration'),
+    integrationDir: join(env.root, 'integration'), runDir: join(env.root, 'run', 'integration'), rustStore: join(env.root, 'rust'), npmStore: join(env.root, 'npm'), logDir: join(env.root, 'logs', 'integration'),
     team: { agentsDir: env.root, gate: async () => ({ argv: [] }) },
     config: () => env.config, env: { PATH: process.env.PATH },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
@@ -112,7 +112,7 @@ describe('repair hand-back', () => {
     expect(integ!.findings.join('\n')).toMatch(/integration conflict: .*shared\.txt/);
     expect(integ!.findings.join('\n')).toContain(B);
     expect(integ!.findings.join('\n')).toContain(head);
-    expect(integ!.nextAction).toMatch(/Merge main into the branch, fix the conflicts/);
+    expect(integ!.nextAction).toContain(`Merge main (\`git merge ${B}\`) into the branch, fix the conflicts`);
 
     // The whole loop (from local-integration-qa): the engineer merges main, the new head is re-approved, queued and lands.
     gitSync(eng.worktree, 'merge', '-q', '-X', 'ours', '-m', 'merge main', 'main');

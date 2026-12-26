@@ -20,11 +20,10 @@ Who holds which secret, and when:
 | - | - | - | - |
 | Owner secrets `<NAME>` | `<project>/secrets/env/<NAME>`, dir 0700, file 0600 (`owner-secrets.ts`) | The worker's `claude` of a granted role, and from there its Bash children and unsandboxed hooks (`dispatch-launch.ts:154-157`: `cfg.env`, then `secretEnv`, then `workerEnv`) | From launch to lease end |
 | Claude login token (login method) | `<project>/secrets/<headless token file>` | Every worker's `claude` and every headless coordinator session (`credentialEnv`, `headless.ts:95`) as `CLAUDE_CODE_OAUTH_TOKEN` | Process lifetime |
-| Claude API key (key methods) | `<project>/secrets/anthropic-api-key` | Nobody: `apiKeyHelper` (`cat <file>`) runs unsandboxed when Claude Code needs it | On demand |
 | Telegram bot token | `<project>/secrets/telegram-bot-token` | The channel server / gateway only | Process lifetime |
 
-- **Readers of the values:** the dispatcher (unsandboxed, `secretEnv` at each launch), the host CLI, the
-  apiKeyHelper. Coordinator sessions never hold owner secrets (`sessions.ts` `SESSION_ENV_ALLOW`).
+- **Readers of the values:** the dispatcher (unsandboxed, `secretEnv` at each launch), the host CLI.
+  Coordinator sessions never hold owner secrets (`sessions.ts` `SESSION_ENV_ALLOW`).
 - **Claude Code scrubs its own credential from Bash.** Measured in this worker: `CLAUDE_CODE_OAUTH_TOKEN` is absent
   from the Bash env but present in the parent `claude` process env. Owner secrets are not scrubbed (they are meant for
   the worker's commands).

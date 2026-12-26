@@ -3,17 +3,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { autostartPass, realAutostartDeps, type AutostartDeps } from '../../src/host/autostart.js';
 import { backgroundQueue, runProjectPasses, type PublisherCore, type PublisherProject } from '../../src/host/publisher.js';
-import { loadRegistry, saveRegistry, setAutostart, setTopic } from '../../src/host/registry.js';
+import { loadRegistry, saveRegistry, setAutostart, updateRegistry } from '../../src/host/registry.js';
 import { withHome } from './fixtures.js';
 
 const A: PublisherProject = { projectId: 'a', name: 'shop', repoPath: '/repo/shop', baseBranch: 'main', autostart: true };
 describe('team watch', () => {
   const MIN = 60_000;
-  const S: PublisherProject = { ...A, topicId: 11 };
 
   /** One pass a minute; `up` is what each start leaves behind. Everything told in General is in `told`. */
   function team(over: Partial<AutostartDeps> = {}) {
-    const t = { live: false, unknown: false, up: false, minute: 0, starts: [] as number[], told: [] as string[], sendFails: false, project: S };
+    const t = { live: false, unknown: false, up: false, minute: 0, starts: [] as number[], told: [] as string[], sendFails: false, project: A };
     const logs: string[] = [];
     const publisher = { notify: async (text: string) => { if (t.sendFails) throw new Error('telegram is down'); t.told.push(text); } } as unknown as PublisherCore;
     const pass = autostartPass({
@@ -27,10 +26,10 @@ describe('team watch', () => {
     return Object.assign(t, { minutes, logs });
   }
 
-  it('after a reboot restarts a hub project (no topic) and a bound-group project; an unmarked one stays down', async () => {
+  it('after a reboot restarts the marked projects; an unmarked one stays down', async () => {
     const layout = { layout: 'checkout' } as PublisherProject['project'];
-    const hub: PublisherProject = { ...A, project: layout };
-    const bound: PublisherProject = { projectId: 'b', name: 'blog', repoPath: '/repo/blog', baseBranch: 'main', autostart: true, topicId: 11, project: layout };
+    const shop: PublisherProject = { ...A, project: layout };
+    const blog: PublisherProject = { projectId: 'b', name: 'blog', repoPath: '/repo/blog', baseBranch: 'main', autostart: true, project: layout };
     const asleep: PublisherProject = { ...A, projectId: 'c', name: 'notes', autostart: undefined, project: layout };
     const live = new Set<string>();
     const starts: string[] = [];
@@ -41,7 +40,7 @@ describe('team watch', () => {
         runState: async (p) => ({ state: live.has(p.projectId) ? 'running' : 'stopped' }), now: () => minute * MIN, startsDetached: async () => true,
         start: async (p) => { starts.push(p.name); live.add(p.projectId); return { ok: true, detail: 'started' }; },
       });
-      for (let i = 0; i < 5; i++, minute++) await runProjectPasses([hub, bound, asleep], [pass], { publisher: null, log: () => undefined });
+      for (let i = 0; i < 5; i++, minute++) await runProjectPasses([shop, blog, asleep], [pass], { publisher: null, log: () => undefined });
     };
     await boot();
     expect(starts).toEqual(['shop', 'blog']);
@@ -89,10 +88,10 @@ describe('team watch', () => {
     t.live = false;
     await t.minutes(30);
     expect([t.starts.length, t.told.length]).toEqual([6, 2]);
-    t.project = { ...S, autostart: undefined };
+    t.project = { ...A, autostart: undefined };
     await t.minutes(30);
     expect(t.starts).toHaveLength(6); // asleep: not started
-    t.project = S;
+    t.project = A;
     await t.minutes(30);
     expect(t.starts).toHaveLength(9);
   });
@@ -106,7 +105,7 @@ describe('team watch', () => {
     expect(t.told).toHaveLength(1);
   });
 
-  it('skips a project without Telegram with one log line: no start, no notice; it is started once it has a topic', async () => {
+  it('skips a project without Telegram with one log line: no start, no notice; it is started once it has one', async () => {
     let telegram = false;
     const t = team({ startsDetached: async () => telegram });
     t.up = true;
@@ -126,10 +125,10 @@ describe('team watch', () => {
     queue.add(() => new Promise((r) => { open = r; }));
     const pass = autostartPass({ runState: async () => ({ state: 'stopped' }), now: () => t.minute * MIN, start: async () => { t.starts.push(t.minute); return { ok: true, detail: '' }; } });
     const run = (p: PublisherProject) => runProjectPasses([p], [pass], { publisher: null, log: () => undefined, queue });
-    await run(S);
+    await run(A);
     t.minute = 1;
-    await run(S);
-    await run({ ...S, autostart: undefined });
+    await run(A);
+    await run({ ...A, autostart: undefined });
     open();
     await vi.waitFor(() => expect(queue.busy()).toBe(false));
     expect(t.starts).toEqual([]);
@@ -139,7 +138,7 @@ describe('team watch', () => {
     const h = withHome();
     try {
       await saveRegistry({ version: 1, projects: { a: { gitCommonDir: '/repo/shop/.git', repoPath: '/repo/shop', visibility: 'private' } } });
-      expect(await realAutostartDeps().start(S)).toMatchObject({ asleep: true });
+      expect(await realAutostartDeps().start(A)).toMatchObject({ asleep: true });
     } finally { h.cleanup(); }
   });
 });
@@ -153,9 +152,9 @@ describe('registry writes', () => {
       vi.resetModules(); // a second copy of the module shares nothing with the first but the files, as another process
       const other = await import('../../src/host/registry.js');
       expect(other.setAutostart).not.toBe(setAutostart);
-      await Promise.all(ids.flatMap((id, i) => [setTopic(id, i + 1), other.setAutostart(id, true)]));
+      await Promise.all(ids.flatMap((id, i) => [updateRegistry((r) => { r.projects[id]!.repoPath = `/moved/${i}`; return r; }), other.setAutostart(id, true)]));
       await setAutostart('missing', true); // unregistered: no entry is invented
-      expect(Object.values((await loadRegistry()).projects).map((e) => [e.topicId, e.autostart])).toEqual(ids.map((_, i) => [i + 1, true]));
+      expect(Object.values((await loadRegistry()).projects).map((e) => [e.repoPath, e.autostart])).toEqual(ids.map((_, i) => [`/moved/${i}`, true]));
     } finally { h.cleanup(); }
   });
 });

@@ -15,7 +15,7 @@ branch must be **deterministic and done by the runtime**, with no coordinator st
 
 Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host gate, self-update trigger),
 [bootstrap.md](autonomy.md#removed-designs) ("CI-gated auto-merge", "Base update and derived approval"),
-[agent-runtimes.md](agent-runtimes.md) (D3b process runs, reap rules), [cli-surface.md](cli-surface.md).
+[agent-runtimes.md](agent-runtimes.md) (how a worker runs), [cli-surface.md](cli-surface.md).
 
 ## Summary (for Telegram)
 

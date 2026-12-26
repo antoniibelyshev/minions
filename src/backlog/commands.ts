@@ -5,6 +5,7 @@ import { validateConfig } from '../config/resolve.js';
 import { workflowNames } from '../config/workflows.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
+import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
@@ -16,8 +17,8 @@ import { MemoryIdempotencyStore, openBacklog } from './factory.js';
 import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 import { withControl } from '../runtime/control.js';
+import { listArtifacts } from '../runtime/artifacts.js';
 import { runtimePaths } from '../runtime/paths.js';
-import { runtimeProjectFacts } from '../runtime/change-requests.js';
 import { maturityReport } from '../runtime/maturity.js';
 import { teamRecord } from '../runtime/team-base.js';
 import { BRANCH_PREFIX, workspaceLayout } from '../runtime/worktree.js';
@@ -290,11 +291,14 @@ export function register(program: Command): void {
       emit({ tasks: projectTasks(tasks, fields) }, { json: globalOpts(cmd).json, human: () => lines(tasks) });
     }));
 
-  bl.command('show <id>').description('Show one task, with its notes (the most recent ~8 KB)')
+  bl.command('show <id>').description('Show one task, with its notes (the most recent ~8 KB) and the files its workers left in its artifacts dir')
     .action(action(async (id: string, _opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const { backlog } = await open();
-      emit(scrubTask(await backlog.getTask(id)), { json: globalOpts(cmd).json, human: detail });
+      const task = scrubTask(await backlog.getTask(id));
+      const artifacts = await listArtifacts(runtimePaths(), task.id);
+      emit({ ...task, ...(artifacts.length ? { artifacts } : {}) }, { json: globalOpts(cmd).json,
+        human: (t) => [detail(t), ...(artifacts.length ? ['', 'artifacts:', ...artifacts.map(displayText)] : [])].join('\n') });
     }));
 
   bl.command('create').description('Create a task (idempotent by --key)')
@@ -528,7 +532,7 @@ export function register(program: Command): void {
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const { cfg, backlog } = await open();
-      const report = await maturityReport(workspaceLayout().repo, cfg, new Date(), runtimeProjectFacts().checkout ? teamRecord(requireGoalsDb()) : null);
+      const report = await maturityReport(workspaceLayout().repo, cfg, new Date(), teamRecord(requireGoalsDb()));
       // Branch -> task id from the backlog; a branch no task records keeps its name.
       const ids = new Map((await backlog.listTasks()).map((t) => [t.branch, t.id]));
       const components = report.components.map((c) => ({ ...c, tasks: c.tasks.map((b) => ids.get(BRANCH_PREFIX + b) ?? b) }));

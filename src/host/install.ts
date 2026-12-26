@@ -2,7 +2,7 @@
 import { botLabel } from '../telegram/hub-client.js';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { can } from '../config/capabilities.js';
 import { toMode } from '../config/modes.js';
@@ -15,7 +15,7 @@ import { VERSION } from '../core/version.js';
 import { generatePlugin } from '../plugin/generate.js';
 import { GOALS_FILE, GOALS_MAX_BYTES } from '../runtime/goals.js';
 import { HOST_GIT, discover, type Discovery } from './discovery.js';
-import { authOf, ensureSecretsDir, isKeyAuth, loadDefaults, resolveOnPath, summarize, type AuthSummary, type ClaudeAuth } from './auth.js';
+import { authOf, ensureSecretsDir, loadDefaults, summarize, type AuthSummary } from './auth.js';
 import {
   backendLabel, loadCredentialRefs, provisionTelegramToken,
   type CredentialsJson, type Fetch, type TelegramProvisionResult,
@@ -55,6 +55,22 @@ export const loadManifest = async (projectId: string): Promise<Manifest | undefi
 
 async function fileHash(path: string): Promise<string | undefined> {
   try { return sha256(await readFile(path)); } catch { return undefined; }
+}
+
+/**
+ * The runtime's copies of config the owner keeps elsewhere: goals.md, config.json (the merged config layers) and
+ * project.json (from the project record). They always follow their source: an edit belongs there, and a kept old
+ * copy would make the team plan from old goals or run with old permissions (task-333). A file under plugin/ is
+ * different: it has no other place for an edit, so an edited one is kept and reported.
+ */
+const runtimeCopies = (runtimeDir: string) => new Set(['config.json', 'project.json', GOALS_FILE].map((f) => join(runtimeDir, f)));
+
+/** Keeps the content of a runtime copy that is not what minions recorded; returns the backup's path. */
+async function backupCopy(projectId: string, path: string): Promise<string> {
+  const data = await readFile(path);
+  const file = join(projectPaths(projectId).backupsDir, `${basename(path)}.${sha256(data).slice(0, 12)}`);
+  await atomicWrite(file, data, { mode: 0o600 });
+  return file;
 }
 
 /** Undo journal steps in reverse; only touches files whose content is still what we wrote. */
@@ -143,8 +159,6 @@ export interface InitOptions {
    */
   reconfigure?: boolean;
   runner?: Runner;
-  /** Wizard: whether `central` is on PATH (default: PATH lookup, never executed). */
-  centralOnPath?: boolean;
   /** Telegram Bot API client for token verification (tests). */
   fetch?: Fetch;
 }
@@ -242,7 +256,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   // The mode: the existing configuration's (a rerun), else --mode, else asked first; never a default.
   let mode: Mode | undefined = existingRaw && !opts.configFile && !reconfigure ? existingMode : opts.mode;
   if (existingRaw && !opts.configFile && !reconfigure && opts.mode && opts.mode !== existingMode) {
-    warnings.push(`--mode ${opts.mode} ignored: the existing configuration uses ${existingMode}; change it with \`minions mode set ${opts.mode}\`.`);
+    warnings.push(`--mode ${opts.mode} ignored: the existing configuration uses ${existingMode}; change the keys it decides one by one with \`minions settings set\` (sensitivePaths and coordinator.sessions: edit the project config).`);
   }
   if (!mode && interactive) mode = await askMode(opts.io!, reconfigure ? existingMode : undefined);
   if (!mode && opts.configFile) {
@@ -258,7 +272,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   if (prevProject) requireHostProject(prevProject);
   const runtime: RuntimeKind = 'host';
   warnings.push(`${HOST_RUNTIME_SHORT}`);
-  let claudeAuth: ClaudeAuth | undefined = prevProject?.claudeAuth ?? defaults.claudeAuth;
+  // A default of a removed key method is ignored: a new project uses the login.
+  const claudeAuth = prevProject?.claudeAuth ?? (defaults.claudeAuth?.method === 'login' ? defaults.claudeAuth : undefined);
   const gitIdentity = { name: defaults.git?.name ?? discovery.git.userName ?? '', email: defaults.git?.email ?? discovery.git.userEmail ?? '' };
   let config!: MinionsConfig;
   if (existingRaw && !opts.configFile) {
@@ -277,13 +292,11 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   if (!existingRaw || opts.configFile || reconfigure) {
     const r = await runWizard({
       discovery, projectId, mode, visibility: reconfigure ? visibility ?? config.visibility : visibility, configFile: opts.configFile,
-      yes: !interactive, io: opts.io, runtime, gitIdentity: defaults.git,
-      auth: { default: claudeAuth, centralOnPath: opts.centralOnPath ?? !!(await resolveOnPath('central')) },
+      yes: !interactive, io: opts.io, gitIdentity: defaults.git,
       ...(reconfigure ? { existing: config } : {}),
     });
     if (reconfigure) notes.splice(notes.indexOf(`Reusing existing configuration ${existingFile}.`), 1, `Reconfigured ${existingFile} (previous values were the defaults).`);
     config = r.config;
-    claudeAuth = r.claudeAuth ?? claudeAuth;
     notes.push(...r.notes);
   }
   config = validateConfig({ ...config, projectId }, 'install');
@@ -319,7 +332,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   const cleanup = () => rm(staging, { recursive: true, force: true });
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: 'host' });
     for (const f of await walkFiles(staging)) add(join(paths.pluginDir, relative(staging, f)), await readFile(f));
   } catch (e) { await cleanup(); throw e; }
 
@@ -332,6 +345,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
 
   const manifest = await loadManifest(projectId);
   const inManifest = new Map((manifest?.files ?? []).map((f) => [f.path, f.sha256]));
+  const copies = runtimeCopies(paths.runtimeDir);
   const writes: PlannedWrite[] = [];
   for (const d of desired) {
     const want = sha256(d.content);
@@ -341,7 +355,10 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     let note = d.note;
     if (cur === undefined) action = 'create';
     else if (cur === want) action = recorded === want ? 'unchanged' : 'adopt';
-    else if (recorded === undefined) {
+    else if (copies.has(d.path)) {
+      action = 'update';
+      if (recorded !== cur) note = 'differs from what minions recorded; replaced from its source, a backup is kept';
+    } else if (recorded === undefined) {
       const explicit = d.path === repoPaths(repoPath).configJson && sharedConfigDesired && (identity.replacesSharedId || opts.configFile || reconfigure);
       action = explicit ? 'update' : 'conflict';
       note = explicit ? 'explicitly requested (--new-identity/--config/reconfigure)' : 'exists and is not owned by minions; not overwritten';
@@ -363,7 +380,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     if (wanted.has(p) || p === sharedPath || rolePrompts.has(resolve(p))) continue;
     const cur = await fileHash(p);
     if (cur === undefined) continue;
-    writes.push(cur === h ? { path: p, action: 'remove', inRepo: isInside(p, repoPath) }
+    writes.push(cur === h || copies.has(p) ? { path: p, action: 'remove', inRepo: isInside(p, repoPath) }
       : { path: p, action: 'drift', inRepo: isInside(p, repoPath), note: 'no longer generated but edited; left in place' });
   }
 
@@ -386,14 +403,12 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     externalSetup: [
       'Host runtime: tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
       `Agents work in git worktrees of this repository under ${hostRuntimePaths(projectId).workspace}; finished work lands on minions/${project.baseBranch}, and your ${project.baseBranch} follows when that is safe.`,
-      isKeyAuth(authOf(project))
-        ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
-        : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
+      'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
       'The coordinator gets the Claude Code sandbox (Bash writes limited to the workspace/state, credential directories unreadable); sandboxed commands run without prompts. For fully unattended work set `coordinator.permissionMode bypassPermissions` (and optionally `coordinator.sandbox false`) in your local config.',
     ],
     notes, warnings,
     gitIdentity: config.git.identity,
-    claudeAuth: summarize(authOf(project), paths.secretsDir, runtime),
+    claudeAuth: summarize(authOf(project), runtime),
     runtime,
     discovery,
   };
@@ -418,12 +433,14 @@ async function apply(prep: Prepared): Promise<ApplyResult> {
   const result: ApplyResult = { written: [], removed: [], unchanged: 0, skipped: [] };
   const oldManifest = new Map((prep.manifest?.files ?? []).map((f) => [f.path, f.sha256]));
   const newManifest = new Map<string, string>();
+  const copies = runtimeCopies(paths.runtimeDir);
 
   try {
     await saveJournal();
     for (const w of plan.writes) {
       if (w.action === 'create' || w.action === 'update') {
         const data = content.get(w.path)!;
+        if (w.action === 'update' && copies.has(w.path) && oldManifest.get(w.path) !== await fileHash(w.path)) await backupCopy(plan.projectId, w.path);
         const backup = w.action === 'update' ? (await readFile(w.path)).toString('base64') : undefined;
         journal.steps.push({ kind: w.action, path: w.path, sha256: w.sha256, ...(backup !== undefined ? { backup } : {}) });
         await saveJournal();
@@ -432,6 +449,7 @@ async function apply(prep: Prepared): Promise<ApplyResult> {
         newManifest.set(w.path, w.sha256!);
       } else if (w.action === 'remove') {
         const prev = await readFile(w.path);
+        if (copies.has(w.path) && oldManifest.get(w.path) !== sha256(prev)) await backupCopy(plan.projectId, w.path);
         journal.steps.push({ kind: 'remove', path: w.path, sha256: sha256(prev), backup: prev.toString('base64') });
         await saveJournal();
         await rm(w.path, { force: true });
@@ -486,11 +504,14 @@ async function readGoalsSource(project: Pick<ProjectJson, 'visibility' | 'repoPa
   try { return (await readFile(goalsSourcePath(project))).subarray(0, GOALS_MAX_BYTES); } catch { return null; }
 }
 
-/** Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. */
+/**
+ * Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. A refused
+ * project gets here only through `doctor`: its plugin was generated for Docker, so it is compared with that.
+ */
 async function renderPlugin(pluginDir: string, effective: MinionsConfig, project: ProjectJson): Promise<[string, Buffer][]> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) ?? 'docker' });
     const out: [string, Buffer][] = [];
     for (const f of await walkFiles(staging)) out.push([join(pluginDir, relative(staging, f)), await readFile(f)]);
     return out;
@@ -504,8 +525,9 @@ async function renderPlugin(pluginDir: string, effective: MinionsConfig, project
  * plugin directory the container mounts follows the installed package (task-46: before, only
  * `minions init` wrote the plugin, and an upgrade left it stale). Files are replaced one by one
  * (atomic rename inside the directory), never the directory itself, so the bind mount sees them.
- * Files edited by the user (hash ≠ manifest) are not replaced; a warning is returned. Plugin files
- * the package no longer generates are removed when unchanged since generation.
+ * Plugin files edited by the user (hash ≠ manifest) are not replaced; a warning is returned. The runtime copies
+ * (runtimeCopies) are always replaced, with a backup and a warning when they are not what minions recorded.
+ * Plugin files the package no longer generates are removed when unchanged since generation.
  */
 export async function refreshDerived(project: ProjectJson, effective: MinionsConfig): Promise<string[]> {
   const paths = projectPaths(project.projectId);
@@ -520,11 +542,14 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
     ...(goals ? [[goalsCopy, goals] as [string, Buffer]] : []),
     ...plugin,
   ];
+  const copies = runtimeCopies(paths.runtimeDir);
   let changed = false;
   // The owner removed the goals file: so does the runtime's copy.
-  if (!goals && await fileHash(goalsCopy) !== undefined) {
-    await rm(goalsCopy, { force: true });
+  const oldGoals = goals ? undefined : await fileHash(goalsCopy);
+  if (oldGoals !== undefined) {
     const i = manifest.files.findIndex((f) => f.path === goalsCopy);
+    if (manifest.files[i]?.sha256 !== oldGoals) warnings.push(`${goalsCopy} was not what minions recorded; removed, because your goals file is gone (backup: ${await backupCopy(project.projectId, goalsCopy)}).`);
+    await rm(goalsCopy, { force: true });
     if (i >= 0) manifest.files.splice(i, 1);
     changed = true;
   }
@@ -532,9 +557,16 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
     const want = sha256(data);
     const cur = await fileHash(path);
     const entry = manifest.files.find((f) => f.path === path);
-    if (cur === want) continue;
-    if (cur !== undefined && entry?.sha256 !== cur) { warnings.push(`${path} was edited since generation; using it as is.`); continue; }
-    await atomicWrite(path, data);
+    // Already right, but the manifest may not say so (a run that stopped before it wrote the manifest, or two runs at
+    // once): record it, or the next change of the source would take this file for an edited one.
+    if (cur === want && entry?.sha256 === want) continue;
+    if (cur !== want) {
+      if (cur !== undefined && entry?.sha256 !== cur) {
+        if (!copies.has(path)) { warnings.push(`${path} was edited since generation and is kept as it is; to get the generated version, delete it and run \`minions upgrade\`.`); continue; }
+        warnings.push(`${path} was not what minions recorded; replaced from its source (backup: ${await backupCopy(project.projectId, path)}).`);
+      }
+      await atomicWrite(path, data);
+    }
     if (entry) entry.sha256 = want; else manifest.files.push({ path, sha256: want, owner: 'minions' });
     changed = true;
   }
@@ -543,7 +575,7 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
   for (const entry of [...manifest.files]) {
     if (!isInside(entry.path, paths.pluginDir) || wanted.has(entry.path)) continue;
     const cur = await fileHash(entry.path);
-    if (cur !== undefined && cur !== entry.sha256) { warnings.push(`${entry.path} is no longer generated but was edited; left in place.`); continue; }
+    if (cur !== undefined && cur !== entry.sha256) { warnings.push(`${entry.path} is no longer generated but was edited; left in place. Delete it if you do not need it.`); continue; }
     if (cur !== undefined) await rm(entry.path, { force: true });
     manifest.files.splice(manifest.files.indexOf(entry), 1);
     changed = true;
@@ -568,6 +600,8 @@ export interface PluginCheck {
   missing: string[];
   /** Files on disk the installed package does not generate. */
   extra: string[];
+  /** Of `differs` and `extra`: edited since minions generated them, so a refresh keeps them. */
+  edited: string[];
   matches: boolean;
 }
 
@@ -583,7 +617,11 @@ export async function checkPlugin(project: ProjectJson, effective: MinionsConfig
   }
   const wanted = new Set(plugin.map(([p]) => p));
   const extra = (await exists(dir) ? await walkFiles(dir) : []).filter((p) => !wanted.has(p)).map((p) => relative(dir, p));
-  return { dir, files: plugin.length, differs, missing, extra, matches: !differs.length && !missing.length && !extra.length };
+  const recorded = new Map(((await loadManifest(project.projectId))?.files ?? []).map((f) => [f.path, f.sha256]));
+  const edited: string[] = [];
+  for (const p of differs) if (recorded.get(join(dir, p)) !== await fileHash(join(dir, p))) edited.push(p);
+  for (const p of extra) if (recorded.has(join(dir, p)) && recorded.get(join(dir, p)) !== await fileHash(join(dir, p))) edited.push(p);
+  return { dir, files: plugin.length, differs, missing, extra, edited, matches: !differs.length && !missing.length && !extra.length };
 }
 
 /** One line on how the plugin differs from what the installed package generates; null when it matches. */
@@ -667,7 +705,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     const applied = await apply(prep);
     // After a move of the owner's repository its worktrees still name the old place.
     if (opts.attach) await run('git', [...HOST_GIT, 'worktree', 'repair'], { cwd: plan.repoPath, allowFailure: true, timeoutMs: 60_000 });
-    // The secrets directory holds the Claude key copy and the token copies.
+    // The secrets directory holds the token copies.
     await ensureSecretsDir(plan.projectId);
     // `minions setup` runs the Telegram step itself after the plan is applied.
     const telegram = opts.skipIntegrations ? undefined : await offerTelegramToken(opts, plan);
@@ -676,9 +714,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       nextSteps: [
         'Run `minions start` in this repository.',
         'Host runtime: agents run as your macOS user without Docker (see the warning above).',
-        prep.plan.claudeAuth.method === 'login'
-          ? 'The first start prepares the host runtime workspace and opens the coordinator with your existing Claude Code login.'
-          : 'The first start provisions the Claude key, prepares the host runtime workspace, and opens the coordinator.',
+        'The first start prepares the host runtime workspace and opens the coordinator with your existing Claude Code login.',
         'Run `minions doctor` to check readiness at any time.',
       ],
     };
@@ -697,7 +733,7 @@ export function formatPlan(plan: InitResult['plan']): string {
   L.push('', `Git identity for agent commits: ${plan.gitIdentity.name} <${plan.gitIdentity.email}>`);
   L.push('Agent runtime: host');
   L.push(`Verification commands (run by the agents in the host runtime workspace): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
-  L.push(`Claude authorization: ${plan.claudeAuth.method}${plan.claudeAuth.preset ? ` (${plan.claudeAuth.preset})` : ''}: ${plan.claudeAuth.source}`);
+  L.push(`Claude authorization: ${plan.claudeAuth.method}: ${plan.claudeAuth.source}`);
   L.push(`Communication: ${plan.communication.channel}${plan.communication.channel === 'telegram' ? ' (terminal stays available; restart-required changes)'
     : plan.communication.channel === 'auto' ? ' (Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal)' : ''}`);
   L.push('', 'Unavailable in v0.1:');

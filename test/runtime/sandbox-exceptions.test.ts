@@ -7,15 +7,15 @@ import { coordinatorSettings, sshPatterns } from '../../src/runtime/coordinator.
 import { ownerOnlyKey } from '../../src/runtime/control.js';
 import { sandboxExceptionGuidance } from '../../src/plugin/generate.js';
 import { preSshHook, sshFormProblem } from '../../src/runtime/hooks.js';
-import { defaults } from '../helpers.js';
+import { defaults, ownerCheckout } from '../helpers.js';
 
-const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
 const withHosts = (sshHosts?: string[], sandbox?: boolean): MinionsConfig => ({ ...defaults(), coordinator: { ...defaults().coordinator, sshHosts, ...(sandbox === undefined ? {} : { sandbox }) } });
 type Settings = { permissions: { allow: string[] }; sandbox?: { excludedCommands?: string[] } };
 
 describe('coordinator.sshHosts', () => {
   it('excludes ssh/scp/rsync to each host from the sandbox and allows them', () => {
-    const s = coordinatorSettings(withHosts(['me@10.0.0.1']), { auth: 'login', host }) as Settings;
+    const s = coordinatorSettings(withHosts(['me@10.0.0.1']), { host }) as Settings;
     const h = 'me@10.0.0.1';
     const patterns = [`ssh ${h}`, `ssh ${h} *`, ...['scp', 'rsync'].flatMap((p) => [`${p} * ${h}:/*`, `${p} * ${h}:~/*`, `${p} ${h}:/* *`, `${p} ${h}:~/* *`, `${p} * ${h}:/* *`, `${p} * ${h}:~/* *`])];
     // A trailing `:*` is Claude Code's legacy prefix syntax (the * is not a wildcard there).
@@ -26,11 +26,11 @@ describe('coordinator.sshHosts', () => {
   });
 
   it('nothing without hosts, in the container, or with the sandbox off', () => {
-    const none = coordinatorSettings(withHosts(), { auth: 'login', host }) as Settings;
+    const none = coordinatorSettings(withHosts(), { host }) as Settings;
     expect(none.sandbox?.excludedCommands).toBeUndefined();
-    const container = coordinatorSettings(withHosts(['h']), { auth: 'login', host: null }) as Settings;
+    const container = coordinatorSettings(withHosts(['h']), { host: null }) as Settings;
     expect(container.permissions.allow.some((a) => a.startsWith('Bash(ssh'))).toBe(false);
-    const off = coordinatorSettings(withHosts(['h'], false), { auth: 'login', host }) as Settings;
+    const off = coordinatorSettings(withHosts(['h'], false), { host }) as Settings;
     expect(off.sandbox).toBeUndefined();
     expect(off.permissions.allow.some((a) => a.startsWith('Bash(ssh'))).toBe(false);
   });
@@ -45,7 +45,7 @@ describe('coordinator.sshHosts', () => {
 
   it('unsandboxedCommands: excluded and allowed like the SSH patterns; plain patterns only; owner only', () => {
     const cfg = { ...withHosts(['me@h']), coordinator: { ...withHosts(['me@h']).coordinator, unsandboxedCommands: ['uv run python -m training.train *'] } };
-    const s = coordinatorSettings(cfg, { auth: 'login', host }) as Settings;
+    const s = coordinatorSettings(cfg, { host }) as Settings;
     expect(s.sandbox?.excludedCommands).toEqual([...sshPatterns(['me@h']), 'uv run python -m training.train *']);
     expect(s.permissions.allow).toContain('Bash(uv run python -m training.train *)');
     const v = (p: string) => () => validateConfig({ ...defaults(), coordinator: { ...defaults().coordinator, unsandboxedCommands: [p] } });
@@ -66,7 +66,7 @@ describe('coordinator.sshHosts', () => {
 describe('coordinator.allowedDomains', () => {
   it('adds the owner\'s hosts to the sandbox network list; host names only; owner only', () => {
     const cfg: MinionsConfig = { ...defaults(), coordinator: { ...defaults().coordinator, allowedDomains: ['crates.io', '*.pythonhosted.org'] } };
-    const s = coordinatorSettings(cfg, { auth: 'login', host }) as { sandbox: { network: { allowedDomains: string[] } } };
+    const s = coordinatorSettings(cfg, { host }) as { sandbox: { network: { allowedDomains: string[] } } };
     expect(s.sandbox.network.allowedDomains).toEqual(['registry.npmjs.org', 'crates.io', '*.pythonhosted.org']);
     const v = (d: string) => () => validateConfig({ ...defaults(), coordinator: { ...defaults().coordinator, allowedDomains: [d] } });
     for (const bad of ['*', 'localhost', 'crates.io/x', 'a b.com', '*.', 'evil.com:22']) expect(v(bad), bad).toThrow();

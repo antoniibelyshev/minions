@@ -17,7 +17,6 @@ import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir } from '../core/paths.js';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import { checkTelegramCredential } from '../telegram/hub-client.js';
-import { topicIdOf } from '../host/registry.js';
 import { resolveChannel, type ChannelFacts } from '../telegram/channel.js';
 import {
   hostChannelServerProbe, MINIONS_CHANNEL_SPEC, MINIONS_TELEGRAM_TOOL_PREFIX, MINIONS_TELEGRAM_TOOLS, minionsChannelArgs,
@@ -26,7 +25,7 @@ import {
 import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
 import { seedOwnerAccess } from '../../packages/telegram-channel/src/index.js';
 import { runtimeProjectFacts } from './change-requests.js';
-import { runtimePaths, type RuntimePaths } from './paths.js';
+import { runtimePaths, sharedDepsDir, type RuntimePaths } from './paths.js';
 import { configDirChange, configDirChanged, configDirKept, recordConfigDir, START_ID_ENV, waitForTurnEnd, withConfigDir, wrapperLog } from './coordinator-ready.js';
 import { claudePermissionModes, parsePermissionModes } from './permission-modes.js';
 import { permissionRequestHookCommand, PRE_READ_HOOK_COMMAND } from './read-block.js';
@@ -76,19 +75,8 @@ export const RECOVERY_PROMPT = '/minions:recover The coordinator was just restar
 export interface CoordinatorCommand { cmd: string; args: string[]; cwd: string }
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
-export type RuntimeAuthMethod = 'login' | 'api-key' | 'helper';
-
-/** Claude auth method from the non-secret MINIONS_AUTH_METHOD set by the host in compose.yaml. */
-export function runtimeAuthMethod(env: NodeJS.ProcessEnv = process.env): RuntimeAuthMethod {
-  const m = env.MINIONS_AUTH_METHOD;
-  return m === 'api-key' || m === 'helper' ? m : 'login';
-}
-
 /** Quotes a value for a POSIX shell command line (kept bare when it has only safe characters). */
 export const shQuote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-
-/** apiKeyHelper for a runtime (the host runtime reads <project>/secrets/anthropic-api-key; the path may contain spaces). */
-export const apiKeyHelperFor = (paths: Pick<RuntimePaths, 'apiKeyFile'>) => `cat ${shQuote(paths.apiKeyFile)}`;
 
 /**
  * Host runtime (no Docker) hardening, added to the coordinator settings. Keys verified against the
@@ -124,8 +112,8 @@ export interface HostHardening {
   telegramStateDir?: string;
   /** tmux socket directory of this user (/private/tmp/tmux-<uid>), denied to sandboxed commands. */
   tmuxDir?: string;
-  /** `layout: "checkout"`: the owner's repository, whose git directory the agents' worktrees share. */
-  checkout?: { repoPath: string; gitCommonDir: string; baseBranch: string };
+  /** The owner's repository, whose git directory the agents' worktrees share. */
+  checkout: { repoPath: string; gitCommonDir: string; baseBranch: string };
 }
 
 /** Credential locations agents never need (relative to ~): keys, cloud CLIs, logins, browsers, mail, histories. */
@@ -186,9 +174,9 @@ export function hostHardeningFromEnv(env: NodeJS.ProcessEnv = process.env, paths
   const root = env.MINIONS_HOME || (basename(dirname(projectDir)) === 'projects' ? dirname(dirname(projectDir)) : undefined);
   let otherProjects: string[] = [];
   if (root) try { otherProjects = readdirSync(join(root, 'projects')).map((n) => join(root, 'projects', n)).filter((d) => d !== projectDir); } catch { /* none */ }
-  const { checkout, repoPath = '', gitCommonDir = '', baseBranch } = runtimeProjectFacts(paths.configJson);
+  const { repoPath, gitCommonDir, baseBranch } = runtimeProjectFacts(paths.configJson);
   return {
-    ...(checkout ? { checkout: { repoPath, gitCommonDir, baseBranch: baseBranch ?? '' } } : {}),
+    checkout: { repoPath, gitCommonDir, baseBranch: baseBranch ?? '' },
     home, workspace: paths.workspace, state: paths.state, secretsDir: paths.secretsDir,
     credentialsDir: credentialStoreDir(), projectDir, hostRoot: root, pluginDir: paths.pluginDir, otherProjects,
     readable: readableToolDirs(home, env, [process.execPath, ...(process.argv[1] ? [process.argv[1]] : [])]),
@@ -213,12 +201,12 @@ function dataRootOf(h: HostHardening): string | null {
 const ruleAbs = (p: string) => `/${p.startsWith('/') ? p : `/${p}`}`;
 
 /**
- * A checkout project's rules (docs/design/minions-server.md, S3 "Sandbox"): the owner's working tree is closed, of the git
+ * The rules of the owner's repository (docs/design/minions-server.md, S3 "Sandbox"): the owner's working tree is closed, of the git
  * directory only new objects and `agent/*` are writable. The write denies name what is closed by default too, because
  * Claude Code may open the shared git directory itself; a glob has no negation, so branches with "a" are denied by name.
  * Never an `Edit` deny on the whole repository: it becomes a sandbox write deny that beats the allows, and commits fail.
  */
-function checkoutRules({ repoPath, gitCommonDir: g, baseBranch }: NonNullable<HostHardening['checkout']>) {
+function checkoutRules({ repoPath, gitCommonDir: g, baseBranch }: HostHardening['checkout']) {
   if (!baseBranch || [repoPath, g].some((p) => !isAbsolute(p) || /[*?[\]]/.test(p))) {
     throw new MinionsError('PRECONDITION', `No sandbox rules for the repository "${repoPath}" (git directory "${g}").`, 'Run `minions start` again; the path must not contain *, ?, [ or ].');
   }
@@ -267,7 +255,7 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   if (root) readEdit(`${ruleAbs(root)}/service`);
   deny.push(`Read(${ruleAbs(h.projectDir)}/credentials.json)`,
     `Edit(${ruleAbs(h.projectDir)}/*.json)`, `Edit(${ruleAbs(h.projectDir)}/*.yaml)`, `Edit(${secretsAbs}/**)`);
-  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
+  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer', 'host/deps', 'host/rust', 'host/npm']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
   // Telegram channel state (task-6): access.json (pairing), the lock and the offset. Outside allowWrite and under the
   // denied data root, so sandboxed Bash can neither read nor change it; these rules cover the file tools.
   readEdit(ruleAbs(h.telegramStateDir ?? join(h.projectDir, 'host', 'claude', 'channels', 'telegram')));
@@ -275,8 +263,8 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   const ws = ruleAbs(h.workspace);
   deny.push(`Edit(${ws}/repo/.git/config)`, `Edit(${ws}/repo/.git/config.worktree)`, `Edit(${ws}/repo/.git/hooks/**)`,
     `Edit(${ws}/repo/.git/worktrees/*/config.worktree)`, `Edit(${ws}/**/.claude/**)`, `Edit(${ws}/**/.mcp.json)`);
-  const co = h.checkout ? checkoutRules(h.checkout) : null;
-  if (co) deny.push(...co.deny);
+  const co = checkoutRules(h.checkout);
+  deny.push(...co.deny);
   // Keychain and credential CLIs (best effort: the sandbox and the file store are the real protection).
   deny.push('Bash(security *)', 'Bash(security)', 'Bash(secret-tool *)', 'Bash(secret-tool)', 'Bash(gh auth *)');
   // Git options that change configuration or programs (the allowlist below has no `git config` either).
@@ -296,13 +284,13 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
       failIfUnavailable: true,
       filesystem: {
         // Tool caches are redirected into the state dir (hostRuntimeVars), so no home paths are writable.
-        allowWrite: [h.workspace, h.state, ...(co?.allowWrite ?? [])],
-        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, ...(co?.denyWrite ?? [])],
+        allowWrite: [h.workspace, h.state, ...co.allowWrite],
+        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, sharedDepsDir(h.projectDir), ...co.denyWrite],
         // The whole data root is unreadable; the agent's own dirs, the shim and its config/plugin are re-opened.
         denyRead: [...secretHome, ...(root ? [root] : []), h.credentialsDir, join(h.secretsDir, 'anthropic-api-key'), join(h.secretsDir, 'telegram-bot-token'), join(h.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE),
-          join(h.secretsDir, 'env'), ...tmuxDirs, ...(co?.denyRead ?? [])],
-        allowRead: [...new Set([h.workspace, h.state, join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
-          ...(h.readable ?? []).filter((d) => !co?.overlaps(d)), ...(co?.allowRead ?? [])])],
+          join(h.secretsDir, 'env'), ...tmuxDirs, ...co.denyRead],
+        allowRead: [...new Set([h.workspace, h.state, sharedDepsDir(h.projectDir), join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
+          ...(h.readable ?? []).filter((d) => !co.overlaps(d)), ...co.allowRead])],
       },
       network: {
         allowedDomains: HOST_SANDBOX_DOMAINS,
@@ -444,11 +432,9 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
 
 /**
  * Claude Code settings passed with --settings: an allowlist for deterministic CLIs; bypass mode disabled.
- * Key methods (api-key/helper) add apiKeyHelper; the login method relies on /login state instead.
  * The host runtime adds the sandbox and credential denies (`host`; default: from the environment).
  */
-export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Record<string, unknown> {
-  const auth = opts.auth ?? runtimeAuthMethod();
+export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; host?: HostHardening | null; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Record<string, unknown> {
   const host = opts.host === undefined ? defaultHost() : opts.host;
   const hs = host ? hostSettings(host) : null;
   const sandboxed = !!hs && cfg.coordinator?.sandbox !== false;
@@ -500,7 +486,6 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
-    ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
     ...(sandbox ? { sandbox } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
@@ -693,7 +678,7 @@ export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths
       ...(effort ? ['--effort', effort] : []),
       // Startup context trim (task-48). One comma-separated value: the option is variadic.
       ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
-      '--settings', JSON.stringify(coordinatorSettings(cfg, { ...settingsOpts, paths })),
+      '--settings', JSON.stringify(coordinatorSettings(cfg, { ...settingsOpts })),
       // After `--` so a variadic option cannot swallow the prompt.
       ...(startupPrompt ? ['--', startupPrompt] : []),
     ],
@@ -713,15 +698,6 @@ export async function readMountedToken(file: string, readText: (p: string) => Pr
   }
   if (!text.trim()) return { state: 'missing' };
   try { return { state: 'ok', ...checkTelegramCredential(text) }; } catch { return { state: 'invalid', detail: 'not a Telegram bot token' }; }
-}
-
-const TOPIC_BOT = 'topic';
-const isTopic = (t: MountedToken): boolean => t.state === 'ok' && t.botId === TOPIC_BOT;
-
-/** What the launch reaches Telegram with: the project's topic when it has one (its id stands in for a token), else the mounted token. */
-export async function channelToken(projectId: string, file: string, readText?: (p: string) => Promise<string>): Promise<MountedToken> {
-  const topicId = await topicIdOf(projectId).catch(() => undefined);
-  return topicId === undefined ? readMountedToken(file, readText) : { state: 'ok', token: `topic:${topicId}`, botId: TOPIC_BOT };
 }
 
 export interface TelegramDecision {
@@ -745,7 +721,7 @@ export function runtimeChannelFacts(cfg: MinionsConfig, token: MountedToken, pro
  */
 export function decideTelegram(cfg: MinionsConfig, token: MountedToken, probe: ChannelFacts['probe'], hostRuntime = runtimeMode() === 'host-runtime'): TelegramDecision {
   const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, token, probe, hostRuntime));
-  const auto = r.configured === 'auto' ? ` (communication.channel auto: ${isTopic(token) ? 'the project has a topic' : 'bot token stored'})` : '';
+  const auto = r.configured === 'auto' ? ' (communication.channel auto: bot token stored)' : '';
   if (r.effective === 'telegram') return { enabled: true, server: 'minions', reason: `Telegram enabled${auto}: minions channel server ${MINIONS_CHANNEL_SPEC}` };
   return { enabled: false, reason: r.reason };
 }
@@ -845,17 +821,9 @@ export interface RunCoordinatorDeps {
   claudeRuns?: (running: boolean) => void;
 }
 
-/** Placeholder for the launch id in `minions coordinator --print-command` (each launch makes its own). */
-export const PRINT_LAUNCH_ID = '<launch-id>';
-
 /** The channel server parameters of a launch from the runtime paths (launchId: this launch's id). */
 export function channelServerLaunch(paths: Pick<RuntimePaths, 'minionsShim' | 'telegramTokenFile' | 'telegramStateDir'>, launchId: string): ChannelServerLaunch | undefined {
   return { command: paths.minionsShim ?? 'minions', launchId, tokenFile: paths.telegramTokenFile, stateDir: paths.telegramStateDir };
-}
-
-/** `--print-command` on the host: the argv with a placeholder launch id (shim missing: the plain `minions` command). */
-export function printChannelServer(paths: Pick<RuntimePaths, 'minionsShim' | 'telegramTokenFile' | 'telegramStateDir'>): ChannelServerLaunch {
-  return channelServerLaunch(paths, PRINT_LAUNCH_ID) ?? { command: 'minions', launchId: PRINT_LAUNCH_ID, tokenFile: paths.telegramTokenFile, stateDir: paths.telegramStateDir };
 }
 
 /** `claude --version`, or null when it fails. */
@@ -952,7 +920,7 @@ const defaultTimer = (fn: () => void, ms: number) => { const t = setTimeout(fn, 
 export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDeps = {}): Promise<number> {
   const paths = deps.paths ?? runtimePaths();
   const log = deps.log ?? ((l: string) => process.stderr.write(l + '\n'));
-  const token = await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText);
+  const token = await readMountedToken(paths.telegramTokenFile, deps.readText);
   const probe: ChannelFacts['probe'] = await hostChannelProbe(cfg, token, paths, deps).catch(() => null) ?? null;
   // A signal during the probe window cancels the launch (see PreSpawnGuard); checked after every await.
   const cancelled = () => (deps.preSpawn?.signal ? exitCodeOf(null, deps.preSpawn.signal) : null);
@@ -990,7 +958,7 @@ export async function runCoordinator(cfg: MinionsConfig, deps: RunCoordinatorDep
   delete base[TELEGRAM_TOKEN_ENV];
   const startId = randomUUID();
   const env: NodeJS.ProcessEnv = { ...terminalEnv(base), [START_ID_ENV]: startId };
-  const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: isTopic(token) ? undefined : gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
+  const gatewayEnv: NodeJS.ProcessEnv = gateway ? { ...base, [TOKEN_FILE_ENV]: gateway.tokenFile, [LAUNCH_ENV]: gateway.launchId, TELEGRAM_STATE_DIR: gateway.stateDir } : {};
   const record: LaunchRecord = { version: 1, pid: process.pid, startedAt: new Date().toISOString(), fingerprint: launchFingerprint(cfg, token), channel: cfg.communication.channel, telegram: decision, ...(launchId ? { launchId } : {}), startId };
   await atomicWrite(paths.coordinatorLaunch, JSON.stringify(record, null, 2) + '\n').catch(() => { /* state not writable: restart detection degrades */ });
   await recordConfigDir(paths, base).catch(() => { /* not writable: the next restart cannot compare it */ });
@@ -1383,7 +1351,7 @@ export interface CoordinatorWrapperDeps extends RunCoordinatorDeps {
    */
   exitAfterSignal?: (code: number) => void;
   /**
-   * Startup work run once the lock is held, before claude starts (the CLI passes process-run recovery and the
+   * Startup work run once the lock is held, before claude starts (the CLI passes the usage tracking and the
    * scratch sweep). Failures are logged and never stop the coordinator. It runs inside the pre-spawn guard:
    * `stop` is aborted on a signal, and the wrapper does not wait for it after that.
    */
@@ -1557,7 +1525,7 @@ export async function coordinatorLaunchStatus(cfg: MinionsConfig, deps: { paths?
   if (!running) return { state: 'not-running', reason: 'coordinator is not running' };
   const rec = await readLaunchRecord(paths);
   if (!rec) return { state: 'unrecorded', reason: 'coordinator is running without a launch record (started by an older minions)' };
-  const want = launchFingerprint(cfg, await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText));
+  const want = launchFingerprint(cfg, await readMountedToken(paths.telegramTokenFile, deps.readText));
   if (rec.fingerprint === want) return { state: 'current', reason: `coordinator launched ${rec.startedAt} with the current channel and Telegram configuration` };
   return { state: 'stale', reason: rec.channel !== cfg.communication.channel
     ? `communication.channel changed since the coordinator launched (${rec.channel} -> ${cfg.communication.channel})`
@@ -1570,11 +1538,15 @@ export const MINIONS_POLLER_RECOVERY_HINT = 'In the coordinator terminal (attach
 
 /**
  * Host runtime (task-6): the minions channel server polls only while it holds channel.lock for the running launch
- * (src/telegram/channel/server.ts); bot.pid does not apply. Never throws for a missing or foreign lock.
+ * (src/telegram/channel/server.ts); bot.pid does not apply. A lock that cannot be read (a sandboxed shell) is
+ * `unknown`, without the recovery hint: the channel may well be working. Never throws.
  */
 export async function minionsChannelPollerStatus(rec: LaunchRecord, paths: Pick<RuntimePaths, 'telegramStateDir'>, proc: Pick<ProcessControl, 'alive' | 'startTime'>): Promise<PollerCheck> {
   if (!proc.alive(rec.pid)) return { state: 'not-applicable', detail: 'coordinator is not running' };
-  const lock = await readChannelLock(join(paths.telegramStateDir, 'channel.lock'));
+  let lock: Awaited<ReturnType<typeof readChannelLock>>;
+  try { lock = await readChannelLock(join(paths.telegramStateDir, 'channel.lock')); } catch (e) {
+    return { state: 'unknown', detail: `cannot read channel.lock, so whether the minions channel server is polling is not known from here: ${(e as Error).message}` };
+  }
   const hint = MINIONS_POLLER_RECOVERY_HINT;
   if (!lock) return { state: 'missing', detail: 'the minions channel server holds no channel.lock, so the coordinator\'s channel is not receiving messages', hint };
   if (!rec.launchId || lock.launchId !== rec.launchId) return { state: 'missing', detail: 'channel.lock belongs to another coordinator launch; the running coordinator\'s channel server is not polling', hint };
@@ -1610,7 +1582,7 @@ export async function syncCoordinator(cfg: MinionsConfig, deps: SyncDeps, opts: 
   const paths = deps.paths ?? runtimePaths();
   const runner = deps.runner ?? run;
   let running = await tmuxHas(runner, paths);
-  const token = await channelToken(cfg.projectId, paths.telegramTokenFile, deps.readText);
+  const token = await readMountedToken(paths.telegramTokenFile, deps.readText);
   const want = launchFingerprint(cfg, token);
   const rec = await readLaunchRecord(paths);
   let action: SyncResult['action'] = running ? 'unchanged' : 'none';

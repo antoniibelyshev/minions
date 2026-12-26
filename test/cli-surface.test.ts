@@ -105,12 +105,12 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
 
   it('hidden commands still parse and dispatch, with their own subcommand help', async () => {
     for (const [args, expected] of [
-      [['work', '--help'], ['claim', 'brief', 'submit', 'record', 'release', 'publish', 'approve', 'list', 'spend', 'run', 'probe']],
+      [['work', '--help'], ['claim', 'brief', 'submit', 'record', 'release', 'publish', 'approve', 'list', 'spend']],
       [['backlog', '--help'], ['ready', 'list', 'show', 'create', 'update', 'note', 'export']],
       [['hook', '--help'], ['stop', 'pre-agent', 'pre-telegram', 'pre-bash', 'pre-file']],
       [['coordinator', '--help'], ['run', 'sync', 'restart']],
       [['workspace', '--help'], ['setup', 'state-import', 'state-export']],
-      [['auth', '--help'], ['show', 'set', 'refresh', 'telegram', 'codex']],
+      [['auth', '--help'], ['show', 'set', 'telegram', 'remove']],
       [['help', 'work'], ['claim', 'record']],
     ] as const) {
       const { out, code } = await run([...args]);
@@ -121,9 +121,15 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
+  it('the Codex commands are gone (smaller-minions R2)', async () => {
+    expect(listed((await run(['auth', '--help'])).out)).not.toContain('codex');
+    const work = listed((await run(['work', '--help'])).out);
+    expect(work.filter((n) => n === 'run' || n === 'probe')).toEqual([]);
+  });
+
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
     // Runtime-only commands run on the host fail closed inside their action with INCOMPATIBLE_RUNTIME.
-    for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'run', 'lease-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {
+    for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'claim', 'task-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {
       const { out, code } = await run([...args, '--json']);
       expect(code, args.join(' ')).toBe(6);
       expect(JSON.parse(out).error.code).toBe('INCOMPATIBLE_RUNTIME');

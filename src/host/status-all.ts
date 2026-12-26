@@ -7,10 +7,13 @@
 // - Projects are asked in parallel (at most STATUS_ALL_CONCURRENCY at a time), each with a short timeout
 //   (STATUS_ALL_TIMEOUT_MS), so hung runtimes cost about one timeout, not one each; a runtime that is not running is
 //   reported, never started, and a bad or late answer becomes `reachable: false` with a short error (exit 0).
+// - The hourly fleet collection asks a late project whose session runs once more, with STATUS_ALL_RETRY_TIMEOUT_MS: the
+//   host service runs at background priority, where a busy team's status can take longer than the first limit.
 // - project.json is loaded once per project (in projects()) and reused for the status call.
-// - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to billing, today
+// - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to today
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
 import { basename } from 'node:path';
+import { z } from 'zod';
 import type { RunResult } from '../core/exec.js';
 import { MinionsError } from '../core/errors.js';
 import { displayText } from '../core/control-chars.js';
@@ -18,6 +21,7 @@ import type { TaskStatus } from '../backlog/types.js';
 import { FleetFactsSchema, type FleetFacts } from '../runtime/fleet.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
 import type { IntegrationStatus } from '../runtime/integration-status.js';
+import { scrub } from '../runtime/observation.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
@@ -38,16 +42,18 @@ export interface StatusAllProject {
 /** Per-project answer limit and parallelism. */
 export const STATUS_ALL_TIMEOUT_MS = 15_000;
 export const STATUS_ALL_CONCURRENCY = 8;
+/** The second try's limit (fleet collection only). Both tries together stay below the service's minute tick. */
+export const STATUS_ALL_RETRY_TIMEOUT_MS = 30_000;
 
 export interface StatusAllOps {
   projects(): Promise<StatusAllProject[]>;
-  /** The runtime's `minions status --json` run, or null when the runtime is not running. */
-  status(p: StatusAllProject): Promise<RunResult | null>;
+  /** The runtime's `minions status --json` run, killed after timeoutMs, or null when the runtime is not running. */
+  status(p: StatusAllProject, timeoutMs: number): Promise<RunResult | null>;
   /** The coordinator's session. */
   runState?(p: StatusAllProject): Promise<RunState>;
 }
 
-export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 'tokens' | 'estimatedUsd'>; total: Pick<SpendFigures, 'tokens' | 'estimatedUsd'> }
+export interface StatusAllSpend { today: Partial<SpendFigures> & { tokens: number }; total: Partial<SpendFigures> & { tokens: number } }
 
 export interface StatusAllRow {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; reachable: boolean;
@@ -60,7 +66,14 @@ export interface StatusAllRow {
   activeWorkers?: number;
   /** The integration base and what holds landings up, when local integration is or was used. */
   base?: string;
+  /** What the fleet watch (fleet-watch.ts) reads; absent when the runtime does not report it. */
+  periodic?: z.infer<typeof PeriodicSchema>;
+  dispatcher?: z.infer<typeof DispatcherSchema>;
+  /** Only when the queue is halted, or a stale lock blocks work that may run. */
+  integration?: { halted?: z.infer<typeof HaltSchema>; blocked?: string };
   sleep?: StatusAllProject['sleep'];
+  /** Whether the coordinator's session runs; absent when unknown or not asked. */
+  running?: boolean;
   /** Why the check of the coordinator's session could not run: whether the team runs is then unknown. */
   unchecked?: string;
   error?: string;
@@ -72,11 +85,24 @@ export interface StatusAllReport {
 }
 
 const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
-const shortError = (s: string) => displayText(s.replace(/\s+/g, ' ').trim()).slice(0, 200);
+/** Masked whole, then cut: a cut must not split a token from the prefix its pattern needs. */
+const shortError = (s: string) => scrub(displayText(s)).replace(/\s+/g, ' ').trim().slice(0, 200);
+const PeriodicSchema = z.object({ at: z.string().datetime(), outcome: z.string().max(40) });
+const DispatcherSchema = z.enum(['live', 'stale', 'none']);
+const HaltSchema = z.object({ at: z.string(), reason: z.string() });
 
-function figures(f: unknown): Pick<SpendFigures, 'tokens' | 'estimatedUsd'> {
+function figures(f: unknown): StatusAllSpend['today'] {
   const o = (f ?? {}) as Partial<SpendFigures>;
   return { tokens: num(o.tokens), ...(typeof o.estimatedUsd === 'number' ? { estimatedUsd: o.estimatedUsd } : {}) };
+}
+
+/** The integration's halt, or what a stale lock blocks while starts are allowed and no drain runs. */
+function integrationFault(s: Record<string, unknown>): StatusAllRow['integration'] {
+  const it = s.integration as Partial<IntegrationStatus> | null | undefined;
+  if (it?.halted) { const halted = HaltSchema.safeParse(it.halted).data; return halted && { halted }; }
+  const waiting = (it?.current ? 1 : 0) + (Array.isArray(it?.queue) ? it.queue.length : 0);
+  if (it?.lock?.state !== 'stale' || !waiting || (s.paused as { starts?: unknown } | undefined)?.starts !== false || s.draining) return undefined;
+  return { blocked: `stale integration lock (pid ${it.lock.pid ?? '?'} since ${it.lock.at ?? '?'}), ${waiting} waiting` };
 }
 
 /** One row from the runtime's status run (null run: not running). */
@@ -94,30 +120,45 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const out = s.outcomes as OutcomesStatus | undefined;
   const outcomes = out && typeof out === 'object' && out.sinceRetro && typeof out.sinceRetro === 'object' ? out : null;
   const fleet = FleetFactsSchema.safeParse(s.fleet).data;
-  const sp = s.spend as { billing?: unknown; today?: unknown; total?: unknown } | undefined;
+  const sp = s.spend as { today?: unknown; total?: unknown } | undefined;
   const spend = sp && typeof sp === 'object'
-    ? { ...(typeof sp.billing === 'string' ? { billing: sp.billing } : {}), today: figures(sp.today), total: figures(sp.total) } : null;
+    ? { today: figures(sp.today), total: figures(sp.total) } : null;
   const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
     .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
   const it = s.integration as Partial<IntegrationStatus> | undefined;
   const held = it?.halted ? ' (halted)' : it?.problems?.length ? ` (${it.problems.map((x) => x.name).join(', ')})` : '';
-  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
+  const periodic = PeriodicSchema.safeParse(s.periodic).data;
+  const dispatcher = DispatcherSchema.safeParse(s.dispatcher).data;
+  const integration = integrationFault(s);
+  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}),
+    ...(periodic ? { periodic } : {}), ...(dispatcher ? { dispatcher } : {}), ...(integration ? { integration } : {}) };
 }
 
-/** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
+class LateAnswer extends Error {
+  constructor(timeoutMs: number) { super(`no answer within ${Math.round(timeoutMs / 100) / 10} s (timed out)`); }
+}
+
+/** ops.status(p), rejected with LateAnswer when it does not answer within timeoutMs. */
 async function statusWithin(ops: StatusAllOps, p: StatusAllProject, timeoutMs: number): Promise<RunResult | null> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s (timed out)`)), timeoutMs);
+    timer = setTimeout(() => reject(new LateAnswer(timeoutMs)), timeoutMs);
   });
-  try { return await Promise.race([ops.status(p), late]); } finally { clearTimeout(timer); }
+  try {
+    const r = await Promise.race([ops.status(p, timeoutMs), late]);
+    if (r?.timedOut) throw new LateAnswer(timeoutMs); // the run's own limit fired first
+    return r;
+  } finally { clearTimeout(timer); }
 }
 
-/** Asks every registered project's runtime, in parallel (bounded), each within timeoutMs; rows keep the registry order. */
+/**
+ * Asks every registered project's runtime, in parallel (bounded), each within timeoutMs; rows keep the registry order.
+ * With retryTimeoutMs, a project whose session runs is asked once more within it when its first answer is late.
+ */
 export async function collectStatusAll(
   ops: StatusAllOps = realStatusAllOps(),
-  opts: { timeoutMs?: number; concurrency?: number } = {},
+  opts: { timeoutMs?: number; retryTimeoutMs?: number; concurrency?: number } = {},
 ): Promise<StatusAllReport> {
   const timeoutMs = opts.timeoutMs ?? STATUS_ALL_TIMEOUT_MS;
   const list = await ops.projects();
@@ -130,14 +171,22 @@ export async function collectStatusAll(
       let r: RunResult | null = null;
       let error: string | undefined;
       let unchecked: string | undefined;
+      let running: boolean | undefined;
       if (!p.error) {
         const state = ops.runState?.(p).catch(() => null);
-        try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+        const ask = async (limit: number): Promise<boolean> => {
+          error = undefined;
+          try { r = await statusWithin(ops, p, limit); } catch (e) { error = e instanceof Error ? e.message : String(e); return e instanceof LateAnswer; }
+          return false;
+        };
+        const late = await ask(timeoutMs);
         const s = await state;
+        if (late && opts.retryTimeoutMs && s?.state === 'running') await ask(opts.retryTimeoutMs);
         if (s?.state === 'unknown') unchecked = s.reason;
+        else if (s) running = s.state === 'running';
         if (!r) error ??= unchecked;
       }
-      const row = statusRow(error ? { ...p, error } : p, r);
+      const row = { ...statusRow(error ? { ...p, error } : p, r), ...(running !== undefined ? { running } : {}) };
       projects[i] = row.reachable && unchecked ? { ...row, unchecked } : row;
     }
   };
@@ -181,8 +230,8 @@ export function realStatusAllOps(): StatusAllOps {
       }
       return out;
     },
-    async status(p) {
-      const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS });
+    async status(p, timeoutMs) {
+      const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs });
       return h ? h.exec(['minions', 'status', '--json']) : null;
     },
     runState: async (p) => new HostRuntime(p.project ?? await loadProjectJson(p.projectId)).runState(),
@@ -192,7 +241,7 @@ export function realStatusAllOps(): StatusAllOps {
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 /** The row error of a project set up for Docker. */
-export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports';
 
 /** The runtime column: a Docker project shows `docker (migrate)`. */
 const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);

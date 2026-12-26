@@ -115,7 +115,7 @@ describe('coordinator usage: wakes and owner messages', () => {
       expect(st.turns).toBe(1);
       for (const k of ['woken', 'recovered', 'overhead']) expect(st).not.toHaveProperty(k);
     }
-    const bl = spendReport({ db, config: cfg, billing: 'subscription', now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
+    const bl = spendReport({ db, config: cfg, now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
     expect(bl).toMatchObject({ sessions: 3, tokens: 1015 + 102 + 102 });
     expect(bl).not.toHaveProperty('wakes');
     expect(humanBaseline(bl)).not.toMatch(/routine wakes|reset overhead/);
@@ -136,7 +136,7 @@ describe('coordinator usage: wakes and owner messages', () => {
     noteResetRequest(db, ['delivered', 'context'], new Date('2026-10-27T10:10:00Z'), key);
     trackCoordinatorUsage({ db, config: cfg, env: { MINIONS_SESSION: key.key }, now: new Date('2026-10-27T10:11:00Z') }, { transcript_path: transcript(lines([asst('t2', usage(1, 100, 0, 1))]), 't2.jsonl'), session_id: 'sess-t2' });
     expect(readSessionState(db, 'sess-t1')!.ended).toMatchObject({ trigger: 'context-reset', detail: 'delivered,context' });
-    const bl = spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline;
+    const bl = spendReport({ db, config: cfg }).coordinator.baseline;
     expect(bl.endedBy).toEqual({ exit: 2, 'context-reset': 1 });
     expect(bl.resetTriggers).toEqual({ delivered: 1, context: 1 });
   });
@@ -170,7 +170,7 @@ describe('coordinator usage: wakes and owner messages', () => {
     expect(readSessionState(db, 'sess-r')).toMatchObject({ turns: 2 });
     expect(readSessionState(db, 'sess-r')).not.toHaveProperty('recovered');
     expect(readSessionState(db, 'sess-w')).not.toHaveProperty('woken');
-    const bl = spendReport({ db, config: cfg, billing: 'subscription', now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
+    const bl = spendReport({ db, config: cfg, now: new Date('2026-10-27T10:00:00Z') }).coordinator.baseline;
     expect(bl).toMatchObject({ ownerMessages: 1, sessions: 3 });
   });
 });

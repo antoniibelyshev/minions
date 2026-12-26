@@ -24,7 +24,7 @@ minions export --state --dry-run             # what is included and excluded
 
 The archive is a tarball with a `manifest.json` (format version, creation time, minions version, DB
 schema version, every file's size and sha256) and a consistent snapshot of the runtime database
-(`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, the Claude key
+(`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, a Claude key
 and the Claude login are not in the state dir, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
@@ -72,8 +72,11 @@ minions start             # restarts the runtime's tmux server and attaches
 Your work is not lost: the clone, worktrees, backlog and runtime database live under
 `<project>/host/{workspace,state}` and survive `minions down` and restarts. Never run
 `minions uninstall --delete-data` to "fix" a start: it deletes them. A project created for the removed
-Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
-([design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
+Docker runtime is refused with `INCOMPATIBLE_RUNTIME`.
+
+## `minions start`: "this project uses a topic of a Telegram group"
+
+The Telegram group with a topic per project is gone. Run `minions auth telegram --hub` in the repository, then start again.
 
 ## A team does not stay up
 
@@ -102,16 +105,13 @@ Symptoms: the coordinator or workers report authentication errors, `minions star
   minions settings restart  # or: minions down && minions start
   ```
 
-- `api-key` / `helper` / `jbcentral`: re-read the key source on the host.
+- "The Claude authorization method … was removed": the project still has a key method (`api-key`, `helper` or the
+  JetBrains Central preset) from an older version. Every project runs on the subscription login:
 
   ```sh
-  minions auth show         # method, source, key file status and the last refresh (never the key)
-  minions auth refresh      # re-run the helper / re-read the source now
+  minions auth set login    # also deletes the old key file
+  minions start
   ```
-
-  For `jbcentral`, make sure the Central proxy works on the host (`central proxy start --ensure-updated`)
-  and rerun `minions auth refresh`. To switch methods: `minions auth set <login|api-key|helper|jbcentral>`,
-  then `minions down && minions start`.
 
 ## The coordinator died or is unresponsive
 
@@ -252,13 +252,13 @@ minions doctor                # telegram, telegram.credential, telegram.bot, tel
 - **Pairing.** DM your bot; it answers with a code. In the coordinator terminal (`minions start`), type
   `/telegram:access pair <code>`, then `/telegram:access policy allowlist`. Pair only yourself.
 - **Telegram is off ("terminal only").** Store the bot token with `minions auth telegram` and make sure
-  the channel is `auto` or `telegram` (`minions channel set auto`), then `minions down && minions start`.
+  the channel is `auto` or `telegram` (`minions settings set communication.channel auto`), then `minions down && minions start`.
 - **With telegram-hub** (`minions auth telegram --hub`). Pairing and polling are the hub's: check it with
   `telegram-hub status`. "The telegram-hub service cannot be reached": start it (`telegram-hub service install`).
   "Connect the project again": its key is no longer valid, run `minions auth telegram --hub` and restart.
 - **"another process is polling this bot" (409 Conflict) or the poller check fails.** Each bot can be
   polled by one coordinator only. Use one bot per project (or telegram-hub for all of them), stop the other project's coordinator, or run
-  this project in terminal mode (`minions channel set terminal`). If the poller is not the coordinator's
+  this project in terminal mode (`minions settings set communication.channel terminal`). If the poller is not the coordinator's
   own (for example after someone started an extra `claude` with the coordinator's config dir), restart it:
   `minions settings restart` (or `minions down && minions start`). Never start an interactive `claude`
   with the coordinator's `CLAUDE_CONFIG_DIR`: it takes over the bot.
@@ -285,7 +285,6 @@ minions settings requests --all # the coordinator's publish requests and the pub
 ```
 
 - **No question arrives.** `publish` names what is missing: no git remote (publishing is unavailable; add `origin` and rerun `minions setup`), no publisher token (`minions auth publisher`), or no owner id (`minions defaults set telegram.owner <id>`; until then the publisher accepts no one). Send `/start` to the publisher bot once from your account: a bot cannot message you before that. `publish.service` not running: rerun `minions auth publisher` (it reinstalls and restarts the service). Its log is `<MINIONS_HOME>/publisher/publisher.log` on macOS and `journalctl --user -u minions-publisher` on Linux. The runtime must be running for its requests to be read (`minions start --no-attach`).
-- **`/here` gets no answer.** Another group is bound (`minions defaults show`; `minions defaults unset telegram.group` releases it), you sent it outside General, or your messages are anonymous (turn off "Remain anonymous" in your administrator rights). The publisher log names each dropped update once a group is bound.
 - **"another process polls the publisher bot" (409).** Only one process may poll a bot: another minions home, another Mac, or a coordinator wrongly given this token. `minions auth publisher` refuses a coordinator bot, and `minions auth telegram` refuses the publisher bot, but a bot reused elsewhere cannot be detected. Stop the other poller or create a new bot.
 - **"not asking ... the outgoing range has N finding(s)".** The scan found a secret-like file, a secret-shaped added line or a file of 5 MiB or more in the commits to publish. Nothing was pushed and the request is `rejected`. The finding names the path and the kind, never the value. The fix belongs in a task (remove the file from history before it is ever published, or keep large assets out of the repository); if you are sure it is a false positive, publish by hand: `git merge --ff-only minions/<base>`, then `git push origin <base>`.
 - **"origin/<base> moved ... not a fast-forward".** Someone pushed to the remote since the agents last integrated. Merge the remote into your base: `git merge --ff-only minions/<base>` (your base to the agents'), `git pull --no-rebase origin <base>` (merge the remote's commits on top); the team continues from your base. Then send `/publish <project>` or let the coordinator propose again. The publisher never merges, rebases or forces.
@@ -365,8 +364,7 @@ The unit tier runs in worker threads, without the fsync of atomic writes (`test/
 on 2026-12-25 (task-308, task-309): [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md#later-prunes-2026-12-25-task-308-and-task-309).
 
 **In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests
-write only below `os.tmpdir()`; a test of Unix sockets uses `withHome(true)`, because a longer path does not fit. Skipped there:
-the topic hub's socket tests (a worker cannot open sockets; the gate runs them), and in both the coordinator's startup prompts
+write only below `os.tmpdir()`. Skipped in both: the coordinator's startup prompts
 in tmux and the tests that apply a Seatbelt profile themselves (profiles do not nest). After a change to the sandbox rules, the
 gate's profile or the coordinator's start, run these from a normal terminal on a Mac: `npx vitest run --project integration
 test/runtime/lease-isolation.test.ts test/runtime/gate-sandbox.test.ts test/runtime/coordinator-ready-tmux.test.ts`.

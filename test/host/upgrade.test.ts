@@ -716,6 +716,19 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
     expect(formatUpgrade(r)).toContain('plugin 1 file(s) differ');
   });
 
+  it('names an edited plugin file it kept, and the way out, in the report', async () => {
+    const init = await runInit({ mode: 'independent', path: makeRepo(home.root), yes: true, visibility: 'private' });
+    const project = await loadProjectJson(init.plan.projectId);
+    const config = (await loadEffectiveConfig(project)).config;
+    const file = join(projectPaths(project.projectId).pluginDir, 'coordinator.md');
+    writeFileSync(file, 'mine\n');
+    const r = await runUpgrade(harness(world()).opts({ projectId: project.projectId, refresh: () => refreshDerived(project, config) }));
+    expect(readFileSync(file, 'utf8')).toBe('mine\n');
+    expect(r.ok).toBe(true);
+    expect(r.warnings).toHaveLength(1);
+    expect(formatUpgrade(r)).toContain(`  ! ${file} was edited since generation and is kept as it is; to get the generated version, delete it and run \`minions upgrade\`.`);
+  });
+
   it('a failing plugin comparison is reported, not fatal', async () => {
     const h = harness(world());
     const r = await runUpgrade(h.opts({ checkPlugin: async () => { throw new Error('templates missing'); } }));

@@ -1,13 +1,13 @@
 // Coordinator token tracking (task-57.1, docs/design/coordinator-sessions.md "Step 1"): the Stop hook reads the
 // main session's transcript incrementally and records its usage per Claude session id; the baseline in
 // `work spend`. Fixture transcripts only (temp files); no live Claude run.
-import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStatus, currentSessionKey, humanStatus, spendCommand } from '../../src/runtime/commands.js';
 import { noteTranscript } from '../../src/runtime/context-reset.js';
 import {
-  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, sessionFirstCalls, trackCoordinatorUsage, USAGE_META_PREFIX,
+  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, trackCoordinatorUsage, USAGE_META_PREFIX,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
@@ -49,26 +49,14 @@ const track = (db: RuntimeDb, sessionId: string, path: string, extra: Record<str
 
 const usageEvents = (db: RuntimeDb) => db.all<{ data_json: string }>("SELECT data_json FROM events WHERE kind = 'usage' ORDER BY id").map((r) => JSON.parse(r.data_json));
 
-it('first call per headless session (task-290.1): the first call, totals and start of the last written transcripts', () => {
-  const state = tmp('minions-first-call-');
-  const put = (key: string, start: string, mtime: number, xs: unknown[]) => {
-    const dir = join(state, 'run', 'sessions', key, 'config', 'projects', '-repo');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 's.jsonl'), lines([{ type: 'queue-operation', timestamp: start }, ...xs]));
-    utimesSync(join(dir, 's.jsonl'), mtime, mtime);
-  };
-  // Resumed: started first, written last. Its first call takes two lines, after a subagent's.
-  put('task:task-7', '2026-12-24', 4_000, [asst('side', usage(9, 9, 9, 9), { sidechain: true }), asst('m1', usage(3, 5_810, 23_900, 1)), asst('m1', usage(3, 5_810, 23_900, 40)), asst('m2', usage(2, 29_710, 500, 10))]);
-  put('thread:100', '2026-12-25', 3_000, [asst('m1', usage(3, 20_000, 9_000, 7))]);
-  put('thread:200', '2026-12-26', 2_000, [user('no call yet')]);
-  expect(sessionFirstCalls(state, 1).map((c) => c.key)).toEqual(['task:task-7']);
-  expect(sessionFirstCalls(state, 20)).toMatchObject([
-    { key: 'thread:100', startedAt: '2026-12-25', calls: 1, first: { cacheRead: 20_000, cacheWrite: 9_000 } },
-    { key: 'task:task-7', startedAt: '2026-12-24', model: 'claude-opus-4-5', calls: 2, first: { input: 3, cacheRead: 5_810, cacheWrite: 23_900, output: 40 }, total: { input: 5, cacheRead: 35_520, cacheWrite: 24_400, output: 50 } },
-  ]);
-});
-
 describe('transcript folding', () => {
+  it('keeps the first call of the main session apart, across reads (task-290.1)', () => {
+    const s = newSessionState('s1', '/x.jsonl', new Date());
+    foldTranscriptLines(s, lines([asst('side', usage(9, 9, 9, 9), { sidechain: true }), asst('m1', usage(3, 5_810, 23_900, 1)), asst('m1', usage(3, 5_810, 23_900, 40))]));
+    foldTranscriptLines(s, lines([asst('m2', usage(2, 29_710, 500, 10))]));
+    expect(s.first).toEqual({ input: 3, cacheRead: 5_810, cacheWrite: 23_900, output: 40 });
+  });
+
   it('counts a message id once (one line per content block), keeps the components apart and skips sidechain lines', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
     foldTranscriptLines(s, lines([
@@ -159,7 +147,7 @@ describe('Stop hook tracking', () => {
     expect(ev).toHaveLength(2);
     expect(ev[1]).toMatchObject({ key: 'session:sess-a', scope: 'session', role: 'coordinator', source: 'transcript', tokens: 2345,
       components: { input: 15, cacheRead: 2200, cacheWrite: 100, output: 30 }, turns: 2, maxContext: 1205, model: 'claude-opus-4-5' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(2345);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(2345);
 
     // Not the main coordinator session: a subagent, a process worker, or no coordinator lock.
     const other = transcriptFile(lines([asst('x', usage(1, 1, 1, 1))]));
@@ -174,7 +162,7 @@ describe('Stop hook tracking', () => {
     const db = freshDb();
     expect(track(db, 'sess-a', join(tmp('minions-transcript-'), 'gone.jsonl'))).toMatchObject({ recorded: true, reason: 'transcript missing' });
     expect(usageEvents(db)).toHaveLength(0);
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(0);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(0);
   });
 
   it('two sessions across a reset: separate keys, the first completed with its trigger at the next start', () => {
@@ -195,7 +183,7 @@ describe('Stop hook tracking', () => {
     const b = transcriptFile(lines([user(RECOVERY_PROMPT), asst('b1', usage(10, 20_000, 5000, 50)), user(owner('hi')),
       asst('b2', usage(1, 25_000, 0, 10), { content: [{ type: 'tool_use', name: 'mcp__plugin_telegram_telegram__reply', input: {} }] })]), 'b.jsonl');
     track(db, 'sess-b', b, {}, new Date('2026-10-26T09:32:00Z'));
-    const r = spendReport({ db, config: cfg, billing: 'api-key', now: new Date('2026-10-26T10:00:00Z') });
+    const r = spendReport({ db, config: cfg, now: new Date('2026-10-26T10:00:00Z') });
     const ta = 10 + 40_000 + 2000 + 100 + 10 + 50_000 + 100;
     const tb = 10 + 20_000 + 5000 + 50 + 1 + 25_000 + 10;
     expect(r.coordinator.tokens).toBe(ta + tb);
@@ -279,7 +267,7 @@ describe('work spend and status', () => {
     // A later measured figure does not undo the override.
     appendFileSync(file, lines([asst('m2', usage(100, 12_000, 0, 400))]));
     track(db, 'sess-a', file);
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(20_000);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(20_000);
 
     const env = makeUnitEnv();
     env.db.acquireCoordinatorLock('coordinator', 4242, () => false);
@@ -292,7 +280,7 @@ describe('work spend and status', () => {
 
   it('without a measured session the baseline says so and the coordinator total stays as recorded', () => {
     const db = freshDb();
-    const r = spendReport({ db, config: cfg, billing: 'subscription' });
+    const r = spendReport({ db, config: cfg });
     expect(r.coordinator).toMatchObject({ tokens: 0, baseline: { sessions: 0, since: null, share: null, tokensPerDeliveredTask: null } });
     expect(humanBaseline(r.coordinator.baseline)).toMatch(/no session measured yet/);
   });

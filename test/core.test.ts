@@ -7,7 +7,7 @@ import { MinionsError } from '../src/core/errors.js';
 import { KILL_GRACE_MS, run } from '../src/core/exec.js';
 import { atomicWrite, readJson, sha256, sha256File } from '../src/core/fsutil.js';
 import { redact } from '../src/core/output.js';
-import { composeProjectName, projectPaths, volumeNames } from '../src/core/paths.js';
+import { projectPaths } from '../src/core/paths.js';
 
 describe('redact', () => {
   it('masks token shapes', () => {
@@ -38,6 +38,11 @@ describe('exec', () => {
   it('throws on non-zero unless allowFailure', async () => {
     await expect(run('node', ['-e', 'process.exit(3)'])).rejects.toBeInstanceOf(MinionsError);
     expect((await run('node', ['-e', 'process.exit(3)'], { allowFailure: true })).code).toBe(3);
+    // The error masks the whole stderr before it cuts it to the last 2,000 characters: no rest of a token stays.
+    const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+    const e = await run('node', ['-e', 'process.stderr.write(process.argv[1]); process.exitCode = 1', `${token} ${'x '.repeat(990)}`]).catch((x: Error) => x) as Error;
+    expect(e.message).toContain('x x');
+    expect(e.message).not.toContain(token.slice(-8));
   });
 
   it('handles timeout', async () => {
@@ -127,11 +132,9 @@ describe('fsutil', () => {
 });
 
 describe('paths', () => {
-  it('names volumes and compose project from projectId', () => {
+  it('puts project files under MINIONS_HOME', () => {
     process.env.MINIONS_HOME = '/tmp/mh';
     const id = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-    expect(composeProjectName(id)).toBe('minions-3f2b8c1e');
-    expect(volumeNames(id).state).toBe('minions-3f2b8c1e-state');
     expect(projectPaths(id).configJson).toBe(`/tmp/mh/projects/${id}/config.json`);
   });
 });

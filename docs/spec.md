@@ -78,7 +78,7 @@ Terminal mode must remain usable if Telegram setup or its preview feature is una
 
 # 3A Host execution boundary
 
-Every project runs in the host runtime. A project created for the removed Docker runtime is refused with the migration steps; nothing falls back silently or converts automatically.
+Every project runs in the host runtime. A project created for the removed Docker runtime is refused; nothing falls back silently or converts automatically.
 
 ## Topology
 
@@ -98,7 +98,7 @@ The agents never work in the user's checkout, and uncommitted changes there neve
 
 ## Credentials and authentication
 
-Claude uses the user's existing Claude Code login, or a host-provisioned key in a 0600 file read through `apiKeyHelper`. Tokens are kept in minions' 0600 file store (the sandbox denies it), never in arguments or logs. Approvals are signed on the host with a key the agents cannot read. Workers share one runtime: distinct identities give attribution, not separation.
+Claude uses the user's existing Claude Code login. Tokens are kept in minions' 0600 file store (the sandbox denies it), never in arguments or logs. Approvals are signed on the host with a key the agents cannot read. Workers share one runtime: distinct identities give attribution, not separation.
 
 ## Networking
 
@@ -739,7 +739,7 @@ Implement unit and integration tests for behavior, not just prompt snapshots.
 
 ## Host runtime boundary
 
-- A project created for the removed Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps; no project silently changes runtime.
+- A project created for the removed Docker runtime is refused with `INCOMPATIBLE_RUNTIME`; no project silently changes runtime.
 - The agents' clone and state are separate from the user's checkout; the checkout is never modified by an agent.
 - With the sandbox on, worker Bash cannot read the user's home (outside the allowed dirs), credentials, other workers' lease files or the secrets dir, and cannot write outside the workspace and state.
 - Host control configuration and credentials are not writable by the agents.

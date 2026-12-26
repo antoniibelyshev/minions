@@ -6,6 +6,7 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, writeJson } from '../core/fsutil.js';
 import { maskJsonText } from '../core/redact.js';
+import { ensureArtifactsDir } from './artifacts.js';
 import type { Lease, LeaseRole, RuntimeDb } from './db.js';
 import type { RecordResponse, Scheduler, TaskBrief, UsageFlag } from './scheduler.js';
 
@@ -39,6 +40,8 @@ export interface HandoffPaths {
    * the entry's tree; 10 s budget), except `leases/`. Omitted: no root sweep.
    */
   tmpRoot?: string | undefined;
+  /** Parent of the per-task artifacts dirs (./artifacts.ts). They outlive the lease: nothing here removes them. Omitted: none. */
+  artifacts?: string | undefined;
 }
 
 const LEASE_ID = /^lease-[A-Za-z0-9_-]+$/;
@@ -104,13 +107,13 @@ export async function sweepScratch(p: HandoffPaths, activeLeaseIds: Iterable<str
  * best-effort: returns the failures instead of throwing so the caller can log them without failing the transition.
  * The DB keeps the recorded `result_json`.
  */
-export async function removeLeaseFiles(p: HandoffPaths, leaseId: string, opts: { keepScratch?: boolean } = {}): Promise<string[]> {
+export async function removeLeaseFiles(p: HandoffPaths, leaseId: string): Promise<string[]> {
   if (!LEASE_ID.test(leaseId)) return [];
   const errors: string[] = [];
   for (const path of [briefPath(p, leaseId), leaseResultsDir(p, leaseId)]) {
     try { await rm(path, { recursive: true, force: true }); } catch (e) { errors.push(`${path}: ${(e as Error).message}`); }
   }
-  if (!opts.keepScratch) errors.push(...await removeScratch(p, leaseId));
+  errors.push(...await removeScratch(p, leaseId));
   return errors;
 }
 
@@ -170,9 +173,9 @@ export async function sweepTmpRoot(root: string, skip: string, o: { maxAgeMs?: n
 }
 
 /** Coordinator startup step: sweeps leftover scratch dirs of ended leases and logs what it did. Never throws. */
-export async function sweepScratchOnStart(db: Pick<RuntimeDb, 'activeLeases'>, p: HandoffPaths, log: (line: string) => void, keep: string[] = []): Promise<void> {
+export async function sweepScratchOnStart(db: Pick<RuntimeDb, 'activeLeases'>, p: HandoffPaths, log: (line: string) => void): Promise<void> {
   try {
-    const r = await sweepScratch(p, [...db.activeLeases().map((l) => l.id), ...keep]);
+    const r = await sweepScratch(p, db.activeLeases().map((l) => l.id));
     if (r.removed.length) log(`minions: removed ${r.removed.length} leftover lease scratch dir(s) under ${p.scratch}`);
     if (r.errors.length) log(`minions: could not remove some lease scratch dirs: ${r.errors.join('; ').slice(0, 500)}`);
     if (p.scratch && p.tmpRoot && resolve(dirname(p.scratch)) === resolve(p.tmpRoot)) {
@@ -243,11 +246,12 @@ export async function saveBrief(p: HandoffPaths, brief: TaskBrief): Promise<stri
   return path;
 }
 
-/** Claims a task, creates its scratch dir and stores its brief; releases the lease again if the brief cannot be stored. */
+/** Claims a task, creates its scratch and artifacts dirs and stores its brief; releases the lease again if the brief cannot be stored. */
 export async function claimWithBrief(sched: Scheduler, p: HandoffPaths, taskId: string, role: LeaseRole | undefined, opts: { holder?: string } = {}): Promise<TaskBrief> {
   const claimed = await sched.claim(taskId, role, opts);
   const scratchDir = await ensureScratchDir(p, claimed.leaseId);
-  const brief: TaskBrief = scratchDir ? { ...claimed, scratchDir } : claimed;
+  const artifactsDir = await ensureArtifactsDir(p, claimed.task.id);
+  const brief: TaskBrief = { ...claimed, ...(scratchDir ? { scratchDir } : {}), ...(artifactsDir ? { artifactsDir } : {}) };
   try {
     await saveBrief(p, brief);
   } catch (e) {

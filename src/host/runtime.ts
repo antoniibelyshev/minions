@@ -22,7 +22,7 @@ import { hostRoot, hostRuntimePaths, projectPaths } from '../core/paths.js';
 import { shQuote } from '../runtime/coordinator.js';
 import { hardenedGitArgs, hardenedGitEnv } from '../runtime/git-hardening.js';
 import { moveKeychainTokensToFileStore, type MovedToken } from './credentials.js';
-import { KEY_HELPER_TTL_MS, authOf, isKeyAuth, recordedClaudeDir } from './auth.js';
+import { authOf, recordedClaudeDir } from './auth.js';
 import type { Runner } from '../core/exec.js';
 import { packageRoot } from '../core/paths.js';
 import type { ProjectJson } from './project.js';
@@ -63,18 +63,16 @@ export interface ShimTarget { node: string; cli: string }
 export const defaultShimTarget = (): ShimTarget => ({ node: process.execPath, cli: join(packageRoot(), 'dist', 'cli.js') });
 
 /**
- * MINIONS_* and tool variables of the host runtime (non-secret; also written into the shim). Claude
- * key methods use the apiKeyHelper reading <project>/secrets/anthropic-api-key; `login` reuses the
+ * MINIONS_* and tool variables of the host runtime (non-secret; also written into the shim). Claude Code uses the
  * user's own Claude Code login (its CLAUDE_CONFIG_DIR is not here but in hostRuntimeEnv: workers call the shim with their own). claudeAuth.env is passed as is
  * (no loopback rewrite: the host reaches 127.0.0.1 directly).
  */
 export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
   const pp = projectPaths(project.projectId);
   const hp = hostRuntimePaths(project.projectId);
-  const auth = authOf(project);
   return {
     // claudeAuth.env first: the schema rejects MINIONS_*/PATH/GIT_* names, and the runtime values below win anyway.
-    ...(auth.env ?? {}),
+    ...(authOf(project).env ?? {}),
     MINIONS_RUNTIME: 'host',
     MINIONS_HOME: hostRoot(),
     MINIONS_PROJECT_ID: project.projectId,
@@ -86,7 +84,6 @@ export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
     MINIONS_SECRETS_DIR: pp.secretsDir,
     MINIONS_PLUGIN_DIR: pp.pluginDir,
     MINIONS_TMUX_SOCKET: hp.tmuxSocket,
-    MINIONS_AUTH_METHOD: auth.method,
     GIT_TERMINAL_PROMPT: '0',
     ...gitConfigVars({
       'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hp.gitHooks,
@@ -94,7 +91,6 @@ export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
     }),
     // Tool caches live in the agent state, so sandboxed commands never write ~/.npm or ~/.cache (cache poisoning).
     ...cacheVars(hp.cache),
-    ...(isKeyAuth(auth) ? { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: String(KEY_HELPER_TTL_MS) } : {}),
   };
 }
 

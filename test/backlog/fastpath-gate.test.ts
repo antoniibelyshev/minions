@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BacklogMdAdapter, type BacklogExec } from '../../src/backlog/backlogmd.js';
 import { MemoryIdempotencyStore, writeBacklogConfig } from '../../src/backlog/factory.js';
 import { FAST_PATH_TESTED, fastPathHint, fastPathVersionOk, parseTaskFile } from '../../src/backlog/taskfile.js';
-import { backlogCliCheck } from '../../src/host/doctor.js';
 import { hostTools } from '../../src/host/runtime.js';
 
 // task-24.9: the in-process task reader runs only for a tested Backlog.md release. An in-process fake
@@ -193,14 +192,6 @@ describe('tested version helpers and doctor hints', () => {
     expect(fastPathHint('1.54.0')).toBeNull();
     expect(fastPathHint('1.60.0')).toContain(FAST_PATH_TESTED);
     expect(fastPathHint('1.60.0')).toContain('task view');
-  });
-
-  it('doctor backlog.cli: ok for 1.54.x, warn with a hint otherwise, fail when unusable', () => {
-    expect(backlogCliCheck({ code: 0, stdout: '1.54.0\n', stderr: '' })).toEqual({ name: 'backlog.cli', status: 'ok', detail: 'backlog.md 1.54.0' });
-    const warn = backlogCliCheck({ code: 0, stdout: '1.60.0\n', stderr: '' });
-    expect(warn).toMatchObject({ name: 'backlog.cli', status: 'warn', hint: expect.stringContaining('npm install -g backlog.md@1.54.0') });
-    expect(warn.detail).toMatch(/^backlog\.md 1\.60\.0: untested .*1\.54\.x/);
-    expect(backlogCliCheck({ code: 127, stdout: '', stderr: 'not found' })).toMatchObject({ status: 'fail', detail: 'backlog CLI not usable: not found' });
   });
 
   it('host tools: the backlog detail notes the slower listing path for an untested version', async () => {

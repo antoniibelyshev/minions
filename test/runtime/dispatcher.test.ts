@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
+import { sandboxRefusal } from '../../src/runtime/advance.js';
 import { DISPATCH_HOLDER, Dispatcher, clearHold, readHolds, workerPrompt, type DispatchHold, type DispatcherDeps, type LaunchInput, type WorkerExit, type WorkerHandle } from '../../src/runtime/dispatcher.js';
 import { claimWithBrief, submitResult, type HandoffPaths } from '../../src/runtime/handoff.js';
 import { Scheduler, VERIFY_FULL_LABEL } from '../../src/runtime/scheduler.js';
@@ -197,10 +198,75 @@ describe('dispatcher: the automatic flow', () => {
     await drive(disp);
     const h = readHolds(env.db)['task-1'];
     expect(h?.kind).toBe('blocked');
+    expect(h?.message).not.toContain('Sandbox refusal');
+    expect(pending(env.db, { includeWaiting: true })).toEqual([]);
     const t = await env.backlog.getTask('task-1');
     await env.backlog.updateTask('task-1', t.version, { status: 'ready' }); // the coordinator unblocked it
     const r = await disp.pass();
     expect(r.cleared).toEqual(['task-1']);
+  });
+
+  it('blocked by a sandbox refusal: the hold names it and the ways to the evidence, the owner is told once per task', async () => {
+    const refusal = 'listen EPERM: operation not permitted /tmp/hub.sock';
+    const { env, disp, notified } = setup(() => ({ status: 'blocked', findings: ['25 socket tests skipped', refusal] }));
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    const head = env.db.all<{ head_sha: string }>('SELECT head_sha FROM leases')[0]!.head_sha;
+    expect(notified).toHaveLength(1); // the coordinator is woken
+    expect(notified[0]!.kind).toBe('blocked');
+    for (const part of ['Sandbox refusal', refusal, head, '"ref":"task:task-1"', 'minions work job start', 'the owner runs the command on the host']) expect(notified[0]!.message).toContain(part);
+    const notices = () => pending(env.db, { includeWaiting: true }).filter((n) => n.taskId === 'task-1');
+    expect(notices()).toEqual([expect.objectContaining({ key: 'sandbox-refusal:task-1', kind: 'blocker', text: expect.stringContaining(refusal) })]);
+    // The next attempt is refused too: held again, but no second notice.
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'ready' });
+    await drive(disp);
+    expect(notified).toHaveLength(2);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('a review that waits only for sandbox evidence is held, not repaired; with the record noted it runs again on the same head', async () => {
+    const pendingLine = 'evidence pending: npx vitest run test/host/topic-hub.test.ts at the head';
+    let reviews = 0;
+    const { env, disp, launches, notified } = setup((i) => {
+      if (i.claim.role !== 'reviewer') return {};
+      return ++reviews === 1 ? { status: 'needs_changes', verdict: 'request-changes', findings: [pendingLine] } : { verdict: 'approve' };
+    });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+    expect(notified).toEqual([expect.objectContaining({ kind: 'blocked', status: 'changes-requested' })]);
+    for (const part of ['Sandbox refusal', pendingLine, launches[1]!.claim.expectedHead, 'set its status to `reviewing`']) expect(notified[0]!.message).toContain(part);
+    expect(pending(env.db, { includeWaiting: true }).map((n) => n.key)).toContain('sandbox-refusal:task-1');
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'reviewing' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer', 'reviewer']);
+    expect(launches[2]!.claim.expectedHead).toBe(launches[1]!.claim.expectedHead);
+    expect((await env.backlog.getTask('task-1')).status).toBe('delivered');
+  });
+
+  it('a review with a code finding next to pending evidence goes to the normal repair, not to a hold', async () => {
+    const findings = ['src/a.ts:3 drops the error', 'evidence pending: npm test at the head'];
+    let reviews = 0;
+    const { env, disp, launches, notified } = setup((i) => {
+      if (i.claim.role !== 'reviewer') return {};
+      return ++reviews === 1 ? { status: 'needs_changes', verdict: 'request-changes', findings } : { verdict: 'approve' };
+    });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer', 'engineer', 'reviewer']);
+    expect(notified).toEqual([]);
+    expect(pending(env.db, { includeWaiting: true }).map((n) => n.key)).not.toContain('sandbox-refusal:task-1');
+  });
+
+  it('sandboxRefusal: a blocked result that names a refusal, or a request that waits for evidence', () => {
+    const of = (finding: string, status = 'blocked') => sandboxRefusal({ status, summary: 'stuck', findings: [finding], nextAction: 'decide' });
+    for (const f of ['bind: Operation not permitted', 'Error: listen EPERM 127.0.0.1:0', 'the macOS sandbox refuses listen on Unix sockets']) expect(of(f), f).toBe(f);
+    for (const f of ['needs a key', 'EACCES: permission denied, open config', 'the sandbox docs contradict the brief']) expect(of(f), f).toBeNull();
+    expect(of('listen EPERM', 'partial')).toBeNull();
+    expect(of('evidence pending: npm test at abc', 'needs_changes')).toBe('evidence pending: npm test at abc');
+    expect(sandboxRefusal({ status: 'needs_changes', summary: 'evidence pending: npm test', findings: [] })).toBeNull();
+    expect(of('add a test for listen EPERM', 'needs_changes')).toBeNull(); // an ordinary repair
+    expect(of(`EPERM ${'x'.repeat(400)}`)).toHaveLength(300);
   });
 
   it('an invalid result gets one automatic correction on the same lease, with the errors', async () => {
@@ -319,24 +385,21 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
   });
 
   it('a task at its per-task spend cap is still verified; its reviewer waits and the owner is told once', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      // 3M sonnet tokens: ~$9 at the input rate, over the $5 cap.
-      const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: 5 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp);
-      await disp.pass(); await disp.settled();
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
-      expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
-      const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
-      expect(notices.map((n) => [n.key, n.taskId])).toEqual([['budget-cap:task:task-1:5', 'task-1']]);
-      expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: ~\$9\.00 of \$5 \(estimated\)\. Its reviewer stage waits/);
-      env.config.budgets = { dailyUsd: null, taskUsd: 20 }; // the owner's /budget task 20
-      await drive(disp);
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
-      expect(v.runs).toHaveLength(1);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    // 3M tokens, over the 2M cap.
+    const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: null, taskTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    await disp.pass(); await disp.settled();
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
+    expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
+    const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
+    expect(notices.map((n) => [n.key, n.taskId])).toEqual([['budget-cap:task:task-1:tokens:2000000', 'task-1']]);
+    expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: 3M of 2M tokens\. Its reviewer stage waits/);
+    env.config.budgets = { dailyUsd: null, taskUsd: null, taskTokens: 20_000_000 }; // the owner's /budget task 20M
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+    expect(v.runs).toHaveLength(1);
   });
 
   it('per-task token cap on a subscription: the stage waits, the owner is told and the task is held for the coordinator once', async () => {
@@ -397,39 +460,33 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
   });
 
   it('at the daily cap: nothing starts, a stage waiting for verification is still verified, one notice per day', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: 5, taskUsd: null }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp);
-      await disp.pass(); await disp.settled();
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
-      expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
-      const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
-      expect(notices.map((n) => n.key)).toEqual([expect.stringMatching(/^budget-cap:day:\d{4}-\d{2}-\d{2}:5$/)]);
-      expect(notices[0]!.text).toMatch(/^Daily spend cap reached: ~\$9\.00 of \$5 \(estimated\) today .*Raise it with \/budget day \$<amount> \(or off\)\.$/);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: null, dailyTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    await disp.pass(); await disp.settled();
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
+    expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
+    const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
+    expect(notices.map((n) => n.key)).toEqual([expect.stringMatching(/^budget-cap:day:\d{4}-\d{2}-\d{2}:tokens:2000000$/)]);
+    expect(notices[0]!.text).toMatch(/^Daily spend cap reached: 3M of 2M tokens today .*Raise it with e\.g\. \/budget day 4M \(or off\)\.$/);
   });
 
   it('at the daily cap: a gate stage behind a blocked dependency is not verified', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      const { env, disp } = setup(approve, (c) => { unit(c); c.workflows = { ...c.workflows, review: ['reviewer'] }; c.budgets = { dailyUsd: 5, taskUsd: null }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp); // reaches the cap
-      v.runs.length = 0;
-      env.backlog.add({ id: 'task-2', status: 'blocked' });
-      env.backlog.add({ id: 'task-3', workflow: 'review', branch: env.db.leases({ taskId: 'task-1', all: true })[0]!.branch, dependencies: ['task-2'] });
-      const pass = async () => { const r = await disp.pass(); await disp.settled(); return r; };
-      expect((await pass()).blocked).toMatch(/^Daily spend cap reached/);
-      expect(v.runs).toEqual([]);
-      // The same stage is verified once only the cap holds it.
-      await env.backlog.closeTask('task-2', 'done');
-      await pass();
-      expect(v.runs.map((r) => r.key)).toEqual(['task-3']);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    const { env, disp } = setup(approve, (c) => { unit(c); c.workflows = { ...c.workflows, review: ['reviewer'] }; c.budgets = { dailyUsd: null, taskUsd: null, dailyTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp); // reaches the cap
+    v.runs.length = 0;
+    env.backlog.add({ id: 'task-2', status: 'blocked' });
+    env.backlog.add({ id: 'task-3', workflow: 'review', branch: env.db.leases({ taskId: 'task-1', all: true })[0]!.branch, dependencies: ['task-2'] });
+    const pass = async () => { const r = await disp.pass(); await disp.settled(); return r; };
+    expect((await pass()).blocked).toMatch(/^Daily spend cap reached/);
+    expect(v.runs).toEqual([]);
+    // The same stage is verified once only the cap holds it.
+    await env.backlog.closeTask('task-2', 'done');
+    await pass();
+    expect(v.runs.map((r) => r.key)).toEqual(['task-3']);
   });
 
   it('red: back to the engineer as a counted repair with the failing command and output tail in its brief', async () => {
@@ -563,7 +620,7 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.order).toEqual(['minions:engineer', 'check', 'minions:engineer', 'check', 'verify', 'minions:reviewer']);
     const [first] = s.env.db.leases({ taskId: 'task-1', all: true });
     expect(s.calls[0]).toEqual([gitSync(s.env.layout.repo, 'rev-parse', 'main'), first!.head_sha]);
-    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', conflict: expect.stringMatching(/conflicts in: src\/a\.ts, docs\/b\.md$/), instruction: expect.stringContaining('git merge main') });
+    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', conflict: expect.stringMatching(/conflicts in: src\/a\.ts, docs\/b\.md$/), instruction: expect.stringContaining(`git merge ${s.calls[0]![0]}`) });
     expect(s.briefs[1]!.merge).not.toHaveProperty('approvedHead');
     // Nothing was approved before the merge: a full review, without the resolved finding.
     expect(s.briefs[2]!.merge).toBeUndefined();
@@ -596,8 +653,8 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.notified.map((h) => h.kind)).toEqual(['replan']);
   });
 
-  /** A checkout project whose minions/main has a landed commit that the owner's main does not have yet. */
-  function checkoutProject(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}, mutate?: (c: MinionsConfig) => void, more: Partial<DispatcherDeps> = {}) {
+  /** A project whose minions/main has a landed commit that the owner's main does not have yet. */
+  function aheadOfMain(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}, mutate?: (c: MinionsConfig) => void, more: Partial<DispatcherDeps> = {}) {
     const briefs: Brief[] = [];
     const s = setup((i) => {
       briefs.push(JSON.parse(readFileSync(join(paths(s.env).briefs, `${i.claim.leaseId}.json`), 'utf8')) as Brief);
@@ -605,7 +662,7 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
       return {};
     }, mutate, undefined, {
       ...more, mergeCheck,
-      scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env), checkout: true }),
+      scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env) }),
     });
     const { repo } = s.env.layout;
     const main = gitSync(repo, 'rev-parse', 'main');
@@ -618,9 +675,9 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     return { ...s, briefs, main, minions };
   }
 
-  it('a checkout project: the check uses minions/main when it is ahead of main, and the merge stage names that commit', async () => {
+  it('the check uses minions/main when it is ahead of main, and the merge stage names that commit', async () => {
     const bases: string[] = [];
-    const s = checkoutProject(async (base) => {
+    const s = aheadOfMain(async (base) => {
       bases.push(base);
       // Only the landed commit conflicts; main itself merges cleanly.
       return base === s.minions ? { state: 'conflict', files: ['landed.txt'] } : { state: 'clean', tree: 't' };
@@ -634,10 +691,10 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.briefs[1]!.priorFindings.find((f) => f.role === 'conflict-check')!.nextAction).toContain(`Merge minions/main (\`git merge ${s.minions}\`) into the branch`);
   });
 
-  it('a checkout project: periodic verification runs on minions/main while main waits, and not without a common base', async () => {
+  it('periodic verification runs on minions/main while main waits, and not without a common base', async () => {
     const runs: VerifyRun[] = [];
     const verify: DispatcherDeps['verify'] = async (r) => { runs.push(r); return { state: 'red', command: 'npm run slow', detail: 'it broke' }; };
-    const s = checkoutProject(undefined, undefined, (c) => { c.verification.periodic = { commands: ['npm run slow'] }; }, { verify });
+    const s = aheadOfMain(undefined, undefined, (c) => { c.verification.periodic = { commands: ['npm run slow'] }; }, { verify });
     saveTeam(s.env.db, { swap: { to: 'x', shared: null } }); // a landing is being recorded
     await s.disp.pass(); await s.disp.settled();
     expect(runs).toEqual([]);
@@ -648,9 +705,9 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(filed!.description).toContain(`failed on minions/main at ${s.minions}`);
   });
 
-  it('a checkout project without a common base: recorded as an error, the task goes on to the review', async () => {
+  it('without a common base: recorded as an error, the task goes on to the review', async () => {
     let checks = 0;
-    const s = checkoutProject(async () => { checks++; return { state: 'clean', tree: 't' }; },
+    const s = aheadOfMain(async () => { checks++; return { state: 'clean', tree: 't' }; },
       (env) => saveTeam(env.db, { swap: { to: 'x', shared: null } })); // a landing is being recorded when the engineer ends
     await s.disp.pass(); await s.disp.settled();
     expect(checks).toBe(0);
@@ -741,7 +798,7 @@ describe('headless worker plumbing', () => {
 
   it('the worker env carries the lease marker and never the coordinator\'s Telegram or credentials', () => {
     const env = workerEnv({ PATH: '/bin', TELEGRAM_BOT_TOKEN: 'x', GH_TOKEN: 'y', ANTHROPIC_API_KEY: 'z', MINIONS_SESSION: 'general', SECRET_THING: 's' }, '/state/run/dispatch/config/lease-1',
-      { method: 'login', envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'tok', source: 'f' }, { leaseId: 'lease-1', role: 'engineer', tmp: '/tmp/x', scratchDir: '/scratch/lease-1' });
+      { envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'tok', source: 'f' }, { leaseId: 'lease-1', role: 'engineer', tmp: '/tmp/x', scratchDir: '/scratch/lease-1' });
     expect(env).toMatchObject({ PATH: '/bin', MINIONS_WORKER_LEASE: 'lease-1', MINIONS_WORKER_ROLE: 'engineer', CLAUDE_CODE_OAUTH_TOKEN: 'tok', TMPDIR: '/scratch/lease-1', CLAUDE_CONFIG_DIR: '/state/run/dispatch/config/lease-1' });
     for (const k of ['TELEGRAM_BOT_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'MINIONS_SESSION', 'SECRET_THING']) expect(env).not.toHaveProperty(k);
   });

@@ -32,7 +32,7 @@ const statusOf = (o: { landed: number; cancelled: number; blocked: number; today
   activeLeases: [{ id: 'l1' }, { id: 'l2' }],
   integration: { base: 'abcdef0123456789', halted: o.blocked ? null : { reason: 'reset' }, problems: [] },
   outcomes: { recent: [], sinceRetro: aggregate(o.landed, o.cancelled, o.blocked) },
-  spend: { billing: 'subscription', total: { tokens: o.total, attempts: 3 }, today: { tokens: o.today, attempts: 1, since: 'x' }, perTask: [{ taskId: 't', tokens: 1, attempts: 1 }] },
+  spend: { total: { tokens: o.total, attempts: 3 }, today: { tokens: o.today, attempts: 1, since: 'x' }, perTask: [{ taskId: 't', tokens: 1, attempts: 1 }] },
 });
 
 homeEachTest();
@@ -64,7 +64,7 @@ describe('minions status of every project', () => {
     const alpha = r.projects[0]!;
     expect(alpha).toMatchObject({ projectId: A, repoPath: '/repos/alpha', queue: 3, activeWorkers: 2 });
     expect(alpha.outcomes?.sinceRetro.byOutcome).toEqual({ landed: 3, cancelled: 1, blocked: 0 });
-    expect(alpha.spend).toEqual({ billing: 'subscription', today: { tokens: 50_000 }, total: { tokens: 900_000 } });
+    expect(alpha.spend).toEqual({ today: { tokens: 50_000 }, total: { tokens: 900_000 } });
     expect(alpha.error).toBeUndefined();
     expect(r.projects[2]).toEqual({ projectId: C, name: 'gamma', repoPath: '/repos/gamma', runtime: 'host', reachable: false, sleep: 'asleep', outcomes: null, spend: null, error: expect.stringContaining('not running') });
     expect(r.totals).toEqual({ projects: 3, reachable: 2, landed: 5, cancelled: 1, blocked: 1, tokensToday: 75_000, tokensTotal: 1_000_000 });

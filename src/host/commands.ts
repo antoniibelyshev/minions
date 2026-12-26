@@ -1,7 +1,7 @@
 import { botLabel, hubDir } from '../telegram/hub-client.js';
 import { basename, join, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { Option, type Command } from 'commander';
+import { Argument, Option, type Command } from 'commander';
 import { MODES, type Mode } from '../config/schema.js';
 import { action, globalOpts, requireMode, runtimeMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -10,19 +10,20 @@ import { CONTAINER, projectPaths } from '../core/paths.js';
 import { DB_NAME, PRE_RESTORE_KEEP, STATE_BACKUP_DIRS, STATE_BACKUP_FILES } from '../runtime/state-backup.js';
 import { orphanStopLines, stopStateDirOrphans } from './helper-orphans.js';
 import { recordClaudeDir, registerAuth } from './auth-cli.js';
-import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
+import { authOf, requireLoginAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import {
   backendLabel, clearSecrets, materializeSecrets, provisionTelegramToken,
-  removeTelegramToken, telegramBotGuidance, codexKeyGuidance, provisionCodexKey, removeCodexKey,
+  removeTelegramToken, telegramBotGuidance, removeCodexKey,
 } from './credentials.js';
 import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
 import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
+import { collectFootprint, formatFootprint } from './footprint.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
-import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
+import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
 import { realStatusAllOps } from './status-all.js';
@@ -34,9 +35,8 @@ import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
-import { registerMode } from './mode-cli.js';
 import { registerDefaults } from './defaults-cli.js';
-import { HOST_CHANNEL_NOTE, formatChannelSet, hostChannel, offerAutoChannel, registerChannel } from './channel-cli.js';
+import { HOST_CHANNEL_NOTE, hostChannel } from './channel-cli.js';
 import { formatChannel } from '../telegram/channel.js';
 import { formatUninstall, runUninstall } from './uninstall.js';
 import { formatSetup, runSetup, shellQuote, type SetupRuntime } from './setup.js';
@@ -44,7 +44,7 @@ import { turnWaitExec } from '../runtime/coordinator-ready.js';
 import { DEFAULT_UPGRADE_TIMEOUT_SEC, formatFleetUpgrade, formatUpgrade, openUpgradeRequests, refuseFleetFlags, runFleetUpgrade, runUpgrade, upgradeTimeout } from './upgrade.js';
 import { HANDOFF_ENV, isMinionsCheckout, runSourcePhase } from './upgrade-source.js';
 import { readSecret, readlineIO } from './wizard.js';
-import { registerSettings } from './settings-cli.js';
+import { formatSet, offerAutoChannel, registerSettings } from './settings-cli.js';
 import { registerSecrets } from './secrets-cli.js';
 
 const say = (json: boolean, msg: string) => { if (!json) process.stderr.write(msg + '\n'); };
@@ -108,7 +108,7 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
     async launchCoordinator() {
       // Without a topic the session starts when the user attaches (`minions start`).
       const { projectId } = up().project;
-      const topic = await topicIdOf(projectId) !== undefined || await projectOnHub(projectId);
+      const topic = await projectOnHub(projectId);
       const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
@@ -122,19 +122,18 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
 const runtimeOfProject = async (projectId: string) => { requireHostProject(await loadProjectJson(projectId)); return 'host' as const; };
 
 /**
- * Prepares the host runtime: host tools, Claude key (key methods), token copies,
+ * Prepares the host runtime: host tools, token copies,
  * shims, and the state layout. Nothing Docker-related runs.
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
   const p = await openProject(json, opts.cwd);
+  if ((await loadRegistry()).projects[p.project.projectId]?.topicId !== undefined) {
+    throw new MinionsError('PRECONDITION', 'Not started: this project uses a topic of a Telegram group, which minions no longer supports; telegram-hub is the only channel.', 'Run `minions auth telegram --hub` in this repository, then start again.');
+  }
+  requireLoginAuth(authOf(p.project));
   const bad = await ownerRepoProblem(p.project);
   if (bad) throw new MinionsError('PRECONDITION', `Not started: ${bad.message}.`, bad.hint);
   await requireHostTools();
-  const auth = authOf(p.project);
-  if (isKeyAuth(auth) && opts.provision) {
-    say(json, `Refreshing the Claude key on the host (${auth.method === 'helper' ? `running \`${auth.command[0]}\`` : 'reading the configured source'})…`);
-    await refreshKey(p.project.projectId, auth);
-  }
   if (opts.provision) {
     const r = await recordClaudeDir(p.project);
     p.project = r.project;
@@ -172,14 +171,8 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
       { json, human: () => `Host runtime prepared (workspace ${host.paths.repo}). Run \`minions start\` in a terminal to attach the coordinator.` });
     return;
   }
-  const auth = authOf(project);
-  say(json, auth.method === 'login'
-    ? `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude Code uses your existing host login.`
-    : `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude uses the host-provisioned key.`);
-  // Shown after the detach: a line written now would cover the coordinator's screen.
-  let refreshWarning = '';
-  const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => { refreshWarning = line; } });
-  try { process.exitCode = await host.execInherit(['minions', 'coordinator']); } finally { stopRefresh(); if (refreshWarning) say(json, refreshWarning); }
+  say(json, `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude Code uses your existing host login.`);
+  process.exitCode = await host.execInherit(['minions', 'coordinator']);
 }
 
 /** `minions down` of a project on the minions server: the server finishes a park that waits; without one this command does. */
@@ -387,17 +380,19 @@ export function register(program: Command): void {
     }));
 
   program.command('doctor')
-    .description('Check host tools, the host runtime, Claude auth, and configuration; outside a repository: every project on this machine')
+    .description('Check host tools, the host runtime, Claude auth, configuration, and the files minions keeps on disk; outside a repository: every project on this machine')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (await outsideRepo()) {
         const f = await runFleetDoctor(realFleetDoctorOps(process.cwd()));
-        emit(json ? { host: f.host, projects: f.projects } : f, { json, human: formatFleetDoctor });
+        const footprint = await collectFootprint();
+        emit(json ? { host: f.host, projects: f.projects, footprint } : f, { json, human: (d) => `${formatFleetDoctor(d)}\n\n${formatFootprint(footprint)}` });
         return applyDoctorExit(f);
       }
       const r = await runDoctor({ cwd: process.cwd() });
-      emit(r, { json, human: formatDoctor });
+      const footprint = r.projectId ? await collectFootprint({ projectId: r.projectId }) : null;
+      emit({ ...r, footprint }, { json, human: (d) => `${formatDoctor(d)}${footprint ? `\n\n${formatFootprint(footprint)}\n  Run doctor outside a repository for every project and the folders of unregistered ones.` : ''}` });
       applyDoctorExit(r);
     }));
 
@@ -558,7 +553,7 @@ export function register(program: Command): void {
           `Connected to telegram-hub as ${h.project}${h.bot ? ` (bot @${h.bot})` : ''}; its key is in ${backendLabel(r.backend)} (${r.ref}).`,
           ...(h.paired ? [] : ['warning: telegram-hub is not paired with your Telegram account yet: run `telegram-hub setup`.']),
           ...r.warnings.map((w) => `warning: ${w}`),
-          ...(channel.result ? [formatChannelSet(channel.result)] : []),
+          ...(channel.result ? [formatSet(channel.result)] : []),
           ...(channel.hint ? [`hint: ${channel.hint}`] : []),
           'It applies at the next `minions start` (`minions down && minions start` when running). No pairing here: only the owner paired with the hub reaches the coordinator.',
         ].join('\n') });
@@ -572,7 +567,7 @@ export function register(program: Command): void {
         : process.stdin.isTTY ? await readSecret('Telegram bot token (input hidden): ')
           : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the token.', 'Run in a terminal, or pipe it: `minions auth telegram --stdin < token-file`.'); })();
       const r = await provisionTelegramToken({ projectId: project.projectId, token, repoPath: ref.repoPath, verify: !!o.verify });
-      // Explicit "terminal" would leave the token unused: offer auto (same path as `minions channel set auto`).
+      // Explicit "terminal" would leave the token unused: offer auto (same path as `minions settings set communication.channel auto`).
       const interactive = !o.stdin && !json && !!process.stdin.isTTY;
       const channel = await offerAutoChannel(project, { interactive, confirm: confirmDefaultYes });
       const eff = await loadEffectiveConfig(project).catch(() => undefined);
@@ -583,53 +578,33 @@ export function register(program: Command): void {
         r.verification ? `Verification: ${r.verification.status} — ${r.verification.detail}` : 'Not checked with Telegram (pass --verify to call getMe).',
         ...r.warnings.map((w) => `warning: ${w}`),
         'The host runtime copies it for the minions channel server (only that process reads it) on the next `minions start` (`minions down && minions start` when running).',
-        ...(channel.result ? [formatChannelSet(channel.result)] : []),
+        ...(channel.result ? [formatSet(channel.result)] : []),
         resolved ? `communication.channel: ${formatChannel(resolved)}` : '',
         ...(channel.hint ? [`hint: ${channel.hint}`] : []),
         ...(resolved?.effective === 'telegram' ? [
-          ...(channel.result ? [] : ['Start (or restart) with Telegram: `minions down && minions start` (relaunches the coordinator).']),
+          'Start (or restart) with Telegram: `minions down && minions start` (relaunches the coordinator).',
           'Then pair in a terminal on the host: DM your bot, run `minions telegram access pair <code>`, then `minions telegram access policy allowlist`.',
         ] : []),
       ].filter(Boolean).join('\n') });
     }));
 
-  auth.command('codex')
-    .description('Store the OpenAI API key for Codex process workers (prompted without echo; Keychain or a 0600 host file)')
-    .option('--stdin', 'read the key from piped stdin instead of the terminal prompt')
-    .option('--remove', 'delete the stored key and its reference')
-    .option('--dry-run', 'show the guidance and storage location without prompting')
-    .action(action(async (o: { stdin?: boolean; remove?: boolean }, cmd: Command) => {
+  // `auth codex` is gone (docs/design/smaller-minions.md R2); a key it stored must stay deletable.
+  auth.command('remove')
+    .description('Delete a credential minions no longer uses: codex (the OpenAI API key an earlier version stored for this project)')
+    .addArgument(new Argument('<credential>', 'what to delete').choices(['codex']))
+    .option('--dry-run', 'show what would be removed')
+    .action(action(async (_credential: string, _o: unknown, cmd: Command) => {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
-      const ref = await projectForPath(process.cwd());
-      const project = await loadHostProject(ref.projectId);
-      // Nothing is applied to a running runtime here: the key is read at the next start.
-      if (o.remove) {
-        const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(project.projectId);
-        emit({ projectId: project.projectId, dryRun, ...r, appliedToRunningContainer: false }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key (Codex).'
-          : r.removed ? `Removed the OpenAI API key (${r.backend}).` : 'No OpenAI API key was stored.' });
-        return;
-      }
-      const guidance = codexKeyGuidance();
-      if (dryRun) { emit({ projectId: project.projectId, dryRun: true, guidance, mountedPath: CONTAINER.codexKeyFile }, { json, human: () => guidance.join('\n') }); return; }
-      say(json, guidance.join('\n'));
-      // The key is read only here, from the host terminal (no echo) or a pipe; never from argv.
-      const token = o.stdin ? await readStdinSecret()
-        : process.stdin.isTTY ? await readSecret('OpenAI API key (input hidden): ')
-          : (() => { throw new MinionsError('PRECONDITION', 'No terminal to prompt for the key.', 'Run in a terminal, or pipe it: `minions auth codex --stdin < key-file`.'); })();
-      const r = await provisionCodexKey({ projectId: project.projectId, token, repoPath: ref.repoPath });
-      emit({ ...r, mountedPath: CONTAINER.codexKeyFile, appliedToRunningContainer: false }, { json, human: () => [
-        `Stored the OpenAI API key in ${backendLabel(r.backend)} (${r.ref}).`,
-        ...r.warnings.map((w) => `warning: ${w}`),
-        'It is read at the next `minions start`.',
-      ].join('\n') });
+      const { projectId } = await projectForPath(process.cwd());
+      const r = dryRun ? { removed: false, backend: null } : await removeCodexKey(projectId);
+      emit({ projectId, dryRun, ...r }, { json, human: () => dryRun ? 'Would remove the stored OpenAI API key.'
+        : r.removed ? `Removed the OpenAI API key (${r.backend}).` : 'No OpenAI API key was stored.' });
     }));
 
   registerAuthPublisher(auth, { readSecret, readStdin: readStdinSecret, say });
 
-  registerMode(program);
   registerDefaults(program);
-  registerChannel(program, { confirm: confirmOrNull });
   registerSecrets(program);
 
   registerSettings(program, { confirm: confirmMarked });

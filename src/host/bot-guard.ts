@@ -71,7 +71,7 @@ export const botConflictError = (c: BotConflict) => new MinionsError('CONFLICT',
   + 'A bot can serve only one coordinator at a time, so this Telegram coordinator was not started.',
   [
     'Choose one:',
-    '- start this project terminal-only: `minions channel set terminal`, then `minions start`;',
+    '- start this project terminal-only: `minions settings set communication.channel terminal`, then `minions start`;',
     '- stop the other coordinator first (`minions down` in that project);',
     '- or give this project its own bot (BotFather /newbot, then `minions auth telegram`).',
   ].join('\n'),
@@ -101,26 +101,3 @@ export async function ownRunState(projectId: string, runner?: Runner, project?: 
 /** Whether `projectId`'s own coordinator session is known to run (ownRunState). */
 export const ownCoordinatorRunning = async (projectId: string, runner?: Runner, project?: ProjectJson): Promise<boolean> =>
   (await ownRunState(projectId, runner, project)).state === 'running';
-
-export type StartBotCheck = { action: 'launch' } | { action: 'attach-existing'; warning: string };
-
-/**
- * `minions start`'s bot check. No conflict: launch as usual. Conflict while this project's own
- * coordinator is already running: attaching to it adds no second poller, so start only warns and
- * attaches (it must not relaunch or sync that coordinator). Conflict otherwise: refused (CONFLICT).
- */
-export async function startBotCheck(project: ProjectJson, config: Pick<MinionsConfig, 'communication'>,
-  deps: BotGuardDeps & { ownRunning?: (projectId: string) => Promise<boolean> } = {}): Promise<StartBotCheck> {
-  try {
-    await assertBotFree(project, config, deps);
-    return { action: 'launch' };
-  } catch (e) {
-    if (!(e instanceof MinionsError && e.code === 'CONFLICT')) throw e;
-    const own = await (deps.ownRunning ?? ((id: string) => ownCoordinatorRunning(id, deps.runner, project)))(project.projectId).catch(() => false);
-    if (!own) throw e;
-    const c = e.details as BotConflict;
-    return { action: 'attach-existing', warning: `warning: Telegram bot ${c.botId} is also polled by the running coordinator of project(s) ${c.projects.join(', ')}. `
-      + "This project's coordinator is already running, so start attaches to it without relaunching or changing it. "
-      + 'Stop one of them (`minions down` in that project) or give one its own bot to avoid Telegram conflicts.' };
-  }
-}

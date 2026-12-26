@@ -1,8 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
@@ -31,18 +29,12 @@ function buildRepo(repo: string): void {
   });
 }
 
-/**
- * `relative`: for tests of Unix sockets under the home, whose path has at most 103 bytes. No short directory is writable
- * in the agents' sandbox or the verification gate, so the process moves into the root (forks only, test/tiers.ts).
- */
-export function withHome(relative = false): { home: string; root: string; cleanup: () => void } {
+export function withHome(): { home: string; root: string; cleanup: () => void } {
   const root = tempDir('minions-test-');
   const home = join(root, 'home');
   const prev = process.env.MINIONS_HOME;
-  const cwd = process.cwd();
-  process.env.MINIONS_HOME = relative ? 'home' : home;
-  if (relative) process.chdir(root);
-  return { home, root, cleanup: () => { if (relative) process.chdir(cwd); if (prev === undefined) delete process.env.MINIONS_HOME; else process.env.MINIONS_HOME = prev; rmSync(root, { recursive: true, force: true }); } };
+  process.env.MINIONS_HOME = home;
+  return { home, root, cleanup: () => { if (prev === undefined) delete process.env.MINIONS_HOME; else process.env.MINIONS_HOME = prev; rmSync(root, { recursive: true, force: true }); } };
 }
 
 /** withHome around every test of the calling scope; `fileStore` keeps credentials in files instead of the OS store. */
@@ -57,19 +49,6 @@ export function homeEachTest(o: { fileStore?: boolean } = {}): { home: string; r
   });
   afterEach(() => { if (o.fileStore) vi.unstubAllEnvs(); cleanup(); });
   return env;
-}
-
-/** Whether this process may open Unix sockets: the agents' sandbox refuses all of them, the verification gate does not. */
-export async function unixSocketsAllowed(): Promise<boolean> {
-  const { cleanup } = withHome(true);
-  const server = createServer();
-  try {
-    await once(server.listen('probe.sock'), 'listening');
-    return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EPERM') return false;
-    throw e;
-  } finally { server.close(); cleanup(); }
 }
 
 /**

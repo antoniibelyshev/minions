@@ -64,7 +64,7 @@ export const KEY_CLASSES: readonly KeyClass[] = [
     'what reaches the base branch through the local integrator, and with which checks'),
   ...entries(['coordinator.permissionMode', 'coordinator.sandbox', 'coordinator.sshHosts', 'coordinator.unsandboxedCommands', 'coordinator.allowedDomains', 'coordinator.disallowedTools', 'coordinator.bundledSkills'], 'restart', true,
     'coordinator permissions'),
-  ...entries(['roles', 'workflows', 'harnesses'], 'restart', true, 'tools, edit scopes and process harnesses'),
+  ...entries(['roles', 'workflows'], 'restart', true, 'tools and edit scopes'),
   ...entries(['git.identity'], 'restart', false, 'applied by workspace setup, which `minions settings restart`, start and upgrade run'),
   // ---- fixed
   ...entries(['schemaVersion', 'configRevision', 'projectId', 'packageVersion', 'mode', 'visibility', 'git.baseBranch'],

@@ -1,9 +1,7 @@
-// Spawn and supervision of a process worker (docs/design/agent-runtimes.md D3.5, D3.6). The worker runs in its
-// own process group (the minions-sandbox wrapper calls setsid; without the wrapper, in tests, Node's `detached`
-// does). Stop = SIGINT to the group (Codex handles only SIGINT gracefully: it interrupts the turn and flushes its
-// output, agent-runtimes U-C4), SIGTERM after a short interrupt grace, then SIGKILL after the kill grace. After the leader exits the group is SIGKILLed again
-// so no member is left behind before post-exit starts (the wrapper additionally reaps setsid escapees as a
-// subreaper; D4 "Process lifetime").
+// Spawn and supervision of a child process (docs/design/agent-runtimes.md, "How a worker runs"): workers, coordinator
+// sessions, jobs and the integrator's commands. The child runs in its own process group (Node's `detached`). Stop =
+// SIGINT to the group, SIGTERM after a short interrupt grace, then SIGKILL after the kill grace. After the leader exits
+// the group is SIGKILLed again, so no member is left behind.
 import { spawn } from 'node:child_process';
 import type { Writable } from 'node:stream';
 
@@ -22,11 +20,11 @@ export interface SuperviseTiming {
   drainGraceMs: number;
   /**
    * Test seam: the wall-clock limit starts once this settles instead of at spawn, so a test can wait until its
-   * fake harness installed its signal handlers and still use a short limit. Unset in production.
+   * fake child installed its signal handlers and still use a short limit. Unset in production.
    */
   timeoutStart?: Promise<unknown>;
 }
-/** SIGINT -> SIGTERM: long enough for Codex to end its turn and write its last events. */
+/** SIGINT -> SIGTERM: long enough for a worker to end its turn and write its last events. */
 export const INTERRUPT_GRACE_MS = 5_000;
 export const DEFAULT_TIMING: Omit<SuperviseTiming, 'timeoutMs'> = { pollMs: 5_000, killGraceMs: 15_000, drainGraceMs: 120_000 };
 

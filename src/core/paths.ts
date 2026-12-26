@@ -69,16 +69,17 @@ export function projectPaths(projectId: string) {
     approvalPublicKey: join(dir, 'runtime', 'approval-public-key.pem'),
     pluginDir: join(dir, 'plugin'),
     exportsDir: join(dir, 'exports'),
+    /** Runtime copies minions replaced although they did not match the manifest (src/host/install.ts). */
+    backupsDir: join(dir, 'backups'),
     /** Host-only credential references (never mounted). */
     credentialsJson: join(dir, 'credentials.json'),
     /**
      * Host-provisioned secret files (dir 0700, files 0600), bind-mounted read-only as a directory at
-     * /opt/minions/secrets: the Claude key copy plus the materialized Telegram token and Codex key.
+     * /opt/minions/secrets: the Claude key copy plus the materialized Telegram token.
      */
     secretsDir: join(dir, 'secrets'),
     apiKeyFile: join(dir, 'secrets', 'anthropic-api-key'),
     telegramTokenFile: join(dir, 'secrets', 'telegram-bot-token'),
-    codexKeyFile: join(dir, 'secrets', 'codex-api-key'),
     /** Headless Claude token (`claude setup-token`, login method) for `minions coordinator live-run`; materialized like the others. */
     claudeHeadlessTokenFile: join(dir, 'secrets', CLAUDE_HEADLESS_TOKEN_FILE),
     /** Non-secret record of the last key refresh (time, redacted error). */
@@ -141,9 +142,7 @@ export function containerPaths(root = process.env.MINIONS_CONTAINER_ROOT ?? '') 
     configDir: p('/opt/minions/config'),
     secretsDir: p('/opt/minions/secrets'),
     telegramTokenFile: p('/opt/minions/secrets/telegram-bot-token'),
-    /** OpenAI API key for Codex process workers; read only by the process runner (agent-runtimes D5). */
-    codexKeyFile: p('/opt/minions/secrets/codex-api-key'),
-    /** Host-provisioned Claude key (api-key/helper methods), read by the in-container apiKeyHelper. */
+    /** Claude key file an older minions may have left; kept so that it stays denied, masked and deletable. */
     apiKeyFile: p('/opt/minions/secrets/anthropic-api-key'),
     /** Headless Claude token (login method), read only by `minions coordinator live-run`, passed to its claude in env. */
     claudeHeadlessTokenFile: p(`/opt/minions/secrets/${CLAUDE_HEADLESS_TOKEN_FILE}`),
@@ -174,18 +173,7 @@ export function containerPaths(root = process.env.MINIONS_CONTAINER_ROOT ?? '') 
 }
 export const CONTAINER = containerPaths('');
 
-/** In-container path of the Telegram bot token (read-only; read only by `minions coordinator run`). */
-export const TELEGRAM_TOKEN_CONTAINER_PATH = CONTAINER.telegramTokenFile;
-
-export const SERVICE_NAME = 'app';
 export const shortId = (projectId: string) => projectId.slice(0, 8).toLowerCase();
-export const composeProjectName = (projectId: string) => `minions-${shortId(projectId)}`;
-export function volumeNames(projectId: string) {
-  const b = composeProjectName(projectId);
-  return { workspace: `${b}-workspace`, state: `${b}-state`, claude: `${b}-claude`, cache: `${b}-cache`, tools: `${b}-tools` };
-}
-
-export const imageTag = (packageVersion: string) => `minions-runtime:${packageVersion}`;
 
 /** Package root (directory with package.json named "minions"), resolved from the running CLI file. */
 export function packageRoot(from: string = fileURLToPath(import.meta.url)): string {

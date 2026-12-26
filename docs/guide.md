@@ -25,7 +25,6 @@ The team runs on your Mac in the **host runtime**: its own worktrees of your rep
 - [Sensitive changes](#sensitive-changes)
 - [Configuration](#configuration)
 - [Models and budgets](#models-and-budgets)
-- [Other agents (OpenAI Codex)](#other-agents-openai-codex)
 - [Communication](#communication)
 - [Claude authorization](#claude-authorization)
 - [Security model](#security-model)
@@ -111,7 +110,7 @@ That one command asks everything it needs and runs the whole setup. You don't ne
 `minions setup` walks through these steps in order. Optional integrations default to **no**, and core steps default to **yes**:
 
 1. **Project.** The first question is the [mode](#modes): `independent` or `supervised` (no default). The mode decides everything else: visibility, runtime, channel, merging, limits and policy. The project step then asks only what [`minions defaults`](#host-defaults) does not answer (Claude authorization, the git identity of agent commits), shows the plan and applies it after you confirm.
-2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)). With a [bound Telegram group](#one-telegram-group-for-every-project) there is no question: a new project gets a topic in the group.
+2. **Telegram (optional).** *Set up Telegram?* It gives BotFather guidance, reads the bot token without echo, and prints the pairing instructions. With the default `communication.channel` `auto`, a stored token is enough; in this version setup skips the step and you store the token later with `minions auth telegram` (see [Communication](#communication)). With the minions server on [telegram-hub](#one-bot-for-every-project-telegram-hub) there is no question: a new project gets a topic there.
 3. **Runtime.** It prepares the host runtime, with worktrees of your repository for the agents, and sets up the coordinator. Then it prints exactly how to attach (`minions start`).
 4. **Attach.** Finally it offers to attach the coordinator.
 
@@ -156,17 +155,17 @@ Inside a project's repository, `start`, `status`, `upgrade` and `down` (and `doc
 | - | - |
 | `minions setup [path]` | Install, configure or reconfigure minions for a repository. Safe to rerun. |
 | `minions start` | Start the team (if needed) and attach to the terminal session, the coordinator you talk to in the terminal. With Telegram the gateway's log is in window 1 (`Ctrl-b n`). Use it after a reboot or to resume work. |
-| `minions status` | Queue, workers, pause state and channel. `minions status --dashboard` shows each started task and the last finished ones with the tokens and time per stage, what runs and what waits. `minions doctor` checks the host tools, the runtime and Claude authorization; outside a repository it checks every project (host checks once, with the minions server's: `server.service`, `server.heartbeat`, `server.credential` and `server.mode`; then one line per project with its warnings and failures). |
+| `minions status` | Queue, workers, pause state and channel. `minions doctor` checks the host tools, the runtime and Claude authorization; outside a repository it checks every project (host checks once, with the minions server's: `server.service`, `server.heartbeat`, `server.credential` and `server.mode`; then one line per project with its warnings and failures). |
 | `minions settings` | List every setting with its value, source and how a change takes effect: merge mode, testing, reporting, models, concurrency, permissions, tokens (shown only as provisioned/missing), pause/resume. `minions settings set <key> <value>` changes one. See [Changing settings](#changing-settings). |
 | `minions upgrade` | Move the running team onto the installed minions version without losing work. Running workers commit their progress and hand back; they continue after the upgrade. |
-| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. A project in the [Telegram group](#one-telegram-group-for-every-project) first finishes its running work; `--now` does not wait. |
+| `minions down` | Stop the team. Data and progress are kept; `minions start` resumes. The team first finishes its running work; `--now` does not wait. |
 | `minions uninstall` | Remove minions from the project, keeping task data unless you ask otherwise. |
 
 Everything else (pausing intake, credentials, channels, the agent runtime, and the commands the coordinator and workers use internally) is listed by `minions help --all` and in [docs/cli.md](cli.md). Most of it you can also do by asking the coordinator.
 
 ## Modes
 
-The mode is the one choice `minions init` asks for. Its values are written into explicit configuration; `minions mode set <mode>` rewrites them (`--dry-run` shows the change), and your `config.local.json` overrides stay.
+The mode is the one choice `minions init` asks for. Its values are written into explicit configuration; to change one later, use `minions settings set <key> <value>` (see [Changing settings](#changing-settings)). Two of them, `sensitivePaths` and `coordinator.sessions`, are not in `minions settings`: edit them in the project config. The visibility is fixed at install.
 
 | Setting | `independent` | `supervised` |
 | - | - | - |
@@ -181,13 +180,13 @@ No mode grants repository admin rights or overrides employer policy, organizatio
 
 ### Host defaults
 
-`minions defaults set <key> <value>` stores answers for every new project in `<MINIONS_HOME>/defaults.json`: `auth` (a Claude authorization method; methods with a source use `minions auth set <method> --global`), `git.name` and `git.email` (the author of agent commits), and `telegram.owner` (your numeric Telegram user id: a new project's bot starts allowlisted to you, no pairing). `projects.dir` is where [`new project`](#a-new-project-from-the-chat) creates repositories (default `~/projects`). `minions defaults show` lists them.
+`minions defaults set <key> <value>` stores answers for every new project in `<MINIONS_HOME>/defaults.json`: `auth` (`login`, the only Claude authorization method), `git.name` and `git.email` (the author of agent commits), and `telegram.owner` (your numeric Telegram user id: a new project's bot starts allowlisted to you, no pairing). `projects.dir` is where [`new project`](#a-new-project-from-the-chat) creates repositories (default `~/projects`). `minions defaults show` lists them.
 
 `claude.configDir` applies to every team on the `login` method, not only new ones: it is the `CLAUDE_CONFIG_DIR` they start with, also when the minions server starts them (after a reboot, a wake or an update), whichever shell installed the server. You rarely set it by hand: the first `minions start` or `minions setup` from a shell with `CLAUDE_CONFIG_DIR` records it. A project started later from a shell with another directory keeps that one in its own `project.json`; starting it with the default again removes the override. Once recorded, it also applies in a shell without the variable. `minions doctor` checks in `claude.auth` that the directory has a login.
 
 ## Working with the team
 
-Talk to the coordinator in plain language in the attached terminal, or over Telegram. `minions start` attaches you to the **terminal session**, one interactive Claude Code session in window 0 of the tmux session `coordinator`. It has no Telegram tools and never resets itself: clear it with `/clear` (`minions coordinator handoff` writes a carry-over note first if you want one). The rest of the work runs in headless coordinator sessions under the session supervisor: one per Telegram thread, `general`, and one per task with an open decision. With Telegram, the gateway (`minions telegram gateway`, no model) routes your messages to those sessions and answers `/budget`, `/sessions`, `/observe`, `/dashboard [n]` (the `minions status --dashboard` view in a phone-width block, with the last n finished tasks: default 5, at most 20) and `/update`; its log follows in window 1 (`Ctrl-b n`). Without Telegram there is no gateway: due notices (deliveries, blockers, questions; at most 20 at a time) appear at your next prompt in the terminal session, and `minions status` lists the pending ones.
+Talk to the coordinator in plain language in the attached terminal, or over Telegram. `minions start` attaches you to the **terminal session**, one interactive Claude Code session in window 0 of the tmux session `coordinator`. It has no Telegram tools and never resets itself: clear it with `/clear` (`minions coordinator handoff` writes a carry-over note first if you want one). The rest of the work runs in headless coordinator sessions under the session supervisor: one per Telegram thread, `general`, and one per task with an open decision. With Telegram, the gateway (`minions telegram gateway`, no model) routes your messages to those sessions and answers `/budget`, `/sessions`, `/observe` and `/update`; its log follows in window 1 (`Ctrl-b n`). Without Telegram there is no gateway: due notices (deliveries, blockers, questions; at most 20 at a time) appear at your next prompt in the terminal session, and `minions status` lists the pending ones.
 
 For example:
 
@@ -211,6 +210,8 @@ If a task turns out to be too large, the worker reports `needs_split`. The coord
 
 After three repair cycles on a task (configurable), the coordinator replans instead of retrying again.
 
+**Fleet watch.** Once an hour the host service checks every running project for faults: a red periodic run, a halted or blocked integration, a stale dispatcher, a failing `minions status`, or repairs, retries, holds and regressions well above the project's own 30-day figures. Each one becomes an idea labelled `fleet-watch` in the intake project (`minions defaults intake here`), with the same redacted evidence as a bare `/observe`. There is one open task per cause and project, and no message to you ([design](design/multi-project.md#part-7-fleet-watch)).
+
 ### Coordinator defaults
 
 Every project's coordinator follows these defaults unless you tell it otherwise. The generated coordinator prompt is the single source for them (its *Owner defaults* section, built in `src/plugin/generate.ts`); this is a summary.
@@ -218,7 +219,7 @@ Every project's coordinator follows these defaults unless you tell it otherwise.
 - **Intake:** turns your requests into backlog tasks without asking first. `ask` capabilities and sensitive paths still need your approval.
 - **Reporting:** reports high-level feature progress only, asks only high-level decisions, and records low-level decisions as notes (`communication.progress`).
 - **Polls:** asks decisions as numbered options, with the recommended one first and "Other" last. Replying with just a number answers the poll.
-- **Spend:** tallies coordinator and worker usage per session and reports it with deliveries and on request: USD with API-key billing, tokens on a subscription. With a budget you give in chat (USD, or tokens on a subscription), it warns at about 50% and 80% and pauses starts at 100%. `budgets.*` (USD, API-key billing) stops starts at the cap; only you change it, with `/budget` in Telegram or `minions settings set`.
+- **Spend:** tallies coordinator and worker usage per session and reports it with deliveries and on request: tokens, with a rough USD estimate at API prices (never a bill). With a budget you give in chat (tokens or attempts), it warns at about 50% and 80% and pauses starts at 100%. The token caps in `budgets.*` stop starts at the cap; only you change them, with `/budget` in Telegram or `minions settings set`.
 - **Quota mode:** on "major things only, then stop", it finishes or parks in-flight work, pauses starts, and asks before spending more.
 - **Briefs and staffing:** investigates first, then briefs engineers with context, goal, pitfalls and how to verify. Reasoning effort is set per role on the host (`models.effortByRole`; unset means the Claude Code default), not per call. For hard work or after a failure it uses the deep engineer, then a stronger model; a small model for mechanical checks.
 - **Testing:** no tester per task; the runtime verifies each head before review, and the reviewer owns test adequacy (see [Testing](#testing)).
@@ -371,18 +372,9 @@ The gate runs the full suite while workers run theirs; see [The verification gat
 
 **Evidence is tied to commits.** Test results, the review verdict, and local checks are recorded against a head SHA and a config revision. A new commit invalidates stale evidence.
 
-## One Telegram group for every project
+## Commands to the minions server
 
-Optional ([design](design/minions-server.md)): binding a group moves the publisher bot's questions there and gives every new project a topic of its own. A project you already have keeps its own bot until you [move it](#moving-a-project-onto-the-server).
-
-1. Create a Telegram group with only yourself and turn on **Topics** in its settings.
-2. Add the publisher bot (BotFather's `/setjoingroups` must allow it) and make it an administrator with **Manage Topics**; leave every other right off. Keep your own "Remain anonymous" off.
-3. In a terminal outside any repository, run `minions upgrade`, then `minions start`. If `minions doctor` there warns in `server.mode` that the owner is unset, run `minions defaults set telegram.owner <id>`. New projects are created in `~/projects`; `minions defaults set projects.dir <path>` changes that (`doctor` does not check it).
-4. Send `/here` in the General topic.
-
-The bot checks that the group is a supergroup with Topics and that it is an administrator with `can_manage_topics`, names what is missing, or binds the group and lists your projects. It binds one group; to move, run `minions defaults unset telegram.group` on the host and send `/here` in the other group. Questions that were open in the private chat are asked again in General, except one you started with `/publish`: send that again.
-
-Commands in General, with or without the `/`. Only messages from your account (`telegram.owner`) count, and no command changes a project's configuration:
+With the server on [telegram-hub](#one-bot-for-every-project-telegram-hub), send these in its topic **fleet**, called General below, with or without the `/`. Only messages from the hub's paired account count, and no command changes a project's configuration:
 
 | Command | What it does |
 | - | - |
@@ -393,31 +385,30 @@ Commands in General, with or without the `/`. Only messages from your account (`
 | `update` | Update minions and every running project ([how it differs from `/update` in a project's chat](#update-from-telegram)). It answers what it waits for; `status` shows that too, and one report follows here |
 | `publish [project]` | Ask now about publishing that project; without a name, the list |
 | `help` | The command list; any other text gets it too (no model reads General) |
-| `/here` | Check the group and the bot's rights again |
 
 ### A new project from the chat
 
-Send the command in General of the bound group. When the server is on [telegram-hub](#one-bot-for-every-project-telegram-hub), send it in the server's topic **fleet** instead: no group is needed, the project is registered with the hub, and "General" below means that topic.
+Send the command in the server's topic **fleet**. The project is registered with the hub.
 
 - `new project blog` creates `~/projects/blog`: a git repository with a README and one commit by your default identity, without a remote. The folder must not exist yet, or be empty. `minions defaults set projects.dir <directory>` chooses another directory.
 - `new project blog ~/code/blog` registers a repository you already have, as it is; nothing is written into its files. The path is the rest of the line, so it may contain spaces. The repository needs a commit on its base branch and must not be bare or shallow, and no remote URL may contain a password or token (use a credential helper or SSH).
 
-The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done, with a link.
+The name has lower-case letters, digits, dots, dashes and underscores. `auth`, `git.name` and `git.email` must be set in [`minions defaults`](#host-defaults); a refusal names what is missing and changes nothing. The project is `independent` and privately installed, and its agents work in git worktrees of your repository. It gets a topic with its name, its team starts, and the first message in the topic asks for your goals. General tells you when that is done.
 
 If a step fails, General says why: send the same command again and it goes on from there. Nothing that was created is deleted.
 
-`minions setup` in a terminal creates the same kind of project (worktrees of your repository); it gets a topic while the server is on telegram-hub or a group is bound.
+`minions setup` in a terminal creates the same kind of project (worktrees of your repository); it gets a topic while the server is on telegram-hub.
 
 ### Moving a project onto the server
 
 Agents always work in git worktrees of your repository; the private clone that older versions made is no longer supported. `minions start` refuses a project that still has one (`workspace/repo` "is not a worktree of" your repository). To keep its backlog and notes, move it with the last version that can, `github:antoniibelyshev/minions#a57cd68dac0fbf5d3284653d502cc79dfeeebe0d`: install it with `npm install -g`, follow this section of [its guide](https://github.com/antoniibelyshev/minions/blob/a57cd68dac0fbf5d3284653d502cc79dfeeebe0d/docs/guide.md#moving-a-project-onto-the-server) (`minions upgrade --server` in the project's repository), then install the current version again and run `minions upgrade` outside a repository.
 
 - **When the project is minions itself**, the installed CLI must not be a link into the checkout (`npm link`, `npm install -g <checkout>`): agents cannot read the checkout, so their `minions` command would fail. Install a packed copy, in the checkout: `npm ci && tgz="$(MINIONS_BUILD_KIND=packed npm pack --silent | tail -n 1)" && [ -f "$tgz" ] && npm uninstall -g minions && npm install -g "./$tgz"`, then `minions upgrade` outside a repository. The sandbox must be on (`minions settings set coordinator.sandbox true`).
-- The old workspace of a project that moved stays in `host/retired-workspace` in the project folder, with the files that were never committed. Delete it when you no longer need it.
+- The old workspace of a project that moved stays in `host/retired-workspace` in the project folder, with the files that were never committed. Delete it when you no longer need it: `minions doctor` lists it with its size and the command, and outside a repository also the folders of projects you uninstalled.
 
 ## Publishing
 
-The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat, or in General once you [bound a group](#one-telegram-group-for-every-project)), or through [telegram-hub](#one-bot-for-every-project-telegram-hub) in the server's topic **fleet**:
+The agents never push. When a meaningful batch has landed on the base (a goal met, about five tasks done, or a fix you are waiting for), the coordinator **proposes** a publish: a request for the base branch at one exact commit, with its summary and the tasks it lands. A trusted process on your Mac, the **publisher**, asks you in Telegram through a bot of its own (in its private chat), or through [telegram-hub](#one-bot-for-every-project-telegram-hub) in the server's topic **fleet**:
 
 > Publish 4 commits (tasks task-12, task-13) to main at 3f2a9c1?  [Publish] [Not now]
 
@@ -425,11 +416,11 @@ The message also shows the project, the remote, how it will be published, the fu
 
 **Set it up once per Mac** (it serves every registered project): `minions setup` offers it when the project has a git remote, or run `minions auth publisher`. With a bot of its own:
 
-1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable, unless you want to [bind a group](#one-telegram-group-for-every-project).
+1. Create a second bot with [BotFather](https://t.me/BotFather) (`/newbot`); never reuse a coordinator bot. Optionally `/setjoingroups` -> Disable.
 2. `minions defaults set telegram.owner <your numeric Telegram user id>` if you have not (`@userinfobot` tells you the id). Only presses from that account count.
 3. `minions auth publisher` stores the token (hidden prompt or `--stdin`; Keychain, Secret Service or a 0600 file) and installs the publisher service: a launchd agent on macOS, a systemd user unit on Linux. Then send `/start` to the new bot so it can message you.
 
-**If you run telegram-hub**, run `minions auth publisher --hub` instead. Steps 1 and 2 do not apply: there is no second bot to create, and `telegram.owner` is not needed because the hub has one paired account. The command stores a hub key in place of the bot token and installs the same service; there is no `/start` to send. The server becomes the hub project `fleet`, and publish questions arrive in its topic. See [One bot for every project](#one-bot-for-every-project-telegram-hub), also for what happens to projects with a topic in a group.
+**If you run telegram-hub**, run `minions auth publisher --hub` instead. Steps 1 and 2 do not apply: there is no second bot to create, and `telegram.owner` is not needed because the hub has one paired account. The command stores a hub key in place of the bot token and installs the same service; there is no `/start` to send. The server becomes the hub project `fleet`, and publish questions arrive in its topic. See [One bot for every project](#one-bot-for-every-project-telegram-hub).
 
 In a repository, `minions doctor` reports the `publish*` checks: the remote, the token, the owner id, the service, and whether the running service can authenticate a push. Without an `origin` remote it reports only that publishing is unavailable. Outside a repository it checks the minions server itself, whatever the projects' remotes: whether the service is installed and running (`server.service`), its last heartbeat (`server.heartbeat`), the stored credential (`server.credential`), and the mode (`server.mode`: its own bot with the owner and group, or telegram-hub).
 
@@ -524,7 +515,7 @@ minions settings --explain        # the raw effective config, every value with i
 
 ### Changing settings
 
-`minions settings` (or `minions settings --list`) lists every setting in grouped sections (Delivery, Verification, Reporting, Models, Concurrency, Policy, Permissions, Integrations, Pause, Agents) with its current value, where it comes from and how a change takes effect. `settings set` changes one:
+`minions settings` (or `minions settings --list`) lists every setting in grouped sections (Delivery, Verification, Reporting, Models, Concurrency, Policy, Permissions, Integrations, Pause) with its current value, where it comes from and how a change takes effect. `settings set` changes one:
 
 ```sh
 minions settings --list [--json]                      # every setting, value, source, restart/loosening flags
@@ -538,14 +529,14 @@ minions settings restart                              # graceful coordinator res
 - **Where it is saved.** Changes go to the host-only `config.local.json` of the project. On a shared install, `--shared` writes the committed `.minions/config.json` instead (with a `configRevision` bump; commit it yourself). A local override can't lift a `deny` set in the project config.
 - **No silent loosening.** A change that widens what the team may do (more concurrency or turns, skipping the reviewer or tester, automatic local integration, starting tasks without asking, a looser capability or permission mode) shows what it allows and needs a yes; `set` needs `--yes` without a terminal.
 - **Taking effect.** Each save regenerates the runtime config and the mounted plugin. Concurrency (max active tasks and engineers), repair cycles, context resets and pause/resume take effect on the runtime's next command. Settings the coordinator and worker definitions read at session start (delivery, verification, reporting, models including the default model, the per-attempt turn limit, permissions) and launch settings (channel, coordinator model, effort, permission mode, the coordinator tool trim, tool search and bundled skills) need a coordinator restart: `settings set` offers it (`set --restart` / `--no-restart` decide up front). The restart is graceful: it is refused while workers are active, and `minions settings restart` retries it later.
-- **Tokens.** The Telegram and OpenAI (Codex) key items show only provisioned/missing; store or remove them with `minions auth telegram` / `minions auth codex`.
+- **Tokens.** The Telegram token item shows only provisioned/missing; store or remove it with `minions auth telegram`. An OpenAI API key that an earlier version stored for Codex is no longer used: delete it with `minions auth remove codex`.
 
 Each change is classified by when it takes effect (`minions settings --list --json` reports it per setting as `apply` and `class`, plus `hostOwned`; `settings set` prints the matching line, and its `--json` envelope has `class`, `hostOwned`, `takesEffect` (`now` / `restart`, null when nothing changed) and `needsRestart`). Every key of the config schema has a class (`live`, `restart` or `fixed`) and a host-owned flag (`src/config/setting-classes.ts`, docs/design/host-manager.md):
 
 | Impact | Example |
 | - | - |
 | immediate (`live`) | Lowering concurrency stops new starts; running work continues. Pause/resume, repair cycles, context resets |
-| restart-required (`prompt`, `launch`) | Changing the default model or the per-attempt turn limit: workers run the `model` and `maxTurns` of their definitions, which the coordinator session loads at start (a brief's `model` / `maxTurns` fields already show the new value at the next claim, but they are informational). Updated prompts or tool permissions, coordinator launch settings, Telegram changes (`minions channel set`, `minions auth telegram`). The git identity of agent commits: `minions settings restart` also reruns the workspace setup |
+| restart-required (`prompt`, `launch`) | Changing the default model or the per-attempt turn limit: workers run the `model` and `maxTurns` of their definitions, which the coordinator session loads at start (a brief's `model` / `maxTurns` fields already show the new value at the next claim, but they are informational). Updated prompts or tool permissions, coordinator launch settings, Telegram changes (`minions settings set communication.channel`, `minions auth telegram`). The git identity of agent commits: `minions settings restart` also reruns the workspace setup |
 | migration (`fixed`) | Switching backlog backend, switching private and shared visibility |
 
 Tightening permissions suspends the affected external actions immediately. A worker still running on an older config revision is blocked from sensitive external operations. The coordinator changes configuration itself with `minions control set <key> <json> --reason <text>` (validated, journaled, undoable with `minions control undo`; a change to a host-owned key also notifies you), and adds worker roles the same way (see [Custom roles](#custom-roles)). For a newer minions it records an upgrade request (`minions settings requests add upgrade --reason <text>` in the runtime) that the host service applies (see [Update from Telegram](#update-from-telegram)), or you with `minions upgrade` on the host. Only tokens and other secrets stay with you (`minions auth ...`).
@@ -583,29 +574,8 @@ The full shape is defined by the JSON Schema shipped with the package. Unknown f
 - Two engineer definitions are generated from the same template: `minions:engineer` for routine work and `minions:engineer-deep` at `effortByRole.engineerDeep` (default: one level above the engineer's effort, `high` when that is unset). The coordinator uses engineer-deep for hard debugging, architecture work, or a retry after an engineer attempt failed. Both run under the same engineer lease.
 - Example, routine engineers at low effort with medium testers, reviewers and coordinator, and a medium-effort deep engineer: `"models": { "default": "claude-opus-5-5", "allowed": ["claude-opus-5-5", "sonnet", "opus", "haiku"], "selection": "coordinator", "effort": "medium", "effortByRole": { "engineer": "low" } }`. Change them with `minions settings` (Models), which regenerates the definitions and offers the coordinator restart.
 - Each attempt is capped at 80 turns, and a task replans after 3 repair cycles. These are attempt limits; they don't cancel the task.
-- Spend caps are optional and off by default, and only you change them (`minions settings set budgets.<key>` or `/budget` in Telegram). Token caps (`budgets.dailyTokens`, `budgets.taskTokens`) are enforced on any billing, including a Claude subscription. The daily cap counts the coordinator and workers since midnight in `routine.timezone`; the per-task cap counts the task's workers over all its attempts. USD caps (`budgets.dailyUsd`, `budgets.taskUsd`) count the estimate and are enforced with API-key billing only. minions checks before each stage starts, so a running stage can overshoot. You get a notice at 50% and 80% of the daily cap and when a cap stops work; a task at its per-task cap is held for the coordinator to block, split or narrow, or to ask you for more ([design](design/autonomy.md), Decision 15).
+- Spend caps are optional and off by default, and only you change them (`minions settings set budgets.<key>` or `/budget` in Telegram). Token caps (`budgets.dailyTokens`, `budgets.taskTokens`) are enforced. The daily cap counts the coordinator and workers since midnight in `routine.timezone`; the per-task cap counts the task's workers over all its attempts. USD caps (`budgets.dailyUsd`, `budgets.taskUsd`) are shown against the estimate at API prices and never enforced. minions checks before each stage starts, so a running stage can overshoot. You get a notice at 50% and 80% of the daily cap and when a cap stops work; a task at its per-task cap is held for the coordinator to block, split or narrow, or to ask you for more ([design](design/autonomy.md), Decision 15).
 - minions tracks completion time, attempts, repairs, human interventions, and available usage per task.
-
-## Other agents (OpenAI Codex)
-
-By default every worker is a Claude Code subagent. minions can also run workers on another agent harness as a separate, sandboxed process: OpenAI Codex CLI. The design is in [docs/design/agent-runtimes.md](design/agent-runtimes.md).
-
-**What this version allows (phase 1, option b).** Codex runs only as a read-only extra reviewer: a project role `codex-reviewer` (contract `gate`, harness `codex`) is added as a stage after the Claude reviewer in one workflow you pick, and both must approve. Engineering, testing, the built-in review and coordination stay on Claude Code, so Claude credentials are still needed. Nothing a Codex worker writes reaches a branch: a gate on a process harness has a review worktree, no edits and no commits.
-
-**Turning it on.** `minions setup` asks "Which agent should do the work?" (Claude Code, OpenAI Codex CLI, or later). Choosing Codex:
-
-1. stores an OpenAI API key (prompted without echo; the same as `minions auth codex`). Use a key of a dedicated OpenAI project with a usage limit: it is billed at API prices;
-2. asks for the Codex model (an OpenAI model id your key can use) and writes `harnesses.codex.models`;
-3. sets `harnesses.default: "codex"`. It applies only to the roles this version allows on a process harness (project gate roles); every other role stays on Claude Code;
-4. adds the `codex-reviewer` role and its stage after the reviewer in the workflow you choose (`default` writes the derived default stages out explicitly, so `verification.reviewerRequired` no longer reshapes it).
-
-Everything goes to the host-only `config.local.json` and is validated before it is written.
-
-**Not available on the host runtime.** A process harness runs only under the `minions-sandbox` isolation helper, which was built into the removed Docker image. The host runtime has no such helper, so it refuses process harnesses and setup does not ask the question; Codex workers cannot run until a host isolation for them exists (see [Security model](#security-model), point 6). The rest of this section describes the design. If a Codex stage is started anyway, it ends without a result (the runner reports it as `blocked` with the exit status), and the coordinator tells you. `minions doctor` (`harness.codex`, `harness.network`) and `minions work probe` in the runtime show the binary, its version and the sandbox self-test.
-
-**Changing it later.** `minions settings` (Agents) has `harnesses.default`, the OpenAI key, and one `roles.<role>.harness` item per worker role. A process harness is refused where this version does not allow it (for example `roles.engineer.harness codex`), with the reason. `minions settings set roles.codex-reviewer.harness claude` keeps the second review but runs it on Claude Code; `harnesses.default claude` (or rerunning setup and choosing Claude) turns the squad-wide choice off. Harness changes need a coordinator restart, which `settings` offers.
-
-**How the coordinator runs it.** For a Codex stage `minions work next` returns `launch: {kind: "run", command: "minions work run <leaseId> --json", ...}` instead of an Agent to spawn. The coordinator claims the stage, runs that command in the background and records the result when it exits (the runner submits the result and records the token usage itself). The runner gives the worker a private clone of the branch, runs it under `minions-sandbox` (Landlock and seccomp: no access to `/state`, the secrets mount or the Telegram bot), enforces a wall clock (`harnesses.codex.timeoutMinutes`, default 60) and checks the result before it is submitted.
 
 ## Communication
 
@@ -627,10 +597,10 @@ Photos and documents you send are saved in `telegram-inbox/` in the runtime stat
 
 ```sh
 minions status                            # configured vs effective channel, and why
-minions channel set auto|terminal|telegram [--dry-run] [--yes]
+minions settings set communication.channel auto|terminal|telegram
 ```
 
-`channel set` edits the project configuration the install uses (shared `.minions/config.json` or the private config), bumps `configRevision`, validates the result, and never overwrites a file that fails to parse. It doesn't commit: for a shared install, commit `.minions/config.json` yourself. The change is restart-required (`minions down && minions start`). `minions status` also shows the configured and the effective channel.
+It is written like every other setting: validated first, to the host-only `config.local.json`, or with `--shared` (shared installs) to `.minions/config.json`, which you commit yourself. The change is restart-required: `settings set` offers the coordinator restart, or run `minions down && minions start`. `minions status` also shows the configured and the effective channel.
 
 Turning Telegram on:
 
@@ -644,16 +614,16 @@ Turning Telegram on:
 telegram-hub is a separate local service that owns one bot and gives each project its own topic in your chat with it. Set it up once (`telegram-hub setup`, then `telegram-hub service install`). Then, in each project:
 
 ```sh
-minions auth telegram --hub        # registers this repository with the hub and stores its key
-minions channel set auto           # only if the command says the channel is "terminal"
+minions auth telegram --hub                          # registers this repository with the hub and stores its key
+minions settings set communication.channel auto      # only if the command says the channel is "terminal"
 minions down && minions start
 ```
 
 If the repository already is a hub project, for example because its app uses telegram-hub, the team must not share that project's topic and key, so the command refuses. Give the team a name of its own: `minions auth telegram --hub --hub-project <name>`, and repeat the option whenever you run the command again. `minions setup` asks for the name, or takes the same option.
 
-There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe`, `/dashboard` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
+There is no bot to create and no pairing per project: only the owner paired with the hub reaches the coordinator. Threads, polls, files, `/sessions`, `/budget`, `/observe` and `/update` work as with a bot of its own, and voice messages arrive as text when the hub transcribes them. The key is stored in place of the bot token and protected like one; `minions auth telegram` with a bot token switches back. If the hub is not running, messages wait and are sent when it returns. Agents cannot read `~/.telegram-hub`; if you moved it with `TELEGRAM_HUB_DIR`, keep it outside the directories agents may read.
 
-The minions server can use the same bot, instead of a publisher bot and a group:
+The minions server can use the same bot, instead of a publisher bot:
 
 ```sh
 minions auth publisher --hub       # once per Mac: registers the server as "fleet" and starts it
@@ -661,7 +631,7 @@ minions auth publisher --hub       # once per Mac: registers the server as "flee
 
 Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key.
 
-The server then no longer serves a Telegram group, so the command first moves every project that has a topic there to the hub, and names it: restart its team if it is running. If one cannot move, the server is not switched; a project whose folder is missing is skipped with a warning. `minions doctor` reports a project that still uses the group; `minions auth telegram --hub` in its repository moves it.
+Older versions could serve a Telegram group with a topic per project; that is gone. `minions start` refuses a project that still has such a topic: run `minions auth telegram --hub` in its repository, then start it again. The hub's topics are the only ones.
 
 What you receive (the same on every channel). By default the coordinator reports at the feature level:
 
@@ -693,45 +663,14 @@ The Telegram controls (pause intake, pause new starts, cancel workers, resume, s
 
 How the runtime's Claude Code gets credentials is a **host-side** setting (`claudeAuth` in
 the project's `project.json`, outside the repository). It is never read from `.minions/config.json`
-or any repository file, so a cloned repository can't make your Mac run a command.
+or any repository file.
 
-| Method | What happens |
-| - | - |
-| `login` (default) | Your existing Claude Code login on this Mac (no key handoff). |
-| `api-key` | The host reads a key from a file (`--file`), the macOS Keychain (`--keychain-service`/`--keychain-account`, via `security find-generic-password … -w`), or a host env var (`--env-var`). |
-| `helper` | The host runs a fixed argv command (no shell) that prints the key on its last output line. It runs on every `minions start`, on `minions auth refresh`, and every `--refresh-minutes` (default 30) while `minions start` stays attached. If a periodic refresh fails, the old key is kept and a one-line warning is shown. |
-
-For `api-key` and `helper`, the host writes the key to
-`projects/<id>/secrets/anthropic-api-key` (directory 0700, file 0600, replaced atomically), so
-refreshed keys show up without a restart. The runtime's Claude Code gets
-`apiKeyHelper: "cat '<that file>'"` and re-reads the file every 5 minutes. The key is never put in
-environment variables, process arguments, logs, or command output. If the key can't be obtained on
-`minions start`, nothing is launched and the command exits with `AUTH_REQUIRED`.
+The only method is `login`: your existing Claude Code login (your Claude subscription) on this Mac. No key is
+handed over. `minions auth set login` stores it, `minions auth show [--json]` shows it.
 
 `--env NAME=VALUE` (repeatable) adds non-secret runtime environment such as `ANTHROPIC_BASE_URL`.
 Values are kept as given: the runtime runs on your Mac, so `127.0.0.1` and `localhost` reach your
 local services directly. `minions auth show` masks values after the scheme and host.
-
-**JetBrains Central:**
-
-```sh
-minions auth set jbcentral      # shows the plan; asks before applying (--yes to skip, --dry-run to preview)
-minions start
-```
-
-The `jbcentral` preset runs `central proxy start --ensure-updated --caller agent --return-key` on the
-host, and takes `ANTHROPIC_BASE_URL` from `env.ANTHROPIC_BASE_URL` in your host `~/.claude/settings.json`
-(only that key is read, only when you pick the preset). If it's missing, run `central add claude`
-first or pass `--base-url <url>`.
-
-**Custom helper:**
-
-```sh
-minions auth set helper --refresh-minutes 15 -- /usr/local/bin/print-anthropic-key --profile work
-minions auth set api-key --keychain-service anthropic --keychain-account "$USER"
-minions auth refresh            # re-run the helper / re-read the source now
-minions auth show [--json]      # method, source, masked env, key file status, last refresh and the Codex key status; never a key
-```
 
 **Headless runs (live checks in a fresh config dir):** when a task needs a live Claude Code run, the
 coordinator starts it with `minions coordinator live-run -- <claude args>` (prompt on stdin). The run
@@ -740,33 +679,24 @@ Telegram channel) and cannot take the bot. It is refused while any worker lease 
 worker hooks refuse it to every subagent. `--dry-run` shows the credential path, argv and settings
 without a secret.
 
-- `api-key`, `helper`, `jbcentral`: nothing to do. The run's settings get the same apiKeyHelper
-  (`cat` of the project's key file); the key is never copied.
-- `login`: a fresh config dir has no `/login`, so store a long-lived token once, on the host:
+A fresh config dir has no `/login`, so store a long-lived token once, on the host:
 
-  ```sh
-  claude setup-token                          # prints a token (sk-ant-oat01-…); it is valid for about a year
-  minions auth set login --headless-token     # paste it at the hidden prompt (or: --headless-token --stdin --yes < file)
-  minions auth show                           # "headless token …: ok — oauth-token stored in …"
-  ```
+```sh
+claude setup-token                          # prints a token (sk-ant-oat01-…); it is valid for about a year
+minions auth set login --headless-token     # paste it at the hidden prompt (or: --headless-token --stdin --yes < file)
+minions auth show                           # "headless token …: ok — oauth-token stored in …"
+```
 
-  The token is kept in minions' 0600 file store (the host runtime does not use the Keychain for
-  tokens, see [The runtime](#the-runtime)) and copied to the project's `secrets` directory (0600). Only `live-run` reads it and
-  passes it to its `claude` as `CLAUDE_CODE_OAUTH_TOKEN` (an Anthropic API key stored this way goes in as
-  `ANTHROPIC_API_KEY`), never in argv, the coordinator's config, logs or `status`. The worker hooks refuse
-  tool calls that name the secrets dir. `minions auth set login --remove-headless-token` deletes it.
+The token is kept in minions' 0600 file store (the host runtime does not use the Keychain for
+tokens, see [The runtime](#the-runtime)) and copied to the project's `secrets` directory (0600). Only `live-run` reads it and
+passes it to its `claude` as `CLAUDE_CODE_OAUTH_TOKEN` (an Anthropic API key stored this way goes in as
+`ANTHROPIC_API_KEY`), never in argv, the coordinator's config, logs or `status`. The worker hooks refuse
+tool calls that name the secrets dir. `minions auth set login --remove-headless-token` deletes it.
 
-**Global default:** `minions auth set <method> … --global` writes `<MINIONS_HOME>/defaults.json`
-(`{ "claudeAuth": … }`), which `minions init` uses for new projects. A project's own setting always
-wins. The `init` wizard asks the same question (JetBrains Central is offered only when `central` is
-on your `PATH`; it is looked up, not run).
+**Global default:** `minions auth set login --global` writes `<MINIONS_HOME>/defaults.json`
+(`{ "claudeAuth": … }`), which `minions init` uses for new projects. A project's own setting always wins.
 
-`minions doctor` checks the method: for keys, that the key file is present and fresh and that the
-helper resolves on `PATH`. Doctor makes no API calls that use tokens.
-
-**Security notes:** a provisioned key is readable by the coordinator and every worker (they run as
-your user and need it). Helper commands run on your Mac with your user rights; they live only in
-host-side configuration (`project.json`, `defaults.json`), outside the agents' workspace and state.
+`minions doctor` checks the method and that Claude Code is logged in. It makes no API calls that use tokens.
 
 ## Security model
 
@@ -777,14 +707,12 @@ host-side configuration (`project.json`, `defaults.json`), outside the agents' w
 3. **No CPU, memory or process limits.** A runaway test or a fork bomb competes with your own work. `execution.maxActiveTasks` is the only cap.
 4. **No offline mode.** The sandbox has a domain allowlist (npm plus `coordinator.allowedDomains`). For shell commands that is stricter than open internet, but an allowed domain can be abused, and nothing turns the network off fully.
 5. **macOS only.** The sandbox profile is written for macOS; Linux is not supported until a Linux host runtime exists ([compatibility](compatibility.md)).
-6. **No Codex workers.** Process harnesses needed the `minions-sandbox` helper built into the Docker image, so they cannot run now ([Other agents](#other-agents-openai-codex)).
 
 **What you keep:** the agents work in their own worktrees (your working tree is not touched while you have changes there), approvals are signed on the host, tokens are kept in 0600 files, Telegram runs through the minions channel server, and approved work lands through local integration. Keep `coordinator.sandbox` on (the default), and use minions on repositories and tasks you trust: prompt injection in repository, issue or web content could act on your machine within what the rules above allow.
 
 **Credential handling:**
 
 - Long-lived secrets stay on the host in minions' 0600 file store outside the repository (see [The runtime](#the-runtime), Keychain).
-- The host-provisioned Claude key copy in the project's `secrets/` directory stays until you switch back to `login` or uninstall (each `minions start` re-provisions it).
 - Configuration holds references only.
 - Tokens, environment dumps, and private task payloads are never logged, and logs are kept bounded with predictable secret values redacted.
 - Ticket and repository content is treated as untrusted. External commands use argument arrays, never shell strings built from that content.
@@ -802,21 +730,21 @@ There is no default production credential injection and no deployment authority.
 
 ## The runtime
 
-Every project runs in the host runtime (`"runtime": "host"` in the project's `project.json`, written by `minions init`). A repository can't change it: `.minions/config.json` has no such field, and the strict schema rejects it. A project created for Docker by an earlier version is refused with the migration steps (`INCOMPATIBLE_RUNTIME`; see [design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
+Every project runs in the host runtime (`"runtime": "host"` in the project's `project.json`, written by `minions init`). A repository can't change it: `.minions/config.json` has no such field, and the strict schema rejects it. A project created for Docker by an earlier version is refused (`INCOMPATIBLE_RUNTIME`).
 
-- **Separate worktrees.** Agents never work in your checkout. Their worktrees, backlog and runtime DB live under `<MINIONS_HOME>/projects/<id>/host/{workspace,state}` (0700). The worktrees belong to your repository ([design](design/minions-server.md#layout)). Your git config is never written and your hooks never run. With the sandbox on, their shell commands cannot read or write your working tree; in its git directory they can read everything (all branches and stashes) and write only new objects, `agent/*` branches and their own worktree's state. The path of such a repository must not contain `*`, `?`, `[` or `]`. After you move that repository, run `minions init --attach` in the new place. The project's verification commands run under a macOS sandbox profile: they can read the git history but not your working tree, credentials or other minions data, and write only their own worktree and temporary dirs, so a test that needs `/tmp`, Docker or another Unix socket, or `ps` fails there. Without a working profile nothing is verified or landed (`minions doctor`: `verification.sandbox`).
+- **Separate worktrees.** Agents never work in your checkout. Their worktrees, backlog and runtime DB live under `<MINIONS_HOME>/projects/<id>/host/{workspace,state}` (0700). The worktrees belong to your repository ([design](design/minions-server.md#layout)). Your git config is never written and your hooks never run. With the sandbox on, their shell commands cannot read or write your working tree; in its git directory they can read everything (all branches and stashes) and write only new objects, `agent/*` branches and their own worktree's state. The path of such a repository must not contain `*`, `?`, `[` or `]`. After you move that repository, run `minions init --attach` in the new place. The project's verification commands run under a macOS sandbox profile: they can read the git history but not your working tree, credentials or other minions data, and write only their own worktree and temporary dirs (a Rust toolchain is installed before they run, from the root `rust-toolchain.toml`: name the components they need there, for example `clippy`; the packages for a setup command `npm ci` are downloaded before it runs, into a cache the commands cannot change), so a test that needs `/tmp`, Docker or another Unix socket, or `ps` fails there. Without a working profile nothing is verified or landed (`minions doctor`: `verification.sandbox`).
 - **Commands run directly.** `start`, `status`, `pause`, `resume`, `work publish|approve` and the coordinator run on the host through a generated `minions` shim (`host/bin/minions`) that pins `MINIONS_RUNTIME=host` and the paths. They get an allowlisted environment (locale, terminal, proxy/CA variables and `CLAUDE_CONFIG_DIR` from your shell, unless one is recorded; cloud tokens, `ANTHROPIC_API_KEY`, `SSH_AUTH_SOCK`, `GIT_SSH_COMMAND`, `NODE_OPTIONS` and the like are dropped). The coordinator runs in a dedicated tmux server (`tmux -L minions-<id>`), never your default one; `minions down` kills that server. `tmux attach` hint: `tmux -L minions-<id> attach -t coordinator`.
 - **Claude Code is started without your settings.** The coordinator runs `claude --setting-sources= --strict-mcp-config`: no user (`~/.claude`), project or local settings (so no hooks, MCP servers, plugins, permission rules or sandbox exclusions from your setup or from the repository's `.claude/` / `.mcp.json`) and no MCP servers. Only minions' own `--settings`, its plugin, and any managed (admin) settings apply. Your login still works (credentials are not settings). The repository's `CLAUDE.md` is not auto-loaded; the coordinator is told to read it. The permission mode is `coordinator.permissionMode` (default `auto`; `bypassPermissions` only from your local config).
 - **Sandbox.** Claude Code's sandbox is on by default (`autoAllowBashIfSandboxed: true`: a command that stays inside the sandbox runs without a prompt, and minions answers Yes to the prompts Claude Code still shows for one in the terminal session, see [the read-block hooks](design/agent-runtimes.md#the-read-block-hooks); `allowUnsandboxedCommands: false`, `failIfUnavailable: true`). `minions settings set coordinator.sandbox false` (local config only, a loosening change) turns it off for fully unattended work that needs more than the workspace, such as developing minions itself; commands then run as your user with your full access, and only the permission deny rules below still apply. Bash commands of the coordinator and workers may write only to the agents' workspace and state (tool caches such as npm, corepack, pip, Go and `XDG_CACHE_HOME` are redirected into the state dir). `permissions.blockReadsOutsideWorkingDirectories` hides your home directory from them and from the Read tool, except the agents' own dirs, your global git config, toolchain dirs (PATH entries, nvm/volta/rustup/…) and the parts of `~/.claude` Claude Code needs. On top of that, credential, browser, mail and shell-history locations (`~/.ssh`, `~/.aws`, `~/.claude.json`, `~/Library/Cookies`, browser profiles, …), the whole minions data root (except this project's workspace, state, shim, config and plugin), other projects, and tmux's socket directory are denied, and no Unix sockets are reachable. Network: the npm registry and `coordinator.allowedDomains`; other hosts prompt (unless the sandbox is off). SSH needs `minions settings set coordinator.sshHosts <user@host>` (local config only, owner only): `ssh`, `scp` and `rsync` to those hosts then run outside the sandbox with your SSH keys, without a prompt, for the coordinator and workers. The sandbox also blocks the GPU (Metal/MPS; no sandbox setting opens it): `minions settings set coordinator.unsandboxedCommands "uv run python -m train *"` (local config only) lets calls matching those patterns run outside it, as your user. Shell startup files, `~/.gitconfig`, `~/Library/LaunchAgents`, `~/.claude`, the workspace's `.git/config`/hooks and `.claude`/`.mcp.json` files are not editable. Git is allowed only as specific subcommands (no `git config`, `git -c`, remotes or push); repository verification commands get an allow rule only when they are plain commands (no globs, operators, quotes or shells).
 - **Git outside the sandbox.** minions itself runs git in the agents' clone outside the sandbox (`start`, `work publish`). Those calls neutralize the clone's config: hooks, fsmonitor, pager, askpass and ssh commands off, credential helpers reset, only https (and local bundles) as transports, every clean/smudge filter emptied, `core.worktree` pinned, no submodules, no system config. State backups are copied through host-owned dirs (`host/transfer`) without following symlinks; the hooks' log lives in `host/logs`.
 - **Keychain.** Sandboxed commands can still reach the Keychain service, and items created by `security` trust `/usr/bin/security`. So minions stores tokens in its 0600 file store (sandbox-denied), and `minions start` moves existing minions Keychain items of every project there.
-- **Claude authorization.** `login` uses your existing Claude Code login on this Mac. `api-key` / `helper` / `jbcentral` write the key to `projects/<id>/secrets/anthropic-api-key` (0600) and the coordinator gets `apiKeyHelper: "cat '<that file>'"` (see [Claude authorization](#claude-authorization)).
+- **Claude authorization.** Your existing Claude Code login on this Mac (see [Claude authorization](#claude-authorization)).
 - **Tools.** You install `tmux` (`brew install tmux`), Claude Code (`npm install -g @anthropic-ai/claude-code` or `brew install --cask claude-code`), Backlog.md (`npm install -g backlog.md@1.54.0`) and `git`. `minions doctor` checks their versions.
 - **Telegram.** The coordinator uses the minions channel server (bundled in the CLI), not a plugin from your own Claude Code setup, which the runtime doesn't load.
 
 **Residual risks**
 
-- Hooks of the minions plugin, `apiKeyHelper`, and the Read/Edit/Write tools run outside the sandbox; they follow the permission rules above, and anything you approve at a prompt runs as you, with your full access.
+- Hooks of the minions plugin and the Read/Edit/Write tools run outside the sandbox; they follow the permission rules above, and anything you approve at a prompt runs as you, with your full access.
 - With the `login` method, Claude Code's own OAuth credentials are in your Keychain, and sandboxed commands can reach the Keychain service: an agent able to run `/usr/bin/security` may be able to read items that trust it. minions denies `security` at the permission layer (best effort, not a boundary).
 - The sandbox's network filter works on host names: allowed domains such as `registry.npmjs.org` can be abused for exfiltration (for example domain fronting).
 - The filter neutralization for git runs just before each git call; an agent racing a new filter driver into the clone's config in between is not fully excluded (the sandbox and permission rules deny writes to that file).
@@ -850,7 +778,7 @@ Send `/update` in the Telegram chat of any project. It updates minions and every
 
 **If an update is interrupted** (a reboot, a crash), send `/update` again: it finishes or rolls back the interrupted one and reports. If no chat answers because the CLI is gone, install the newest backup by hand: `npm install -g <minions home>/manager/cli-backup/<newest>.tgz`. The log is `<minions home>/service/update.log`.
 
-**`update` in [General](#one-telegram-group-for-every-project)** takes the same steps with three differences. It records an upgrade request, which the host service applies once no project has a running worker, drain or integration; `sleep <project>` lets a busy team finish, and Not now under the question about the request cancels it while it waits. It pulls nothing: a linked checkout is built as it is, and the report says when your base branch is behind `minions/<base>`. The report arrives in General. With a request open or an update running, `update` only answers its state. Chat is answered during the update, and a `sleep` or `wake` sent meanwhile finishes after it. A sleeping project is neither waited for nor started; it gets the new version on `wake`.
+**`update` in [General](#commands-to-the-minions-server)** takes the same steps with three differences. It records an upgrade request, which the host service applies once no project has a running worker, drain or integration; `sleep <project>` lets a busy team finish, and Not now under the question about the request cancels it while it waits. It pulls nothing: a linked checkout is built as it is, and the report says when your base branch is behind `minions/<base>`. The report arrives in General. With a request open or an update running, `update` only answers its state. Chat is answered during the update, and a `sleep` or `wake` sent meanwhile finishes after it. A sleeping project is neither waited for nor started; it gets the new version on `wake`.
 
 If you write "update" in plain words in a project's chat, the coordinator answers that you should send `/update`. The version you run must already have this feature, so the first upgrade to it is by hand: `git merge --ff-only minions/<base>`, `npm run build` in the checkout, then `minions upgrade` outside a repository.
 
@@ -860,10 +788,12 @@ If you write "update" in plain words in a project's chat, the coordinator answer
 
 When something breaks (Claude auth expired, the coordinator died, a stuck lease, Telegram pairing or polling, token problems, a failed upgrade), see the [troubleshooting and recovery guide](troubleshooting.md) for the exact command for each case.
 
-- **State backup and restore.** `minions export --state [file]` writes a backup of the runtime state (backlog, notes, worker briefs and results, and a consistent snapshot of the runtime database) as a tarball with a checksummed manifest; it never contains tokens, the Claude key or the Claude login. `minions import --state <file>` validates it and restores it into the running runtime (for example a freshly started project); it is refused while workers or the coordinator are active unless `--force`, and the replaced state is kept under `pre-restore/`. See [docs/troubleshooting.md](troubleshooting.md#before-risky-steps-back-up-the-runtime-state).
+- **State backup and restore.** `minions export --state [file]` writes a backup of the runtime state (backlog, notes, worker briefs and results, and a consistent snapshot of the runtime database) as a tarball with a checksummed manifest; it never contains tokens or the Claude login. `minions import --state <file>` validates it and restores it into the running runtime (for example a freshly started project); it is refused while workers or the coordinator are active unless `--force`, and the replaced state is kept under `pre-restore/`. See [docs/troubleshooting.md](troubleshooting.md#before-risky-steps-back-up-the-runtime-state).
 - **Restart and recovery.** `minions start` reconciles sessions, branches, leases, and completed external actions before it retries anything, then attaches to or relaunches the coordinator. If a worker fails, its worktree and a recovery record are kept. minions never cleans up worktrees it doesn't own.
 - **Worktree cleanup.** The dispatcher removes a task's worktrees by itself once the work has landed, and works off older leftovers one at a time. It keeps a worktree that is in use, has uncommitted or untracked files (ignored files such as `node_modules` do not count), holds unmerged commits, or was not created by minions; `minions status` lists those with their size and the reason. Branches are never deleted, except landed ones in a `layout: "checkout"` project, and a reopened task gets a new worktree from its branch.
-- **Upgrades.** `minions upgrade` moves the runtime onto the installed minions package without losing progress. By default it drains: it pauses new starts, asks running workers to commit their work in progress and hand back, waits up to `--timeout` seconds (default 1800), and aborts with starts resumed if workers are still running. `--now` releases the workers still active instead (they are reported as interrupted and re-dispatched). It then regenerates the derived files (the plugin and the minions shim), resumes starts and restarts the coordinator with recovery. When the terminal coordinator is in the middle of a turn, the upgrade first waits for the turn to end, at most 10 minutes and with starts still paused, then goes on and says so (`--now` does not wait; `minions settings restart` waits too, `minions down` does not). Before it restarts the coordinator it also stops the project's detached session supervisor and autopilot dispatcher (only the processes their locks name, checked by pid, start time, boot and command line), so the restarted coordinator starts them again on the new build; it then reports whether they are back (step `helpers-check`). The workspace and state are never removed and the repository is never re-cloned. `--dry-run` lists the steps and `--json` prints the result. The restarted coordinator starts with a fresh context (see routine context resets above) and the trimmed tool set; open coordinator sessions have already ended their turn for the drain and resume with a notice. `minions doctor` warns about a stale plugin. In a minions checkout it also brings the installed CLI up to date (`--rebuild-cli` allows the rebuild) or prints the command to do so. Details: [docs/compatibility.md](compatibility.md#upgrading-minions-upgrade). A supervisor or dispatcher that finds the runtime config unloadable after the CLI or the config revision changed under it also exits by itself and is started again on the installed build.
+- **Shared `node_modules`.** When `verification.setupCommands` contains `npm ci`, the dispatcher keeps one read-only install per `package-lock.json` in `<project>/host/deps` and links it into the workers' worktrees, so a worktree has a few hundred files instead of thousands. The verification worktrees keep their own install. It shares only lockfiles whose packages all come from `registry.npmjs.org` with a checksum and work without their install script, and it needs an npm with the `allow-git` option (11.9.0 has it); otherwise workers install their own ([numbers and rules](process/findings/0004-2026-12-26.md)). To delete a project folder by hand, run `chmod -R u+w` on its `host/deps` first.
+- **Task artifacts.** A deliverable that is not a commit (a patch for another repository, a report) goes in the task's own folder, `host/state/cache/artifacts/<taskId>/`, named `artifactsDir` in the worker's brief. It outlives the worker; `minions backlog show <taskId>` lists what is in it (`artifacts`). The dispatcher removes the folder 7 days after the last activity of a done or cancelled task.
+- **Upgrades.** `minions upgrade` moves the runtime onto the installed minions package without losing progress. By default it drains: it pauses new starts, asks running workers to commit their work in progress and hand back, waits up to `--timeout` seconds (default 1800), and aborts with starts resumed if workers are still running. `--now` releases the workers still active instead (they are reported as interrupted and re-dispatched). It then regenerates the derived files (the plugin and the minions shim), resumes starts and restarts the coordinator with recovery. When the terminal coordinator is in the middle of a turn, the upgrade first waits for the turn to end, at most 10 minutes and with starts still paused, then goes on and says so (`--now` does not wait; `minions settings restart` waits too, `minions down` does not). Before it restarts the coordinator it also stops the project's detached session supervisor and autopilot dispatcher (only the processes their locks name, checked by pid, start time, boot and command line), so the restarted coordinator starts them again on the new build; it then reports whether they are back (step `helpers-check`). The workspace and state are never removed and the repository is never re-cloned. `--dry-run` lists the steps and `--json` prints the result. The restarted coordinator starts with a fresh context (see routine context resets above) and the trimmed tool set; open coordinator sessions have already ended their turn for the drain and resume with a notice. `minions doctor` warns about a stale plugin. A plugin file you edited by hand is kept; the upgrade, the `/update` report and `minions doctor` name it, and to get the generated version you delete it and run `minions upgrade`. The runtime's copies of `goals.md`, `config.json` and `project.json` always follow their source; a copy that is not what minions wrote is first kept in `backups/` in the project directory. In a minions checkout it also brings the installed CLI up to date (`--rebuild-cli` allows the rebuild) or prints the command to do so. Details: [docs/compatibility.md](compatibility.md#upgrading-minions-upgrade). A supervisor or dispatcher that finds the runtime config unloadable after the CLI or the config revision changed under it also exits by itself and is started again on the installed build.
 - **Upgrade note: host-signed approvals (runtime DB schema 3).** Approvals recorded before this upgrade were unsigned and no longer count. Tasks that were waiting for approval stay `awaiting-human` after the upgrade: approve each again **on the host** with `minions work approve <taskId> --head <sha>`, then run `minions work publish <taskId>`. See [Host-signed publication approvals](design/autonomy.md#removed-designs). Deferred in v0.1 (not implemented; `minions doctor` lists it as unavailable): the upgrade plan and schema/config migration, which would produce a plan, back up the config, migrate schemas deterministically, preserve your overrides, detect edits to managed files, mark running workers stale when behavior changes, and never turn on new authority.
 - **Uninstall.** Removes only the files and owned blocks recorded in the manifest that are unchanged since minions generated them. Backlogs, decision records, worktrees with work, credentials, and the runtime data (`host/`) are kept. Deleting data is a separate, explicit step. A private uninstall leaves the repository unchanged.
 - **Interrupted operations.** Rerunning `minions upgrade` finishes an interrupted upgrade (it remembers a pause it made). Recovery from an install/upgrade journal is deferred in v0.1.

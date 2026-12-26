@@ -24,7 +24,9 @@
 //   verification.setupCommands run only when they or the lockfile hash changed since the last successful setup.
 //   Each command runs as `sh -c` in its own process group (runner/supervise.ts) with the per-command timeout
 //   delivery.integrationTimeoutMinutes and an allowlisted env: PATH, LANG, TZ, CI=1, MINIONS_TEST_MAX_WORKERS=2,
-//   a fresh HOME, MINIONS_HOME and TMPDIR under <state>/run/integration (no coordinator or Telegram secrets).
+//   a fresh HOME, MINIONS_HOME and TMPDIR under <state>/run/integration (no coordinator or Telegram secrets), and
+//   RUSTUP_HOME: the project's read-only toolchain store, filled before the first command (rust-toolchain.ts).
+//   A setup command `npm ci` reads the project's shared npm cache (npm-cache.ts); other caches stay in the fresh HOME.
 //   Output goes to <state>/logs/integration/<task>-<row>.log; the tail goes into the row's detail.
 //   A failing command is `red`; a timeout, a spawn error, a setup failure or exit 127 (command not found: the
 //   worktree lacks its tools, e.g. no node_modules because verification.setupCommands is empty) is transient,
@@ -52,6 +54,8 @@ import { redact } from '../core/output.js';
 import { FULL_SHA, withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb, SupervisorLock } from './db.js';
 import { GATE_RUN_DIRS, gateRefusal, type Gate } from './gate-sandbox.js';
+import { fillNpmCache, usesNpmStore } from './npm-cache.js';
+import { ensureRustToolchain, rustProblem } from './rust-toolchain.js';
 import { allowlistedGit, gateGit } from './git-hardening.js';
 import { enqueue } from './outbox.js';
 import { checkoutGit, integrationCandidate, integrationChangedPaths, INTEGRATION_TRAILER_TASK, replayOnto, revertOfRevertCheck } from './integration.js';
@@ -59,7 +63,6 @@ import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } fr
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
 import { ensureTeamRef, finishSwap, moveBranch, moveMain, repoState, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase, type TeamRecord } from './team-base.js';
-import { ensureGitWorktreesDir } from './worktree.js';
 
 export const INTEGRATION_LOCK_META = 'integration_lock';
 export const INTEGRATION_BASE_META = 'integration_base';
@@ -233,6 +236,10 @@ export interface VerifyInput {
   dir: string;
   /** <state>/run/integration: setup hash, fresh HOME, MINIONS_HOME, TMPDIR. */
   runDir: string;
+  /** The shared Rust toolchain store (rust-toolchain.ts). */
+  rustStore: string;
+  /** The shared npm cache (npm-cache.ts). */
+  npmStore: string;
   candidate: string;
   setupCommands: string[];
   commands: string[];
@@ -247,12 +254,12 @@ export interface VerifyInput {
   onSpawn?: (pid: number) => void | Promise<void>;
   /** Rerun a failed verification command once before it counts as red (Decision 2; default true). */
   rerunFailed?: boolean;
-  /** Checkout project: every command runs under this profile, or none runs (gate-sandbox.ts). */
-  gate?: Gate;
+  /** Every command runs under this profile, or none runs (gate-sandbox.ts). */
+  gate: Gate;
 }
 
 /** The allowlisted env of a verification command (see the header). */
-export function verifyEnv(base: NodeJS.ProcessEnv, runDir: string): Record<string, string> {
+export function verifyEnv(base: NodeJS.ProcessEnv, runDir: string, rustStore: string): Record<string, string> {
   const env: Record<string, string> = {
     PATH: base.PATH || '/usr/local/bin:/usr/bin:/bin',
     CI: '1',
@@ -260,6 +267,8 @@ export function verifyEnv(base: NodeJS.ProcessEnv, runDir: string): Record<strin
     HOME: join(runDir, 'home'),
     MINIONS_HOME: join(runDir, 'minions-home'),
     TMPDIR: join(runDir, 'tmp'),
+    // CARGO_HOME stays in the fresh HOME: cargo writes it, so a shared one would carry changes between candidates.
+    RUSTUP_HOME: rustStore,
   };
   for (const k of ['LANG', 'TZ'] as const) if (base[k]) env[k] = base[k]!;
   return env;
@@ -304,10 +313,8 @@ export async function prepareIntegrationWorktree(repo: string, dir: string, cand
     if (!problem) return { ok: true, recreated: false };
     // Missing or broken: recreate it once.
     await rm(dir, { recursive: true, force: true });
-    // No `worktree prune`: in a checkout project it would drop the owner's worktrees on an unmounted volume; `add --force`
-    // reuses a missing path. git drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
-    const missing = await ensureGitWorktreesDir(repo).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (missing) return { ok: false, message: missing };
+    // No `worktree prune`: it would drop the owner's worktrees on an unmounted volume; `add --force`
+    // reuses a missing path.
     const add = await allowlistedGit(repo, [...ADD_CONFIG, 'worktree', 'add', '--detach', '--no-checkout', '--force', dir, candidate], true, { home });
     if (add.code !== 0) return { ok: false, message: `git worktree add ${dir} failed: ${add.stderr.trim().slice(-400) || `exit ${add.code}`}` };
     const again = await reset();
@@ -319,11 +326,11 @@ type CommandOutcome = { state: 'passed' } | { state: 'failed'; code: number | nu
 
 const TAIL_LINES = 30;
 
-async function runOne(cmd: string, i: VerifyInput & { box: string[] }, log: WriteStream, tail: string[]): Promise<CommandOutcome> {
+async function runOne(cmd: string, i: VerifyInput & { box: string[] }, log: WriteStream, tail: string[], extraEnv: Record<string, string> = {}): Promise<CommandOutcome> {
   log.write(`\n$ ${cmd}\n`);
   const t = i.timing ?? {};
   const out = await supervise(
-    { argv: [...i.box, 'sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: verifyEnv(i.env ?? process.env, i.runDir), stdin: null },
+    { argv: [...i.box, 'sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: { ...verifyEnv(i.env ?? process.env, i.runDir, i.rustStore), ...extraEnv }, stdin: null },
     { timeoutMs: i.timeoutMs, pollMs: t.pollMs ?? 2_000, killGraceMs: t.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
     {
       onSpawn: async (pid) => { await i.onSpawn?.(pid); },
@@ -363,24 +370,39 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       await rm(join(i.runDir, sub), { recursive: true, force: true });
       await mkdir(join(i.runDir, sub), { recursive: true });
     }
-    if (i.gate) {
-      const g = await i.gate(i);
-      if ('problem' in g) return { state: 'transient', detail: gateRefusal(g.problem) };
-      i.box = g.argv;
-    }
+    const g = await i.gate(i);
+    if ('problem' in g) return { state: 'transient', detail: gateRefusal(g.problem) };
+    i.box = g.argv;
     const tail: string[] = [];
+    const rust = await ensureRustToolchain({
+      store: i.rustStore, dir: i.dir, env: i.env ?? process.env, ...(i.timing ? { timing: i.timing } : {}), shouldStop: i.shouldStop,
+      ...(i.onSpawn ? { onSpawn: i.onSpawn } : {}), onLine: (line) => { log?.write(line + '\n'); },
+    });
+    if (rust) return 'stopped' in rust ? { state: 'stopped' } : { state: 'transient', detail: clipDetail(rust.problem) };
     const minutes = `${Math.round(i.timeoutMs / 60_000 * 10) / 10} min`;
     if (i.setupCommands.length) {
       const hash = setupHash(i.dir, i.setupCommands);
       const done = await readFile(hashFile, 'utf8').then((s) => s.trim(), () => '');
       if (done !== hash) {
         await rm(hashFile, { force: true });
+        const npm = i.setupCommands.some(usesNpmStore) ? await fillNpmCache({
+          store: i.npmStore, dir: i.dir, env: i.env ?? process.env, ...(i.timing ? { timing: i.timing } : {}), shouldStop: i.shouldStop,
+          ...(i.onSpawn ? { onSpawn: i.onSpawn } : {}), onLine: (line) => { log?.write(line + '\n'); },
+        }).catch(() => 'unavailable' as const) : 'unavailable';
+        if (npm === 'stopped') return { state: 'stopped' };
         for (const cmd of i.setupCommands) {
-          const r = await runOne(cmd, i, log, tail);
+          const shared = npm === 'ready' && usesNpmStore(cmd);
+          let r = await runOne(cmd, i, log, tail, shared ? { npm_config_cache: i.npmStore } : {});
+          if (shared && (r.state === 'failed' || r.state === 'timeout')) {
+            log.write(`\n# ${cmd} did not work with the shared npm cache; running it with an empty one\n`);
+            tail.length = 0;
+            r = await runOne(cmd, i, log, tail);
+          }
           if (r.state === 'stopped') return r;
           if (r.state !== 'passed') {
             const why = r.state === 'timeout' ? `timed out after ${minutes}` : r.state === 'spawn-error' ? `could not start: ${r.message}` : `failed (${r.signal ?? `exit ${r.code}`})`;
-            return { state: 'transient', detail: clipDetail(`setup command \`${cmd}\` ${why}`, tail) };
+            const missing = r.state === 'failed' ? await rustProblem(tail, i.rustStore, i.dir) : null;
+            return { state: 'transient', detail: clipDetail(`setup command \`${cmd}\` ${why}${missing ? `: ${missing}` : ''}`, tail) };
           }
         }
         await writeFile(hashFile, hash + '\n');
@@ -395,6 +417,8 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       if (r.state === 'timeout') return { state: 'transient', detail: clipDetail(`\`${cmd}\` timed out after ${minutes}`, tail), timeout: { command: redact(cmd), after: minutes } };
       if (r.state === 'spawn-error') return { state: 'transient', detail: clipDetail(`\`${cmd}\` could not start: ${r.message}`) };
       if (isCommandNotFound(r)) return { state: 'transient', detail: clipDetail(commandNotFound(cmd, i.setupCommands), tail) };
+      const missing = await rustProblem(tail, i.rustStore, i.dir);
+      if (missing) return { state: 'transient', detail: clipDetail(`\`${cmd}\` failed: ${missing}`, tail) };
       const first = clip(`\`${cmd}\` failed (${r.signal ?? `exit ${r.code}`})\n${tail.join('\n')}`);
       // Decision 2: a failed command is rerun once, in place (same tree, nothing reset). A pass on the rerun
       // continues (the landing carries a flaky notice); a second failure (or a rerun that does not finish) is red.
@@ -405,6 +429,8 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       if (again.state === 'stopped') return again;
       if (again.state === 'passed') { flaky.push({ command: cmd, detail: first }); continue; }
       if (isCommandNotFound(again)) return { state: 'transient', detail: clipDetail(commandNotFound(cmd, i.setupCommands), tail) };
+      const missingAgain = again.state === 'failed' ? await rustProblem(tail, i.rustStore, i.dir) : null;
+      if (missingAgain) return { state: 'transient', detail: clipDetail(`\`${cmd}\` failed on its rerun: ${missingAgain}`, tail) };
       const why = again.state === 'failed' ? `failed again on its rerun (${again.signal ?? `exit ${again.code}`})` : again.state === 'timeout' ? `timed out on its rerun after ${minutes}` : `could not start on its rerun: ${again.message}`;
       return { state: 'red', command: cmd, detail: clip(`\`${cmd}\` failed twice: ${why}\n${tail.join('\n')}`) };
     }
@@ -485,6 +511,10 @@ export interface IntegratorDeps {
   team: { agentsDir: string; gate: Gate };
   /** <state>/run/integration. */
   runDir: string;
+  /** The shared Rust toolchain store (rust-toolchain.ts). */
+  rustStore: string;
+  /** The shared npm cache (npm-cache.ts). */
+  npmStore: string;
   /** <state>/logs/integration. */
   logDir: string;
   config: () => MinionsConfig | Promise<MinionsConfig>;
@@ -657,7 +687,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
 
   function verify(cfg: MinionsConfig, candidate: string, logPath: string, spawned: (g: VerifyGroup) => void): Promise<VerifyResult> {
     return runVerification({
-      repo: d.repo, dir: d.integrationDir, runDir: d.runDir, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
+      repo: d.repo, dir: d.integrationDir, runDir: d.runDir, rustStore: d.rustStore, npmStore: d.npmStore, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
       setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
       ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
       shouldStop: stopRequested, gate: d.team.gate,

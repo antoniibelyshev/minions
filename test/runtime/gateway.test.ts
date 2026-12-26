@@ -3,19 +3,17 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Task, TaskStatus } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { hostHardeningFromEnv, isGatewayLaunch } from '../../src/runtime/coordinator.js';
-import { BUDGET_USAGE, DASHBOARD_USAGE, deliverDue, formatSessionsIndex, GATEWAY_COMMANDS, handoverSession, parseBudgetCommand, parseDashboardCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
+import { BUDGET_USAGE, deliverDue, formatSessionsIndex, GATEWAY_COMMANDS, handoverSession, parseBudgetCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE, withSessionKey } from '../../src/runtime/router-prompt.js';
 import { buildSessionCommand, TASK_SESSION_NOTE } from '../../src/runtime/sessions.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
-import { outboundChunks } from '../../packages/telegram-channel/src/index.js';
-import { defaults } from '../helpers.js';
+import { defaults, writeProjectFacts } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
 let db: RuntimeDb;
@@ -212,28 +210,26 @@ describe('gateway: /budget', () => {
   const budgetGateway = (owner: string | null) => {
     const g = gateway();
     g.d.controlBase = async () => cfg();
-    g.d.billing = 'api-key';
     if (owner !== null) g.d.isOwner = async (id) => id === owner;
     return g;
   };
 
   it('the paired owner changes a cap: written to the control overlay as the owner, confirmed, never routed to a session', async () => {
     const { d, sent } = budgetGateway('42');
-    expect(await routeInbound(d, msg('/budget day 20', { message_id: '700', user_id: '42' }))).toEqual({ command: 'budget' });
+    expect(await routeInbound(d, msg('/budget day 20M', { message_id: '700', user_id: '42' }))).toEqual({ command: 'budget' });
     expect(sent[0]).toMatchObject({ kind: 'text', replyTo: 700 });
-    expect(sent[0]!.text).toMatch(/^Daily cap set to \$20 \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily cap \$20\.\nPer-task cap: off\./);
-    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: 20, taskUsd: null });
-    expect(readJournal(state)[0]).toMatchObject({ actor: 'owner (telegram)', keys: ['budgets.dailyUsd'] });
+    expect(sent[0]!.text).toMatch(/^Daily token cap set to 20M tokens \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily caps 20M tokens, off\.\nPer-task caps: off, off\./);
+    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: null, taskUsd: null, dailyTokens: 20_000_000 });
+    expect(readJournal(state)[0]).toMatchObject({ actor: 'owner (telegram)', keys: ['budgets.dailyTokens'] });
     expect(getSession(db, 'thread:700')).toBeNull();
     await routeInbound(d, msg('/budget day off', { message_id: '701', user_id: '42' }));
-    expect(withControl(cfg(), state).budgets.dailyUsd).toBeNull();
+    expect(withControl(cfg(), state).budgets.dailyTokens).toBeNull();
     await routeInbound(d, msg('/budget', { message_id: '702', user_id: '42' }));
     expect(sent[2]!.text).toContain('of daily cap off');
   });
 
-  it('token caps: the owner sets them in tokens on a subscription, the summary says they are enforced, off clears both', async () => {
+  it('token caps: the owner sets them in tokens, the summary says they are enforced, off clears both', async () => {
     const { d, sent } = budgetGateway('42');
-    d.billing = 'subscription';
     await routeInbound(d, msg('/budget day 20M', { message_id: '720', user_id: '42' }));
     expect(sent[0]!.text).toMatch(/^Daily token cap set to 20M tokens \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily caps 20M tokens, off\.\nPer-task caps: off, off\.\nToken caps are enforced; USD caps are not/);
     await routeInbound(d, msg('/budget task 4M', { message_id: '721', user_id: '42' }));
@@ -242,32 +238,28 @@ describe('gateway: /budget', () => {
     await routeInbound(d, msg('/budget task off', { message_id: '723', user_id: '42' }));
     expect(sent[2]!.text).toMatch(/^Per-task caps set to off/);
     expect(withControl(cfg(), state).budgets).toMatchObject({ taskUsd: null, taskTokens: null, dailyTokens: 20_000_000 });
-    // No token cap on a subscription: the summary points at token caps.
+    // No token cap: the summary points at token caps.
     await routeInbound(d, msg('/budget day off', { message_id: '724', user_id: '42' }));
     await routeInbound(d, msg('/budget', { message_id: '725', user_id: '42' }));
-    expect(sent.at(-1)!.text).toContain('Not enforced: this runtime uses a Claude subscription');
+    expect(sent.at(-1)!.text).toContain('Not enforced: USD is only an estimate at API prices, never a bill.');
     expect(sent.at(-1)!.text).toContain('Set token caps instead, e.g. /budget day 20M.');
   });
 
-  it('a bare or $ amount on a subscription changes nothing and names the token form; with API-key billing it is USD', async () => {
+  it('a bare or $ amount changes nothing and names the token form', async () => {
     const { d, sent } = budgetGateway('42');
-    d.billing = 'subscription';
     const ask = async (text: string) => { await routeInbound(d, msg(text, { message_id: '730', user_id: '42' })); return sent.at(-1)!.text; };
-    expect(await ask('/budget day 50')).toBe(`Nothing changed. Did you mean /budget day 50M (tokens)? USD caps are not enforced on a subscription. ${BUDGET_USAGE}`);
+    expect(await ask('/budget day 50')).toBe(`Nothing changed. Did you mean /budget day 50M (tokens)? ${BUDGET_USAGE}`);
     expect(await ask('/budget task $4')).toContain('Did you mean /budget task 4M (tokens)?');
     expect(await ask('/budget task 4000000')).toContain('Did you mean /budget task 4000000 tokens?');
     expect(readJournal(state)).toEqual([]);
     expect(await ask('/budget day 50M')).toMatch(/^Daily token cap set to 50M tokens/);
     expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: null, dailyTokens: 50_000_000 });
-    d.billing = 'api-key';
-    expect(await ask('/budget day $50')).toMatch(/^Daily cap set to \$50 /);
-    expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: 50, dailyTokens: 50_000_000 });
   });
 
   it('refuses a change from anyone but the paired owner (or without an owner check), and a poll vote is never a command', async () => {
     for (const [owner, user] of [['42', '43'], [null, '42']] as const) {
       const { d, sent } = budgetGateway(owner);
-      expect(await routeInbound(d, msg('/budget task 1', { message_id: '710', user_id: user }))).toEqual({ command: 'budget' });
+      expect(await routeInbound(d, msg('/budget task 1M', { message_id: '710', user_id: user }))).toEqual({ command: 'budget' });
       expect(sent[0]!.text).toBe('Only the paired owner changes the budget.');
       expect(readJournal(state)).toEqual([]);
     }
@@ -276,91 +268,6 @@ describe('gateway: /budget', () => {
     expect(sent[0]!.text).toBe(`unknown cap "week". ${BUDGET_USAGE}`);
     expect(await routeInbound(d, msg('/budget day 999', { poll_id: 'p9', message_id: '712', user_id: '42' }))).not.toEqual({ command: 'budget' });
     expect(readJournal(state)).toEqual([]);
-  });
-});
-
-describe('gateway: /dashboard', () => {
-  const task = (id: number, status: TaskStatus, title = `Title of ${id}`) => ({ id: `task-${id}`, title, status }) as Task;
-  /** A finished lease per task; a higher id ended later. */
-  const lease = (id: number) => db.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, config_revision, started_at, ended_at, status)
-    VALUES (?, ?, 'engineer', 1, 'dispatcher', 1, ?, ?, 'completed')`, `lease-${id}`, `task-${id}`, at(-200 + id).toISOString(), at(-190 + id).toISOString());
-  const ask = async (text: string, tasks: Task[] | null, deps: Partial<GatewayDeps> = {}) => {
-    const { d, sent } = gateway();
-    expect(await routeInbound({ ...d, tasks: async () => tasks, ...deps }, msg(text, { message_id: '800' }))).toEqual({ command: 'dashboard' });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ kind: 'text', replyTo: 800 });
-    return sent[0]!.text;
-  };
-  /** The lines inside the reply's only fenced block. */
-  const blockLines = (text: string) => {
-    const lines = text.split('\n');
-    expect([lines[0], lines.at(-1)]).toEqual(['```', '```']);
-    const inner = lines.slice(1, -1);
-    for (const l of inner) expect(l).toMatch(/^[\x20-\x5f\x61-\x7e]{0,40}$/); // printable ASCII, no backtick
-    return inner;
-  };
-  const shown = (lines: string[]) => lines.filter((l) => /^task-\d+ /.test(l)).map((l) => l.split(' ')[0]);
-
-  it('parses the bot suffix and the recent-task count, capped at 20', () => {
-    expect(parseDashboardCommand('/dashboard')).toEqual({ recent: 5 });
-    expect(parseDashboardCommand('/dashboard 3')).toEqual({ recent: 3 });
-    expect(parseDashboardCommand(' /dashboard@minions_bot ')).toEqual({ recent: 5 });
-    expect(parseDashboardCommand('/dashboard@minions_bot 500')).toEqual({ recent: 20 });
-    expect(parseDashboardCommand('/dashboard all')).toEqual({ recent: null });
-    expect(parseDashboardCommand('/dashboards')).toBeNull();
-    expect(parseDashboardCommand('show the /dashboard')).toBeNull();
-    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('dashboard');
-  });
-
-  it('replies in the thread with one fenced ASCII block of at most 40 columns; N sets the finished tasks; no session is opened', async () => {
-    const tasks = [task(1, 'reviewing', 'Дашборд ▶ with ```fences``` and a title well past any column'), ...[2, 3, 4, 5, 6, 7, 8].map((i) => task(i, 'done'))];
-    for (const t of tasks) lease(Number(t.id.slice(5)));
-    expect(shown(blockLines(await ask('/dashboard', tasks)))).toEqual(['task-1', 'task-8', 'task-7', 'task-6', 'task-5', 'task-4']);
-    const two = await ask('/dashboard 2', tasks);
-    expect(shown(blockLines(two))).toEqual(['task-1', 'task-8', 'task-7']);
-    expect(two).not.toContain('(cut:');
-    expect(db.all('SELECT key FROM sessions')).toEqual([]);
-  });
-
-  it('drops the oldest finished tasks, never one in flight, until the block fits one message, and says how many', async () => {
-    const title = '&<>'.repeat(20); // longer once escaped for Telegram's HTML
-    const tasks = Array.from({ length: 28 }, (_, i) => task(i + 1, i < 8 ? 'reviewing' : 'done', title));
-    for (let i = 1; i <= 28; i++) lease(i);
-    const text = await ask('/dashboard 20', tasks);
-    const lines = blockLines(text);
-    const ids = shown(lines);
-    const kept = ids.length - 8;
-    expect(kept).toBeGreaterThan(0);
-    expect(kept).toBeLessThan(20);
-    expect(ids).toEqual([8, 7, 6, 5, 4, 3, 2, 1, ...Array.from({ length: kept }, (_, i) => 28 - i)].map((i) => `task-${i}`));
-    expect(lines.at(-1)).toBe(`(cut: ${20 - kept} recent tasks not shown)`);
-    expect(lines.join('\n')).toContain(`shown: ${8 + kept} tasks`);
-    const chunks = outboundChunks(text, null, true, true);
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]!.html!.length).toBeLessThanOrEqual(4096);
-  });
-
-  it('when the tasks in flight alone are too long, all of them stay and the sender splits the block', async () => {
-    const tasks = Array.from({ length: 50 }, (_, i) => task(i + 1, i < 45 ? 'reviewing' : 'done'));
-    for (let i = 1; i <= 50; i++) lease(i);
-    const text = await ask('/dashboard', tasks);
-    const lines = blockLines(text);
-    expect(shown(lines)).toHaveLength(45);
-    expect(lines.at(-1)).toBe('(cut: 5 recent tasks not shown)');
-    for (const c of outboundChunks(text, null, true, true)) expect(c.html!.length).toBeLessThanOrEqual(4096);
-  });
-
-  it('masks secret values, also one the column would cut, and credential shapes', async () => {
-    const secret = 'plain-owner-value-longer-than-one-column-of-the-block';
-    const text = await ask('/dashboard', [task(1, 'reviewing', `Use ${secret}`), task(2, 'reviewing', 'password: hunter2')], { secretValues: async () => [secret] });
-    expect(text).toContain('Use [REDACTED]');
-    expect(text).not.toContain('plain-owner');
-    expect(text).not.toContain('hunter2');
-  });
-
-  it('answers a bad count with the usage and an unreadable backlog with a note', async () => {
-    expect(await ask('/dashboard all', [])).toBe(DASHBOARD_USAGE);
-    expect(await ask('/dashboard', null)).toBe('The dashboard is unavailable: the backlog cannot be read.');
   });
 });
 
@@ -421,15 +328,13 @@ describe('gateway: sessions index, topics and handover', () => {
     usage({ key: 'session:s2', scope: 'session', session: 's2', sessionKey: 'thread:500', tokens: 20_000, model: 'claude-opus-5-5', source: 'transcript', components: { input: 0, cacheRead: 0, cacheWrite: 20_000, output: 0 } });
     db.exec("INSERT INTO sessions (key, kind, claude_session_id, status, model, config_dir, opened_at, resumes) VALUES ('task:task-7', 'task', NULL, 'open', NULL, '/x', ?, 0)", T0.toISOString());
     usage({ key: 'lease:l1', scope: 'lease', leaseId: 'l1', role: 'engineer', attempt: 1, tokens: 1_000_000, model: 'claude-sonnet-5-5', source: 'record' }, 'task-7');
-    const idx = sessionsIndex(db, at(1), 'api-key');
+    const idx = sessionsIndex(db, at(1));
     expect(idx.find((e) => e.key === 'thread:500')!.spend).toEqual({ tokens: 120_000, usd: 0.18, workerTokens: 0, workerUsd: 0 });
     expect(idx.find((e) => e.key === 'task:task-7')!.spend).toMatchObject({ tokens: 0, workerTokens: 1_000_000, workerUsd: 3 });
     const text = formatSessionsIndex(idx);
     expect(text).toContain('thread:500 [open] "cost me" · 120k tok ~$0.18');
     expect(text).toContain('+ workers 1.0M tok ~$3.00');
     expect(text).toMatch(/Total: 1\.1M tok ~\$3\.18/);
-    // A subscription: tokens only.
-    expect(formatSessionsIndex(sessionsIndex(db, at(1), 'subscription'))).toContain('thread:500 [open] "cost me" · 120k tok ·');
   });
 
   it('the gateway replaces the router only with the minions channel server', () => {
@@ -551,10 +456,11 @@ it.each([['task:task-57', 'task:task-290.1', TASK_SESSION_NOTE], ['thread:100', 
   writeFileSync(join(root, 'bin', 'claude'), '', { mode: 0o755 }); // looked up, never started
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'session prompt\n');
   const env = { PATH: join(root, 'bin'), HOME: join(root, 'home'), MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'),
-    MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') };
+    MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch'), MINIONS_CONFIG: join(root, 'runtime', 'config.json') };
   const paths = runtimePaths(env);
+  writeProjectFacts(paths.configJson);
   writeFileSync(paths.claudeHeadlessTokenFile, `sk-ant-oat01-${'A'.repeat(80)}`, { mode: 0o600 });
-  const build = (key: string) => buildSessionCommand(defaults(), key, { method: 'login', paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
+  const build = (key: string) => buildSessionCommand(defaults(), key, { paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
   const [x, y] = [await build(a), await build(b)];
   expect(x.args[x.args.indexOf('--append-system-prompt') + 1]!.endsWith(note)).toBe(true);
   expect(x.flagSettings).toHaveProperty('sandbox');

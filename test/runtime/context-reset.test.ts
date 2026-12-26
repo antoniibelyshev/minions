@@ -20,7 +20,6 @@ import { sweepScratchOnStart } from '../../src/runtime/handoff.js';
 import { stopHook } from '../../src/runtime/hooks.js';
 import { enqueue, pending } from '../../src/runtime/outbox.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { runDir, runRecordPath } from '../../src/runtime/runner/record.js';
 import { parseScope, scopedMetaKey } from '../../src/runtime/session-scope.js';
 import { defaults } from '../helpers.js';
 import { commitFile, makeDefaultEnv, result, tmp, type Env } from './fixtures.js';
@@ -333,6 +332,19 @@ describe('without a session (task-152.4: no unscoped reset)', () => {
     expect(c.steps).toBeUndefined();
   });
 
+  it('the overview looks each lease up once, however many sessions are tracked (task-334.1)', () => {
+    const db = freshDb();
+    const scopes = ['task:task-1', 'task:task-2', 'task:task-3'].map(parseScope);
+    for (const s of scopes) noteTranscript(db, { transcript_path: NO_TRANSCRIPT, session_id: s.key }, new Date(Date.now() - 1000), s);
+    for (const n of [1, 2]) {
+      addLease(db, `lease-r${n}`, `task-${n}`, 'completed', `task:task-${n}`);
+      db.addEvent('record', `task-${n}`, { leaseId: `lease-r${n}`, status: 'completed', to: 'delivered' });
+    }
+    const lease = vi.spyOn(db, 'lease');
+    expect(contextResetCheck({ db, config: defaults(), session: null }).sessions).toMatchObject({ tracked: 3, due: [{ key: 'task:task-1' }, { key: 'task:task-2' }] });
+    expect(lease).toHaveBeenCalledTimes(2);
+  });
+
   it('status reports that sessions reset themselves, not a main-session reset due', async () => {
     const env: Env = makeDefaultEnv();
     env.db.acquireCoordinatorLock('coordinator', 4242, () => false);
@@ -342,34 +354,6 @@ describe('without a session (task-152.4: no unscoped reset)', () => {
     expect(st.contextReset).toMatchObject({ due: false, managedBy: 'sessions', sessions: { tracked: 1, due: [] } });
     expect(humanStatus(st)).toMatch(/context reset: coordinator sessions reset themselves \(1 tracked, none due\)/);
     expect(humanStatus(st)).not.toMatch(/hand-offs|stop guard/);
-  });
-});
-
-describe('unfinished process runs (task-14.13)', () => {
-  const writeRun = (state: string, leaseId: string, body: string) => {
-    mkdirSync(runDir(state, leaseId), { recursive: true });
-    writeFileSync(runRecordPath(state, leaseId), body);
-  };
-
-  it('an unfinished run of an own lease blocks the reset like an active lease; other sessions\' runs do not', () => {
-    const db = freshDb();
-    session(db);
-    const state = tmp('minions-reset-runs-');
-    delivered(db, 'task-1', 'lease-r1');
-    writeRun(state, 'lease-r1', JSON.stringify({ phase: 'done' }));
-    expect(check(db, defaults(), { state })).toMatchObject({ due: true, blockers: [] });
-
-    addLease(db, 'lease-o', 'task-2', 'completed');
-    writeRun(state, 'lease-o', JSON.stringify({ phase: 'post-exit' }));
-    addLease(db, 'lease-g', 'task-3', 'completed', 'general');
-    writeRun(state, 'lease-g', JSON.stringify({ phase: 'running' }));
-    writeRun(state, 'lease-orphan', '{ not json'); // no lease: nobody's
-    const c = check(db, defaults(), { state });
-    expect(c.due).toBe(false);
-    expect(c.blockers).toEqual([`1 active worker lease(s) of session ${KEY} (lease-o (unfinished process run))`]);
-
-    writeRun(state, 'lease-o', JSON.stringify({ phase: 'done' }));
-    expect(check(db, defaults(), { state })).toMatchObject({ due: true, blockers: [] });
   });
 });
 

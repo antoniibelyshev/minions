@@ -231,8 +231,14 @@ async function readLock(path: string): Promise<ChannelLock | null> {
   try { return parseLock((await readText(path)) ?? ''); } catch { return null; }
 }
 
-/** channel.lock as recorded (null: absent or unreadable); for `minions status` and doctor. */
-export const readChannelLock = (path: string): Promise<ChannelLock | null> => readLock(path);
+/** channel.lock as recorded, for `minions status` and doctor. null: absent; throws when it exists but cannot be read (EPERM in a sandboxed shell) or parsed. */
+export async function readChannelLock(path: string): Promise<ChannelLock | null> {
+  const raw = await readText(path);
+  if (raw === null) return null;
+  const lock = parseLock(raw);
+  if (!lock) throw new Error(`${path} is not a valid channel lock`);
+  return lock;
+}
 
 // ---------------------------------------------------------------- JSON-RPC
 

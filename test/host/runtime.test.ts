@@ -19,7 +19,7 @@ const {
 } = await import('../../src/host/runtime.js');
 const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings } = await import('../../src/runtime/coordinator.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
-const { defaults } = await import('../helpers.js');
+const { defaults, ownerCheckout, ownerWritable, writeProjectFacts } = await import('../helpers.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
@@ -130,14 +130,14 @@ describe('runtime selection is host-controlled', () => {
 });
 
 describe('host runtime coordinator settings', () => {
-  const h = { home: '/Users/u', workspace: '/m/host/workspace', state: '/m/host/state', secretsDir: '/m/My Proj/secrets', credentialsDir: '/m/credentials', projectDir: '/m/proj' };
+  const h = { home: '/Users/u', workspace: '/m/host/workspace', state: '/m/host/state', secretsDir: '/m/My Proj/secrets', credentialsDir: '/m/credentials', projectDir: '/m/proj', checkout: ownerCheckout() };
 
   it('adds the sandbox (sandboxed commands run without a prompt) and credential denies; bypass off by default; container settings are unchanged', () => {
-    const s = coordinatorSettings(defaults(), { auth: 'api-key', host: h, paths: { apiKeyFile: '/m/My Proj/secrets/anthropic-api-key' } }) as {
-      permissions: { deny: string[]; disableBypassPermissionsMode: string }; sandbox: Record<string, unknown>; apiKeyHelper: string };
+    const s = coordinatorSettings(defaults(), { host: h }) as {
+      permissions: { deny: string[]; disableBypassPermissionsMode: string }; sandbox: Record<string, unknown> };
     expect(s.permissions.disableBypassPermissionsMode).toBe('disable');
     expect(s.sandbox).toMatchObject({ enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true });
-    expect((s.sandbox.filesystem as { allowWrite: string[] }).allowWrite).toEqual([h.workspace, h.state]);
+    expect((s.sandbox.filesystem as { allowWrite: string[] }).allowWrite).toEqual([h.workspace, h.state, ...ownerWritable(h.checkout)]);
     expect((s.sandbox.filesystem as { denyRead: string[] }).denyRead).toEqual(expect.arrayContaining(['~/.ssh', '~/.aws', '~/Library/Keychains', h.credentialsDir]));
     expect((s.sandbox.network as { allowedDomains: string[] }).allowedDomains).toEqual(['registry.npmjs.org']);
     expect(s.permissions.deny).toEqual(expect.arrayContaining(['Read(~/.ssh/**)', 'Read(~/.aws/**)', 'Bash(security *)', 'Read(//m/credentials/**)',
@@ -145,17 +145,15 @@ describe('host runtime coordinator settings', () => {
     // no data root derivable from /m/proj: never deny `/` or the home directory
     expect(s.permissions.deny.some((d) => d.startsWith('Read(///'))).toBe(false);
     expect((s.sandbox.filesystem as { denyRead: string[] }).denyRead).not.toContain('/');
-    expect(s.apiKeyHelper).toBe("cat '/m/My Proj/secrets/anthropic-api-key'");
-    const c = coordinatorSettings(defaults(), { auth: 'api-key', host: null });
+    const c = coordinatorSettings(defaults(), { host: null });
     expect(c).not.toHaveProperty('sandbox');
-    expect(c.apiKeyHelper).toBe('cat /opt/minions/secrets/anthropic-api-key');
     expect(hostSettings(h).deny.some((d) => d.includes('bypass'))).toBe(false);
   });
 
   it('the owner\'s local choices: bypassPermissions keeps the deny rules; sandbox false drops only the sandbox', () => {
     type S = { permissions: { deny: string[]; disableBypassPermissionsMode?: string; blockReadsOutsideWorkingDirectories?: boolean }; sandbox?: unknown };
     const cfg = { ...defaults(), coordinator: { permissionMode: 'bypassPermissions' as const, sandbox: false } };
-    const s = coordinatorSettings(cfg, { auth: 'login', host: h }) as S;
+    const s = coordinatorSettings(cfg, { host: h }) as S;
     expect(s.permissions).not.toHaveProperty('disableBypassPermissionsMode');
     expect(s).not.toHaveProperty('sandbox');
     expect(s.permissions).not.toHaveProperty('blockReadsOutsideWorkingDirectories');
@@ -166,9 +164,10 @@ describe('host runtime coordinator settings', () => {
     const dir = env.root;
     mkdirSync(join(dir, 'plugin'), { recursive: true });
     writeFileSync(join(dir, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
-    const e = { MINIONS_RUNTIME: 'host', MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_TMUX_SOCKET: 'minions-test', MINIONS_SECRETS_DIR: join(dir, 'secrets') };
+    const e = { MINIONS_RUNTIME: 'host', MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_TMUX_SOCKET: 'minions-test', MINIONS_SECRETS_DIR: join(dir, 'secrets'), MINIONS_CONFIG: join(dir, 'runtime', 'config.json') };
     Object.assign(process.env, e);
     const paths = runtimePaths();
+    writeProjectFacts(paths.configJson);
     const tmux = await buildCoordinatorCommand(defaults(), paths);
     expect(tmux.args.slice(0, 4)).toEqual(['-L', 'minions-test', '-u', 'new-session']);
     expect(tmux.cwd).toBe(join(dir, 'ws', 'repo'));

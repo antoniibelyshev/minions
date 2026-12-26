@@ -6,11 +6,9 @@
 // Architecture decisions (task-82.4):
 // - One read model, collectIntegrationStatus: status shows it, and the host doctor reads the same block from the
 //   container's `minions status --json` (no new command; the doctor never opens the runtime DB itself).
-// - Problems are derived in the runtime, where the lock, the rows and the checkout can be read together:
-//   a stale lock (the holder died; the next start recovers it), a halted queue, a dirty checkout that blocks a
-//   landing, and a crash during `git merge --ff-only` (a row still in `landing`, no live holder, and the base
-//   checkout has changes: its tree was partly updated while the base still points at B). Recovery never touches
-//   /workspace/repo, so that last one needs the owner: save own edits, then `git checkout --force <base>`.
+// - Problems are derived in the runtime, where the lock and the rows can be read together:
+//   a stale lock (the holder died; the next start recovers it), and a halted queue. Changes in
+//   the owner's checkout are their own edits, never a problem: a landing does not write to it.
 // - Backstop rule (integratorKickDecision, pure): start when local integration is on, the queue has entries (or a
 //   dead holder left a running row to recover), no live holder, and no halt, drain or start pause. A second
 //   integrator exits at once on the held lock, and a start is not repeated within a grace window.
@@ -105,8 +103,6 @@ export interface IntegrationStatusDeps {
   config: MinionsConfig;
   /** The repository the integrator lands on (/workspace/repo). */
   repo: string;
-  /** `layout: "checkout"`: landings swap minions/<base> and never touch the owner's checkout. */
-  checkoutProject?: boolean;
   /** The backlog (dependency waits, tasks awaiting a merge approval); null when it could not be read. */
   tasks?: (Pick<Task, 'id' | 'status' | 'dependencies'> & { title?: string })[] | null;
   now?: Date;
@@ -137,7 +133,6 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
       : drain ? `drain (${drain.reason})`
       : paused ? 'starts paused'
       : deps.length ? `dependency ${deps.map((dep) => `${dep} (${statusOf.get(dep)!.status})`).join(', ')}`
-      : q.outcome === 'checkout-dirty' ? `checkout not clean (${firstLine(q.detail) ?? ''})`
       : cur ? `behind ${cur.task_id}`
       : n > 0 ? 'in line' : null;
     return { taskId: q.task_id, head: q.head_sha, queuedAt: q.queued_at, attempt: q.attempt, waiting, lastOutcome: q.outcome };
@@ -165,26 +160,13 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
     checkout,
     problems: [],
   };
-  status.problems = integrationProblems(status, base, running, d.checkoutProject);
+  status.problems = integrationProblems(status, base, running);
   return status;
 }
 
 /** What `minions doctor` reports from the block (see the header). */
-export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase' | 'base_sha' | 'candidate_sha'>[] = [], checkoutProject = false): IntegrationProblem[] {
+export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase'>[] = []): IntegrationProblem[] {
   const out: IntegrationProblem[] = [];
-  const holderDead = s.lock.state !== 'live';
-  // In a checkout project a landing never writes to the checkout: its changes are the owner's own edits.
-  const landing = holderDead && !checkoutProject ? running.find((r) => r.phase === 'landing') : undefined;
-  const repo = s.checkout?.path ?? 'the base checkout';
-  if (landing && s.checkout?.state === 'dirty') {
-    out.push({ name: 'integration.checkout', status: 'fail',
-      detail: `the integrator stopped during \`git merge --ff-only\` of ${landing.task_id} (candidate ${landing.candidate_sha ?? '?'}): ${repo} has changes to ${s.checkout.paths?.slice(0, 5).join(', ') ?? 'tracked files'} while ${base} still points at ${landing.base_sha ?? 'the old base'}`,
-      hint: `In ${repo}: save any edits of your own, then run \`git checkout --force ${base}\`. The next integrator start recovers the run (it never touches ${repo} itself).` });
-  } else if (s.checkout?.state === 'dirty' && s.queue.some((q) => q.lastOutcome === 'checkout-dirty')) {
-    out.push({ name: 'integration.checkout', status: 'warn',
-      detail: `${repo} is not clean (${s.checkout.paths?.slice(0, 5).join(', ') ?? 'tracked files'}): approved integrations cannot land on ${base}`,
-      hint: `Commit or stash the changes in ${repo} (never on ${base} by hand for a task); the integrator retries on its next start.` });
-  }
   if (s.lock.state === 'stale') {
     out.push({ name: 'integration.lock', status: 'warn',
       detail: `the integration lock is held by pid ${s.lock.pid ?? '?'} since ${s.lock.at ?? '?'}, which no longer runs${running.length ? ` (${running.map((r) => `${r.task_id} ${r.phase}`).join(', ')} left running)` : ''}`,
@@ -224,7 +206,7 @@ export interface KickInputs {
   halted: boolean;
   draining: boolean;
   startsPaused: boolean;
-  /** Checkout project: minions/<base> or the base branch needs a check (team-base.ts teamDue). */
+  /** minions/<base> or the base branch needs a check (team-base.ts teamDue). */
   teamDue?: boolean;
 }
 

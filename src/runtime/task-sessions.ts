@@ -14,7 +14,7 @@
 import type { Task, TaskStatus } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { SESSION_HANDOFF_EVENT } from './context-reset.js';
-import type { Lease, RuntimeDb } from './db.js';
+import { DISPATCH_HOLDER, type Lease, type RuntimeDb } from './db.js';
 import { getSession, OWNER_INBOX_SOURCE, pendingInbox, sessionsByStatus, updateSession } from './session-store.js';
 import { parseSessionKey, threadSettings } from './sessions.js';
 
@@ -75,6 +75,8 @@ export async function taskSessionPass(d: TaskSessionDeps): Promise<TaskSessionPa
         if (db.activeLeases().some((l) => l.task_id === taskId)) continue;
         // An owner message waits for this session (send reopened it): it closes on a later pass, after that turn.
         if (pendingInbox(db, s.key, { sources: [OWNER_INBOX_SOURCE] }).length) continue;
+        // The hold of a blocked task is written after the status moved: the session closes once it was told about it.
+        if (byId.get(taskId)?.status === 'blocked' && pendingInbox(db, s.key, { sources: [DISPATCH_HOLDER] }).length) continue;
         const why = closeReason(db, s.key, byId.get(taskId));
         if (why && closeSession(db, s.key, why, now)) out.closed.push({ key: s.key, taskId, reason: why });
       }

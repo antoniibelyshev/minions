@@ -78,7 +78,8 @@ describe('settings model and --list', () => {
     expect(by('communication.progress')).toMatchObject({ value: 'quiet', source: 'local override', needsRestart: true });
     expect(by('communication.channel')).toMatchObject({ apply: 'launch', needsRestart: true });
     expect(by('secrets.telegram')).toMatchObject({ value: 'provisioned', source: 'credential store', needsRegenerate: false });
-    expect(by('secrets.codex')).toMatchObject({ value: 'missing' });
+    // Codex choices are gone (R2): no key item, no harness item, for no role.
+    expect(views.filter((v) => /codex|harness/.test(v.key))).toEqual([]);
     expect(by('pause.starts')).toMatchObject({ value: 'running', source: 'runtime' });
     expect(JSON.stringify(views)).not.toContain(TOKEN);
     expect(JSON.stringify(views)).not.toContain('AAHfake');

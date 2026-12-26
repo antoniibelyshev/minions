@@ -60,13 +60,9 @@ describe('recording and using the Claude config dir', () => {
     expect((await reload()).claudeConfigDir).toBeUndefined();
   });
 
-  it('the key methods neither record nor use it; a relative dir is ignored', async () => {
-    const key: ProjectJson = { ...project, claudeAuth: { method: 'api-key', source: { type: 'env', name: 'K' } } };
-    expect((await recordClaudeDir(key, shell(PERSONAL))).recorded).toBeNull();
+  it('a relative dir is ignored', async () => {
     expect((await recordClaudeDir(project, shell('rel'))).recorded).toBeNull();
     expect((await loadDefaults()).claude).toBeUndefined();
-    await runDefaultsSet('claude.configDir', PERSONAL);
-    expect(fromService(key)).toEqual([undefined, undefined]);
   });
 
   it('`minions defaults` shows, sets and unsets it', async () => {

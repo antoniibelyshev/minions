@@ -8,15 +8,14 @@ import { isMinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { VERSION } from '../core/version.js';
-import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, recordedClaudeDir, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
+import { REMOVED_AUTH_HINT, authOf, describeSource, maskValue, recordedClaudeDir, removedAuthText, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
-import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
 import { configDirChanged, waitingText, withConfigDir, type CoordinatorReady } from '../runtime/coordinator-ready.js';
-import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
@@ -27,9 +26,7 @@ import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
 import { serviceHost, serviceState, type ServiceHost } from './publisher-service.js';
 import { publishingChecks, serverChecks, type PublishCheck } from './publisher-cli.js';
-import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
-import { harnessView } from '../runtime/sandbox/probe.js';
 import { hostHardeningFromEnv } from '../runtime/coordinator.js';
 import { gateRefusal, seatbeltGate } from '../runtime/gate-sandbox.js';
 import { runtimePaths } from '../runtime/paths.js';
@@ -37,9 +34,6 @@ import { ISOLATION_FIX, isolationStatus } from '../runtime/isolation.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
 import { HostRuntime, hostTools, prepareHostRuntime, runtimeOf } from './runtime.js';
 import type { ProjectJson } from './project.js';
-import { projectPaths } from '../core/paths.js';
-import { access } from 'node:fs/promises';
-import { constants } from 'node:fs';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail' | 'unavailable';
 export interface Check { name: string; status: CheckStatus; detail: string; hint?: string }
@@ -54,26 +48,10 @@ export function nodeVersionOk(v: string): boolean {
 
 type Add = (name: string, status: CheckStatus, detail: string, hint?: string) => void;
 
-/** Host-side auth checks that need no runtime: method, secret file, helper/source resolvable. */
-export async function hostAuthChecks(projectId: string, a: ClaudeAuth, add: Add): Promise<void> {
-  add('claude.auth.method', 'ok', `${a.method}${a.preset ? ` (${a.preset})` : ''}: ${describeSource(a, 'host')}`);
-  if (!isKeyAuth(a)) return;
-  const s = await secretStatus(projectId);
-  const limit = a.method === 'helper' ? 2 * (a.refreshMinutes ?? DEFAULT_REFRESH_MINUTES) : null;
-  if (!s.present) add('claude.auth.secret', 'warn', 'key file not provisioned yet', '`minions start` or `minions auth refresh` provisions it.');
-  else if (s.mode !== '0600') add('claude.auth.secret', 'warn', `key file mode ${s.mode} (expected 0600)`, 'Run `minions auth refresh` to rewrite it.');
-  else if (limit !== null && (s.ageMinutes ?? 0) > limit) add('claude.auth.secret', 'warn', `key file is ${s.ageMinutes} min old (refresh every ${limit / 2} min)`, 'Run `minions auth refresh`.');
-  else add('claude.auth.secret', 'ok', `key file present (0600), refreshed ${s.updatedAt}`);
-  if (a.method === 'helper') {
-    const p = await resolveOnPath(a.command[0]!);
-    add('claude.auth.helper', p ? 'ok' : 'fail', p ? `helper \`${a.command[0]}\` resolves to ${p}` : `helper \`${a.command[0]}\` not found on PATH`,
-      p ? undefined : a.preset === 'jbcentral' ? 'Install JetBrains Central on the host and make sure `central` is on PATH.' : 'Fix the command with `minions auth set helper`.');
-  } else if (a.source.type === 'env') {
-    add('claude.auth.source', process.env[a.source.name] ? 'ok' : 'warn', `${a.source.name} ${process.env[a.source.name] ? 'is set' : 'is not set'} in this shell`);
-  } else if (a.source.type === 'file') {
-    const st = await stat(expandHome(a.source.path)).catch(() => null);
-    add('claude.auth.source', st?.isFile() ? 'ok' : 'fail', st?.isFile() ? `key file ${a.source.path} exists` : `key file ${a.source.path} not found`);
-  }
+/** The stored authorization method: the login, or a removed key method, which `minions start` refuses. */
+export function hostAuthCheck(a: ClaudeAuth, add: Add): void {
+  if (a.method === 'login') add('claude.auth.method', 'ok', `login: ${describeSource(a, 'host')}`);
+  else add('claude.auth.method', 'fail', removedAuthText(a), REMOVED_AUTH_HINT);
 }
 
 /**
@@ -106,7 +84,7 @@ export function mergeReadiness(
 export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: MinionsConfig['communication']['channel'] | undefined): Check {
   const name = 'telegram.credential';
   switch (s.state) {
-    case 'ok': return { name, status: 'ok', detail: `ok: ${s.detail}${channel === 'terminal' || !channel ? ' (unused: communication.channel is terminal; `minions channel set auto` uses it)' : ''}` };
+    case 'ok': return { name, status: 'ok', detail: `ok: ${s.detail}${channel === 'terminal' || !channel ? ' (unused: communication.channel is terminal; `minions settings set communication.channel auto` uses it)' : ''}` };
     case 'missing': return channel === 'telegram'
       ? { name, status: 'warn', detail: `missing: ${s.detail}`, hint: 'Run `minions auth telegram`; until then the coordinator runs terminal-only.' }
       : channel === 'auto'
@@ -205,7 +183,7 @@ export async function claudeLoginChecks(project: ProjectJson, runner: Runner, ad
   const r = await runner('claude', ['auth', 'status'], { allowFailure: true, timeoutMs: 60_000, env: withConfigDir(new HostRuntime(project).env(), dir) });
   const record = 'run `minions start` here from the shell whose CLAUDE_CONFIG_DIR has your login (it records the dir)';
   add('claude.auth', r.code === 0 ? 'ok' : dir ? 'fail' : 'warn', `Claude Code is ${r.code === 0 ? '' : 'not '}logged in with ${where}`,
-    r.code === 0 ? undefined : `Run \`${dir ? `CLAUDE_CONFIG_DIR='${dir}' ` : ''}claude\` and /login once, or ${record}, or choose a key method with \`minions auth set\`.`);
+    r.code === 0 ? undefined : `Run \`${dir ? `CLAUDE_CONFIG_DIR='${dir}' ` : ''}claude\` and /login once, or ${record}.`);
   const name = 'claude.auth.server';
   const running = (await serviceState(server)).active === 'running';
   const starts = running ? `the running minions server starts this team with ${where}` : `the minions server is not running; it would start this team with ${where}`;
@@ -215,7 +193,7 @@ export async function claudeLoginChecks(project: ProjectJson, runner: Runner, ad
 }
 
 /** Host runtime: coordinator session, Claude auth on the host, launch probe, Telegram plugin (via the runtime shim). */
-async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl: string | undefined, wantsTelegram: boolean,
+async function hostRuntimeChecks(project: ProjectJson, baseUrl: string | undefined, wantsTelegram: boolean,
   runner: Runner, add: Add, checks: Check[], wantsIntegration = false, helperProcesses?: () => Promise<HelperProcess[]>): Promise<Check | undefined> {
   const host = new HostRuntime(project, runner);
   const running = await host.isRunning();
@@ -224,10 +202,7 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   if (!running && await clearStaleSecrets(project.projectId).catch(() => false)) {
     add('secrets.copy', 'warn', 'removed stale token copies from the secrets directory (host runtime not running)', '`minions start` writes them again.');
   }
-  if (isKeyAuth(auth)) {
-    const readable = await access(projectPaths(project.projectId).apiKeyFile, constants.R_OK).then(() => true, () => false);
-    add('claude.auth', readable ? 'ok' : 'fail', readable ? 'key file readable; Claude Code uses apiKeyHelper' : 'key file not provisioned', readable ? undefined : 'Run `minions auth refresh`.');
-  } else await claudeLoginChecks(project, runner, add);
+  await claudeLoginChecks(project, runner, add);
   if (baseUrl) {
     const ok = await fetch(baseUrl, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8000) }).then((res) => `HTTP ${res.status}`, () => null);
     add('claude.baseUrl', ok ? 'ok' : 'fail', ok ? `${maskValue(baseUrl)} reachable from the host (${ok})` : `${maskValue(baseUrl)} not reachable from the host`,
@@ -302,29 +277,15 @@ export function integrationDoctorChecks(r: { code: number; stdout: string }): Ch
   } catch { return []; }
 }
 
-/**
- * The `backlog.cli` check from `backlog --version` in the runtime. A release outside the line the
- * in-process task reader was validated against is a warning, not a failure: listings still work, through
- * one `backlog task view` per task (task-24.9).
- */
-export function backlogCliCheck(r: { code: number; stdout: string; stderr: string }): Check {
-  const name = 'backlog.cli';
-  if (r.code !== 0) return { name, status: 'fail', detail: `backlog CLI not usable: ${short(r.stderr || r.stdout)}` };
-  const v = short(r.stdout);
-  const note = fastPathHint(v);
-  return note
-    ? { name, status: 'warn', detail: `backlog.md ${v}: ${note}`, hint: 'Install the tested release on the host (`npm install -g backlog.md@1.54.0`), or ignore if listings are fast enough.' }
-    : { name, status: 'ok', detail: `backlog.md ${v}` };
-}
-
 /** The generated plugin (read by the coordinator and workers) against what the installed package renders. */
 export function pluginDoctorCheck(c: PluginCheck | Error, hostRuntime = false): Check {
   const refresh = hostRuntime ? '`minions down && minions start`' : '`minions upgrade` (or `minions down && minions start`)';
   if (c instanceof Error) return { name: 'plugin', status: 'warn', detail: `could not compare the plugin with the installed package: ${short(c.message)}` };
   const mismatch = pluginMismatch(c);
   if (mismatch === null) return { name: 'plugin', status: 'ok', detail: `${c.files} file(s) match the installed package (minions ${VERSION})` };
-  return { name: 'plugin', status: 'warn', detail: `${c.dir}: ${mismatch}; the coordinator and workers run with these definitions`,
-    hint: `Run ${refresh} to regenerate it from the installed package; files you edited are kept (delete them to regenerate).` };
+  const kept = c.edited.length ? `; edited since generation, so minions keeps them: ${c.edited.join(', ')}` : '';
+  return { name: 'plugin', status: 'warn', detail: `${c.dir}: ${mismatch}${kept}; the coordinator and workers run with these definitions`,
+    hint: `Run ${refresh} to regenerate it from the installed package; files you edited are kept (delete them first to regenerate them).` };
 }
 
 export async function runDoctor(opts: {
@@ -342,7 +303,7 @@ export async function runDoctor(opts: {
   // A project set up for Docker is refused (host-only-runtime.md H3); its read-only checks still run.
   const pre = await projectForPath(opts.cwd).then((r) => loadProjectJson(r.projectId)).catch(() => null);
   const hostMode = !!pre && runtimeOf(pre) === 'host';
-  if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));
+  if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED);
   if (hostMode) {
     for (const t of await hostTools(runner)) {
       add(`host.${t.name}`, t.ok ? 'ok' : t.required ? 'fail' : 'warn', t.detail, t.ok ? undefined : `Install: ${t.hint}`);
@@ -360,7 +321,7 @@ export async function runDoctor(opts: {
     const remote = await remoteUrlProblem(ref.repoPath);
     if (remote) add('remote.credentials', 'fail', remote.message, remote.hint);
     const auth = authOf(project);
-    await hostAuthChecks(project.projectId, auth, add);
+    hostAuthCheck(auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.
     for (const c of await publishingChecks(project, { runner }).catch((): PublishCheck[] => [])) checks.push(c);
     const baseUrl = auth.env?.ANTHROPIC_BASE_URL;
@@ -392,7 +353,7 @@ export async function runDoctor(opts: {
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
     checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
-    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project) } as const;
+    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: hostMode ? 'host' : 'docker' } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
     if (tgCred.sharedWith?.length) {
       add('telegram.bot', 'warn', `bot ${tgCred.botId} is also provisioned for project(s) ${tgCred.sharedWith.join(', ')}; only one coordinator can poll a bot at a time`,
@@ -400,11 +361,8 @@ export async function runDoctor(opts: {
     }
     let tgPlugin: Check | undefined;
 
-    // Process harnesses (D7): only when the config assigns one; Claude-only projects get no harness.* checks.
-    const harnesses = harnessView(config);
     if (hostMode) {
-      tgPlugin = await hostRuntimeChecks(project, auth, baseUrl, wantsTelegram, runner, add, checks, !!config, opts.helperProcesses);
-      checks.push(...harnessSkipChecks(harnesses, 'host-runtime'));
+      tgPlugin = await hostRuntimeChecks(project, baseUrl, wantsTelegram, runner, add, checks, !!config, opts.helperProcesses);
     }
     // Overall Telegram readiness: ok / missing / unavailable (never fail; terminal is the baseline).
     if (channel) {

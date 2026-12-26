@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { modeDefaults } from '../src/config/modes.js';
 import { applyControl, isRemovedKey, REMOVED_KEYS, resolve, validateConfig } from '../src/config/resolve.js';
-import { CAPABILITIES } from '../src/config/schema.js';
+import { roleRegistry } from '../src/config/roles.js';
+import { CAPABILITIES, configJsonSchema } from '../src/config/schema.js';
 import { schemaKeyPaths } from '../src/config/setting-classes.js';
 import { MinionsError } from '../src/core/errors.js';
 import { ctx, defaults } from './helpers.js';
@@ -69,7 +70,7 @@ describe('modes', () => {
 describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', () => {
   // Sets `key` to `v`; with v undefined, only creates its parent objects (the same skeleton without the key).
   // A capability name is one key holding a dot (`capabilities["pr.merge"]`), as an earlier minions wrote it.
-  const keySegs = (key: string) => key.startsWith('capabilities.') ? ['capabilities', key.slice('capabilities.'.length)] : key.split('.');
+  const keySegs = (key: string) => key.startsWith('capabilities.') ? ['capabilities', key.slice('capabilities.'.length)] : key.replace('*', 'engineer').split('.');
   const setPath = (o: Record<string, unknown>, key: string, v?: unknown) => {
     const segs = keySegs(key);
     let cur = o;
@@ -97,6 +98,30 @@ describe('removed keys (docs/design/smaller-minions.md, Removals (package 2))', 
     expect(config).toEqual(resolve({ defaults: defaults(), project: clean.project, local: clean.project }).config);
     expect(Object.keys(provenance).filter(isRemovedKey)).toEqual([]);
     expect(applyControl(defaults(), old.project)).toEqual(applyControl(defaults(), clean.project));
+  });
+
+  it('a config with the Codex choices setup used to write loads without them: the pilot gate runs on Claude Code', () => {
+    const role = { description: 'Second review.', promptText: 'Review.', contract: 'gate', harness: 'codex' };
+    const old = {
+      harnesses: { default: 'codex', codex: { models: { default: 'gpt-6.1-sol', allowed: ['gpt-6.1-sol'] }, effort: 'high', timeoutMinutes: 60 }, network: { tcpConnectPorts: [443] } },
+      roles: { engineer: { harness: 'claude' }, tester: { harness: 'codex', effort: 'low' }, 'codex-reviewer': role },
+      workflows: { default: ['engineer', 'reviewer', 'codex-reviewer'] },
+    };
+    for (const layer of ['project', 'local'] as const) {
+      const { config, provenance } = resolve({ defaults: defaults(), [layer]: old });
+      expect(config).not.toHaveProperty('harnesses');
+      expect(config.roles).toEqual({ tester: { effort: 'low' }, 'codex-reviewer': { description: 'Second review.', promptText: 'Review.', contract: 'gate' } });
+      expect(Object.keys(provenance).filter((k) => /harness/.test(k))).toEqual([]);
+      expect(roleRegistry(config).map((r) => r.harness)).toEqual(['claude', 'claude', 'claude', 'claude']);
+    }
+    expect(schemaKeyPaths().filter((k) => /harness/.test(k))).toEqual([]);
+    expect(['harnesses.codex.effort', 'roles.engineer.harness', 'roles.codex-reviewer.harness'].every(isRemovedKey)).toBe(true);
+    expect(['roles', 'roles.engineer', 'roles.engineer.model'].some(isRemovedKey)).toBe(false);
+  });
+
+  it('the JSON schema in schema/ is regenerated', () => {
+    const file = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'schema', 'config.schema.json'), 'utf8')) as unknown;
+    expect(file).toEqual(JSON.parse(JSON.stringify(configJsonSchema())));
   });
 
   it('the old-config shims are gone: profile is an unknown field, not a mode', () => {

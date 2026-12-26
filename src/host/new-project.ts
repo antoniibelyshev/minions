@@ -8,7 +8,6 @@
 import { mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { z } from 'zod';
-import type { BotApi } from '../../packages/telegram-channel/src/index.js';
 import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { ensureDir, readJsonIfExists, writeJson } from '../core/fsutil.js';
@@ -21,7 +20,7 @@ import { loadCredentialRefs, provisionTelegramToken, publisherOnHub } from './cr
 import { discover, remoteUrlProblem } from './discovery.js';
 import { runInit } from './install.js';
 import type { BackgroundQueue } from './publisher.js';
-import { gitCommonDir, loadRegistry, repoRoot, setAutostart, setTopic, topicIdOf } from './registry.js';
+import { gitCommonDir, loadRegistry, repoRoot, setAutostart } from './registry.js';
 import { bootstrapRepo } from './repo-bootstrap.js';
 import { isInside, realPathOf } from './runtime.js';
 import type { SleepDeps } from './sleep.js';
@@ -46,27 +45,13 @@ export async function connectTeam(o: { projectId: string; repoPath: string; name
   return connectHubProject(o.hubProject === undefined ? { name: o.name, path: o.repoPath, team } : { name: o.hubProject, path: projectPaths(o.projectId).dir, team });
 }
 
-/** The project's topic, created unless it has one, and where it is: in the bound group, or on telegram-hub (`api` null). */
-export async function createTopic(api: Pick<BotApi, 'callRetry'> | null, projectId: string, name: string, hubProject?: string): Promise<string> {
-  if (!api) {
-    // A topic left from the group is given up with the new key (provisionTelegramToken).
-    if (!(await projectOnHub(projectId)) || await topicIdOf(projectId) !== undefined) {
-      const repoPath = (await loadRegistry()).projects[projectId]!.repoPath;
-      const h = await connectTeam({ projectId, repoPath, name, hubProject });
-      await provisionTelegramToken({ projectId, repoPath, token: h.credential });
-      return `the topic ${h.project} in your chat with the hub's bot`;
-    }
-    return 'a topic of its own in your chat with the hub\'s bot'; // whose name on the hub may not be `name`
-  }
-  const group = (await loadDefaults()).telegram?.group;
-  if (!group) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
-  let topicId = await topicIdOf(projectId);
-  if (topicId === undefined) {
-    const r = await api.callRetry('createForumTopic', { chat_id: Number(group), name: name.slice(0, 128) }) as { message_thread_id?: unknown } | null;
-    if (typeof r?.message_thread_id !== 'number') throw refuse('Telegram gave no topic id.');
-    await setTopic(projectId, topicId = r.message_thread_id);
-  }
-  return `https://t.me/c/${group.replace(/^-(100)?/, '')}/${topicId}`;
+/** The project's topic on telegram-hub, created unless it has one, and where it is. */
+export async function createTopic(projectId: string, name: string, hubProject?: string): Promise<string> {
+  if (await projectOnHub(projectId)) return 'a topic of its own in your chat with the hub\'s bot'; // whose name on the hub may not be `name`
+  const repoPath = (await loadRegistry()).projects[projectId]!.repoPath;
+  const h = await connectTeam({ projectId, repoPath, name, hubProject });
+  await provisionTelegramToken({ projectId, repoPath, token: h.credential });
+  return `the topic ${h.project} in your chat with the hub's bot`;
 }
 
 /** Everything that can refuse the command, without a write. `path`: where the repository is or will be. */
@@ -75,7 +60,7 @@ async function check(name: string, given?: string): Promise<{ path: string; resu
   const d = await loadDefaults();
   const missing = [...(d.claudeAuth ? [] : ['auth login']), ...(d.git?.name ? [] : ['git.name <name>']), ...(d.git?.email ? [] : ['git.email <email>'])];
   if (missing.length) throw refuse(`Something is not set. On the host, run ${missing.map((m) => `\`minions defaults set ${m}\``).join(' and ')}.`);
-  if (!d.telegram?.group && !(await publisherOnHub())) throw refuse('No Telegram group is bound.', 'Send /here in the group\'s General topic.');
+  if (!(await publisherOnHub())) throw refuse('The minions server is not on telegram-hub.', 'On the host, run `minions auth publisher --hub`.');
 
   const asked = given === undefined ? join(projectsDir(d), name) : expandHome(given);
   if (!isAbsolute(asked)) throw refuse('The path must start with / or ~/.');
@@ -107,8 +92,8 @@ async function check(name: string, given?: string): Promise<{ path: string; resu
   return { path, resume };
 }
 
-type Tools = { api: Pick<BotApi, 'callRetry'> | null; deps: Pick<SleepDeps, 'start' | 'handle'> };
-/** The steps after the check, in the design's order; returns the topic's link. */
+type Tools = { deps: Pick<SleepDeps, 'start' | 'handle'> };
+/** The steps after the check, in the design's order; returns where the topic is. */
 async function create(name: string, path: string, isNew: boolean, o: Tools): Promise<string> {
   await ensureDir(join(hostRoot(), 'service'), 0o700);
   await writeJson(recordFile(name), { version: 1, path }, { mode: 0o600 });
@@ -118,7 +103,7 @@ async function create(name: string, path: string, isNew: boolean, o: Tools): Pro
     await bootstrapRepo(path, { readme: { title: name, author: { name: git!.name!, email: git!.email! } } });
   }
   const { projectId } = (await runInit({ path, mode: 'independent', visibility: 'private', yes: true, skipIntegrations: true })).plan;
-  const link = await createTopic(o.api, projectId, name);
+  const link = await createTopic(projectId, name);
   await setAutostart(projectId, true);
   const r = await o.deps.start({ projectId, name, repoPath: path });
   if (!r.ok) throw refuse(r.asleep ? 'It was put to sleep before it started.' : `The team did not start: ${r.detail}`);

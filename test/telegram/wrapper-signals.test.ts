@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
+import { writeProjectFacts } from '../helpers.js';
 import { tmp } from '../runtime/fixtures.js';
 
 const repo = resolve(__dirname, '..', '..');
@@ -56,7 +57,9 @@ function startWrapper(mode = ''): { child: ChildProcess; out: () => string; read
     ...runtimePaths({ MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_SECRETS_DIR: join(dir, 'secrets') }),
     pluginDir: join(dir, 'plugin'), coordinatorPrompt: join(dir, 'plugin', 'coordinator.md'),
   };
-  const child = spawn(process.execPath, [bundle], { env: { ...process.env, MINIONS_RUNTIME: 'host', WRAP_MODE: mode, WRAP_PATHS: JSON.stringify(paths) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const configJson = join(dir, 'config.json');
+  writeProjectFacts(configJson);
+  const child = spawn(process.execPath, [bundle], { env: { ...process.env, MINIONS_RUNTIME: 'host', MINIONS_CONFIG: configJson, WRAP_MODE: mode, WRAP_PATHS: JSON.stringify(paths) }, stdio: ['ignore', 'pipe', 'pipe'] });
   let buf = '';
   let markReady: () => void;
   const ready = new Promise<void>((r) => { markReady = r; });

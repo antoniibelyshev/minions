@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { assertBotFree, findBotConflict, ownCoordinatorRunning, startBotCheck } from '../../src/host/bot-guard.js';
+import { assertBotFree, findBotConflict, ownCoordinatorRunning } from '../../src/host/bot-guard.js';
 import { provisionTelegramToken } from '../../src/host/credentials.js';
 import type { ProjectJson } from '../../src/host/project.js';
 import { saveRegistry } from '../../src/host/registry.js';
@@ -57,7 +57,7 @@ describe('one bot, one coordinator', () => {
     expect(e.code).toBe('CONFLICT');
     expect(e.message).toMatch(new RegExp(`Telegram bot 123456789 is already polled by the running coordinator of project\\(s\\) ${B}`));
     expect(e.message).toMatch(/was not started/);
-    expect(e.hint).toMatch(/minions channel set terminal/);
+    expect(e.hint).toMatch(/minions settings set communication\.channel terminal/);
     expect(e.hint).toMatch(/minions down/);
     expect(JSON.stringify({ m: e.message, h: e.hint, d: e.details })).not.toContain(SECRET);
   });
@@ -88,35 +88,6 @@ describe('one bot, one coordinator', () => {
     await expect(assertBotFree(project(A), cfg('telegram'), { coordinatorPollsBot: async () => { throw new Error('docker gone'); } })).resolves.toBeUndefined();
     expect(await findBotConflict('00000000-0000-4000-8000-000000000000', { coordinatorPollsBot: async () => true })).toBeNull();
     expect(await findBotConflict(C, { coordinatorPollsBot: async () => true })).toBeNull();
-  });
-});
-
-describe('minions start during a bot conflict', () => {
-  it("attaches with a warning when this project's own coordinator is already running (no new launch)", async () => {
-    await threeProjectsSharingABot();
-    const asked: string[] = [];
-    const r = await startBotCheck(project(A), cfg('telegram'), { coordinatorPollsBot: async () => true, ownRunning: async (id) => { asked.push(id); return true; } });
-    expect(asked).toEqual([A]);
-    expect(r.action).toBe('attach-existing');
-    const w = (r as { warning: string }).warning;
-    expect(w).toMatch(new RegExp(`^warning: Telegram bot 123456789 is also polled by the running coordinator of project\\(s\\) ${B}`));
-    expect(w).toMatch(/attaches to it without relaunching/);
-    expect(w).not.toContain(SECRET);
-  });
-
-  it('still refuses a new launch when this project has no running coordinator', async () => {
-    await threeProjectsSharingABot();
-    await expect(startBotCheck(project(A), cfg('telegram'), { coordinatorPollsBot: async () => true, ownRunning: async () => false })).rejects.toMatchObject({ code: 'CONFLICT' });
-    await expect(startBotCheck(project(A), cfg('telegram'), { coordinatorPollsBot: async () => true, ownRunning: async () => { throw new Error('docker gone'); } })).rejects.toMatchObject({ code: 'CONFLICT' });
-  });
-
-  it('launches normally without a conflict, and in terminal mode without asking', async () => {
-    await threeProjectsSharingABot();
-    let asked = false;
-    const ownRunning = async () => { asked = true; return true; };
-    expect(await startBotCheck(project(A), cfg('telegram'), { coordinatorPollsBot: async () => false, ownRunning })).toEqual({ action: 'launch' });
-    expect(await startBotCheck(project(A), cfg('terminal'), { coordinatorPollsBot: async () => true, ownRunning })).toEqual({ action: 'launch' });
-    expect(asked).toBe(false);
   });
 });
 
@@ -155,12 +126,8 @@ describe('host-runtime coordinators (fake tmux and shim)', () => {
     expect(await findBotConflict(A, { runner: host({ session: true, status: 'garbage' }).runner })).toEqual({ botId: '123456789', projects: [B] });
   });
 
-  it("startBotCheck attaches when this host project's own coordinator runs, and refuses otherwise", async () => {
-    await threeProjectsSharingABot();
+  it("ownCoordinatorRunning is true while this host project's own coordinator session runs", async () => {
     const me = project(A, { runtime: 'host' });
-    const polls = async () => true;
-    expect(await startBotCheck(me, cfg('telegram'), { coordinatorPollsBot: polls, runner: host({ session: true }).runner })).toMatchObject({ action: 'attach-existing' });
-    await expect(startBotCheck(me, cfg('telegram'), { coordinatorPollsBot: polls, runner: host({ session: false }).runner })).rejects.toMatchObject({ code: 'CONFLICT' });
     writeProject(me);
     expect(await ownCoordinatorRunning(A, host({ session: true }).runner)).toBe(true);
   });

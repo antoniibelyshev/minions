@@ -12,8 +12,8 @@
 //   coordinator acts. It clears itself when the task's status changes or a lease the dispatcher did not take starts
 //   after it; `minions work autopilot resume <taskId>` clears it by hand. Each hold is also a `dispatch-decision`
 //   event and is handed to the coordinator (deps.notify: the task session's inbox, else a routine wake reason).
-// - Workers are started through deps.launch (production: ./dispatch-launch.ts, `claude -p --agent minions:<role>` or
-//   the process-harness runner); the dispatcher supervises them with runner/supervise.ts and keeps one run record per
+// - Workers are started through deps.launch (production: ./dispatch-launch.ts, `claude -p --agent minions:<role>`);
+//   the dispatcher supervises them with runner/supervise.ts and keeps one run record per
 //   lease (<state>/run/dispatch/<leaseId>.json) so a restarted dispatcher recovers its leases instead of losing them.
 // - Leases it claims have holder `dispatcher`; the coordinator's restart and wake rules ignore them (they are not its
 //   subagents).
@@ -50,7 +50,7 @@ import type { Task } from '../backlog/types.js';
 import type { StaleConfigGuard } from './helper-staleness.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureDir } from '../core/fsutil.js';
-import { recordDecision } from './advance.js';
+import { recordDecision, type StoredResult } from './advance.js';
 import { DISPATCH_HOLDER, type Lease, type RuntimeDb, type SupervisorLock } from './db.js';
 import { DEFAULT_TICK_SECONDS, DISPATCH_EVENT, dispatchSettings, readHolds, writeHolds, type DispatchHold } from './dispatch-state.js';
 import { claimWithBrief, compactClaim, recordSubmitted, type CompactClaim, type HandoffPaths } from './handoff.js';
@@ -62,7 +62,7 @@ import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
 import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
-import { headOf } from './worktree.js';
+import { cleanArtifacts } from './artifacts.js';
 import { cleanWorktreesStep } from './worktree-cleanup.js';
 import { ENGINEER_ROLE, baseRoleName } from '../config/roles.js';
 import type { MergeTreeResult } from './isolated-git.js';
@@ -334,13 +334,18 @@ export class Dispatcher {
     return report;
   }
 
-  /** Starts one worktree cleanup step in the background (./worktree-cleanup.ts), tracked like an exit. */
+  /** Starts one worktree cleanup step (./worktree-cleanup.ts) and the artifacts cleanup in the background, tracked like an exit. */
   private cleanWorktrees(cfg: MinionsConfig, sched: Scheduler, tasks: Task[]): void {
     if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
     this.cleaning = true;
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
-    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, checkout: sched.checkout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
+    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
       .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
+      .then(async () => {
+        const removed = await cleanArtifacts(this.d.db, this.d.paths, tasks, this.now());
+        if (removed.length) this.log(`dispatch: removed the artifacts of ${removed.join(', ')}`);
+      })
+      .catch((e) => this.log(`dispatch: artifacts cleanup failed: ${(e as Error).message}`))
       .finally(() => { this.cleaning = false; this.settling.delete(p); });
     this.settling.add(p);
   }
@@ -472,7 +477,7 @@ export class Dispatcher {
 
   /**
    * Tells the owner once per cap value when a spend cap stops work (the daily caps per local day, the per-task caps per
-   * task), and once per threshold, cap value and day at 50% and 80% of an enforced daily cap. A task at its per-task cap
+   * task), and once per threshold, cap value and day at 50% and 80% of the daily cap. A task at its per-task cap
    * is also held for the coordinator (once per cap value): it decides whether to block, split or narrow the task, or to
    * ask the owner for a higher cap; the stage waits until the cap is raised whatever it decides.
    */
@@ -493,8 +498,7 @@ export class Dispatcher {
     };
     const day = localStamp(this.now(), caps.timezone).slice(0, 10);
     if (caps.day.exhausted) {
-      const which = [...(caps.day.tokensReached ? [`tokens:${caps.day.capTokens}`] : []), ...(caps.enforced && caps.day.usdReached ? [String(caps.day.capUsd)] : [])].join(':');
-      notice(`budget-cap:day:${day}:${which}`, null,
+      notice(`budget-cap:day:${day}:tokens:${caps.day.capTokens}`, null,
         `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with ${raiseCapText(caps)} (or off).`);
       return cleared;
     }
@@ -503,7 +507,7 @@ export class Dispatcher {
     const capped = [...new Map(next.waiting.filter((w) => w.waitingOn === 'budget').map((w) => [w.taskId, w])).values()];
     for (const w of capped) {
       const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with ${raiseCapText(caps, w.taskId)} (or off).`;
-      const key = `budget-cap:task:${w.taskId}:${[...(caps.task.capTokens !== null ? [`tokens:${caps.task.capTokens}`] : []), ...(caps.task.capUsd !== null ? [String(caps.task.capUsd)] : [])].join(':')}`;
+      const key = `budget-cap:task:${w.taskId}:tokens:${caps.task.capTokens}`;
       if (notice(key, w.taskId, text) && !readHolds(this.d.db)[w.taskId]) {
         await this.hold(cfg, sched, { taskId: w.taskId, kind: 'budget-cap', leaseId: null,
           message: `${text} Decide: block, split or narrow the task, or ask the owner for a higher cap. The stage stays held back until the cap is raised; \`minions work autopilot resume ${w.taskId}\` only clears this hold.` });
@@ -536,11 +540,11 @@ export class Dispatcher {
   private async startPeriodicIfDue(cfg: MinionsConfig, sched: Scheduler): Promise<boolean> {
     const p = cfg.verification.periodic;
     if (!p || this.d.db.drain()) return false;
-    // Null while a checkout project has no team base.
+    // Null while there is no team base.
     const team = await sched.teamHead().catch(() => null);
-    const branch = team?.branch ?? cfg.git.baseBranch;
-    const base = sched.checkout ? team?.sha : await headOf(sched.layout.repo, branch).catch(() => null);
-    if (!base || !periodicDue(this.d.db, cfg, base, this.now())) return false;
+    if (!team) return false;
+    const { branch, sha: base } = team;
+    if (!periodicDue(this.d.db, cfg, base, this.now())) return false;
     this.log(`dispatch: periodic verification of ${branch} at ${base.slice(0, 12)} (${p.commands.join('; ')})`);
     this.occupy('periodic', async () => {
       const v = await this.d.verify!({ key: 'periodic', head: base, commands: p.commands, setupCommands: cfg.verification.setupCommands ?? [], timeoutMs: verifyTimeoutMs(cfg), shouldStop: () => !!this.d.db.drain() });
@@ -666,17 +670,26 @@ export class Dispatcher {
       if (await this.start(cfg, sched, stage, claim, 1, { errors: decision.errors ?? [], resume: sessionId })) return;
       return;
     }
+    if (decision.sandboxRefusal) this.sandboxNotice(lease.task_id, lease.role, decision.sandboxRefusal);
     await this.hold(cfg, sched, {
       taskId: decision.taskId ?? lease.task_id, kind: decision.kind, message: decision.message, leaseId: lease.id,
       ...(decision.errors?.length ? { errors: decision.errors } : {}),
     });
   }
+
+  /** Tells the owner, once per task, that its evidence needs something the worker sandbox refuses. */
+  private sandboxNotice(taskId: string, role: string, refusal: string): void {
+    const text = `${taskId} is held: the worker sandbox refused an operation the ${role} needs ("${refusal}"). The task itself did not fail. The coordinator can get the evidence with a job outside the worker sandbox; or run the command on the host at the task's head and send the result.`;
+    try { enqueue(this.d.db, { key: `sandbox-refusal:${taskId}`, kind: 'blocker', taskId, text }, () => this.now()); } catch (e) {
+      this.log(`dispatch: could not queue the sandbox notice of ${taskId}: ${(e as Error).message}`);
+    }
+  }
 }
 
 const limitReason = (role: string) => `the Claude usage limit stopped the ${role} worker (not a failed attempt); the stage runs again after the reset and continues from its branch`;
 
-function storedResult(db: RuntimeDb, leaseId: string): { status?: string; findings?: unknown[] } {
-  try { return JSON.parse(db.lease(leaseId)?.result_json ?? '{}') as { status?: string; findings?: unknown[] }; } catch { return {}; }
+function storedResult(db: RuntimeDb, leaseId: string): StoredResult {
+  try { return JSON.parse(db.lease(leaseId)?.result_json ?? '{}') as StoredResult; } catch { return {}; }
 }
 
 /** The prompt of a headless worker: the lease marker, the worktree and what to do, or the correction. */

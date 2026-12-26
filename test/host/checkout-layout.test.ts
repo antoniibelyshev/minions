@@ -60,12 +60,12 @@ async function setup() {
   cfg.verification.setupCommands = [];
   const backlog = new FakeBacklog();
   const layout = workspaceLayout(hp.workspace);
-  const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout });
-  const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), logDir: join(env.root, 'logs'),
+  const sched = new Scheduler({ db, backlog, config: cfg, layout });
+  const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), rustStore: join(env.root, 'rust'), npmStore: join(env.root, 'npm'), logDir: join(env.root, 'logs'),
     team: { agentsDir: hp.workspace, gate: async () => ({ argv: [] }) }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
   /** A worker's git, with the environment the dispatcher gives it. */
   const agentGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8',
-    env: workerEnv(hostRuntimeEnv(project), join(env.root, 'claude'), { method: 'login', envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'x', source: 'test' }, { leaseId: 'l', role: 'engineer', tmp: env.root }) }).trim();
+    env: workerEnv(hostRuntimeEnv(project), join(env.root, 'claude'), { envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'x', source: 'test' }, { leaseId: 'l', role: 'engineer', tmp: env.root }) }).trim();
   /** Claims a task, commits on it as a worker and queues it for landing. */
   const work = async (id: string) => {
     backlog.add({ id });
@@ -80,7 +80,7 @@ async function setup() {
   const clean = async () => {
     db.exec("UPDATE leases SET status = 'completed'");
     const tasks = (await backlog.listTasks()).map((t) => ({ ...t, status: 'done' as const }));
-    await cleanWorktreesStep({ db, layout, checkout: true, baseBranch: 'main', tasks, busy: new Set(), now: new Date(), log: () => undefined });
+    await cleanWorktreesStep({ db, layout, baseBranch: 'main', tasks, busy: new Set(), now: new Date(), log: () => undefined });
   };
   return { repo, mark, project, hp, start, db, backlog, sched, integrate, work, clean };
 }

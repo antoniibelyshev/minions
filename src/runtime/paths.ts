@@ -2,6 +2,8 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { APPROVAL_PUBLIC_KEY_NAME } from '../core/approval.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, containerPaths } from '../core/paths.js';
+import { npmStoreDir } from './npm-cache.js';
+import { rustStoreDir } from './rust-toolchain.js';
 
 /**
  * Where the approval verifier looks when MINIONS_CONFIG is unset: a literal path under /opt/minions, which
@@ -33,6 +35,9 @@ export function missingApprovalKeyReason(file: string, env: NodeJS.ProcessEnv = 
   }
   return `no approval public key at ${file} (the host writes it on the first \`minions work approve\`)`;
 }
+
+/** The read-only node_modules copies the workers' worktrees link to (shared-deps.ts); no agent may write there. */
+export const sharedDepsDir = (projectDir: string) => join(projectDir, 'host', 'deps');
 
 /**
  * Agent runtime paths. Defaults are the container paths; the environment overrides them, which is how
@@ -71,6 +76,11 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     scratch: join(tmp, 'leases'),
     /** The minions-owned TMPDIR root the start-time stale sweep may clean: only the default, never an overridden (possibly shared) MINIONS_SCRATCH_DIR. */
     tmpRoot: env.MINIONS_SCRATCH_DIR ? undefined : tmp,
+    /**
+     * Per-task artifacts dirs `<artifacts>/<taskId>` (./artifacts.ts), next to the scratch root: <state>/cache/artifacts on
+     * the host, open to workers and never swept with the scratch. Like tmpRoot, not beside an overridden MINIONS_SCRATCH_DIR.
+     */
+    artifacts: env.MINIONS_SCRATCH_DIR ? undefined : join(dirname(tmp), 'artifacts'),
     /** Flag file present while a drain is requested (`minions pause --drain`); the worker drain hook tests only for it. */
     drainFlag: join(state, 'run', 'drain'),
     /** Host runtime: MINIONS_LOG_DIR (<project>/host/logs) keeps the unsandboxed hooks' log out of agent-writable dirs. */
@@ -83,6 +93,12 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     integration: join(workspace, 'integration'),
     /** The dispatcher's detached verification worktree (the verify step and the periodic run; src/runtime/verify-step.ts). */
     verify: join(workspace, 'verify'),
+    /** Host runtime: see sharedDepsDir (null elsewhere: every worktree installs its own). */
+    sharedDeps: hostProjectDir ? sharedDepsDir(hostProjectDir) : null,
+    /** The Rust toolchains of gate runs and jobs; the project directory as hostHardeningFromEnv finds it. */
+    rustStore: rustStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
+    /** The npm download cache of gate runs. */
+    npmStore: npmStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
     configJson: env.MINIONS_CONFIG || c.configJson,
     /** Public key verifying host-signed publication approvals (see approvalPublicKeyPath). */
     approvalPublicKey: approvalPublicKeyPath(env),

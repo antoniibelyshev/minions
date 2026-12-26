@@ -7,7 +7,7 @@
 //   coordinator escalation, signalDescendants, checkTelegramPoller and the channel server's claudeOwner;
 // - `systemLockView` (src/runtime/supervisor.ts): the supervisor lock and the integration_lock (integratorAlive);
 // - the `proc` source of src/runtime/runner/record.ts (procStat, procIdentity, isAlive, hostIdentity, groupMembers):
-//   the run records, the supervisor's session records and the integrator's verify group recovery. A `proc` argument
+//   the dispatcher's and jobs' records, the supervisor's session records and the integrator's verify group recovery. A `proc` argument
 //   is either a /proc root (a string, the Linux code path, unchanged) or a ProcessFacts object; the default `/proc`
 //   resolves to the ps view on darwin.
 // On Linux nothing changes: /proc stays the only source. Tests inject a ProcessFacts built on fake `ps`/`sysctl`

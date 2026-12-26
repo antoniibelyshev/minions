@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isRequiredCoordinatorTool } from './coordinator-tools.js';
-import { HARNESS_IDS, PROCESS_HARNESS_IDS } from './harnesses.js';
+import type { HarnessesConfig } from './harnesses.js';
 
 /** An SSH target of coordinator.sshHosts: `host` or `user@host`, nothing a permission pattern or a shell would expand. */
 export const SSH_TARGET = /^(?:[A-Za-z_][A-Za-z0-9_.-]*@)?[A-Za-z0-9][A-Za-z0-9.-]*$/;
@@ -75,7 +75,6 @@ const nonEmpty = z.string().min(1);
 const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@\[\]-]*$/, 'must be a model id or alias (letters, digits, . _ : @ [ ] -)');
 /** Git branch name; also passed to git argv, so it may not start with '-' or contain '..'. */
 const branchName = z.string().regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, 'must be a plain git branch name');
-const port = z.number().int().min(1).max(65535);
 /** A local time window "HH:MM-HH:MM" (routine.overnight); it may cross midnight. */
 export const OVERNIGHT_WINDOW = /^(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d$/;
 /** Whether Intl knows this IANA time zone (no dependency: the runtime's ICU data). */
@@ -126,10 +125,8 @@ export const CustomRoleSchema = z.object({
   /** Default: true unless `edits` is `none`. `review` worktrees imply false. */
   commits: z.boolean().optional(),
   tools: z.array(toolName).min(1).optional(),
-  /** Must be in the role harness's allowed models (models.allowed for claude). Default: that harness's default model. */
+  /** Must be in models.allowed. Default: models.default. */
   model: modelId.optional(),
-  /** Agent runtime of the role (docs/design/agent-runtimes.md D8); default harnesses.default where the phase allows it, else claude. */
-  harness: z.enum(HARNESS_IDS).optional(),
   effort: z.enum(EFFORTS).optional(),
   /** Default execution.attemptMaxTurns. */
   maxTurns: z.number().int().min(1).optional(),
@@ -158,8 +155,6 @@ const builtinRoleOverride = {
   model: modelId.optional(),
   effort: z.enum(EFFORTS).optional(),
   maxTurns: z.number().int().min(1).optional(),
-  /** Agent runtime (agent-runtimes D8); a process harness only where the current phase allows it for the role (D9). */
-  harness: z.enum(HARNESS_IDS).optional(),
   /** May only remove tools from the built-in definition. */
   tools: z.array(toolName).min(1).optional(),
 };
@@ -181,34 +176,9 @@ export const RolesSchema = z.object({
   reviewer: BuiltinRoleOverrideSchema.optional(),
 }).catchall(CustomRoleSchema);
 
-/** Models of a process harness: harness-native ids or aliases, chosen by the owner (agent-runtimes D8). */
-const HarnessModelsSchema = z.object({ default: modelId, allowed: z.array(modelId).min(1) }).strict();
-/** One process harness (`harnesses.codex`). */
-export const ProcessHarnessSchema = z.object({
-  models: HarnessModelsSchema,
-  /** Reasoning effort of roles on this harness without their own (minions scale, mapped onto the harness's at launch). */
-  effort: z.enum(EFFORTS).optional(),
-  /** Wall clock per attempt (D3.6); default 60. */
-  timeoutMinutes: z.number().int().min(1).max(24 * 60).optional(),
-}).strict();
-export type ProcessHarnessConfig = z.infer<typeof ProcessHarnessSchema>;
 /**
- * Agent runtimes (docs/design/agent-runtimes.md D8). Unset = every worker runs on Claude Code. Cross-field checks
- * (referenced blocks, phase rules, models) are in harnessConfigIssues (src/config/roles.ts).
- */
-export const HarnessesSchema = z.object({
-  /** Harness of every worker role without its own `harness`, where the current phase allows it (D9); default claude. */
-  default: z.enum(HARNESS_IDS).optional(),
-  ...(Object.fromEntries(PROCESS_HARNESS_IDS.map((id) => [id, ProcessHarnessSchema.optional()])) as Record<(typeof PROCESS_HARNESS_IDS)[number], z.ZodOptional<typeof ProcessHarnessSchema>>),
-  network: z.object({
-    /** Landlock TCP connect allowlist for every process worker (D4); never empty (the harness itself needs 443). */
-    tcpConnectPorts: z.array(port).min(1, 'must list at least one port (the harness itself needs 443)'),
-  }).strict().optional(),
-}).strict();
-
-/**
- * One workflow stage (D5): a role name, or `{ role, model? }`; `model` is a model hint validated against the
- * stage role's harness (models.allowed for claude). A hint never names a harness (agent-runtimes D8).
+ * One workflow stage (D5): a role name, or `{ role, model? }`; `model` is a model hint validated against
+ * models.allowed.
  */
 export const WorkflowStageSchema = z.union([
   nonEmpty,
@@ -330,8 +300,8 @@ export const MinionsConfigSchema = z.object({
     progress: z.enum(['milestones', 'tasks', 'quiet']),
   }).strict(),
   /**
-   * The owner's spend caps (docs/design/autonomy.md Decisions 13 and 15); only the owner changes them. USD caps count
-   * the estimate and are enforced with API-key billing only; token caps are enforced on any billing. Daily caps count
+   * The owner's spend caps (docs/design/autonomy.md Decisions 13 and 15); only the owner changes them. USD caps are
+   * shown against the estimate at API prices, never enforced; token caps are enforced. Daily caps count
    * everything (coordinator and workers) since local midnight in routine.timezone; per-task caps count the task's workers.
    */
   budgets: z.object({
@@ -347,8 +317,6 @@ export const MinionsConfigSchema = z.object({
   roles: RolesSchema.optional(),
   /** Named per-task workflows (docs/design/roles-and-workflows.md D5); unset = only the derived default. */
   workflows: WorkflowsSchema.optional(),
-  /** Agent runtimes per role (docs/design/agent-runtimes.md D8); unset = every worker runs on Claude Code. */
-  harnesses: HarnessesSchema.optional(),
   sensitivePaths: z.array(nonEmpty),
   architecture: z.enum(['decide', 'propose']),
   git: z.object({
@@ -491,7 +459,8 @@ export const MinionsConfigSchema = z.object({
   }).optional(),
 }).strict();
 
-export type MinionsConfig = z.infer<typeof MinionsConfigSchema>;
+/** `harnesses` is not in the schema, so no loaded config has it; only the claim rules (./harnesses.ts) still read it. */
+export type MinionsConfig = z.infer<typeof MinionsConfigSchema> & { harnesses?: HarnessesConfig };
 
 export function configJsonSchema(): Record<string, unknown> {
   const schema = z.toJSONSchema(MinionsConfigSchema, { target: 'draft-2020-12', reused: 'ref' }) as Record<string, unknown>;

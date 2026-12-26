@@ -42,6 +42,8 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     action: (kind === 'link' ? 'rebuild' : 'reinstall') as CliCheck['action'],
     /** How blog's restart waited for its terminal coordinator's turn. */
     turnWait: '',
+    /** The derived files blog's upgrade kept. */
+    warnings: [] as string[],
     applyError: '', checkouts: [] as string[], backups: [] as { only?: string[] }[], fail: (_cmd: string) => false, sendFails: false, bot: true, dirty: '',
   };
   const deps: UpdateDeps = {
@@ -65,7 +67,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
       w.cmds.push(line);
       if (cmd === 'npm' && args[0] === 'install') w.build = args.at(-1)!.endsWith('.tgz') ? 'old' : 'new';
       if (cmd === 'tar') w.build = 'old';
-      if (args.at(-1) === 'upgrade') return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done', ...(p.name === 'blog' && w.turnWait ? { turnWait: w.turnWait } : {}) })) });
+      if (args.at(-1) === 'upgrade') return ok({ ok: true, projects: projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: 'upgraded', detail: 'done', ...(p.name === 'blog' && w.turnWait ? { turnWait: w.turnWait } : {}), ...(p.name === 'blog' && w.warnings.length ? { warnings: w.warnings } : {}) })) });
       return { code: 0, stdout: '0.1.0', stderr: '' };
     },
     installed: async () => ({ path: root, realPath: root, kind, version: '0.1.0', stamp: { version: '0.1.0', source: w.build, kind: 'source' }, resolved: o.resolved ?? null, running: true }),
@@ -93,6 +95,13 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
 }
 
 describe('refresh by install kind', () => {
+  it('the report names the derived files an upgrade kept, the first ones when there are many', async () => {
+    const w = world('link');
+    w.warnings = ['a.md is kept', 'b.md is kept', 'c.md is kept', 'd.md is kept'];
+    await w.tick();
+    expect(w.sent[0]).toContain('Projects upgraded: shop, blog\nblog: a.md is kept\nblog: b.md is kept\nblog: c.md is kept\nblog: ... and 1 more file(s): run `minions doctor` there');
+  });
+
   it('link: builds the checkout in place even when dirty and diverged, upgrades every project, reports once', async () => {
     const w = world('link');
     w.dirty = ' M src/a.ts';

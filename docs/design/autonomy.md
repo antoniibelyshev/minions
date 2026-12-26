@@ -252,8 +252,10 @@ modes, `independent` and `supervised`, and the mode is a required choice (no def
   experiment; the prompt asks them to raise hard-to-review changes (dependencies, migrations, CI, broad refactors) and
   anything unclear with the owner. Host runtime, terminal, one coordinator, `architecture: propose`, no budget.
 
-`minions mode set` rewrites the keys a mode decides in the project config; `config.local.json` stays, being the owner's
-own layer. Answers that are the same for every project (Claude auth, the git identity of agent commits, the owner's
+The mode is chosen at `init --mode`; the keys it decides can be changed one by one with `minions settings set`,
+except `sensitivePaths` and `coordinator.sessions` (edit them in the project config) and the visibility, which is fixed
+at install. (`minions mode set` was removed: [smaller-minions.md](smaller-minions.md#removals-round-2), R9.)
+Answers that are the same for every project (Claude auth, the git identity of agent commits, the owner's
 Telegram id, which pre-allowlists a new bot) live in `minions defaults`, so init asks none of them. The mode only
 chooses the runtime of a new project; an installed project keeps its runtime. `external.*` capabilities existed only
 for the removed GitHub intake (Decision 8) and are dropped from old configs, like `profile`, which becomes `mode`
@@ -302,7 +304,7 @@ them.
   refuses `budgets.*` from the coordinator (set, apply, or an undo that would touch them), so the overlay being
   coordinator-writable does not reopen the hole. `budgets.*` stop being prompt text: they refuse claims against the
   USD estimate, with API-key billing only (a subscription has no USD figure; they are shown, not enforced; Decision 15
-  adds token caps enforced on any billing). The per-task cap counts the task's workers; the daily cap counts everything
+  adds token caps enforced on any billing; the key methods are gone since Decision 35, so USD caps are never enforced). The per-task cap counts the task's workers; the daily cap counts everything
   since the UTC day start (local midnight in routine.timezone since Decision 15). A cap that stops
   work queues one owner notice per cap value (per UTC day for the daily cap), since a silent wait looks like a hang.
   The verify step still runs for stages a cap holds back: it spends no tokens, and the stage is ready when the owner
@@ -351,12 +353,12 @@ runtime already uses the owner's machine.
 On a Claude subscription the USD caps of Decision 13 are shown, not enforced, so an unattended team had no real stop.
 
 - **`budgets.dailyTokens` and `budgets.taskTokens`**, optional whole token counts next to the USD caps, off when
-  unset or null. No mode sets them (`minions mode set` rewrites only the USD caps), so a mode change keeps the owner's.
+  unset or null. No mode sets them (a mode decides only the USD caps).
   The owner sets them with `minions settings set budgets.<key> <n|off>` or `/budget day|task <n>M|<n>k|<n> tokens`
   (`/budget ... off` clears both caps of that kind); the coordinator never can (Decision 13's owner-only keys).
 - **Token caps are enforced whatever the billing**: tokens are what minions records for every agent, and the plan
-  quota they stand for is not visible. USD caps stay enforced with API-key billing only. With API-key billing both
-  apply and the first reached stops work.
+  quota they stand for is not visible. USD caps were enforced with API-key billing only; since Decision 35 there
+  is none, so they are only shown.
 - **What counts.** The daily caps count everything recorded (coordinator sessions and workers): the coordinator's own
   turns spend the same quota. The per-task caps count the task's workers over all its attempts, as before: the
   coordinator's share is not attributable to one task.
@@ -388,7 +390,10 @@ learn from how the work went.
 - **The runtime sees only the owner's copy.** The host copies the file into the runtime config dir (`runtime/goals.md`,
   `/opt/minions/config/goals.md`, read-only) whenever it regenerates the derived files: `minions start`, `upgrade`,
   `settings set`. A worker branch that edits `.minions/goals.md` changes nothing (the same rule as role prompts); a
-  removed file removes the copy.
+  removed file removes the copy. The copy always follows the owner's file, also when it is not what the manifest
+  recorded (it is then backed up to `<project dir>/backups/` and the command says so; task-333). The same holds for
+  `runtime/config.json` and `runtime/project.json`: their sources are the project config, `config.local.json` and the
+  project record, and an old copy would keep old permissions in force. Only plugin files keep a hand edit.
 - **The coordinator's marks** live in `<state>/goals.json`, written by `minions backlog goals set <id> <status>` and
   `minions backlog goals record idle|retro` (folded into `backlog`; workers are refused). A mark applies while the goal's
   own status line is what it was when the mark was made, so an owner edit of that line wins. The coordinator tells the
@@ -820,7 +825,7 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
 - **Table.** `task_outcomes` (schema 15): `task_id` PK, `outcome` (`landed` for done or delivered, `cancelled`,
   `blocked`), `recorded_at`, `started_at`, `ended_at`, `wall_ms`, `tokens`, `attempts`, `repair_cycles`, `holds`,
   `questions`, `integration_retries`, `model` (the engineer's, from its usage figures) and a small `data_json` (the
-  backlog status, the lease count). One row per task, written the first time a dispatcher pass sees the task terminal;
+  backlog status, the lease count, the holds by kind). One row per task, written the first time a dispatcher pass sees the task terminal;
   later passes never rewrite it (a blocked task that later lands stays recorded as blocked).
 - **Facts.** Tokens: the latest usage figure per lease (as the spend tally counts it), summed over the task's leases.
   Wall time: first lease start (else the first event) to the last activity on the task (lease end, event, integration
@@ -834,6 +839,10 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
   a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
+- **Hold kinds** (task-279). `holdKinds`, on each record and on the aggregate, splits `holds` by the hold's kind:
+  `needs-split`, `partial`, `invalid`, `replan`, `blocked`, `no-result`, `awaiting-human`, `budget-cap` and `other` (every
+  other kind); a kind without holds is left out. The human line names the top kind. Stored with the record, so records
+  from before have an empty map, and the kinds can add up to less than `holds`.
 - **Conflict counts** (task-264.3), also computed on read, so older tasks have them. `retryCauses` splits
   `integrationRetries`: `conflict`, and `approvalRequeue` (the same head queued again after the owner's merge approval);
   the rest are red, refused or transient runs. `reviewerConflicts` counts request-changes results with a finding that
@@ -1041,7 +1050,7 @@ my projects".
 
 - **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
   projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
-- **One bot, one forum group.** General takes the fleet commands and publish taps, and each project has a topic. Only
+- **One bot, one forum group** (removed, Decision 36). General takes the fleet commands and publish taps, and each project has a topic. Only
   the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
   token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
   [telegram-threads.md](telegram-threads.md).
@@ -1281,10 +1290,9 @@ Container parts of documents that stay (the Docker runtime was removed by packag
 
 - [host-runtime.md](host-runtime.md): everything that compares the host runtime with Docker or switches between them
   (`minions runtime set`, the Docker-to-host migration D8, the container Telegram and self-update paths). The host
-  runtime it designs is the only runtime now; the migration steps for an old Docker project are in host-only-runtime.md.
-- [agent-runtimes.md](agent-runtimes.md): the container side of process harnesses, above all `minions-sandbox`
-  (Landlock and seccomp, built into the image) and the image pins of the Codex CLI. `docker/` was deleted with F-4, so
-  process harnesses cannot run until a host isolation for them is designed.
+  runtime it designs is the only runtime now.
+- [agent-runtimes.md](agent-runtimes.md): the container side of process harnesses went with F-4, the rest of them (the
+  Codex choices and the process runner) with task-324.5 and task-324.6. The document covers Claude Code only.
 
 ## Known limits (review of the build, 2026-10-31)
 
@@ -1330,7 +1338,51 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 - **Who the owner is.** The hub accepts one paired Telegram account, so `telegram.owner` is not needed.
 - **What is weaker.** An agent outside the sandbox (`coordinator.sandbox false`) could read the server's key and reword a
   question, though not press its button. Such an agent already acts as the owner's user (Decision 31).
-- **Opt-in.** A bot of its own and a bound group work as before.
-- **Projects with a topic in the group move along (task-283).** The gateway prefers `topicId`, which nothing serves once the
-  server is on the hub. So `minions auth publisher --hub` first gives each such project a hub key and clears its `topicId`,
-  and does not switch when one fails (a project whose folder is missing is skipped with a warning); storing a hub key for a project always clears it. `minions doctor` reports a leftover.
+- **Opt-in.** A bot of its own works as before. The bound group is removed ([Decision 36](#decision-36-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).
+- **Projects with a topic in the group** moved along with `minions auth publisher --hub` (task-283) until Decision 36.
+
+## Decision 34. Fleet watch (owner, 2026-12-26)
+
+Status: **built (task-328, task-329), owner-confirmed.** [multi-project.md Part 7](multi-project.md#part-7-fleet-watch) has the owner's
+decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 from a weekly look to an hourly watch.
+
+- **What.** A host service pass checks every running project, minions included, on the hourly status collection.
+- **Breaches.** Failures always file; the repair rate, integration retries, holds and regressions file against the
+  project's own 30-day figures, from 5 landed tasks on. The thresholds are defaults in code, tuned by experiments.
+- **Result.** One open `fleet-watch` idea per cause and project in the intake project, with the redacted observation bundle.
+  No message to the owner. `/observe` stays for free-text reports.
+- **No new state, setting or command.** The intake backlog's own tasks decide whether a cause is filed again.
+
+## Decision 35. Smaller minions, round 2 (owner votes, 2026-12-26)
+
+Status: **being built, one task per row** of [Inventory round 2](smaller-minions.md#inventory-round-2-2026-12); the
+measured result of each removal is under [Removals (round 2)](smaller-minions.md#removals-round-2).
+
+- **R11, dashboard: remove (built, task-324.11).** The owner's vote: remove it, finding 0003 can measure another way. Gone:
+  `minions status --dashboard` with its options, and `/dashboard` in the chat (now an ordinary message to the coordinator).
+- **Kept:** the data it read, and `status --json` unchanged. Finding 0003 reads the session transcripts directly.
+- **Trade-off accepted:** no command shows the tokens and time per stage of each task; the leases, evidence and usage
+  events in the runtime DB still hold them.
+- **R18, the Claude key methods: removed (task-324.12).** The owner voted to remove `api-key`, `helper`, `jbcentral` and
+  `auth refresh`: every project runs on the subscription login. The login and its headless token stay as they were.
+- **A project that still stores a key method is refused** by `minions start` and reported by `minions doctor`; both name
+  `minions auth set login`, which replaces the setting and deletes the old key file. A `defaults.json` with one is ignored.
+- **USD is only an estimate at API prices, never a bill.** The billing detection is gone: every tally has tokens and the
+  estimate, a USD budget is refused, and USD caps are shown, not enforced. Token caps (Decision 15) are the real stop.
+
+## Decision 36. telegram-hub is the only channel (owner vote, 2026-12-26)
+
+Status: **built (task-324.8).** Amends Decision 33: the bound Telegram group with a topic per project is no longer an
+opt-in. The owner voted to remove it together with a project's own bot ("the hub is the only channel"). A bot of its own per
+project is a separate removal (smaller-minions R7) and works until then; so does the publisher's own bot.
+
+- **Removed for the owner:** `/here`, the default `telegram.group` (`defaults unset telegram.group`, its line in `defaults show`
+  and `telegram.group` in its `--json`), topics made in a group by `new project` and `setup`, and the move of such projects by
+  `auth publisher --hub`. No key of the project configuration changed, so `REMOVED_KEYS` has no new entry.
+- **The fleet commands need the hub.** With a publisher bot of its own the server answers `/publish` and `/help` in the private
+  chat, as it did without a group; questions open in a group are asked again there.
+- **Old projects.** A project whose registry entry still has a `topicId` is refused by `minions start`, which names
+  `minions auth telegram --hub`; storing the hub key clears the field. Nothing else reads it. Nothing is moved automatically.
+- **Old files load.** `telegram.group` in `defaults.json` is ignored, and the `chat_id` column of `tg_messages` stays, unused.
+- **Unchanged:** the hub key in the token's place, the fleet commands and publish taps on the hub, the gateway's lock, and
+  packages/telegram-channel with its own `groups` option.

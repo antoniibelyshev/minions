@@ -4,7 +4,6 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { scrubCredentials } from '../core/redact.js';
 import type { RuntimeDb } from './db.js';
-import { withOpenRuns } from './runner/record.js';
 import { parseScope, scopedMetaKey, sessionScope, type SessionScope } from './session-scope.js';
 
 /**
@@ -195,11 +194,6 @@ export interface ContextResetCheck {
 export interface ContextResetDeps {
   db: RuntimeDb;
   config: Pick<MinionsConfig, 'coordinator'>;
-  /**
-   * The runtime state dir: when given, unfinished process runs (run records not `done`) block a reset like active
-   * leases, counted exactly as `coordinator restart` counts them (withOpenRuns). Every runtime caller passes it.
-   */
-  state?: string;
   /** Transcript tail reader (tests inject it). */
   readTranscript?: (path: string) => string | null;
   /**
@@ -228,11 +222,11 @@ export function sessionTranscript(db: Pick<RuntimeDb, 'getMeta'>, scope: Session
 
 /**
  * contextResetCheck for a session (decision 9). The session (its current claude session) starts when the Stop hook
- * first saw its current transcript; a reset gives it a new one. Only its own leases (holder = key, with their
- * unfinished process runs) block, and only its own events count: records and releases of those leases, and its
- * own handoffs. The coordinator lock plays no part.
+ * first saw its current transcript; a reset gives it a new one. Only its own leases (holder = key)
+ * block, and only its own events count: records and releases of those leases, and its own handoffs. The coordinator lock plays no part.
+ * `holders`: the lease holders already looked up, shared by the checks of one overview.
  */
-function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): ContextResetCheck {
+function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope, holders = new Map<string, string | null>()): ContextResetCheck {
   const { db } = deps;
   const settings = contextResetSettings(deps.config);
   const rec = sessionTranscript(db, scope);
@@ -241,11 +235,7 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   if (!settings.enabled) blockers.push('context resets are off (coordinator.contextReset.enabled)');
   // The terminal session (session:<name>) is the owner's conversation: never reset automatically (the owner uses /clear).
   if (scope.kind === 'interactive') blockers.push(`session ${scope.key} is the owner's terminal conversation (cleared with /clear, never reset automatically)`);
-  const own = () => db.activeLeases().filter((l) => l.holder === scope.key);
-  const runId = (id: string) => id.split(' ')[0]!;
-  const leases = deps.state !== undefined
-    ? withOpenRuns(own, deps.state)().filter((l) => db.lease(runId(l.id))?.holder === scope.key)
-    : own();
+  const leases = db.activeLeases().filter((l) => l.holder === scope.key);
   if (leases.length) blockers.push(`${leases.length} active worker lease(s) of session ${scope.key} (${leases.map((l) => l.id).join(', ')})`);
   const draining = !!db.drain();
   if (draining) blockers.push('a drain is in progress (the upgrade restarts the coordinator itself)');
@@ -256,7 +246,6 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   const delivered: string[] = [];
   if (since) {
     const rows = db.all<EventRow>(`SELECT kind, task_id, data_json FROM events WHERE at >= ? AND kind IN ('record', 'release', '${SESSION_HANDOFF_EVENT}') ORDER BY id`, since);
-    const holders = new Map<string, string | null>();
     const mine = (leaseId: string | undefined): boolean => {
       if (!leaseId) return false;
       if (!holders.has(leaseId)) holders.set(leaseId, db.lease(leaseId)?.holder ?? null);
@@ -295,11 +284,12 @@ export function sessionsResetOverview(deps: Omit<ContextResetDeps, 'session'>): 
   const rows = deps.db.all<{ key: string }>('SELECT key FROM meta WHERE key LIKE ? ORDER BY key', `${TRANSCRIPT_META}:%`);
   const due: { key: string; reason: string }[] = [];
   let tracked = 0;
+  const holders = new Map<string, string | null>(); // one lookup per lease, not one per session and lease
   for (const r of rows) {
     let scope: SessionScope;
     try { scope = parseScope(r.key.slice(TRANSCRIPT_META.length + 1)); } catch { continue; }
     tracked++;
-    try { const c = sessionResetCheck(deps, scope); if (c.due) due.push({ key: scope.key, reason: c.reason }); } catch { /* skip an unreadable session */ }
+    try { const c = sessionResetCheck(deps, scope, holders); if (c.due) due.push({ key: scope.key, reason: c.reason }); } catch { /* skip an unreadable session */ }
   }
   const reason = `coordinator sessions reset themselves (${tracked} tracked${due.length ? `, due: ${due.map((d) => d.key).join(', ')}` : ', none due'})`;
   return {
@@ -354,9 +344,9 @@ export function humanContextReset(c: ContextResetCheck): string {
 }
 
 /** Adds `contextReset` to a record/release response when a reset is due (task-45). Never fails the record. */
-export function withContextReset<T extends object>(r: T, deps: { db: RuntimeDb; config: MinionsConfig; state?: string }): T & { contextReset?: ReturnType<typeof dueNotice> } {
+export function withContextReset<T extends object>(r: T, deps: { db: RuntimeDb; config: MinionsConfig }): T & { contextReset?: ReturnType<typeof dueNotice> } {
   try {
-    const notice = dueNotice(contextResetCheck({ db: deps.db, config: deps.config, ...(deps.state !== undefined ? { state: deps.state } : {}) }));
+    const notice = dueNotice(contextResetCheck({ db: deps.db, config: deps.config }));
     return notice ? { ...r, contextReset: notice } : r;
   } catch { return r; }
 }

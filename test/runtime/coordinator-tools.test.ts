@@ -13,7 +13,7 @@ import {
 } from '../../src/runtime/coordinator.js';
 import { parsePermissionModes } from '../../src/runtime/permission-modes.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { defaults } from '../helpers.js';
+import { defaults, writeProjectFacts } from '../helpers.js';
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -26,6 +26,8 @@ function paths() {
   dirs.push(root);
   mkdirSync(join(root, 'plugin'), { recursive: true });
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
+  process.env.MINIONS_CONFIG = join(root, 'runtime', 'config.json');
+  writeProjectFacts(process.env.MINIONS_CONFIG);
   return runtimePaths({ ...process.env, MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets') });
 }
 const withCoord = (coordinator: NonNullable<MinionsConfig['coordinator']>): MinionsConfig => ({ ...defaults(), coordinator });
@@ -77,7 +79,7 @@ describe('coordinator startup trim: tools', () => {
 });
 
 describe('coordinator startup trim: settings', () => {
-  const opts = { auth: 'login' as const, host: null };
+  const opts = { host: null };
   it('turns tool search on and bundled skills off by default; hooks and permissions are unchanged', () => {
     const s = coordinatorSettings(defaults(), { ...opts, telegram: true });
     expect(s.env).toEqual({ ENABLE_TOOL_SEARCH: 'true' });

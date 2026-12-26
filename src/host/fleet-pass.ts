@@ -4,6 +4,7 @@
 //   timeouts, a runtime that is not running is never started) and writes the redacted snapshot into each running
 //   project's runtime config dir, which agents cannot write. The file's own `writtenAt` is the clock, so a service
 //   restart does not collect again; projects due in the same hour share one collection.
+//   The collection stays in memory for the `fleet-watch` pass (fleet-watch.ts).
 // - `file-tasks`: files a project's `file-task` requests into the target project's backlog through that runtime's CLI.
 //   A request is always closed: applied with the task id, or rejected with the reason (never left waiting). The
 //   request's key makes one task, so a request recorded again after a lost answer finds the task already filed.
@@ -22,7 +23,7 @@ import { scrub } from '../runtime/observation.js';
 import { loadProjectJson } from './project.js';
 import { markIn, realOps, runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
 import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
-import { collectStatusAll, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
+import { collectStatusAll, STATUS_ALL_RETRY_TIMEOUT_MS, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
 import { readRuntime } from './tick-reads.js';
 import { parseEnvelope } from './transfer.js';
 
@@ -40,6 +41,9 @@ async function projectState(p: PublisherProject): Promise<RunState> {
 
 export interface FleetDeps { collect(): Promise<StatusAllReport>; running(p: PublisherProject): Promise<boolean>; now(): Date }
 
+/** The last collection and the one before it; absent until this process has collected once. */
+export interface FleetCollection { current?: { rows: StatusAllRow[]; previous: StatusAllRow[] } }
+
 /** One project of the snapshot: masked, at most FLEET_PROJECT_MAX_BYTES (experiments dropped from the end). */
 export function fleetProject(row: StatusAllRow): FleetProject {
   const f = row.fleet;
@@ -55,8 +59,8 @@ export function fleetProject(row: StatusAllRow): FleetProject {
   return p;
 }
 
-export function fleetPass(deps: Partial<FleetDeps> = {}): ProjectPass {
-  const d: FleetDeps = { collect: () => collectStatusAll(), running: async (p) => (await projectState(p)).state === 'running', now: () => new Date(), ...deps };
+export function fleetPass(deps: Partial<FleetDeps> = {}, shared: FleetCollection = {}): ProjectPass {
+  const d: FleetDeps = { collect: () => collectStatusAll(undefined, { retryTimeoutMs: STATUS_ALL_RETRY_TIMEOUT_MS }), running: async (p) => (await projectState(p)).state === 'running', now: () => new Date(), ...deps };
   let last: FleetSnapshot | null = null;
   const fresh = (s: FleetSnapshot | null): s is FleetSnapshot => {
     const age = s ? d.now().getTime() - Date.parse(s.writtenAt) : -1;
@@ -67,7 +71,12 @@ export function fleetPass(deps: Partial<FleetDeps> = {}): ProjectPass {
     async run(project) {
       const dir = projectPaths(project.projectId).runtimeDir;
       if (fresh(readFleet(join(dir, 'config.json'))) || !(await d.running(project))) return;
-      if (!fresh(last)) last = { version: 1, writtenAt: d.now().toISOString(), projects: (await d.collect()).projects.map(fleetProject) };
+      if (!fresh(last)) {
+        const writtenAt = d.now().toISOString();
+        const { projects: rows } = await d.collect();
+        shared.current = { rows, previous: shared.current?.rows ?? [] };
+        last = { version: 1, writtenAt, projects: rows.map(fleetProject) };
+      }
       await writeJson(join(dir, FLEET_FILE), last);
     },
   };

@@ -33,7 +33,7 @@ const { hookLog } = await import('../../src/runtime/hooks.js');
 const { copyRegularFileNoFollow, ensureRealDir } = await import('../../src/core/fsutil.js');
 const Cred = await import('../../src/host/credentials.js');
 const { ClaudeAuthSchema } = await import('../../src/host/auth.js');
-const { defaults, shq } = await import('../helpers.js');
+const { defaults, shq, ownerCheckout, ownerWritable, writeProjectFacts } = await import('../helpers.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
@@ -63,7 +63,9 @@ describe('host runtime claude launch (H1, M8)', () => {
     const dir = env.root;
     mkdirSync(join(dir, 'plugin'), { recursive: true });
     writeFileSync(join(dir, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
-    return { MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
+    const configJson = join(dir, 'runtime', 'config.json');
+    writeProjectFacts(configJson);
+    return { MINIONS_CONFIG: configJson, MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
   }
 
   it('host: no user/project/local settings, no MCP servers, workspace+state as working dirs, permission mode as configured', async () => {
@@ -82,9 +84,9 @@ describe('host runtime claude launch (H1, M8)', () => {
   });
 
   it('host: specific git subcommands only, git -c/config denied, unsafe verification commands get no allow rule', () => {
-    const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+    const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
     const cfg = { ...defaults(), verification: { ...defaults().verification, commands: ['npm test', 'npm run lint', 'node', 'bash -c x', 'npm test; curl x', 'make *', 'node -e 1', 'python3 -m pytest'] } };
-    const s = C.coordinatorSettings(cfg, { auth: 'login', host: h }) as { permissions: { allow: string[]; deny: string[] } };
+    const s = C.coordinatorSettings(cfg, { host: h }) as { permissions: { allow: string[]; deny: string[] } };
     expect(s.permissions.allow).not.toContain('Bash(git *)');
     expect(s.permissions.allow).toEqual(expect.arrayContaining(['Bash(git status)', 'Bash(git commit *)', 'Bash(git worktree list)', 'Bash(npm test)', 'Bash(npm run lint *)']));
     expect(s.permissions.allow.some((a) => a.startsWith('Bash(git config') || a.startsWith('Bash(git push') || a.startsWith('Bash(git remote'))).toBe(false);
@@ -104,7 +106,7 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
     workspace: '/Users/u/Library/Application Support/Minions/projects/p1/host/workspace', state: '/Users/u/Library/Application Support/Minions/projects/p1/host/state',
     secretsDir: '/Users/u/Library/Application Support/Minions/projects/p1/secrets', credentialsDir: '/Users/u/Library/Application Support/Minions/credentials',
     pluginDir: '/Users/u/Library/Application Support/Minions/projects/p1/plugin', otherProjects: ['/Users/u/Library/Application Support/Minions/projects/p2'],
-    readable: ['/Users/u/.nvm/versions/node/v22'], tmuxDir: '/private/tmp/tmux-501',
+    readable: ['/Users/u/.nvm/versions/node/v22'], tmuxDir: '/private/tmp/tmux-501', checkout: ownerCheckout(),
   };
   const s = C.hostSettings(h);
   const fs = s.sandbox.filesystem as { allowWrite: string[]; denyWrite: string[]; denyRead: string[]; allowRead: string[] };
@@ -125,6 +127,12 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
     expect(s.deny).toContain(`Edit(//${h.projectDir.slice(1)}/*.json)`);
   });
 
+  it('the Rust toolchain store of the gate is not writable for agents', () => {
+    const store = `${h.projectDir}/host/rust`;
+    expect(s.deny).toContain(`Edit(//${store.slice(1)}/**)`);
+    expect(fs.allowWrite.some((d) => store === d || store.startsWith(`${d}/`))).toBe(false);
+  });
+
   it('host manager state under the data root is denied to Read and Edit (directory rule, task-53.5.5)', () => {
     const mgr = `//${h.hostRoot.slice(1)}/manager`;
     expect(s.deny).toEqual(expect.arrayContaining([`Edit(${mgr})`, `Edit(${mgr}/**)`, `Read(${mgr})`, `Read(${mgr}/**)`]));
@@ -139,7 +147,7 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
   });
 
   it('no home paths writable (caches go to state); git config/hooks and Claude files in the workspace protected', () => {
-    expect(fs.allowWrite).toEqual([h.workspace, h.state]);
+    expect(fs.allowWrite).toEqual([h.workspace, h.state, ...ownerWritable(h.checkout)]);
     expect(fs.allowWrite.some((p) => p.startsWith('~'))).toBe(false);
     expect(fs.denyWrite).toEqual(expect.arrayContaining([`${h.workspace}/repo/.git/config`, `${h.workspace}/repo/.git/hooks`]));
     expect(s.deny).toEqual(expect.arrayContaining([`Edit(//${h.workspace.slice(1)}/repo/.git/hooks/**)`, `Edit(//${h.workspace.slice(1)}/**/.claude/**)`]));
@@ -379,11 +387,11 @@ describe('Keychain avoidance (H3)', () => {
     };
     return { runner, calls };
   }
-  const TOKEN = 'sk-proj-' + 'A'.repeat(40);
+  const TOKEN = 'sk-ant-oat01-' + 'A'.repeat(40);
 
   it('selectStore uses the file store while any project uses the host runtime', async () => {
     const { runner } = fakeSecurity(new Map());
-    const kind = Cred.CODEX_CREDENTIAL;
+    const kind = Cred.CLAUDE_HEADLESS_CREDENTIAL;
     expect((await Cred.selectStore({ kind, runner, platform: 'darwin', env: {} })).backend).toBe('keychain');
     await hostProject();
     expect((await Cred.selectStore({ kind, runner, platform: 'darwin', env: {} })).backend).toBe('file');
@@ -400,15 +408,15 @@ describe('Keychain avoidance (H3)', () => {
     const pj = JSON.parse(readFileSync(projectPaths(otherId).projectJson, 'utf8'));
     delete pj.runtime;
     writeFileSync(projectPaths(otherId).projectJson, JSON.stringify(pj, null, 2) + '\n');
-    await Cred.provisionCodexKey({ projectId: otherId, token: TOKEN, repoPath: other, runner, platform: 'darwin', env: {} });
-    expect((await Cred.loadCredentialRefs(otherId)).codex?.backend).toBe('keychain');
+    await Cred.provisionClaudeHeadlessToken({ projectId: otherId, token: TOKEN, repoPath: other, runner, platform: 'darwin', env: {} });
+    expect((await Cred.loadCredentialRefs(otherId)).claude?.backend).toBe('keychain');
     const { project } = await hostProject();
     const prep = await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/x' }, runner });
-    expect(prep.movedToFileStore).toEqual([{ projectId: otherId, kind: 'codex' }]);
-    expect((await Cred.loadCredentialRefs(otherId)).codex?.backend).toBe('file');
+    expect(prep.movedToFileStore).toEqual([{ projectId: otherId, kind: 'claude' }]);
+    expect((await Cred.loadCredentialRefs(otherId)).claude?.backend).toBe('file');
     expect(items.size).toBe(0);
-    expect(await Cred.readCodexKey(otherId, runner)).toBe(TOKEN);
-    expect(lstatSync(new Cred.FileStore(Cred.CODEX_CREDENTIAL).path(otherId)).mode & 0o777).toBe(0o600);
+    expect(await Cred.readToken(otherId, Cred.CLAUDE_HEADLESS_CREDENTIAL, runner)).toBe(TOKEN);
+    expect(lstatSync(new Cred.FileStore(Cred.CLAUDE_HEADLESS_CREDENTIAL).path(otherId)).mode & 0o777).toBe(0o600);
     expect(projectPaths(otherId).dir).toBeTruthy();
   });
 });

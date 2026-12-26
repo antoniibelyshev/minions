@@ -1,5 +1,4 @@
 import { hubAccess } from '../telegram/hub-client.js';
-import { projectTopic, topicAccess } from '../telegram/topic.js';
 import { readFile } from 'node:fs/promises';
 import { staleConfigGuard } from './helper-staleness.js';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -24,7 +23,6 @@ import { outsideRepo, projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { startReadBlockCount } from './read-block.js';
-import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
@@ -35,9 +33,9 @@ import { formatAccessResult, runAccessCommand, type AccessAction } from '../../p
 import { createInterface } from 'node:readline/promises';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
-  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, channelToken, RECOVERY_PROMPT,
+  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
-  coordinatorPidAlive, procStartTime, readExitRecord, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
+  coordinatorPidAlive, procStartTime, readExitRecord, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
@@ -56,7 +54,7 @@ import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorke
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { coordinatorReady, humanReady, isReady, parseTurnWait, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
-import { completeOpenSessions, noteResetRequest, sessionFirstCalls } from './coordinator-usage.js';
+import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
@@ -72,17 +70,10 @@ import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './
 import { cancelWork, formatCancel } from './controls.js';
 import { experimentControl, experimentOptions, humanExperiment, listExperiments, type ExperimentFlags, type ExperimentRecord } from './experiments.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
+import { sharedDeps } from './shared-deps.js';
 import { workspaceLayout } from './worktree.js';
 import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
-import { containerPaths } from '../core/paths.js';
-import { formatWorkProbe, workProbe } from './sandbox/probe.js';
-import { containerProtectedPaths } from './sandbox/rules.js';
-import { cachedSandboxSelfTest, containerRealTargets, probeIdentity, runSandboxSelfTest } from './sandbox/selftest.js';
-import { SANDBOX_BIN } from './sandbox/rules.js';
-import { HARNESS_PROMPTS_DIR } from '../plugin/generate.js';
-import { PROCESS_ADAPTERS } from './runner/adapters.js';
-import { reapRun, recoverRuns, runLease, type ReapDeps, type RecoverySweep, type RunOutput } from './runner/run.js';
-import { hasOpenRun, isAlive, openRunsSync, procIdentity, withOpenRuns } from './runner/record.js';
+import { isAlive, procIdentity } from './runner/record.js';
 import { clearHold, DISPATCH_HOLDER, dispatcherLockState, readHolds, runDispatcher, type DispatchHold } from './dispatcher.js';
 import { launchWorker } from './dispatch-launch.js';
 import { liveRun, liveRunExitCode, type LiveRunReport } from './headless.js';
@@ -94,7 +85,7 @@ import { prepareStartup } from './startup-prompts.js';
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { seatbeltGate } from './gate-sandbox.js';
-import { worktreeVerifier } from './verify-step.js';
+import { periodicRecord, worktreeVerifier, type PeriodicRecord } from './verify-step.js';
 import { checkMerge } from './integration.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
@@ -106,15 +97,13 @@ import { clearUsageLimit, usageLimitPause, usageLimitText, type UsageLimitPause 
 
 /** Human output of `minions work next`. */
 export function humanNext(r: NextReport): string {
-  const line = (x: NextStage) => x.launch.kind === 'run'
-    ? `  ${x.taskId} ${x.role} -> claim, then ${x.launch.command} (${x.launch.harness}, model ${x.launch.model}${x.launch.deep ? ', deep' : ''}): ${x.reason}`
-    : `  ${x.taskId} ${x.role} -> ${x.agentType}${x.agentModel ? ` (model ${x.agentModel})` : ''}: ${x.reason}`;
+  const line = (x: NextStage) =>
+    `  ${x.taskId} ${x.role} -> ${x.agentType}${x.agentModel ? ` (model ${x.agentModel})` : ''}: ${x.reason}`;
   return [
     r.message,
     ...r.runnable.map(line),
     ...(r.waiting.length ? ['waiting:', ...r.waiting.map((w) => `  ${w.taskId} ${w.role}: ${w.why}`)] : []),
     ...(r.stuck.length ? ['stuck:', ...r.stuck.map((t) => `  ${t.taskId} (${t.status}): ${t.reason}`)] : []),
-    ...(r.warnings ?? []).map((w) => `warning: ${w}`),
   ].join('\n');
 }
 
@@ -159,23 +148,9 @@ export const coordinatorRestartRecorder = (d: RuntimeDb) => (info: { at: string;
   d.addEvent('coordinator-restart', null, info);
 };
 
-/** reapRun in production: the real /proc, including the escapee sweep (agent-runtimes D3b). */
-const reapDeps = (): ReapDeps => ({ db: getDb(), paths: runtimePaths(), env: process.env, escapees: {} });
 const scheduler = async () => new Scheduler({
   ...(await context()), layout: workspaceLayout(), handoff: runtimePaths(),
-  runs: { state: runtimePaths().state, reap: (leaseId) => reapRun(leaseId, reapDeps()) },
 });
-
-/**
- * Restarts count process runs that are not `done` as running workers (D3b). Records whose lease already ended
- * are reaped first (the result is logged to stderr); what is left counts.
- */
-async function restartWorkers(d: RuntimeDb, o: { exceptSessions?: boolean } = {}): Promise<() => { id: string }[]> {
-  const r = await recoverRuns(reapDeps(), 'orphans');
-  logRecovery(r, (line) => process.stderr.write(line + '\n'));
-  const all = withOpenRuns(() => d.activeLeases(), runtimePaths().state); // contextResetCheck counts the same way
-  return leaseBlockers(d, all, o);
-}
 
 /** `notify enqueue --session`, else MINIONS_SESSION (a task or the general session; none records null). */
 function notifySession(explicit: string | undefined): string | null {
@@ -195,7 +170,7 @@ function notifySession(explicit: string | undefined): string | null {
 export function leaseBlockers<T extends { id: string }>(d: Pick<RuntimeDb, 'lease'>, leases: () => T[], o: { exceptSessions?: boolean } = {}): () => T[] {
   // The dispatcher's workers (docs/design/autonomy.md Decision 1) are never the coordinator's: they run on without it.
   return () => leases().filter((l) => {
-    const holder = d.lease(l.id.split(' ')[0]!)?.holder;
+    const holder = d.lease(l.id)?.holder;
     return holder !== DISPATCH_HOLDER && !(o.exceptSessions && heldBySession(holder));
   });
 }
@@ -224,8 +199,7 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
   const d = getDb();
   const cfg = await getConfig();
   const paths = runtimePaths();
-  const all = withOpenRuns(() => d.activeLeases(), paths.state);
-  const leases = () => leaseBlockers(d, all, { exceptSessions: true })().map((l) => l.id);
+  const leases = () => leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true })().map((l) => l.id);
   return {
     db: d, config: cfg, now: () => new Date(), procStart: procStartTime,
     lockAlive: (l) => pidAlive(l.pid) && (!l.start || procStartTime(l.pid) === l.start),
@@ -316,11 +290,11 @@ function startIntegrator(): number | null {
   return startIntegratorDetached({ log: join(paths.logs, 'integration', 'integrator.log'), cwd: paths.repo });
 }
 
-/** kickInputs, plus whether a checkout project's team base needs the integrator (docs/design/minions-server.md, S3). */
+/** kickInputs, plus whether the team base needs the integrator (docs/design/minions-server.md, S3). */
 async function integratorInputs(db: RuntimeDb): Promise<KickInputs> {
   const cfg = await loadRuntimeConfig();
   const i = kickInputs(db, cfg);
-  if (!i.enabled || !runtimeProjectFacts().checkout) return i;
+  if (!i.enabled) return i;
   const rec = teamRecord(db);
   // An accepted rewrite is what ends the halt.
   return { ...i, halted: i.halted && !rec.adopt?.to, teamDue: await teamDue(runtimePaths().repo, { ...rec, branch: cfg.git.baseBranch }) };
@@ -403,11 +377,6 @@ function spawnDetachedMinions(args: string[], o: { cwd: string; log: string; env
   } finally { try { closeSync(fd); } catch { /* the child holds its own copy */ } }
 }
 
-function logRecovery(r: RecoverySweep, log: (line: string) => void): void {
-  for (const x of r.reaped) log(`minions: process run ${x.leaseId}: ${x.action}${x.note ? ` (${x.note})` : ''}`);
-  for (const e of r.errors) log(`minions: could not reap the process run of ${e.leaseId}: ${e.error}`);
-}
-
 async function readInput(file?: string, what = 'the worker result', hint = 'Pipe the JSON in, pass --result-file <path>, or (record) use --submitted.'): Promise<string> {
   if (file && file !== '-') return readFile(file, 'utf8');
   if (process.stdin.isTTY) throw new MinionsError('PRECONDITION', `Expected ${what} on stdin.`, hint);
@@ -447,7 +416,7 @@ export interface StatusReport {
   telegramPoller?: PollerCheck;
   /** Notification outbox: undelivered items wait here until the coordinator sends them (`minions notify pending`). */
   notifications?: OutboxCounts;
-  /** Spend tally (tokens; estimated USD with API-key billing) and the owner budget (src/runtime/spend.ts). */
+  /** Spend tally (tokens; estimated USD at API prices) and the owner budget (src/runtime/spend.ts). */
   spend?: SpendReport;
   /** Routine context resets (coordinator.contextReset; src/runtime/context-reset.ts): triggers and blockers for this session. */
   contextReset?: Omit<ContextResetCheck, 'steps'>;
@@ -464,6 +433,9 @@ export interface StatusReport {
   outcomes?: OutcomesStatus;
   /** What the host's fleet snapshot shows of this project (src/runtime/fleet.ts). */
   fleet?: FleetFacts;
+  /** The last run of verification.periodic; absent without periodic commands or before the first run. */
+  periodic?: PeriodicRecord;
+  dispatcher?: 'live' | 'stale' | 'none';
   /** Running process experiments (Decision 29); absent when none runs. */
   experiments?: ExperimentRecord[];
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
@@ -496,7 +468,7 @@ export async function runtimeChannelStatus(cfg: MinionsConfig, paths = runtimePa
       ...(rec.channel !== cfg.communication.channel ? { restartRequired: true } : {}),
     };
   }
-  const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, await channelToken(cfg.projectId, paths.telegramTokenFile), undefined));
+  const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, await readMountedToken(paths.telegramTokenFile), undefined));
   return { configured: r.configured, effective: r.effective, reason: r.reason, source: 'predicted' };
 }
 
@@ -542,7 +514,7 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   try { if (report.goals?.present) report.goals.idle = idleStatus(d, new Date()); } catch { /* an older DB without idle_intervals: omit */ }
   try { const running = listExperiments(d).filter((e) => !e.finishedAt); if (running.length) report.experiments = running; } catch { /* an older DB without experiments: omit */ }
   try {
-    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg, ...(deps.state !== undefined ? { state: deps.state } : {}) });
+    const { steps: _s, ...c } = contextResetCheck({ db: d, config: cfg });
     report.contextReset = c;
   } catch { /* status never fails on the reset check */ }
   try { report.worktrees = keptWorktrees(d); } catch { /* status never fails on the worktrees */ }
@@ -557,6 +529,8 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   }
   try { report.outcomes = outcomesStatus(d, retroAt, tasks); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (deps.state !== undefined) report.fleet = fleetFacts(d, deps.state, tasks, new Date()); } catch { /* an older DB without task_outcomes: omit */ }
+  try { const p = cfg.verification.periodic?.commands.length ? periodicRecord(d) : null; if (p) report.periodic = p; } catch { /* status never fails on the periodic record */ }
+  try { report.dispatcher = dispatcherLockState(d).state; } catch { /* status never fails on the dispatcher lock */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }
@@ -613,9 +587,9 @@ function humanChangeRequests(c: NonNullable<StatusReport['changeRequests']>): st
   ];
 }
 
-/** One status line for the Telegram poller; a problem carries the recovery hint. */
+/** One status line for the Telegram poller; a problem carries the recovery hint. `unknown` is not a problem: the check could not look. */
 export function humanPoller(p: PollerCheck): string {
-  return `telegram poller: ${p.state === 'ok' ? 'ok' : `PROBLEM (${p.state})`}: ${p.detail}${p.hint ? `\n  hint: ${p.hint}` : ''}`;
+  return `telegram poller: ${p.state === 'ok' || p.state === 'unknown' ? p.state : `PROBLEM (${p.state})`}: ${p.detail}${p.hint ? `\n  hint: ${p.hint}` : ''}`;
 }
 
 export interface PauseOptions { intake?: boolean; starts?: boolean; drain?: boolean; reason?: string }
@@ -640,13 +614,6 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
-}
-
-/** A numeric flag of at least `min`; undefined when it was not given. */
-function wholeNumber(flag: string, value: string | undefined, min: number): number | undefined {
-  if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value) || Number(value) < min) throw new MinionsError('PRECONDITION', `${flag} must be a whole number of at least ${min} (got ${value}).`);
-  return Number(value);
 }
 
 /** Host CLI: run the same command in the project's host runtime and exit with its code. */
@@ -850,7 +817,7 @@ export function register(program: Command): void {
     .option('--result-file <path>', 'read the WorkerResult from a file ("-" = stdin)')
     .option('--correction', 'the single allowed correction after an invalid result')
     .option('--usage <tokens>', USAGE_HELP)
-    .option('--model <name>', 'model the worker ran on (for the USD estimate with API-key billing)')
+    .option('--model <name>', 'model the worker ran on (for the USD estimate)')
     .action(action(async (leaseId: string, o: { submitted?: boolean; resultFile?: string; correction?: boolean; usage?: string; model?: string }, cmd: Command) => {
       requireMode('runtime');
       if (o.submitted && o.resultFile) throw new MinionsError('PRECONDITION', 'Use --submitted or --result-file, not both.');
@@ -858,25 +825,25 @@ export function register(program: Command): void {
       const r = o.submitted
         ? await recordSubmitted(await scheduler(), runtimePaths(), leaseId, opts)
         : await (await scheduler()).record(leaseId, await readInput(o.resultFile), opts);
-      const out = withContextReset(r, { db: getDb(), config: await getConfig(), state: runtimePaths().state });
+      const out = withContextReset(r, { db: getDb(), config: await getConfig() });
       emit(out, { json: globalOpts(cmd).json, human: (d: typeof out) => [d.message, ...(d.errors ?? []).map((e: string) => `  - ${e}`), ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
     }));
   work.command('release <leaseId>').description('Release a lease without a result (worktree is kept)')
     .requiredOption('--reason <text>', 'why the lease is released')
     .option('--usage <tokens>', USAGE_HELP)
-    .option('--model <name>', 'model the worker ran on (for the USD estimate with API-key billing)')
+    .option('--model <name>', 'model the worker ran on (for the USD estimate)')
     .action(action(async (leaseId: string, o: { reason: string; usage?: string; model?: string }, cmd: Command) => {
       requireMode('runtime');
-      const r = withContextReset(await (await scheduler()).release(leaseId, o.reason, { usage: usageFlag(o) }), { db: getDb(), config: await getConfig(), state: runtimePaths().state });
-      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [`Released ${d.leaseId} (${d.taskId}); worktree kept at ${d.worktree ?? '-'}`, ...(d.run ? [`process run: ${d.run}`] : []), ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
+      const r = withContextReset(await (await scheduler()).release(leaseId, o.reason, { usage: usageFlag(o) }), { db: getDb(), config: await getConfig() });
+      emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [`Released ${d.leaseId} (${d.taskId}); worktree kept at ${d.worktree ?? '-'}`, ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
     }));
   work.command('spend').description('Spend tally and owner budget: show it, set the budget in plain language, or record usage after the fact')
-    .option('--budget <amount>', 'set the budget, e.g. "5M tokens", "500k tokens per day", "$50" (API-key billing), "20 attempts"; "off" clears it')
+    .option('--budget <amount>', 'set the budget, e.g. "5M tokens", "500k tokens per day", "20 attempts"; "off" clears it')
     .option('--by <name>', 'who set the budget (e.g. owner via Telegram)')
     .option('--lease <leaseId>', 'record the token total for this lease (any status; the latest figure per lease counts)')
     .option('--session [id]', 'record the coordinator session\'s own token total (default id: the coordinator lock session)')
     .option('--tokens <n>', 'cumulative token total for --lease or --session')
-    .option('--model <name>', 'model, for the USD estimate with API-key billing')
+    .option('--model <name>', 'model, for the USD estimate')
     .option('--report', 'the measured cost and reliability report, as markdown (read-only; not with the options above)')
     .option('--since <date>', 'with --report: tasks first started on or after this UTC date (YYYY-MM-DD or an ISO time)')
     .option('--until <date>', 'with --report: tasks first started up to this UTC date (a plain date includes that day)')
@@ -921,53 +888,8 @@ export function register(program: Command): void {
       const r = s.approveMerge(taskId, opts);
       emit(r, { json: globalOpts(cmd).json, human: (d) => d.message });
     }));
-  work.command('probe').description('Process-harness probe (no credentials, no model request): configured harness binaries and pinned versions, the minions-sandbox isolation self-test (cached), loopback listeners on allowed TCP connect ports')
-    .option('--refresh', 'run the isolation self-test again instead of using the cached result')
-    .action(action(async (o: { refresh?: boolean }, cmd: Command) => {
-      if (runtimeMode() === 'host') return delegate(cmd);
-      if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
-      }
-      const paths = runtimePaths();
-      const c = containerPaths();
-      const r = await workProbe({
-        config: await getConfig(),
-        cacheFile: join(paths.state, 'run', 'sandbox-probe.json'),
-        scratchRoot: paths.tmp,
-        protectedPaths: containerProtectedPaths({ state: paths.state, secretsDir: paths.secretsDir, configDir: c.configDir, pluginDir: paths.pluginDir, claudeHome: c.claudeHome, workspace: paths.workspace },
-          { commonDir: join(paths.repo, '.git') }),
-        real: await containerRealTargets({ db: paths.db, secretsDir: paths.secretsDir, claudeHome: c.claudeHome, repo: paths.repo, state: paths.state, worktrees: paths.worktrees }),
-        refresh: !!o.refresh,
-      });
-      emit(r, { json: globalOpts(cmd).json, human: formatWorkProbe });
-    }));
-  work.command('run <leaseId>').description('Coordinator: run the process-harness worker of a claimed lease (launch gate, isolated per-lease clone, supervision, post-exit checks, fast-forward fetch-back, submit by proxy); prints one JSON line when the worker ends')
-    .action(action(async (leaseId: string, _o: unknown, cmd: Command) => {
-      requireMode('runtime');
-      if (runtimeMode() === 'host-runtime') {
-        throw new MinionsError('PRECONDITION', 'The host runtime refuses process harnesses.', 'Set the roles back to the claude harness with `minions settings` (Agents).');
-      }
-      const paths = runtimePaths();
-      const c = containerPaths();
-      const cfg = await getConfig();
-      const protectedPaths = containerProtectedPaths({ state: paths.state, secretsDir: paths.secretsDir, configDir: c.configDir, pluginDir: paths.pluginDir, claudeHome: c.claudeHome, workspace: paths.workspace },
-        { commonDir: join(paths.repo, '.git') });
-      const real = await containerRealTargets({ db: paths.db, secretsDir: paths.secretsDir, claudeHome: c.claudeHome, repo: paths.repo, state: paths.state, worktrees: paths.worktrees });
-      const r = await runLease(leaseId, {
-        db: getDb(), config: cfg, paths, commonDir: join(paths.repo, '.git'), adapters: PROCESS_ADAPTERS, rolePromptDir: join(paths.pluginDir, HARNESS_PROMPTS_DIR),
-        isolation: {
-          kind: 'sandbox', protectedPaths,
-          selfTest: async () => cachedSandboxSelfTest({
-            cacheFile: join(paths.state, 'run', 'sandbox-probe.json'), identity: await probeIdentity(SANDBOX_BIN),
-            run: () => runSandboxSelfTest({ parent: paths.tmp, protectedPaths, tcpConnectPorts: cfg.harnesses?.network?.tcpConnectPorts, real }),
-          }),
-        },
-      });
-      emit(r, { json: globalOpts(cmd).json, human: (d: RunOutput) => JSON.stringify(d) });
-      if (r.error) process.exitCode = 1;
-    }));
   // Task-82.2: the local integrator (src/runtime/integrator.ts). Hidden: phase 3 starts it detached after a local
-  // approval; the worker hooks refuse it to subagents like `work run`.
+  // approval; the worker hooks refuse it to subagents like `work claim`.
   work.command('integrate', { hidden: true }).description('Internal: the local integrator; takes the integration lock, recovers a crashed run, then merges, verifies and lands the queued approved heads one at a time until the queue is empty (runtime only)')
     .option('--adopt-base', 'clear a halted queue and take the current base branch as the integration base (after checking the reset or rewrite is intended)')
     .action(action(async (o: { adoptBase?: boolean }, cmd: Command) => {
@@ -983,7 +905,7 @@ export function register(program: Command): void {
       for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(s, () => stop.abort());
       const r = await runIntegrator({
         db: d, repo: paths.repo, integrationDir: paths.integration,
-        runDir: join(paths.state, 'run', 'integration'), logDir: join(paths.logs, 'integration'),
+        runDir: join(paths.state, 'run', 'integration'), rustStore: paths.rustStore, npmStore: paths.npmStore, logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
         team: { agentsDir: paths.workspace, gate: seatbeltGate() },
         unmetDependencies: async (taskId) => {
@@ -1020,12 +942,13 @@ export function register(program: Command): void {
       const paths = runtimePaths();
       const d = getDb();
       const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${redact(line)}\n`);
+      const linkDeps = paths.sharedDeps ? { linkDeps: sharedDeps({ dir: paths.sharedDeps, layout: workspaceLayout(), log }) } : {};
       const r = await runDispatcher({
         db: d, paths, signal: stop.signal,
         config: () => loadRuntimeConfig(),
         stale: staleConfigGuard({ configPath: paths.configJson }),
         stopOrphans: async () => orphanStopLines(await stopStateDirOrphans(paths.state, paths.db, ['dispatcher'])),
-        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) } }),
+        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, ...linkDeps }),
         launch: launchWorker(d, { paths, log }),
         secretValues: () => knownSecretValues(paths),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,
@@ -1034,8 +957,7 @@ export function register(program: Command): void {
         workerAlive: async (rec) => rec.pid !== null && (rec.procStart ? isAlive({ pid: rec.pid, startTime: rec.procStart }) : pidAlive(rec.pid)),
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
-        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify'),
-          ...(runtimeProjectFacts().checkout ? { gate: seatbeltGate() } : {}) }),
+        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), rustStore: paths.rustStore, npmStore: paths.npmStore, logDir: join(paths.logs, 'verify'), gate: seatbeltGate() }),
         mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).
@@ -1099,7 +1021,7 @@ export function register(program: Command): void {
   job.command('exec <jobId>', { hidden: true }).description('Internal: the detached job shim the dispatcher starts; runs the command with the wall-time limit and writes exit.json')
     .action(action(async (jobId: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
-      const exit = await runJobShim(runtimePaths().state, jobId);
+      const exit = await runJobShim(runtimePaths().state, jobId, { rustStore: runtimePaths().rustStore, npmStore: runtimePaths().npmStore });
       emit(exit, { json: globalOpts(cmd).json, human: (x: typeof exit) => `minions job ${jobId}: exit ${x.code ?? x.signal ?? '?'}${x.stopReason ? ` (${x.stopReason})` : ''}` });
     }));
   const autopilot = work.command('autopilot').description('The autopilot dispatcher: what it runs, which tasks wait for your decision, and resume a task after you handled it');
@@ -1258,18 +1180,11 @@ export function register(program: Command): void {
         readyWatch: wrapperReadyWatch,
         prepareStartup,
         onStart: async (c, l, stop) => {
-          // D3b: no process run of the previous session outlives it. Every record that is not done is reaped
-          // (cancel or kill, escapee sweep, wip: checkpoint) before anything else touches its scratch dir.
-          let open: string[] = [];
-          try {
-            logRecovery(await recoverRuns(reapDeps(), 'all'), l);
-            open = openRunsSync(runtimePaths().state);
-          } catch (e) { l(`minions: process-run recovery failed: ${(e as Error).message.slice(0, 300)}`); open = openRunsSync(runtimePaths().state); }
           // Coordinator token tracking (task-57.1): the previous session's last turns, from its transcript, and why it ended.
           try { completeOpenSessions({ db: getDb(), config: c }); } catch { /* best-effort */ }
           if (runtimeMode() === 'host-runtime' && c.coordinator?.sandbox !== false) startReadBlockCount(getDb());
-          // Restart/crash recovery: drop the scratch dirs of leases that ended (active ones, and unreaped runs, keep theirs).
-          await sweepScratchOnStart(getDb(), runtimePaths(), l, open);
+          // Restart/crash recovery: drop the scratch dirs of leases that ended (active ones keep theirs).
+          await sweepScratchOnStart(getDb(), runtimePaths(), l);
         },
         exitAfterSignal: (c) => process.exit(c),
       });
@@ -1282,7 +1197,7 @@ export function register(program: Command): void {
       requireMode('runtime');
       const waitMs = parseTurnWait(o.wait);
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: true });
+      const workers = leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true });
       const r = await syncCoordinator(await getConfig(), {
         activeLeases: workers,
         recordRestart: (info) => d.setMeta('coordinator_restart', JSON.stringify(info)),
@@ -1299,12 +1214,12 @@ export function register(program: Command): void {
       requireMode('runtime');
       const waitMs = parseTurnWait(o.wait);
       const d = getDb();
-      const workers = await restartWorkers(d, { exceptSessions: true });
+      const workers = leaseBlockers(d, () => d.activeLeases(), { exceptSessions: true });
       if (o.detach) {
         const paths = runtimePaths();
         const s = scheduleDetachedRestart({ activeLeases: workers, drain: () => d.drain(), log: join(paths.logs, 'context-reset.log'), cwd: paths.state }, o);
         // The ending session's trigger for the coordinator baseline (task-57.1): which reset triggers held, under its key.
-        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), state: paths.state, session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
+        try { const scope = sessionScope(); noteResetRequest(d, contextResetCheck({ db: d, config: await getConfig(), session: scope }).triggers, new Date(), scope); } catch { /* best-effort */ }
         emit(s, { json: globalOpts(cmd).json, human: (x: typeof s) => `coordinator: ${x.action} (${x.reason})` });
         return;
       }
@@ -1335,7 +1250,7 @@ export function register(program: Command): void {
         return;
       }
       if (o.check) {
-        const c = contextResetCheck({ db: getDb(), config: await getConfig(), state: paths.state });
+        const c = contextResetCheck({ db: getDb(), config: await getConfig() });
         emit(c, { json, human: (d: typeof c) => [d.reason, ...(d.steps ?? []).map((x, i) => `  ${i + 1}. ${x}`)].join('\n') });
         return;
       }
@@ -1436,12 +1351,12 @@ export function register(program: Command): void {
       }
       const { json, dryRun } = globalOpts(cmd);
       const d = getDb();
-      const workers = dryRun ? withOpenRuns(() => d.activeLeases(), runtimePaths().state) : await restartWorkers(d);
+      const workers = dryRun ? () => d.activeLeases() : leaseBlockers(d, () => d.activeLeases());
       const r = await liveRun(claudeArgs, { cwd: o.cwd, keepDir: o.keepDir, dryRun }, {
-        activeLeases: workers, method: runtimeAuthMethod(), paths: runtimePaths(), log: (line) => process.stderr.write(line + '\n'),
+        activeLeases: workers, paths: runtimePaths(), log: (line) => process.stderr.write(line + '\n'),
       });
       if (dryRun) {
-        emit(r, { json, human: (x: LiveRunReport) => [`live run (dry run): ${x.method} method; credential: ${x.credential}`, `  argv: ${JSON.stringify([x.command, ...x.args])}`,
+        emit(r, { json, human: (x: LiveRunReport) => [`live run (dry run): credential: ${x.credential}`, `  argv: ${JSON.stringify([x.command, ...x.args])}`,
           `  cwd: ${x.cwd}`, `  fresh config dir settings: ${JSON.stringify(x.settings)}`, `  env set by minions: ${x.setEnv.join(', ')}`,
           ...(x.refused ? [`  refused now: ${x.refused}`] : [])].join('\n') });
         return;
@@ -1458,7 +1373,7 @@ export function register(program: Command): void {
       if (runtimeMode() === 'host') return delegate(cmd);
       // The token file is only checked for format here; its content never leaves this process.
       const paths = runtimePaths();
-      emit(await hostChannelReport(await channelToken((await getConfig()).projectId, paths.telegramTokenFile), paths), { json: globalOpts(cmd).json, human: formatTelegramProbe });
+      emit(await hostChannelReport(await readMountedToken(paths.telegramTokenFile), paths), { json: globalOpts(cmd).json, human: formatTelegramProbe });
     }));
   // The minions-owned channel server (task-67.2, docs/design/telegram-channel.md). The host runtime launch loads it (task-6).
   const tgChannel = tg.command('channel').description('The minions-owned Telegram channel server (MCP over stdio; started by the coordinator launch only)');
@@ -1480,7 +1395,6 @@ export function register(program: Command): void {
       const stop = new AbortController();
       for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(sig, () => stop.abort());
       await runGateway({
-        topic: await projectTopic((await getConfig()).projectId),
         env: process.env, telegramStateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-gateway.log'), proc: systemProcessControl,
         readLaunch: () => readLaunchRecord(paths), signal: stop.signal, echo: (l) => process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`),
         db: getDb(), state: paths.state, config: getConfig,
@@ -1502,7 +1416,7 @@ export function register(program: Command): void {
     .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const paths = runtimePaths();
-      const hub = await topicAccess((await getConfig()).projectId) ?? await hubAccess(paths.telegramTokenFile);
+      const hub = await hubAccess(paths.telegramTokenFile);
       const r = { access: hub ?? await readTelegramAccess(paths.telegramStateDir, undefined, { host: runtimeMode() === 'host-runtime' }), coordinator: await readLaunchRecord(paths), poller: await telegramPollerStatus({ paths }) };
       emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [
         `access: ${d.access.state} - ${d.access.detail}${d.access.hint ? `\n  hint: ${d.access.hint}` : ''}`,
@@ -1563,13 +1477,8 @@ export function register(program: Command): void {
       resetRuntimeHandles();
       // The restored leases have no worker here, and `coordinator restart` refuses while any is active.
       const s = r.restoredActiveLeases.length ? await scheduler().catch(() => null) : null;
-      const state = runtimePaths().state;
-      const rel = await releaseRestoredLeases(getDb(), s ? (id, why) => s.release(id, why) : null, undefined, (id) => hasOpenRun(state, id));
+      const rel = await releaseRestoredLeases(getDb(), s ? (id, why) => s.release(id, why) : null);
       for (const f of rel.failed) r.warnings.push(`Lease ${f.leaseId} was ended directly in the DB (${f.error}); check its task's backlog status.`);
-      for (const k of rel.kept) {
-        r.warnings.push(`Lease ${k.leaseId} stays active: it has an unfinished process run and its release failed (${k.error}). `
-          + `Run \`minions work release ${k.leaseId} --reason restored\` once that is fixed (or \`minions coordinator restart --recover\`).`);
-      }
       const out = { ...r, releasedLeases: rel.released };
       emit(out, { json: globalOpts(cmd).json, human: (d: typeof out) => [`Restored ${d.restored.files} files from a backup of ${d.restored.createdAt} (schema ${d.restored.schemaVersion}).`,
         ...(d.previous ? [`Previous state moved to ${d.previous}`] : []), ...(d.releasedLeases.length ? [`Released restored lease(s): ${d.releasedLeases.join(', ')}`] : []),
@@ -1599,17 +1508,8 @@ export function register(program: Command): void {
 
   // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); outside a repository: every project on this machine, one row each')
-    .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
-    .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
-    .option('--sessions <n>', 'with --dashboard: also the prompt-cache tokens of the first call of the last <n> headless coordinator sessions, from their transcripts')
-    .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
-    .action(action(async (o: { dashboard?: boolean; recent?: string; sessions?: string; width?: string }, cmd: Command) => {
-      if (!o.dashboard && (o.recent !== undefined || o.sessions !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent, --sessions and --width are only used with --dashboard.');
-      const recent = wholeNumber('--recent', o.recent, 0);
-      const sessions = wholeNumber('--sessions', o.sessions, 1);
-      const width = wholeNumber('--width', o.width, 20);
+    .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host' && await outsideRepo()) {
-        if (o.dashboard) throw new MinionsError('PRECONDITION', '--dashboard shows one project.', 'Run it inside that project\'s repository.');
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
@@ -1619,16 +1519,9 @@ export function register(program: Command): void {
         if ((await projectForPath(process.cwd()).catch(() => null))?.entry.sleeping) process.stderr.write('falling asleep: the team stops when its workers and jobs have finished\n');
         return delegate(cmd);
       }
-      if (o.dashboard) {
-        const now = new Date();
-        const model: DashboardModel = { ...collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent }),
-          ...(sessions ? { sessionFirstCalls: sessionFirstCalls(runtimePaths().state, sessions) } : {}) };
-        emit(model, { json: globalOpts(cmd).json, human: (m: DashboardModel) => renderDashboard(m, { width: width ?? (process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 100), now }) });
-        return;
-      }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), ready: () => runtimeCoordinatorReady(getDb()), poller: () => telegramPollerStatus(),
-        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, checkoutProject: !!runtimeProjectFacts().checkout, tasks }),
+        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });
     }));

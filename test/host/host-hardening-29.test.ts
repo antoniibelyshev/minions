@@ -4,10 +4,9 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_FINGERPRINT_DEPTH, MAX_FINGERPRINT_FILES, sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
-import { createControlStripper, relayStripped, stripControlChars, stripTerminalEscapes } from '../../src/core/control-chars.js';
+import { createControlStripper, stripControlChars, stripTerminalEscapes } from '../../src/core/control-chars.js';
 import { emit, reportError } from '../../src/core/output.js';
 import { MinionsError } from '../../src/core/errors.js';
 import { manualReinstallCommand, packedTarball } from '../../src/host/upgrade-source.js';
@@ -83,16 +82,6 @@ describe('control characters (shared helper)', () => {
   it('stripTerminalEscapes keeps single controls (secret entry reads them)', () => {
     expect(stripTerminalEscapes('\x1b[Aab\x7f\r\x03')).toBe('ab\x7f\r\x03');
   });
-
-  it('relayStripped filters a stream', async () => {
-    const from = new PassThrough();
-    let out = '';
-    relayStripped(from, { write: (s: string) => { out += s; return true; } });
-    from.write('a\x1b['); from.write('2Jb'); from.end('\x1b]0;x\x07c\n');
-    await new Promise((r) => setImmediate(r));
-    expect(out).toBe('abc\n');
-  });
-
 
   it('human output and errors printed by the CLI are stripped (container text in messages)', () => {
     const out: string[] = []; const err: string[] = [];

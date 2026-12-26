@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAPABILITIES, can, type Capability } from '../config/capabilities.js';
 import { localIntegrationEnabled } from '../config/delivery.js';
-import { HARNESSES, isProcessHarness } from '../config/harnesses.js';
 import { engineerDeepEffort, roleEffort } from '../config/models.js';
 import {
   BUILTIN_TOOLS, customRoles, deepVariantEffort, DEEP_SUFFIX, ENGINEER_ROLE, registeredRoleNames, roleLimit, workerRole, workerRoleNames,
@@ -31,11 +30,6 @@ const ROLE_TEMPLATE = 'agents/_role.md';
 export const PROJECT_PROMPT_MARKER = '<!-- minions:project-prompt -->';
 /** Largest role prompt (file or inline) the plugin accepts. */
 export const MAX_ROLE_PROMPT_BYTES = 64 * 1024;
-/**
- * Plugin subdirectory with the resolved project prompts of process-harness roles (`<role>.md`). They have no agent
- * definition; the process runner reads the prompt from here, because prompt files are resolved on the host only.
- */
-export const HARNESS_PROMPTS_DIR = 'harness-prompts';
 /** Never in a worker's tool list: spawning or messaging agents (`Task` is the Agent tool's old name). MCP tools are removed too. */
 const NEVER_WORKER_TOOLS = new Set(['agent', 'task', 'sendmessage']);
 /** Removed when a role may not edit (edits `none` or a review worktree). */
@@ -280,10 +274,10 @@ function decisionGuidance(): string {
  * tally (src/runtime/spend.ts) and refuses claims at the owner's budget and at the owner's caps (`budgets.*`).
  */
 function spendGuidance(_cfg: MinionsConfig): string {
-  const configured = ' The owner\'s caps also refuse new claims once reached: token caps (`budgets.dailyTokens`, `budgets.taskTokens`; any billing) and USD caps (`budgets.dailyUsd`, `budgets.taskUsd`; estimated, API-key billing only). A task at its per-task cap is held for you (`budget-cap`): block, split or narrow it, or ask the owner for a higher cap. Only the owner changes the caps (`/budget` in Telegram), never you.';
+  const configured = ' The owner\'s caps also refuse new claims once reached: token caps (`budgets.dailyTokens`, `budgets.taskTokens`). USD caps (`budgets.dailyUsd`, `budgets.taskUsd`) are shown, never enforced. A task at its per-task cap is held for you (`budget-cap`): block, split or narrow it, or ask the owner for a higher cap. Only the owner changes the caps (`/budget` in Telegram), never you.';
   return [
-    '**Spend.** The dispatcher records each worker\'s token total; your own session tokens are measured from the transcript. The tally is durable: `minions status --json` shows `spend` (total, today, per task, budget). Report it with deliveries and when asked: tokens plus a rough USD estimate with API-key billing (the Console usage page is authoritative), tokens only on a subscription (its remaining plan quota is not visible). Never invent figures.',
-    `When the owner gives a budget in plain language, set it: \`minions work spend --budget "<their words>" --json\` (tokens or attempts; USD only with API-key billing; \`off\` clears). \`spend.budget\` in the status has the percent used: tell the owner when it passes 50 or 80; at 100 new claims are refused (running workers continue): say why starts stopped and ask before spending more. If workers hit a plan usage or rate limit, pause starts (\`minions pause --starts --json\`) and report it.${configured}`,
+    '**Spend.** The dispatcher records each worker\'s token total; your own session tokens are measured from the transcript. The tally is durable: `minions status --json` shows `spend` (total, today, per task, budget). Report it with deliveries and when asked: tokens plus a rough USD estimate at API prices (never a bill: Claude runs on the subscription login, whose remaining plan quota is not visible). Never invent figures.',
+    `When the owner gives a budget in plain language, set it: \`minions work spend --budget "<their words>" --json\` (tokens or attempts, not USD; \`off\` clears). \`spend.budget\` in the status has the percent used: tell the owner when it passes 50 or 80; at 100 new claims are refused (running workers continue): say why starts stopped and ask before spending more. If workers hit a plan usage or rate limit, pause starts (\`minions pause --starts --json\`) and report it.${configured}`,
   ].join(' ');
 }
 
@@ -433,25 +427,6 @@ function workflowGuidance(cfg: MinionsConfig): string {
   return `Configured workflows: ${named.map((n) => `${code(n)} (${stages(n)})`).join('; ')}. A task runs the workflow assigned at creation (\`--workflow <name>\`, see \`/minions:orchestrate\`), else the default.${own}`;
 }
 
-/** Worker roles that run on a process harness (agent-runtimes D1): the dispatcher runs them through `minions work run`. */
-function processRoles(cfg: MinionsConfig): RoleDef[] {
-  return workerRoleNames(cfg).flatMap((n) => { const d = workerRole(cfg, n); return d && isProcessHarness(d.harness) ? [d] : []; });
-}
-
-/**
- * Coordinator prompt and orchestrate skill (agent-runtimes D8): what the holds of process-harness stages mean. Empty
- * when every role runs on Claude Code, so Claude-only projects keep their prompt unchanged.
- */
-function processHarnessGuidance(cfg: MinionsConfig): string {
-  const roles = processRoles(cfg);
-  if (!roles.length) return '';
-  return [
-    `Roles on a process harness here: ${roles.map((d) => `${code(d.name)} on ${HARNESSES[d.harness].label}`).join(', ')}. The dispatcher runs them through the process runner (\`minions work run\`), which hands the worker only the brief and its role prompt and records its own usage.`,
-    'A `blocked` hold whose findings start with `harness-violation:` is a security event (the worker tried to leave its sandbox or break its branch rule): tell the owner and keep that role out of the flows until they have looked.',
-    'A `launch-failed` hold (a failed sandbox self-test, a missing key) or a `blocked` result whose findings name the exit status (the harness CLI is not installed in the runtime image) is fixed by the owner on the host (install the harness, `minions auth codex` for the key): report it and resume once it is fixed.',
-  ].join(' ') + '\n\n';
-}
-
 /** Worker roles with a concurrency limit (execution.maxByRole / maxEngineers); the others only count against the task limit. */
 function roleLimits(cfg: MinionsConfig): string {
   const roles = workerRoleNames(cfg);
@@ -514,7 +489,6 @@ function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record
     maxRepairCyclesBeforeReplan: String(cfg.execution.maxRepairCyclesBeforeReplan),
     roleLimits: roleLimits(cfg),
     workflowGuidance: workflowGuidance(cfg),
-    processHarnessGuidance: processHarnessGuidance(cfg),
     workflowNames: inlineList(workflowNames(cfg).filter((n) => n !== DEFAULT_WORKFLOW), 'none configured yet'),
     deliveryGuidance: `${deliveryGuidance(cfg)}\n\n${publishGuidance(cfg)}`,
     baseBranch: cfg.git.baseBranch,
@@ -679,9 +653,7 @@ export async function generatePlugin(cfg: MinionsConfig, outDir: string, opts: G
     const prompt = await resolveRolePrompt(def, opts.configDir);
     const fileVars = {
       ...vars, policySummary: renderPolicySummary(cfg, role), workerRole: role, workerEffortLine: effortLine(roleEffort(cfg, role)),
-      // A built-in on a process harness (a later phase, agent-runtimes D9) keeps its file, which the pre-agent hook
-      // refuses to spawn; its model is a harness-native id, so the file gets models.default instead.
-      workerModel: (isProcessHarness(def.harness) ? undefined : def.model) ?? cfg.models.default, attemptMaxTurns: String(def.maxTurns),
+      workerModel: def.model ?? cfg.models.default, attemptMaxTurns: String(def.maxTurns),
     };
     const render = (name: string, v: Record<string, string>) => withProjectPrompt(withTools(renderTemplate(tpl, v, partials, { name }), builtin, def.tools), prompt);
     await emit(f, render(f, fileVars));
@@ -703,9 +675,6 @@ export async function generatePlugin(cfg: MinionsConfig, outDir: string, opts: G
       if (!def || def.builtin || def.name !== name) throw new MinionsError('INVALID_CONFIG', `roles.${name}: not a valid project role name.`);
       const prompt = await resolveRolePrompt(def, opts.configDir);
       if (prompt === undefined) throw promptError(name, 'set exactly one of prompt and promptText');
-      // A project role on a process harness is not a Claude subagent (agent-runtimes D1): no agent definition (its
-      // prompt is still checked above). The harness instructions are rendered by the runner's adapter (child tasks 3-4).
-      if (isProcessHarness(def.harness)) { await emit(`${HARNESS_PROMPTS_DIR}/${name}.md`, prompt + '\n'); continue; }
       const tools = roleTools(def);
       if (!tools.length) throw promptError(name, 'no usable tools left after removing Agent, SendMessage, MCP, pattern and (read-only role) edit tools');
       const readOnly = def.edits === 'none' || def.worktree === 'review';
@@ -741,7 +710,7 @@ export async function generatePlugin(cfg: MinionsConfig, outDir: string, opts: G
  */
 export const LIVE_CLAUDE_RUN_GUIDANCE = 'Live Claude Code runs: workers never launch claude sessions (`claude -p`, `claude` in tmux, the Agent SDK) and you never ask one to; a worker that needs a live run says so in `findings`. '
   + 'Only you run it, at a controlled moment: no worker lease is active (`minions status` shows none running; wait or let the queue drain first), and the command runs with a separate, fresh `CLAUDE_CONFIG_DIR`, never `~/.claude` or your own config dir, so it loads no Telegram plugin and cannot take the bot. '
-  + 'Start it with `minions coordinator live-run -- <claude args>` (prompt on stdin; `--dry-run` first to see the plan): it creates the fresh config dir, passes the Claude credential for this project\'s auth method only in the environment or an apiKeyHelper, and refuses while a worker lease is active. If it reports AUTH_REQUIRED for the login method, ask the owner to run `claude setup-token` on the host and store it with `minions auth set login --headless-token`. '
+  + 'Start it with `minions coordinator live-run -- <claude args>` (prompt on stdin; `--dry-run` first to see the plan): it creates the fresh config dir, passes the headless Claude token only in the environment, and refuses while a worker lease is active. If it reports AUTH_REQUIRED, ask the owner to run `claude setup-token` on the host and store it with `minions auth set login --headless-token`. '
   + 'Never launch any other nested claude session. `claude --version` and `claude --help` are always fine. Afterwards check `minions status` for a `telegram poller` problem.';
 
 /** Coordinator guidance on the two test tiers (docs/design/autonomy.md Decision 12) and QA sweeps on the base. */

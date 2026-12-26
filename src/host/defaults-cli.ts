@@ -6,45 +6,38 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { defaultsPath, hostRoot } from '../core/paths.js';
-import { AUTH_SET_METHODS, buildAuth } from './auth-cli.js';
+import { buildAuth } from './auth-cli.js';
 import { DefaultsSchema, expandHome, loadDefaults, projectsDir, saveDefaults, summarize, type Defaults } from './auth.js';
 import { intakeOf, loadRegistry, projectForPath, setIntake } from './registry.js';
 import { isInside, realPathOf } from './runtime.js';
 
 export const DEFAULT_KEYS = ['auth', 'git.name', 'git.email', 'telegram.owner', 'claude.configDir', 'projects.dir'] as const;
-/** `telegram.group` is only removed here: the owner's `/here` in the group sets it, after its checks (general.ts). */
-const UNSET_KEYS = [...DEFAULT_KEYS, 'telegram.group'] as const;
 export type DefaultKey = (typeof DEFAULT_KEYS)[number];
 
-export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null; group: string | null }; claude: { configDir: string | null }; projects: { dir: string }; intake: string | null }
+export interface DefaultsView { path: string; auth: string | null; runtime: string | null; git: { name: string | null; email: string | null }; telegram: { owner: string | null }; claude: { configDir: string | null }; projects: { dir: string }; intake: string | null }
 
 /** The intake project as `<name> (<repo path>)`, or null. */
 const intakeName = async () => { const e = intakeOf(await loadRegistry().catch(() => ({ version: 1 as const, projects: {} })))?.[1]; return e ? `${basename(e.repoPath)} (${e.repoPath})` : null; };
 
 const view = (d: Defaults, intake: string | null = null): DefaultsView => ({
   path: defaultsPath(),
-  auth: d.claudeAuth ? `${d.claudeAuth.method}${d.claudeAuth.preset ? ` (preset ${d.claudeAuth.preset})` : ''}: ${summarize(d.claudeAuth).source}` : null,
+  auth: d.claudeAuth ? `${d.claudeAuth.method}: ${summarize(d.claudeAuth).source}` : null,
   runtime: d.runtime ?? null,
   git: { name: d.git?.name ?? null, email: d.git?.email ?? null },
-  telegram: { owner: d.telegram?.owner ?? null, group: d.telegram?.group ?? null },
+  telegram: { owner: d.telegram?.owner ?? null },
   claude: { configDir: d.claude?.configDir ?? null },
   projects: { dir: projectsDir(d) },
   intake,
 });
 
 /** Sets (value) or removes (undefined) one default; validated before anything is written. */
-export async function runDefaultsSet(key: string, value: string | undefined, deps: { home?: string } = {}): Promise<DefaultsView> {
-  const keys: readonly string[] = value === undefined ? UNSET_KEYS : DEFAULT_KEYS;
-  if (!keys.includes(key)) throw new MinionsError('INVALID_CONFIG', `Unknown default "${key}".`, `Use one of: ${keys.join(', ')}.`);
+export async function runDefaultsSet(key: string, value: string | undefined): Promise<DefaultsView> {
+  if (!(DEFAULT_KEYS as readonly string[]).includes(key)) throw new MinionsError('INVALID_CONFIG', `Unknown default "${key}".`, `Use one of: ${DEFAULT_KEYS.join(', ')}.`);
   const d = structuredClone(await loadDefaults());
   const k = key as DefaultKey;
   if (k === 'auth') {
     if (value === undefined) delete d.claudeAuth;
-    else {
-      try { d.claudeAuth = await buildAuth(value, [], {}, { home: deps.home }); } catch (e) {
-        throw new MinionsError('INVALID_CONFIG', `auth ${value}: ${(e as Error).message}`, `Methods with a source or a command need their flags: \`minions auth set <method> --global ...\` (${AUTH_SET_METHODS.join(', ')}).`);
-      }
-    }
+    else d.claudeAuth = buildAuth(value, {});
   } else {
     const [section, field] = k.split('.') as ['git' | 'telegram' | 'claude' | 'projects', string];
     const sec: Record<string, string> = { ...(d[section] ?? {}) };
@@ -67,9 +60,8 @@ export function formatDefaults(v: DefaultsView): string {
     `  git.name        ${show(v.git.name)}`,
     `  git.email       ${show(v.git.email)}`,
     `  telegram.owner  ${show(v.telegram.owner)}`,
-    `  telegram.group  ${show(v.telegram.group)}  (\`/here\` in the group; not needed on telegram-hub)`,
     `  claude.configDir  ${show(v.claude.configDir)}  (login method: every team without its own; recorded by \`minions start\`)`,
-    `  projects.dir    ${v.projects.dir}  (\`new project\` in the server's telegram-hub topic, or in the group's General)`,
+    `  projects.dir    ${v.projects.dir}  (\`new project\` in the server's telegram-hub topic)`,
     `  intake          ${show(v.intake)}  (\`minions defaults intake here\`)`,
   ].join('\n');
 }
@@ -97,7 +89,7 @@ export function registerDefaults(program: Command): Command {
       emit(await runDefaultsSet(key, value), { json: globalOpts(cmd).json, human: formatDefaults });
     }));
   df.command('unset').description('Remove a default')
-    .addArgument(new Argument('<key>', UNSET_KEYS.join(' | ')).choices([...UNSET_KEYS]))
+    .addArgument(new Argument('<key>', DEFAULT_KEYS.join(' | ')).choices([...DEFAULT_KEYS]))
     .action(action(async (key: string, _o: unknown, cmd: Command) => {
       requireMode('host');
       emit(await runDefaultsSet(key, undefined), { json: globalOpts(cmd).json, human: formatDefaults });
