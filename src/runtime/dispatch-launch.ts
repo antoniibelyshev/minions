@@ -26,7 +26,7 @@ import { dispatchRunDir, workerPrompt, type LaunchInput, type WorkerExit, type W
 import { leaseResultsDir } from './handoff.js';
 import { checkHeadlessArgs, credentialEnv, HEADLESS_DROP_ENV, prepareHeadlessCredential, type HeadlessCredential, type ReadText } from './headless.js';
 import { WORKER_LEASE_ENV, WORKER_ROLE_ENV } from './hooks.js';
-import type { RuntimePaths } from './paths.js';
+import { sharedDepsDir, type RuntimePaths } from './paths.js';
 import { DEFAULT_TIMING, supervise, type SpawnSpec, type StopReason } from './runner/supervise.js';
 import { knownSecretValues, readManifest, secretEnv, secretManifestPath } from './secrets.js';
 import { SESSION_ENV_ALLOW, SESSION_ENV_ALLOW_PREFIXES } from './sessions.js';
@@ -138,12 +138,14 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   });
   const pluginDir = deps.pluginDir ? await deps.pluginDir(cfg) : await livePluginDir(cfg, deps.paths);
   const model = stage.agentModel ?? stage.suggestedModel;
+  // The links in a worktree's node_modules point there; the file tools read only the working directories.
+  const sharedCopies = host ? sharedDepsDir(host.projectDir) : null;
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose',
     '--plugin-dir', pluginDir,
     '--agent', stage.agentType,
     '--permission-mode', mode,
-    ...(onHost ? ['--setting-sources=', '--add-dir', deps.paths.state] : []),
+    ...(onHost ? ['--setting-sources=', '--add-dir', deps.paths.state, ...(sharedCopies && existsSync(sharedCopies) ? [sharedCopies] : [])] : []),
     '--strict-mcp-config',
     ...(model ? ['--model', model] : []),
     '--settings', JSON.stringify(flagSettings),

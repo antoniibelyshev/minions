@@ -1,12 +1,13 @@
 // The footprint section of `minions doctor`: files and bytes of each project's folders, and the leftovers nobody uses
 // any more, each with its removal command. Read-only: nothing here deletes or changes a file.
-import type { Dirent } from 'node:fs';
+import { existsSync, type Dirent } from 'node:fs';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
 import { displayText } from '../core/control-chars.js';
 import { hostRoot, registryPath } from '../core/paths.js';
 import { readJsonIfExists } from '../core/fsutil.js';
+import { sharedDepsDir } from '../runtime/paths.js';
 import { RegistrySchema, type Registry } from './registry.js';
 import { shellQuote } from './setup.js';
 
@@ -122,7 +123,10 @@ export async function collectFootprint(o: FootprintOptions = {}): Promise<Footpr
   const skip = new Set(repos);
   const leftover = (kind: Leftover['kind'], projectId: string, path: string, u: Usage) => {
     if (repos.some((r) => `${r}/`.startsWith(`${path}/`))) return;
-    out.leftovers.push({ kind, projectId, path, ...usage(u), remove: `rm -rf -- ${shellQuote(path)}` });
+    // The shared node_modules copies are read-only (src/runtime/shared-deps.ts): `rm -rf` alone fails on them.
+    const deps = sharedDepsDir(path);
+    const unlock = kind === 'unregistered-project' && existsSync(deps) ? `chmod -R u+w ${shellQuote(deps)} && ` : '';
+    out.leftovers.push({ kind, projectId, path, ...usage(u), remove: `${unlock}rm -rf -- ${shellQuote(path)}` });
   };
 
   for (const [projectId, entry] of Object.entries(registry.projects)) {
