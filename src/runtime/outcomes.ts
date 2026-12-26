@@ -17,6 +17,8 @@
 // - Conflict counts (task-264.3), computed on read from the integration rows and reviewer results: why each integration
 //   retry happened, and the conflicts with the base that a reviewer reported (these never become a retry). The reviewer
 //   count reads free text, so its rule is narrow (`namesBaseConflict`): it misses a conflict rather than invent one.
+// - Hold kinds (task-279): stored in `data_json` when the row is written, so no schema change; a row from before has none
+//   and reads as an empty map (its kinds are not rebuilt from the events).
 // - Aggregates are computed on read over rows recorded since a time (the last retrospective).
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
@@ -28,6 +30,11 @@ export const OUTCOMES = ['landed', 'cancelled', 'blocked'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 /** Backlog statuses that end a task, and the outcome each records. */
 export const TERMINAL_OUTCOME: Readonly<Record<string, Outcome>> = { done: 'landed', delivered: 'landed', cancelled: 'cancelled', blocked: 'blocked' };
+/** The hold kinds reported by name; every other kind (e.g. claim-failed, needs-changes, publication) counts as `other`. */
+export const OUTCOME_HOLD_KINDS = ['needs-split', 'partial', 'invalid', 'replan', 'blocked', 'no-result', 'awaiting-human', 'budget-cap', 'other'] as const;
+export type OutcomeHoldKind = (typeof OUTCOME_HOLD_KINDS)[number];
+/** Holds per kind; a kind without holds is absent. */
+export type HoldKinds = Partial<Record<OutcomeHoldKind, number>>;
 /** Records listed in `minions status`. */
 export const OUTCOMES_SHOWN = 10;
 
@@ -42,6 +49,7 @@ export interface OutcomeFacts {
   usage: { key: string; tokens: number; model: string | null; role: string | null }[];
   repairCycles: number;
   holds: number;
+  holdKinds: HoldKinds;
   questions: number;
   integrations: number;
   lastIntegrationAt: string | null;
@@ -51,6 +59,8 @@ export interface OutcomeRecord {
   taskId: string; outcome: Outcome; recordedAt: string; startedAt: string | null; endedAt: string; wallMs: number;
   tokens: number; attempts: number; repairCycles: number; holds: number; questions: number; integrationRetries: number;
   model: string | null; data: { status: string; leases: number };
+  /** `holds` by kind; empty for a record written before the kinds were stored. */
+  holdKinds: HoldKinds;
   /** Tasks that name this one as `regressionOf`, counted when read; absent when the backlog was not read. */
   regressions?: number;
 }
@@ -79,7 +89,7 @@ export function outcomeOf(f: OutcomeFacts, now: Date): OutcomeRecord | null {
     repairCycles: f.repairCycles, holds: f.holds, questions: f.questions,
     integrationRetries: Math.max(0, f.integrations - 1),
     model: engUsage.length ? engUsage[engUsage.length - 1]!.model : null,
-    data: { status: f.status, leases: f.leases.length },
+    data: { status: f.status, leases: f.leases.length }, holdKinds: f.holdKinds,
   };
 }
 
@@ -95,6 +105,16 @@ function leaseUsage(db: RuntimeDb, taskId: string): Map<string, { tokens: number
   return latest;
 }
 
+/** Adds up hold counts per reported kind, in the order of OUTCOME_HOLD_KINDS. */
+function sumHoldKinds(counts: { kind: string; n: number }[]): HoldKinds {
+  const n = new Map<string, number>();
+  for (const c of counts) {
+    const kind = (OUTCOME_HOLD_KINDS as readonly string[]).includes(c.kind) ? c.kind : 'other';
+    n.set(kind, (n.get(kind) ?? 0) + c.n);
+  }
+  return Object.fromEntries(OUTCOME_HOLD_KINDS.flatMap((k) => (n.has(k) ? [[k, n.get(k)!]] : [])));
+}
+
 /** The facts for one task from the runtime DB. */
 export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
   const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
@@ -103,6 +123,9 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
   const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
   const latest = leaseUsage(db, taskId);
   const count = (q: string) => db.get<{ n: number }>(q, taskId)?.n ?? 0;
+  // A job-finished or experiment-finished hold only hands a result to the coordinator: not an intervention.
+  const holds = db.all<{ kind: string; n: number }>(`SELECT COALESCE(json_extract(data_json, '$.kind'), '') AS kind, COUNT(*) AS n FROM events
+    WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished') GROUP BY 1`, taskId);
   const integ = db.get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(COALESCE(ended_at, started_at, queued_at)) AS last FROM integrations WHERE task_id = ?', taskId);
   return {
     taskId, status,
@@ -110,8 +133,7 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
     firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
     usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
     repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
-    // A job-finished or experiment-finished hold only hands a result to the coordinator: not an intervention.
-    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished')"),
+    holds: holds.reduce((a, h) => a + h.n, 0), holdKinds: sumHoldKinds(holds),
     questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
     integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
   };
@@ -137,7 +159,7 @@ export function recordOutcomes(db: RuntimeDb, tasks: { id: string; status: strin
       db.exec(`INSERT OR IGNORE INTO task_outcomes (task_id, outcome, recorded_at, started_at, ended_at, wall_ms, tokens, attempts,
         repair_cycles, holds, questions, integration_retries, model, data_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       r.taskId, r.outcome, r.recordedAt, r.startedAt, r.endedAt, r.wallMs, r.tokens, r.attempts, r.repairCycles, r.holds,
-      r.questions, r.integrationRetries, r.model, JSON.stringify(r.data));
+      r.questions, r.integrationRetries, r.model, JSON.stringify({ ...r.data, holdKinds: r.holdKinds }));
       out.push(r.taskId);
     });
   }
@@ -149,12 +171,13 @@ interface OutcomeRow {
   attempts: number; repair_cycles: number; holds: number; questions: number; integration_retries: number; model: string | null; data_json: string | null;
 }
 const toRecord = (r: OutcomeRow): OutcomeRecord => {
-  let data: OutcomeRecord['data'] = { status: '', leases: 0 };
-  try { data = JSON.parse(r.data_json ?? 'null') ?? data; } catch { /* a torn extra: defaults */ }
+  let stored: OutcomeRecord['data'] & { holdKinds?: HoldKinds } = { status: '', leases: 0 };
+  try { stored = JSON.parse(r.data_json ?? 'null') ?? stored; } catch { /* a torn extra: defaults */ }
+  const { holdKinds = {}, ...data } = stored;
   return {
     taskId: r.task_id, outcome: r.outcome, recordedAt: r.recorded_at, startedAt: r.started_at, endedAt: r.ended_at, wallMs: r.wall_ms,
     tokens: r.tokens, attempts: r.attempts, repairCycles: r.repair_cycles, holds: r.holds, questions: r.questions,
-    integrationRetries: r.integration_retries, model: r.model, data,
+    integrationRetries: r.integration_retries, model: r.model, data, holdKinds,
   };
 };
 
@@ -244,6 +267,8 @@ export interface OutcomeAggregate {
   /** Repair cycles in total, and the share of tasks with at least one. */
   repairs: number; repairRate: number;
   holds: number; questions: number; integrationRetries: number;
+  /** `holds` by kind; adds up to less when records from before the kinds were stored are in the window. Absent from an older runtime. */
+  holdKinds?: HoldKinds;
   /** Why integrations were retried (`conflictCounts`); other causes are the rest of integrationRetries. Absent from an older runtime. */
   retryCauses?: { conflict: number; approvalRequeue: number };
   /** Request-changes results that report a merge conflict with the base (never a retry); absent from an older runtime. */
@@ -282,6 +307,7 @@ export function outcomeAggregate(db: RuntimeDb, since: string, tasks: Regression
     wallMs: { median: median(rows.map((r) => r.wallMs)), max: Math.max(0, ...rows.map((r) => r.wallMs)) },
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
+    holdKinds: sumHoldKinds(rows.flatMap((r) => Object.entries(r.holdKinds).map(([kind, n]) => ({ kind, n })))),
     retryCauses: { conflict: total('conflict'), approvalRequeue: total('approvalRequeue') }, reviewerConflicts: total('reviewer'),
     preReviewConflicts: sum((r) => db.evidenceOfKind(r.taskId, CONFLICT_CHECK_EVIDENCE).filter((e) => e.outcome === 'conflict').length),
     conflictRepairs: { count: conflicts.length, medianTokens: median(conflicts), maxTokens: Math.max(0, ...conflicts) },
@@ -307,6 +333,12 @@ export function outcomesStatus(db: RuntimeDb, retroAt: string | null, tasks: Reg
 const mTok = (n: number) => (n >= 999_500 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+/** The most frequent hold kind, e.g. " (top: partial 40)"; a tie goes to the first in OUTCOME_HOLD_KINDS, no kinds to ''. */
+function topHoldKind(kinds: HoldKinds = {}): string {
+  const top = OUTCOME_HOLD_KINDS.reduce((a, k) => ((kinds[k] ?? 0) > (kinds[a] ?? 0) ? k : a));
+  return kinds[top] ? ` (top: ${top} ${kinds[top]})` : '';
+}
+
 /** One line, e.g. "5 landed, 1 cancelled, median 400k tokens, median 1h20m, 2 repairs, 1 owner question" (null: no records). */
 export function outcomeLine(a: OutcomeAggregate): string | null {
   if (!a.count) return null;
@@ -317,7 +349,7 @@ export function outcomeLine(a: OutcomeAggregate): string | null {
     plural(a.repairs, 'repair'),
     ...(a.conflictRepairs?.count ? [`${plural(a.conflictRepairs.count, 'conflict repair')} (median ${mTok(a.conflictRepairs.medianTokens)} tokens)`] : []),
     plural(a.questions, 'owner question'),
-    ...(a.holds ? [plural(a.holds, 'hold')] : []),
+    ...(a.holds ? [`${plural(a.holds, 'hold')}${topHoldKind(a.holdKinds)}`] : []),
     ...(a.regressions ? [plural(a.regressions, 'regression')] : []),
     ...(a.periodicFailures ? [plural(a.periodicFailures, 'periodic failure')] : []),
   ].join(', ');
