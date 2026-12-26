@@ -72,6 +72,7 @@ import { createStateBackup, releaseRestoredLeases, restoreStateBackup } from './
 import { cancelWork, formatCancel } from './controls.js';
 import { experimentControl, experimentOptions, humanExperiment, listExperiments, type ExperimentFlags, type ExperimentRecord } from './experiments.js';
 import { ack, counts as outboxCounts, enqueue, fail, formatCounts, formatItems, pending, type OutboxCounts } from './outbox.js';
+import { sharedDeps } from './shared-deps.js';
 import { workspaceLayout } from './worktree.js';
 import { humanKeptWorktrees, keptWorktrees, type KeptWorktree } from './worktree-cleanup.js';
 import { containerPaths } from '../core/paths.js';
@@ -1020,12 +1021,13 @@ export function register(program: Command): void {
       const paths = runtimePaths();
       const d = getDb();
       const log = (line: string) => process.stdout.write(`${new Date().toISOString()} ${redact(line)}\n`);
+      const linkDeps = paths.sharedDeps ? { linkDeps: sharedDeps({ dir: paths.sharedDeps, layout: workspaceLayout(), log }) } : {};
       const r = await runDispatcher({
         db: d, paths, signal: stop.signal,
         config: () => loadRuntimeConfig(),
         stale: staleConfigGuard({ configPath: paths.configJson }),
         stopOrphans: async () => orphanStopLines(await stopStateDirOrphans(paths.state, paths.db, ['dispatcher'])),
-        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) } }),
+        scheduler: async (cfg) => new Scheduler({ config: cfg, db: d, backlog: await getBacklog(), layout: workspaceLayout(), handoff: paths, runs: { state: paths.state, reap: (leaseId) => reapRun(leaseId, reapDeps()) }, ...linkDeps }),
         launch: launchWorker(d, { paths, log }),
         secretValues: () => knownSecretValues(paths),
         taskStatus: async (_s, taskId) => (await (await getBacklog()).getTask(taskId)).status,

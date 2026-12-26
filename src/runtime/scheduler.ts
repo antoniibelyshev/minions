@@ -30,6 +30,7 @@ import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { CONFLICT_CHECK_EVIDENCE, enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
 import { claimBase, teamRecord } from './team-base.js';
+import { LINKED_DEPS_NOTE, type LinkDeps } from './shared-deps.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
 import { USAGE_LIMIT_EVENT, usageLimitPause, usageLimitText } from './usage-limit.js';
 
@@ -70,6 +71,8 @@ export interface SchedulerDeps {
   startIntegrator?: () => void;
   /** The component maturity table of the briefs (default: read from the workspace repository). Tests inject one. */
   maturity?: () => Promise<MaturityReport>;
+  /** Links the shared node_modules into a claimed worktree (the dispatcher: shared-deps.ts). Omitted: workers install their own. */
+  linkDeps?: LinkDeps;
 }
 
 /**
@@ -252,6 +255,8 @@ export interface TaskBrief {
   priorFindings: { leaseId: string; role: string; status: string; findings: unknown[]; nextAction: string }[];
   /** Engineer and reviewer: how much testing the task's components need (./maturity.ts); absent when the project has none. */
   testMaturity?: string[];
+  /** Present when node_modules is linked to the shared copy: how to use it. Absent: the worker installs its own. */
+  nodeModules?: string;
   /** Present when the previous stage of this task was wound down by a drain (upgrade): continue from its checkpoint. */
   resume?: DrainResume;
   /** Present when the stage only repairs (producer) a conflict with the base, or re-reviews (gate) that repair of an approved head. */
@@ -322,6 +327,7 @@ export class Scheduler {
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
   private readonly readMaturity: () => Promise<MaturityReport>;
+  private readonly depsLinker: LinkDeps | undefined;
   /** Read once per scheduler: the dispatcher makes one per pass. */
   private maturity?: Promise<MaturityReport | null>;
 
@@ -334,6 +340,7 @@ export class Scheduler {
     this.approvalPublicKeyFile = deps.approvalPublicKeyFile ?? runtimePaths().approvalPublicKey;
     this.now = deps.now ?? (() => new Date());
     this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now(), teamRecord(this.db)));
+    this.depsLinker = deps.linkDeps;
     this.billing = deps.billing ?? billingOf();
     this.phase = deps.phase ?? CURRENT_PHASE;
   }
@@ -965,7 +972,7 @@ export class Scheduler {
         baseBranch = sweepBase.branch; baseSha = head = sweepBase.sha;
         worktree = (await ensureReviewWorktree(this.layout, slug, head)).worktree;
         this.db.exec('UPDATE leases SET worktree = ?, base_sha = ?, head_sha = ? WHERE id = ?', worktree, baseSha, head, leaseId);
-        return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, sweep });
+        return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, sweep, linked: await this.linkDeps(def, worktree, head) });
       }
       // Only a producer may start the branch; verifiers and gates work on what an earlier stage produced.
       if (def.contract !== 'producer' && !(await headOf(this.layout.repo, branch))) {
@@ -997,7 +1004,12 @@ export class Scheduler {
     }
 
     const testMaturity = role === ENGINEER_ROLE || role === REVIEWER_ROLE ? await this.testMaturity(task) : undefined;
-    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan, testMaturity, merge });
+    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan, testMaturity, merge, linked: await this.linkDeps(def, worktree, head) });
+  }
+
+  /** A process harness has a sandbox of its own, which knows nothing of the shared copies. */
+  private async linkDeps(def: RoleDef, worktree: string, head: string): Promise<boolean> {
+    return !isProcessHarness(def.harness) && !!await this.depsLinker?.(worktree, head, this.config);
   }
 
   /** The brief's test-maturity block. A table that cannot be read leaves it out: it never fails a claim. */
@@ -1006,7 +1018,7 @@ export class Scheduler {
     return report ? briefMaturity(report, this.config, [task.title, task.description, ...task.acceptanceCriteria.map((c) => c.text)].join('\n')) : undefined;
   }
 
-  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null; testMaturity?: string[] | undefined; merge?: MergeScope | undefined }): TaskBrief {
+  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null; testMaturity?: string[] | undefined; merge?: MergeScope | undefined; linked?: boolean }): TaskBrief {
     const cfg = this.config;
     const role = lease.role;
     const def = workerRole(cfg, role);
@@ -1062,6 +1074,7 @@ export class Scheduler {
       configRevision: cfg.configRevision,
       priorFindings,
       ...(x.testMaturity ? { testMaturity: x.testMaturity } : {}),
+      ...(x.linked ? { nodeModules: LINKED_DEPS_NOTE } : {}),
       ...(resume ? { resume } : {}),
       ...(x.merge ? { merge: x.merge } : {}),
       ...(x.plan && stage ? { stage: { workflow: x.plan.workflow, position: x.plan.position, count: x.plan.stages.length, role: stage.role, ...(stage.model ? { model: stage.model } : {}) } } : {}),

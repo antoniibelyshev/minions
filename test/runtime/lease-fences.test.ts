@@ -35,6 +35,21 @@ describe('worker launch: per-lease sandbox fences', () => {
     expect(statSync(join(l.state, 'results', 'lease-a')).mode & 0o777).toBe(0o700);
   });
 
+  it('lets a worker read the shared node_modules copies, never write them (task-323.4)', async () => {
+    const copies = join(l.projectDir, 'host', 'deps');
+    const addDirs = (argv: string[]) => argv.slice(argv.indexOf('--add-dir') + 1, argv.indexOf('--strict-mcp-config'));
+    expect(addDirs((await leaseCommand(l, 'lease-a')).cmd.argv)).toEqual([l.state]);
+    mkdirSync(copies);
+    const { cmd, settings } = await leaseCommand(l, 'lease-a');
+    const fs = settings.sandbox!.filesystem;
+    expect(addDirs(cmd.argv)).toEqual([l.state, copies]);
+    expect(fs.allowRead).toContain(copies);
+    // Claude Code opens a working directory for writes itself: the explicit deny wins over that.
+    expect(fs.denyWrite).toContain(copies);
+    expect(fs.allowWrite.filter((p) => copies.startsWith(p) || p.startsWith(copies))).toEqual([]);
+    expect(settings.permissions.deny).toContain(`Edit(/${copies}/**)`);
+  });
+
   it('fences each lease to its own dirs', async () => {
     const a = (await leaseCommand(l, 'lease-a')).settings.sandbox!.filesystem;
     const b = (await leaseCommand(l, 'lease-b')).settings.sandbox!.filesystem;
