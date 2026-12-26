@@ -675,7 +675,7 @@ export class Dispatcher {
 
   /** Tells the owner, once per task, that its evidence needs something the worker sandbox refuses. */
   private sandboxNotice(taskId: string, role: string, refusal: string): void {
-    const text = `${taskId} is blocked: the worker sandbox refused an operation the ${role} needs ("${refusal}"). The task itself did not fail. The coordinator can get the evidence with a job outside the worker sandbox; or run the command on the host at the task's head and send the result.`;
+    const text = `${taskId} is held: the worker sandbox refused an operation the ${role} needs ("${refusal}"). The task itself did not fail. The coordinator can get the evidence with a job outside the worker sandbox; or run the command on the host at the task's head and send the result.`;
     try { enqueue(this.d.db, { key: `sandbox-refusal:${taskId}`, kind: 'blocker', taskId, text }, () => this.now()); } catch (e) {
       this.log(`dispatch: could not queue the sandbox notice of ${taskId}: ${(e as Error).message}`);
     }

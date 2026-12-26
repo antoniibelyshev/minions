@@ -224,11 +224,33 @@ describe('dispatcher: the automatic flow', () => {
     expect(notices()).toHaveLength(1);
   });
 
-  it('sandboxRefusal: only a blocked result that names a refusal', () => {
+  it('a review that waits only for sandbox evidence is held, not repaired; with the record noted it runs again on the same head', async () => {
+    const pendingLine = 'evidence pending: npx vitest run test/host/topic-hub.test.ts at the head';
+    let reviews = 0;
+    const { env, disp, launches, notified } = setup((i) => {
+      if (i.claim.role !== 'reviewer') return {};
+      return ++reviews === 1 ? { status: 'needs_changes', verdict: 'request-changes', findings: ['code is fine', pendingLine] } : { verdict: 'approve' };
+    });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+    expect(notified).toEqual([expect.objectContaining({ kind: 'blocked', status: 'changes-requested' })]);
+    for (const part of ['Sandbox refusal', pendingLine, launches[1]!.claim.expectedHead, 'set its status to `reviewing`']) expect(notified[0]!.message).toContain(part);
+    expect(pending(env.db, { includeWaiting: true }).map((n) => n.key)).toContain('sandbox-refusal:task-1');
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'reviewing' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer', 'reviewer']);
+    expect(launches[2]!.claim.expectedHead).toBe(launches[1]!.claim.expectedHead);
+    expect((await env.backlog.getTask('task-1')).status).toBe('delivered');
+  });
+
+  it('sandboxRefusal: a blocked result that names a refusal, or a request that waits for evidence', () => {
     const of = (finding: string, status = 'blocked') => sandboxRefusal({ status, summary: 'stuck', findings: [finding], nextAction: 'decide' });
     for (const f of ['bind: Operation not permitted', 'Error: listen EPERM 127.0.0.1:0', 'the macOS sandbox refuses listen on Unix sockets']) expect(of(f), f).toBe(f);
     for (const f of ['needs a key', 'EACCES: permission denied, open config', 'the sandbox docs contradict the brief']) expect(of(f), f).toBeNull();
     expect(of('listen EPERM', 'partial')).toBeNull();
+    expect(of('evidence pending: npm test at abc', 'needs_changes')).toBe('evidence pending: npm test at abc');
+    expect(of('add a test for listen EPERM', 'needs_changes')).toBeNull(); // an ordinary repair
     expect(of(`EPERM ${'x'.repeat(400)}`)).toHaveLength(300);
   });
 
