@@ -50,7 +50,7 @@ import type { Task } from '../backlog/types.js';
 import type { StaleConfigGuard } from './helper-staleness.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, ensureDir } from '../core/fsutil.js';
-import { recordDecision } from './advance.js';
+import { recordDecision, type StoredResult } from './advance.js';
 import { DISPATCH_HOLDER, type Lease, type RuntimeDb, type SupervisorLock } from './db.js';
 import { DEFAULT_TICK_SECONDS, DISPATCH_EVENT, dispatchSettings, readHolds, writeHolds, type DispatchHold } from './dispatch-state.js';
 import { claimWithBrief, compactClaim, recordSubmitted, type CompactClaim, type HandoffPaths } from './handoff.js';
@@ -666,17 +666,26 @@ export class Dispatcher {
       if (await this.start(cfg, sched, stage, claim, 1, { errors: decision.errors ?? [], resume: sessionId })) return;
       return;
     }
+    if (decision.sandboxRefusal) this.sandboxNotice(lease.task_id, lease.role, decision.sandboxRefusal);
     await this.hold(cfg, sched, {
       taskId: decision.taskId ?? lease.task_id, kind: decision.kind, message: decision.message, leaseId: lease.id,
       ...(decision.errors?.length ? { errors: decision.errors } : {}),
     });
   }
+
+  /** Tells the owner, once per task, that its evidence needs something the worker sandbox refuses. */
+  private sandboxNotice(taskId: string, role: string, refusal: string): void {
+    const text = `${taskId} is blocked: the worker sandbox refused an operation the ${role} needs ("${refusal}"). The task itself did not fail. The coordinator can get the evidence with a job outside the worker sandbox; or run the command on the host at the task's head and send the result.`;
+    try { enqueue(this.d.db, { key: `sandbox-refusal:${taskId}`, kind: 'blocker', taskId, text }, () => this.now()); } catch (e) {
+      this.log(`dispatch: could not queue the sandbox notice of ${taskId}: ${(e as Error).message}`);
+    }
+  }
 }
 
 const limitReason = (role: string) => `the Claude usage limit stopped the ${role} worker (not a failed attempt); the stage runs again after the reset and continues from its branch`;
 
-function storedResult(db: RuntimeDb, leaseId: string): { status?: string; findings?: unknown[] } {
-  try { return JSON.parse(db.lease(leaseId)?.result_json ?? '{}') as { status?: string; findings?: unknown[] }; } catch { return {}; }
+function storedResult(db: RuntimeDb, leaseId: string): StoredResult {
+  try { return JSON.parse(db.lease(leaseId)?.result_json ?? '{}') as StoredResult; } catch { return {}; }
 }
 
 /** The prompt of a headless worker: the lease marker, the worktree and what to do, or the correction. */

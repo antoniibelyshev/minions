@@ -32,10 +32,34 @@ export interface RecordDecision {
   taskId?: string;
   errors?: string[]; correctionAllowed?: boolean; unvalidated?: boolean;
   findings?: number;
+  /** A `blocked` result caused by the worker sandbox: the line of the result that names the refused operation. */
+  sandboxRefusal?: string;
 }
 
 /** The worker result fields read back after a valid record. */
-interface StoredResult { status?: string; findings?: unknown[] }
+export interface StoredResult { status?: string; summary?: string; findings?: unknown[]; nextAction?: string }
+
+/** How a result names an operation the worker sandbox refused (macOS Seatbelt answers EPERM). */
+const SANDBOX_REFUSAL = /\bEPERM\b|operation not permitted|\bsandbox\b[^.\n]{0,40}\b(?:refuse|den(?:y|ie)|forbid|block)/i;
+
+/** The line of a `blocked` result that names a sandbox refusal (clipped), or null when something else blocks the task. */
+export function sandboxRefusal(worker: StoredResult): string | null {
+  if (worker.status !== 'blocked') return null;
+  const lines = [worker.summary, ...(worker.findings ?? []), worker.nextAction].flatMap((t) => (typeof t === 'string' ? t.split('\n') : []));
+  const line = lines.find((l) => SANDBOX_REFUSAL.test(l))?.trim();
+  if (!line) return null;
+  return line.length > 300 ? `${line.slice(0, 299)}…` : line;
+}
+
+/** The hold text of a sandbox refusal: what was refused and the two ways to get the evidence. */
+function sandboxRefusalMessage(r: RecordResponse, refusal: string, sweep: boolean): string {
+  const spec = JSON.stringify({ command: '<the refused command>', ref: sweep ? 'base' : `task:${r.taskId}`, wallMinutes: 30 });
+  return `${r.message} Sandbox refusal: the worker sandbox refused an operation, the task itself did not fail ("${refusal}"). `
+    + `Another worker cannot produce this evidence either. Get it for head ${r.headSha ?? '(see the task)'} in one of two ways: `
+    + `(1) a job task, which runs outside the worker sandbox: \`minions backlog create --title "<title>" --status ready --key evidence:${r.taskId}:<n> --job '${spec}' --json\`, then \`minions work job start <its id>\`; `
+    + `(2) the owner runs the command on the host at that head (the owner was told). `
+    + `Then note the command, the result and the full head SHA on ${r.taskId} (\`minions backlog note\`) and set its status back so its stage runs again.`;
+}
 
 /** The decision a recorded result needs from the coordinator, or null when the task moves on by itself. */
 export function recordDecision(sched: Scheduler, r: RecordResponse, worker: StoredResult): RecordDecision | null {
@@ -48,10 +72,13 @@ export function recordDecision(sched: Scheduler, r: RecordResponse, worker: Stor
   if (r.needsSplit) return { kind: 'needs-split', ...at };
   const pub = r.publication;
   if (pub && pub.state !== 'published') return { kind: pub.state === 'awaiting-approval' ? 'awaiting-human' : 'publication', ...at };
-  if (r.to === 'blocked') return { kind: 'blocked', ...at };
-  if (r.to === 'awaiting-human') return { kind: 'awaiting-human', ...at };
   const lease = sched.db.lease(r.leaseId);
   const sweep = !!lease && sched.isSweepLease(lease);
+  if (r.to === 'blocked') {
+    const refusal = sandboxRefusal(worker);
+    return { kind: 'blocked', ...at, ...(refusal ? { message: sandboxRefusalMessage(r, refusal, sweep), sandboxRefusal: refusal } : {}) };
+  }
+  if (r.to === 'awaiting-human') return { kind: 'awaiting-human', ...at };
   if (worker.status === 'partial') return { kind: 'partial', ...at };
   if (worker.status === 'needs_changes' && !sweep && r.to !== 'changes-requested') return { kind: 'needs-changes', ...at };
   if (sweep && (worker.findings?.length ?? 0) > 0) return { kind: 'qa-findings', ...at, findings: worker.findings!.length };
