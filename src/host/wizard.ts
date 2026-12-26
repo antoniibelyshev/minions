@@ -1,7 +1,6 @@
 // Init wizard (spec §7). The config comes from the mode, an existing config, discovery and the host defaults
-// (defaults.json); the wizard asks only what none of them answers. The wizard questions never ask for secrets:
-// the Claude authorization question only asks where the host should read a key from, never the key
-// itself; the only secret prompt (the Telegram bot token, after the plan is applied) goes
+// (defaults.json); the wizard asks only what none of them answers. The wizard questions never ask for secrets;
+// the only secret prompt (the Telegram bot token, after the plan is applied) goes
 // through `secret()`, which reads from the host terminal without echo.
 import { createInterface, type Interface } from 'node:readline/promises';
 import { modeDefaults } from '../config/modes.js';
@@ -9,9 +8,8 @@ import { validateConfig } from '../config/resolve.js';
 import { MODES, type MinionsConfig, type Mode } from '../config/schema.js';
 import { stripTerminalEscapes } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
-import { parseWith, readJson } from '../core/fsutil.js';
+import { readJson } from '../core/fsutil.js';
 import { VERSION } from '../core/version.js';
-import { ClaudeAuthSchema, PRESETS, checkUrl, parseEnvPairs, type ClaudeAuth } from './auth.js';
 import type { Discovery } from './discovery.js';
 
 export interface WizardIO {
@@ -96,13 +94,9 @@ export interface WizardInput {
   /** Git identity from defaults.json (wins over the repository's git config). */
   gitIdentity?: { name?: string; email?: string };
   io?: WizardIO;
-  /** Claude authorization: default (previous project / defaults.json) and preset detection. */
-  auth?: { default?: ClaudeAuth; centralOnPath?: boolean; home?: string };
-  /** Agent runtime chosen before the wizard (host-only setting). Default docker. */
-  runtime?: 'docker' | 'host';
 }
 
-export interface WizardResult { config: MinionsConfig; notes: string[]; asked: string[]; claudeAuth?: ClaudeAuth }
+export interface WizardResult { config: MinionsConfig; notes: string[]; asked: string[] }
 
 async function askValid<T>(io: WizardIO, q: string, def: string, parse: (s: string) => T): Promise<T> {
   for (let i = 0; ; i++) {
@@ -121,7 +115,6 @@ const choice = <T extends string>(opts: readonly T[]) => (s: string): T => {
   if (!hit) throw new Error(`choose one of: ${opts.join(', ')}`);
   return hit;
 };
-const yesNo = (s: string) => { if (/^y(es)?$/i.test(s)) return true; if (/^no?$/i.test(s)) return false; throw new Error('answer y or n'); };
 const nonEmpty = (s: string) => { if (!s.trim()) throw new Error('required'); return s.trim(); };
 
 /** The mode question (the first one; no default for a new project). */
@@ -154,10 +147,9 @@ function baseConfig(input: WizardInput): MinionsConfig {
 
 /**
  * Builds the project config from the mode, discovery and the host defaults. It asks only what nothing else answers:
- * Claude authorization without a default, and the git identity when neither defaults.json nor git config has one.
+ * the git identity when neither defaults.json nor git config has one.
  */
 export async function runWizard(input: WizardInput): Promise<WizardResult> {
-  const d = input.discovery;
   const asked: string[] = [];
   if (input.configFile) {
     const raw = await readJson<Record<string, unknown>>(input.configFile);
@@ -178,8 +170,6 @@ export async function runWizard(input: WizardInput): Promise<WizardResult> {
   const cfg = baseConfig(input);
   const notes: string[] = [];
   if (input.visibility) cfg.visibility = input.visibility;
-  let claudeAuth = input.auth?.default;
-  if (interactive && !claudeAuth) claudeAuth = parseWith(ClaudeAuthSchema, await askClaudeAuth(input, ask, io), 'wizard answers (Claude authorization)');
   if (!cfg.git.identity.name || !cfg.git.identity.email) {
     if (!interactive) {
       throw new MinionsError('PRECONDITION', 'Git identity for agent commits is not configured.',
@@ -188,62 +178,5 @@ export async function runWizard(input: WizardInput): Promise<WizardResult> {
     cfg.git.identity.name = await ask('git.identity.name', 'Commit author name for agent commits', cfg.git.identity.name, nonEmpty);
     cfg.git.identity.email = await ask('git.identity.email', 'Commit author email for agent commits', cfg.git.identity.email, nonEmpty);
   }
-  return { config: validateConfig(cfg, 'wizard answers'), notes, asked, ...(claudeAuth ? { claudeAuth } : {}) };
-}
-
-type Ask = <T>(id: string, q: string, def: string, parse: (s: string) => T) => Promise<T>;
-
-/** Splits a command line into argv (whitespace, with '…' / "…" quoting). Never passed to a shell. */
-export function splitArgv(s: string): string[] {
-  const out: string[] = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  for (let m; (m = re.exec(s));) out.push(m[1] ?? m[2] ?? m[3]!);
-  if (!out.length) throw new Error('enter a command');
-  return out;
-}
-
-async function askClaudeAuth(input: WizardInput, ask: Ask, io: WizardIO): Promise<ClaudeAuth> {
-  const def = input.auth?.default;
-  const opts: { id: 'login' | 'api-key' | 'jbcentral' | 'helper'; label: string }[] = [
-    { id: 'login', label: input.runtime === 'host' ? 'Your existing host Claude Code login (default)' : 'Claude login inside container (default)' },
-    { id: 'api-key', label: 'API key from file/Keychain/env' },
-    ...(input.auth?.centralOnPath ? [{ id: 'jbcentral' as const, label: 'JetBrains Central (detected)' }] : []),
-    { id: 'helper', label: 'Custom host helper command' },
-  ];
-  const ids = opts.map((o) => o.id);
-  const defId = def?.preset === 'jbcentral' && ids.includes('jbcentral') ? 'jbcentral' : def?.method === 'api-key' ? 'api-key' : def?.method === 'helper' ? 'helper' : 'login';
-  io.info('Claude authorization (host-side setting; never stored in the repository):');
-  io.info('  ' + opts.map((o, i) => `${i + 1}) ${o.label}`).join('  '));
-  const pick = await ask('claudeAuth.method', 'Claude authorization', defId, choice(ids));
-  if (pick === defId && def && (pick !== 'login' || def.method === 'login')) {
-    const keep = await ask('claudeAuth.keep', 'Keep the current/default settings for it? (y/n)', 'y', yesNo);
-    if (keep) return def;
-  }
-  if (pick === 'login') {
-    io.info(input.runtime === 'host'
-      ? '  The host runtime uses your existing Claude Code login on this Mac (no key is handed over).'
-      : '  Log in with /login in the coordinator session on first `minions start`; host login is not reused.');
-    return { method: 'login' };
-  }
-  if (pick === 'jbcentral') {
-    try { return await PRESETS.jbcentral!.expand({ home: input.auth?.home }); } catch (e) {
-      io.info(`  ${(e as Error).message} (${(e as MinionsError).hint ?? ''})`);
-      const baseUrl = await ask('claudeAuth.baseUrl', 'Central proxy base URL (ANTHROPIC_BASE_URL)', '', (s) => checkUrl(nonEmpty(s), 'base URL'));
-      return PRESETS.jbcentral!.expand({ baseUrl });
-    }
-  }
-  const env = await ask('claudeAuth.env', 'Extra runtime env for Claude (NAME=VALUE separated by spaces, or none)', 'none',
-    (s) => (s.trim() === 'none' ? {} : parseEnvPairs(s.trim().split(/\s+/))));
-  const withEnv = Object.keys(env).length ? { env } : {};
-  if (pick === 'helper') {
-    io.info('  The command runs on the host (argv, no shell) on start and every 30 minutes while attached; it must print the key.');
-    const command = await ask('claudeAuth.command', 'Host helper command', def?.method === 'helper' ? def.command.join(' ') : '', splitArgv);
-    return { method: 'helper', command, ...withEnv };
-  }
-  const type = await ask('claudeAuth.source', 'Where does the host read the key? (file/keychain/env)', 'keychain', choice(['file', 'keychain', 'env'] as const));
-  if (type === 'file') return { method: 'api-key', source: { type, path: await ask('claudeAuth.file', 'Path of the key file on the host (0600, outside the repo)', '', nonEmpty) }, ...withEnv };
-  if (type === 'env') return { method: 'api-key', source: { type, name: await ask('claudeAuth.envVar', 'Host environment variable name', 'ANTHROPIC_API_KEY', nonEmpty) }, ...withEnv };
-  const service = await ask('claudeAuth.keychainService', 'Keychain item service', 'minions-anthropic', nonEmpty);
-  const account = await ask('claudeAuth.keychainAccount', 'Keychain item account', process.env.USER ?? 'minions', nonEmpty);
-  return { method: 'api-key', source: { type, service, account }, ...withEnv };
+  return { config: validateConfig(cfg, 'wizard answers'), notes, asked };
 }

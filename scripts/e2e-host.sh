@@ -13,7 +13,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/minions-e2e-host.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
 # A minions worker or coordinator session carries its live install's host-runtime markers; start without them.
 unset ${!MINIONS_@} CLAUDE_CONFIG_DIR CLAUDECODE
-# A space in the data root exercises quoting in shims, apiKeyHelper and the git credential helper.
+# A space in the data root exercises quoting in shims and the git credential helper.
 export MINIONS_HOME="$WORK/home dir"
 PREFIX="$WORK/prefix"
 TOOLS="$WORK/tools"
@@ -216,16 +216,6 @@ RID="$("$SHIM" settings requests add upgrade --reason "self-update" --json | jso
 "$M" upgrade --json >/dev/null 2>&1
 expect_eq "$("$SHIM" settings requests --all --json | json "d.data.requests.find(r=>r.id==='$RID').status")" applied "upgrade request marked applied"
 "$M" down --json >/dev/null
-
-step "Claude key helper in host mode (fake key script; apiKeyHelper reads the 0600 file)"
-printf '#!/bin/sh\necho fake-e2e-host-key-0001\n' > "$WORK/bin/fake-key"; chmod +x "$WORK/bin/fake-key"
-"$M" auth set helper --yes --json -- "$WORK/bin/fake-key" >/dev/null
-"$M" start --no-attach --json >/dev/null 2>&1
-expect_eq "$(stat -f '%Lp' "$P/secrets/anthropic-api-key")" 600 "key file 0600"
-helper="$("$SHIM" coordinator --print-command --json | json 'JSON.parse(d.data.claude.args[d.data.claude.args.indexOf("--settings")+1]).apiKeyHelper')"
-expect_eq "$helper" "cat '$P/secrets/anthropic-api-key'" "apiKeyHelper quotes the host path"
-expect_eq "$(sh -c "$helper")" fake-e2e-host-key-0001 "apiKeyHelper prints the key"
-"$M" auth set login --yes --json >/dev/null
 
 step "uninstall"
 # runtime show/set checks dropped: the command family was removed by task-144.7 (host-only runtime).

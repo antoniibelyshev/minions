@@ -19,7 +19,6 @@ import { GENERAL_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
 import { defaults, shq } from '../helpers.js';
 
 const OAUTH = `sk-ant-oat01-${'A'.repeat(80)}`;
-const PROVISIONED_KEY = 'provisioned-key-0123456789abcdef';
 const COORD_SECRET = 'coordinator-env-secret-value';
 const TG = '123456:telegram-bot-token-value';
 const TEMPLATE_HOOKS = join(import.meta.dirname, '..', '..', 'templates', 'plugin', 'hooks', 'hooks.json');
@@ -57,8 +56,8 @@ afterEach(() => {
   if (savedRuntime === undefined) delete process.env.MINIONS_RUNTIME; else process.env.MINIONS_RUNTIME = savedRuntime;
 });
 
-const deps = (method: SessionCommandDeps['method'], extra: Partial<SessionCommandDeps> = {}): SessionCommandDeps =>
-  ({ method, paths, env, host: null, hostRuntime: false, ...extra });
+const deps = (extra: Partial<SessionCommandDeps> = {}): SessionCommandDeps =>
+  ({ paths, env, host: null, hostRuntime: false, ...extra });
 const valueOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
 const mode = (p: string) => statSync(p).mode & 0o777;
 
@@ -126,7 +125,7 @@ describe('session keys', () => {
 describe('buildSessionCommand', () => {
   it('argv, env and settings carry no Telegram token, plugin, channel or tools, and no secret in argv', async () => {
     writeFileSync(paths.claudeHeadlessTokenFile, `${OAUTH}\n`, { mode: 0o600 });
-    const l = await buildSessionCommand(defaults(), 'task:task-57.8', deps('login'));
+    const l = await buildSessionCommand(defaults(), 'task:task-57.8', deps());
 
     // argv: resident stream-json, the minions plugin, strict MCP, no channel, nothing secret.
     expect(l.args.slice(0, 6)).toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']);
@@ -164,24 +163,21 @@ describe('buildSessionCommand', () => {
     expect(existsSync(join(root, 'claude-ran'))).toBe(false); // nothing was started
   });
 
-  it('key methods: the apiKeyHelper reads the key file; the key itself is nowhere', async () => {
-    writeFileSync(paths.apiKeyFile, PROVISIONED_KEY, { mode: 0o600 });
-    const l = await buildSessionCommand(defaults(), 'general', deps('api-key'));
-    expect(l.flagSettings.apiKeyHelper).toContain(paths.apiKeyFile);
-    expect(l.userSettings.apiKeyHelper).toContain(paths.apiKeyFile);
-    expect(l.env).toMatchObject({ CLAUDE_CODE_API_KEY_HELPER_TTL_MS: '300000', MINIONS_SESSION: 'general' });
+  it('the general session has its own note, no channel and no apiKeyHelper', async () => {
+    writeFileSync(paths.claudeHeadlessTokenFile, OAUTH, { mode: 0o600 });
+    const l = await buildSessionCommand(defaults(), 'general', deps());
+    for (const s of [l.flagSettings, l.userSettings]) expect(s).not.toHaveProperty('apiKeyHelper');
+    expect(l.env).toMatchObject({ MINIONS_SESSION: 'general' });
     // The general session's note (phase 8), never the task note; no channel.
     expect(valueOf(l.args, '--append-system-prompt')).toBe('session prompt\n' + GENERAL_SESSION_NOTE);
     expect(l.args).not.toContain('--channels');
     expect(l.flagSettings).not.toHaveProperty('enabledPlugins');
     expect(Object.keys(l.env).filter((k) => k.startsWith('TELEGRAM_'))).toEqual([]);
-    expect(l.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-    expect(JSON.stringify([l.args, l.env, l.flagSettings, l.userSettings])).not.toContain(PROVISIONED_KEY);
   });
 
   it('uses a persistent fresh config dir per key, 0700 at every level, kept across builds', async () => {
     writeFileSync(paths.claudeHeadlessTokenFile, OAUTH, { mode: 0o600 });
-    const first = await buildSessionCommand(defaults(), 'task:task-57', deps('login'));
+    const first = await buildSessionCommand(defaults(), 'task:task-57', deps());
     expect(first.configDir).toBe(sessionConfigDir(paths, 'task:task-57'));
     expect(first.configDir).toBe(join(paths.state, 'run', 'sessions', 'task:task-57', 'config'));
     for (const d of [join(paths.state, 'run', 'sessions'), join(paths.state, 'run', 'sessions', 'task:task-57'), first.configDir]) expect(mode(d), d).toBe(0o700);
@@ -190,11 +186,11 @@ describe('buildSessionCommand', () => {
     // A transcript written by the session survives the next wake's build (so --resume finds it).
     mkdirSync(join(first.configDir, 'projects'));
     writeFileSync(join(first.configDir, 'projects', 's1.jsonl'), '{}\n');
-    const again = await buildSessionCommand(defaults(), 'task:task-57', deps('login', { resume: '0f9e5c1a-1111-2222-3333-444455556666' }));
+    const again = await buildSessionCommand(defaults(), 'task:task-57', deps({ resume: '0f9e5c1a-1111-2222-3333-444455556666' }));
     expect(again.configDir).toBe(first.configDir);
     expect(existsSync(join(first.configDir, 'projects', 's1.jsonl'))).toBe(true);
     expect(valueOf(again.args, '--resume')).toBe('0f9e5c1a-1111-2222-3333-444455556666');
-    expect((await failure(buildSessionCommand(defaults(), 'task:task-57', deps('login', { resume: '--channels' })))).code).toBe('INVALID_CONFIG');
+    expect((await failure(buildSessionCommand(defaults(), 'task:task-57', deps({ resume: '--channels' })))).code).toBe('INVALID_CONFIG');
     expect(existsSync(env.CLAUDE_CONFIG_DIR!)).toBe(false); // the coordinator's config is never written
   });
 
@@ -202,20 +198,20 @@ describe('buildSessionCommand', () => {
     writeFileSync(paths.claudeHeadlessTokenFile, OAUTH, { mode: 0o600 });
     const cfg = defaults();
     const withModel: MinionsConfig = validateConfig({ ...cfg, models: { ...cfg.models, coordinator: cfg.models.allowed[0] } });
-    const l = await buildSessionCommand(withModel, 'general', deps('login'));
+    const l = await buildSessionCommand(withModel, 'general', deps());
     expect(valueOf(l.args, '--model')).toBe(cfg.models.allowed[0]);
   });
 
   it('passes the owner\'s bypassPermissions through; refuses a missing credential', async () => {
     const bypass: MinionsConfig = { ...defaults(), coordinator: { permissionMode: 'bypassPermissions' } };
     writeFileSync(paths.claudeHeadlessTokenFile, OAUTH, { mode: 0o600 });
-    const l = await buildSessionCommand(bypass, 'general', deps('login'));
+    const l = await buildSessionCommand(bypass, 'general', deps());
     expect(valueOf(l.args, '--permission-mode')).toBe('bypassPermissions');
     expect(l.userSettings).toMatchObject({ permissions: {} });
     expect(l.flagSettings.permissions).not.toHaveProperty('disableBypassPermissionsMode');
     rmSync(join(paths.state, 'run', 'sessions'), { recursive: true, force: true });
     rmSync(paths.claudeHeadlessTokenFile);
-    expect((await failure(buildSessionCommand(defaults(), 'general', deps('login')))).code).toBe('AUTH_REQUIRED');
+    expect((await failure(buildSessionCommand(defaults(), 'general', deps()))).code).toBe('AUTH_REQUIRED');
     expect(existsSync(join(paths.state, 'run', 'sessions'))).toBe(false);
   });
 });
@@ -244,11 +240,11 @@ describe('hook commands never exec from a noexec /tmp (U1)', () => {
 
   it('buildSessionCommand refuses a plugin whose hooks exec from /tmp, and moves a /tmp TMPDIR to the scratch root', async () => {
     writeFileSync(paths.claudeHeadlessTokenFile, OAUTH, { mode: 0o600 });
-    const ok = await buildSessionCommand(defaults(), 'general', deps('login'));
+    const ok = await buildSessionCommand(defaults(), 'general', deps());
     expect(ok.env.TMPDIR).toBe(paths.tmp);
     // A TMPDIR off /tmp is kept (not checkable when the test root itself is under /tmp, as in Linux CI).
-    if (!/^\/tmp(\/|$)/.test(root)) expect((await buildSessionCommand(defaults(), 'general', deps('login', { env: { ...env, TMPDIR: join(root, 'scratch', 'x') } }))).env.TMPDIR).toBe(join(root, 'scratch', 'x'));
+    if (!/^\/tmp(\/|$)/.test(root)) expect((await buildSessionCommand(defaults(), 'general', deps({ env: { ...env, TMPDIR: join(root, 'scratch', 'x') } }))).env.TMPDIR).toBe(join(root, 'scratch', 'x'));
     writeFileSync(join(paths.pluginDir, 'hooks', 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: '/tmp/probe/stop.sh' }] }] } }));
-    expect((await failure(buildSessionCommand(defaults(), 'general', deps('login')))).code).toBe('POLICY_DENIED');
+    expect((await failure(buildSessionCommand(defaults(), 'general', deps()))).code).toBe('POLICY_DENIED');
   });
 });

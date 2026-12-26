@@ -6,7 +6,7 @@ import { RuntimeDb } from '../../src/runtime/db.js';
 import { stopHook } from '../../src/runtime/hooks.js';
 import { Scheduler } from '../../src/runtime/scheduler.js';
 import {
-  billingOf, budgetNotice, currentBudget, parseBudget, parseTokens, recordLeaseUsage, setBudget, spendReport, usdPerMTok,
+  budgetNotice, currentBudget, parseBudget, parseTokens, recordLeaseUsage, setBudget, spendReport, usdPerMTok,
 } from '../../src/runtime/spend.js';
 import { commitFile, makeEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
@@ -17,9 +17,9 @@ const errOf = async (p: Promise<unknown>) => {
   throw new Error('expected a rejection');
 };
 
-/** A scheduler over the same state with a chosen billing and clock. */
-const schedWith = (env: Env, o: { billing?: 'api-key' | 'subscription'; now?: () => Date } = {}) =>
-  new Scheduler({ db: env.db, backlog: env.backlog, config: env.config, layout: env.layout, billing: o.billing ?? 'subscription', now: o.now });
+/** A scheduler over the same state with a chosen clock. */
+const schedWith = (env: Env, o: { now?: () => Date } = {}) =>
+  new Scheduler({ db: env.db, backlog: env.backlog, config: env.config, layout: env.layout, now: o.now });
 
 async function engineerRecord(env: Env, sched: Scheduler, id: string, usage?: { tokens: number; model?: string }) {
   const brief = await sched.claim(id, 'engineer');
@@ -56,11 +56,7 @@ describe('budget and token parsing', () => {
     }
   });
 
-  it('billing follows MINIONS_AUTH_METHOD; prices are per model family', () => {
-    expect(billingOf({ MINIONS_AUTH_METHOD: 'api-key' })).toBe('api-key');
-    expect(billingOf({ MINIONS_AUTH_METHOD: 'helper' })).toBe('api-key');
-    expect(billingOf({ MINIONS_AUTH_METHOD: 'login' })).toBe('subscription');
-    expect(billingOf({})).toBe('subscription');
+  it('prices are per model family', () => {
     expect(usdPerMTok('sonnet')).toBe(3);
     expect(usdPerMTok('claude-opus-4-5')).toBe(5);
     expect(usdPerMTok('claude-opus-4-1-20250805')).toBe(15);
@@ -84,25 +80,22 @@ describe('durable usage tally', () => {
 
     // A coordinator restart: a fresh connection to the same database file sees the same tally.
     const reopened = new RuntimeDb(env.db.path);
-    const s = spendReport({ db: reopened, billing: 'subscription' });
+    const s = spendReport({ db: reopened });
     expect(s.total.tokens).toBe(155947);
     expect(s.total.attempts).toBe(2);
     expect(s.today.tokens).toBe(155947);
-    expect(s.total.estimatedUsd).toBeUndefined(); // subscription: tokens only
+    expect(s.total.estimatedUsd).toBe(0.41); // sonnet's rate; an unknown model counts tokens only
     expect(s.notes.join(' ')).toMatch(/remaining plan quota .* not visible/);
     expect(s.perTask).toEqual([
-      { taskId: 'task-1', tokens: 135947, attempts: 1 },
-      { taskId: 'task-2', tokens: 20000, attempts: 1 },
+      { taskId: 'task-1', tokens: 135947, attempts: 1, estimatedUsd: 0.41 },
+      { taskId: 'task-2', tokens: 20000, attempts: 1, estimatedUsd: 0 },
     ]);
     reopened.close();
 
-    // Billing is read from the environment: pin it so a host's MINIONS_AUTH_METHOD cannot change the line.
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'subscription');
-    let status;
-    try { status = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog }); } finally { vi.unstubAllEnvs(); }
+    const status = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog });
     expect(status.spend?.total.tokens).toBe(155947);
     expect(status.spend?.budget).toBeNull();
-    expect(humanStatus(status)).toMatch(/spend \(subscription\): total 155,947 tokens, 2 attempt\(s\)/);
+    expect(humanStatus(status)).toMatch(/spend: total 155,947 tokens, ~\$0\.\d\d est\., 2 attempt\(s\)/);
   });
 
   it('a correction replaces the earlier cumulative figure instead of double-counting', async () => {
@@ -113,12 +106,12 @@ describe('durable usage tally', () => {
     const head = commitFile(brief.worktree, 'a.txt', 'x');
     const bad = await sched.record(brief.leaseId, result({ branch: brief.branch, headSha: '0'.repeat(40) }), { usage: { tokens: 100_000 } });
     expect(bad.valid).toBe(false);
-    expect(spendReport({ db: env.db, billing: 'subscription' }).total.tokens).toBe(100_000); // kept even when rejected
+    expect(spendReport({ db: env.db }).total.tokens).toBe(100_000); // kept even when rejected
     const ok = await sched.record(brief.leaseId, result({ branch: brief.branch, headSha: head }), { correction: true, usage: { tokens: 130_000 } });
     expect(ok.valid).toBe(true);
-    const s = spendReport({ db: env.db, billing: 'subscription' });
+    const s = spendReport({ db: env.db });
     expect(s.total.tokens).toBe(130_000);
-    expect(s.perTask).toEqual([{ taskId: 'task-1', tokens: 130_000, attempts: 1 }]);
+    expect(s.perTask).toEqual([{ taskId: 'task-1', tokens: 130_000, attempts: 1, estimatedUsd: 0 }]);
   });
 
   it('falls back to the result usage block when no --usage is given; --usage wins over it', async () => {
@@ -134,7 +127,7 @@ describe('durable usage tally', () => {
     const h2 = commitFile(b2.worktree, 'b.txt', 'y');
     const r2 = await sched.record(b2.leaseId, result({ branch: b2.branch, headSha: h2, usage: { totalTokens: 9 } }), { usage: { tokens: 7000 } });
     expect(r2.usage).toEqual({ tokens: 7000, model: null, source: 'record' });
-    expect(spendReport({ db: env.db, billing: 'subscription' }).total.tokens).toBe(8500);
+    expect(spendReport({ db: env.db }).total.tokens).toBe(8500);
   });
 
   it('runner-measured usage is not replaced by a hand-written result usage block on record (task-14.16)', async () => {
@@ -148,13 +141,13 @@ describe('durable usage tally', () => {
     const h1 = commitFile(b1.worktree, 'a.txt', 'x');
     const r1 = await sched.record(b1.leaseId, result({ branch: b1.branch, headSha: h1, usage: { totalTokens: 10, model: 'haiku' } }));
     expect(r1.usage).toEqual({ tokens: 42_000, model: 'gpt-5', source: 'runner' });
-    expect(spendReport({ db: env.db, billing: 'subscription' }).total.tokens).toBe(42_000);
+    expect(spendReport({ db: env.db }).total.tokens).toBe(42_000);
     // No measured figure: the result usage block still fills in.
     const b2 = await sched.claim('task-2', 'engineer');
     const h2 = commitFile(b2.worktree, 'b.txt', 'y');
     const r2 = await sched.record(b2.leaseId, result({ branch: b2.branch, headSha: h2, usage: { totalTokens: 900, model: 'opus' } }));
     expect(r2.usage).toEqual({ tokens: 900, model: 'opus', source: 'result' });
-    expect(spendReport({ db: env.db, billing: 'subscription' }).total.tokens).toBe(42_900);
+    expect(spendReport({ db: env.db }).total.tokens).toBe(42_900);
   });
 
   it('a coordinator --usage still overrides a runner figure; the latest figure per lease counts once', async () => {
@@ -166,7 +159,7 @@ describe('durable usage tally', () => {
     const h3 = commitFile(b3.worktree, 'c.txt', 'z');
     const r3 = await sched.record(b3.leaseId, result({ branch: b3.branch, headSha: h3, usage: { totalTokens: 10 } }), { usage: { tokens: 5000 } });
     expect(r3.usage).toEqual({ tokens: 5000, model: null, source: 'record' });
-    expect(spendReport({ db: env.db, billing: 'subscription' }).total.tokens).toBe(5000);
+    expect(spendReport({ db: env.db }).total.tokens).toBe(5000);
   });
 
   it('release records usage; a figure added after the record (work spend --lease) replaces it; the coordinator session counts', async () => {
@@ -195,19 +188,18 @@ describe('durable usage tally', () => {
     recordLeaseUsage(env.db, brief.leaseId, { tokens: 1000, source: 'record' });
     env.db.exec("UPDATE events SET at = '2000-01-01T10:00:00.000Z' WHERE kind = 'usage'");
     recordLeaseUsage(env.db, brief.leaseId, { tokens: 1600, source: 'manual' });
-    const s = spendReport({ db: env.db, billing: 'subscription' });
+    const s = spendReport({ db: env.db });
     expect(s.total.tokens).toBe(1600);
     expect(s.today.tokens).toBe(600);
   });
 
-  it('API-key billing adds a rough USD estimate per model', async () => {
+  it('the USD figure is a rough estimate at API prices per model, never a bill', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1' });
-    await engineerRecord(env, schedWith(env, { billing: 'api-key' }), 'task-1', { tokens: 2_000_000, model: 'sonnet' });
-    const s = spendReport({ db: env.db, billing: 'api-key', config: env.config });
-    expect(s.billing).toBe('api-key');
+    await engineerRecord(env, schedWith(env), 'task-1', { tokens: 2_000_000, model: 'sonnet' });
+    const s = spendReport({ db: env.db, config: env.config });
     expect(s.total.estimatedUsd).toBe(6);
-    expect(s.notes.join(' ')).toMatch(/rough estimate.*Console usage page/);
+    expect(s.notes.join(' ')).toMatch(/rough estimate at API prices, never a bill/);
   });
 });
 
@@ -216,7 +208,7 @@ describe('owner budget', () => {
     const env = makeEnv((c) => { c.execution.maxActiveTasks = 5; c.execution.maxEngineers = 5; });
     for (const id of ['task-1', 'task-2', 'task-3', 'task-4', 'task-5']) env.backlog.add({ id });
     const sched = schedWith(env);
-    expect(setBudget({ db: env.db, billing: 'subscription' }, '100k tokens', 'owner')?.percent).toBe(0);
+    expect(setBudget({ db: env.db }, '100k tokens', 'owner')?.percent).toBe(0);
 
     const running = await sched.claim('task-5', 'engineer'); // started before the limit
 
@@ -262,7 +254,7 @@ describe('owner budget', () => {
     const env = makeEnv((c) => { c.execution.maxActiveTasks = 5; c.execution.maxEngineers = 5; });
     for (const id of ['task-1', 'task-2', 'task-3']) env.backlog.add({ id });
     const sched = schedWith(env);
-    setBudget({ db: env.db, billing: 'subscription' }, '2 attempts');
+    setBudget({ db: env.db }, '2 attempts');
     await sched.claim('task-1', 'engineer');
     await sched.claim('task-2', 'engineer');
     expect((await errOf(sched.claim('task-3', 'engineer'))).message).toMatch(/Budget reached: 2 attempt\(s\) of 2 attempt\(s\)/);
@@ -274,7 +266,7 @@ describe('owner budget', () => {
     env.backlog.add({ id: 'task-2' });
     let now = new Date();
     const sched = schedWith(env, { now: () => now });
-    setBudget({ db: env.db, billing: 'subscription', now }, '10k tokens per day');
+    setBudget({ db: env.db, now }, '10k tokens per day');
     const r = (await engineerRecord(env, sched, 'task-1', { tokens: 12_000 })).r;
     expect(r.budget).toMatchObject({ crossed: 100, exhausted: true, period: 'day' });
     expect((await errOf(sched.claim('task-2', 'engineer'))).code).toBe('POLICY_DENIED');
@@ -284,16 +276,10 @@ describe('owner budget', () => {
     await sched.claim('task-2', 'engineer');
   });
 
-  it('a USD budget needs API-key billing and compares the estimate', async () => {
+  it('a USD budget is refused: USD is only an estimate', () => {
     const env = makeEnv();
-    env.backlog.add({ id: 'task-1' });
-    env.backlog.add({ id: 'task-2' });
-    expect(() => setBudget({ db: env.db, billing: 'subscription' }, '$50')).toThrow(/needs API-key billing/);
-    const sched = schedWith(env, { billing: 'api-key' });
-    setBudget({ db: env.db, billing: 'api-key', config: env.config }, '$5');
-    const r = (await engineerRecord(env, sched, 'task-1', { tokens: 2_000_000, model: 'sonnet' })).r;
-    expect(r.budget).toMatchObject({ unit: 'usd', used: 6, exhausted: true });
-    expect((await errOf(sched.claim('task-2', 'engineer'))).message).toMatch(/\$6\.00 \(estimated\) of \$5\.00 \(estimated\)/);
+    expect(() => setBudget({ db: env.db }, '$50')).toThrow(/only an estimate at API prices/);
+    expect(currentBudget({ db: env.db })).toBeNull();
   });
 });
 

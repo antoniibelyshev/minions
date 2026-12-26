@@ -442,7 +442,7 @@ describe('a session started through buildSessionCommand', { timeout: 30_000 }, (
     mkdirSync(join(root, 'scratch'));
     const paths = runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: s.state, MINIONS_WORKSPACE: join(root, 'ws'),
       MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') });
-    writeFileSync(paths.apiKeyFile, 'provisioned-key-0123456789abcdef', { mode: 0o600 });
+    writeFileSync(paths.claudeHeadlessTokenFile, `sk-ant-oat01-${'A'.repeat(80)}`, { mode: 0o600 });
     mkdirSync(paths.repo, { recursive: true }); // the session's cwd
     const env = {
       PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: '/tmp', CLAUDE_CONFIG_DIR: join(root, 'coordinator-home'),
@@ -452,7 +452,7 @@ describe('a session started through buildSessionCommand', { timeout: 30_000 }, (
     const key = uniq('real');
     s.open(key);
     enqueueInbox(s.db, key, 'router', 'hello');
-    const launch: SessionLauncher = (c, k, o) => buildSessionCommand(c, k, { method: 'api-key', paths, env, host: null, hostRuntime: false, ...(o.resume ? { resume: o.resume } : {}) });
+    const launch: SessionLauncher = (c, k, o) => buildSessionCommand(c, k, { paths, env, host: null, hostRuntime: false, ...(o.resume ? { resume: o.resume } : {}) });
     const sup = start(s, { launch });
     await until('message', () => events(s.log).some((e) => e.text?.startsWith('hello'))).catch((e: Error) => { throw new Error(`${e.message}\n${sup.lines.join('\n')}`); });
     const ev = events(s.log).find((e) => e.ev === 'start')!;

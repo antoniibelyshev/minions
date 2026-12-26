@@ -5,7 +5,6 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, sy
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 import type { RunResult } from '../../src/core/exec.js';
-import { writeKeyFile } from '../../src/host/auth.js';
 import { authPlan } from '../../src/host/auth-cli.js';
 import * as C from '../../src/host/credentials.js';
 import { projectPaths } from '../../src/core/paths.js';
@@ -77,20 +76,19 @@ describe('an OpenAI key an earlier minions stored', () => {
 describe('secrets directory modes', () => {
   const mode = (p: string) => statSync(p).mode & 0o777;
 
-  it('dir 0700, token and key files 0600', async () => {
+  it('dir 0700, token file 0600', async () => {
     const repo = makeRepo(env.root);
     await C.provisionClaudeHeadlessToken({ projectId: ID, token: 'sk-ant-oat01-' + 'a'.repeat(30), repoPath: repo });
     const p = projectPaths(ID);
     await C.materializeSecrets(ID);
-    await writeKeyFile(ID, 'sk-test');
     expect(mode(p.secretsDir)).toBe(0o700);
     expect(mode(p.claudeHeadlessTokenFile)).toBe(0o600);
-    expect(mode(p.apiKeyFile)).toBe(0o600);
   });
 
   it('narrows a dir and files an earlier minions widened (0750/0640) back to owner-only; symlinks are left alone', async () => {
     const p = projectPaths(ID);
-    await writeKeyFile(ID, 'sk-test');
+    await prepareSecretsDir(p.secretsDir);
+    writeFileSync(p.apiKeyFile, 'sk-test');
     chmodSync(p.secretsDir, 0o750);
     chmodSync(p.apiKeyFile, 0o640);
     const outside = `${env.root}/outside`;
@@ -103,9 +101,8 @@ describe('secrets directory modes', () => {
     expect(mode(outside)).toBe(0o644); // never followed
   });
 
-  it('auth plan shows the key file mode 0600', () => {
-    const key = { method: 'api-key' as const, source: { type: 'env' as const, name: 'MY_KEY' } };
-    expect(authPlan(key, ID).writes.at(-1)).toMatch(/\(0600\)$/);
+  it('auth plan shows the token file mode 0600', () => {
+    expect(authPlan({ method: 'login' }, ID, 'store').writes.at(-1)).toMatch(/\(0600\)$/);
   });
 });
 

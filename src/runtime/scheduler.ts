@@ -21,7 +21,7 @@ import { removeLeaseFiles, type HandoffPaths } from './handoff.js';
 import { sessionScope } from './session-scope.js';
 import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
-import { assertBudgetAllowsStart, billingOf, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type Billing, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
+import { assertBudgetAllowsStart, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
 import { gateGit } from './git-hardening.js';
 import type { MergeTreeResult } from './isolated-git.js';
 import { briefMaturity, maturityReport, type MaturityReport } from './maturity.js';
@@ -57,8 +57,6 @@ export interface SchedulerDeps {
   approvalPublicKeyFile?: string;
   /** Clock of the spend tally (tests). */
   now?: () => Date;
-  /** API-key billing or a Claude subscription (default: MINIONS_AUTH_METHOD); only units and wording differ. */
-  billing?: Billing;
   /** Harness phase rules (docs/design/agent-runtimes.md D9); default CURRENT_PHASE. Tests inject later phases. */
   phase?: PhaseRules;
   /**
@@ -321,14 +319,12 @@ export class Scheduler {
     this.now = deps.now ?? (() => new Date());
     this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now(), teamRecord(this.db)));
     this.depsLinker = deps.linkDeps;
-    this.billing = deps.billing ?? billingOf();
     this.phase = deps.phase ?? CURRENT_PHASE;
   }
 
   private readonly phase: PhaseRules;
 
-  private readonly billing: Billing;
-  spendContext(): SpendContext { return { db: this.db, billing: this.billing, config: this.config, now: this.now() }; }
+  spendContext(): SpendContext { return { db: this.db, config: this.config, now: this.now() }; }
 
   /**
    * Stores the lease's token total: the coordinator's --usage, else the result's usage block. Recorded

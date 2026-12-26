@@ -385,24 +385,21 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
   });
 
   it('a task at its per-task spend cap is still verified; its reviewer waits and the owner is told once', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      // 3M sonnet tokens: ~$9 at the input rate, over the $5 cap.
-      const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: 5 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp);
-      await disp.pass(); await disp.settled();
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
-      expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
-      const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
-      expect(notices.map((n) => [n.key, n.taskId])).toEqual([['budget-cap:task:task-1:5', 'task-1']]);
-      expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: ~\$9\.00 of \$5 \(estimated\)\. Its reviewer stage waits/);
-      env.config.budgets = { dailyUsd: null, taskUsd: 20 }; // the owner's /budget task 20
-      await drive(disp);
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
-      expect(v.runs).toHaveLength(1);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    // 3M tokens, over the 2M cap.
+    const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: null, taskTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    await disp.pass(); await disp.settled();
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
+    expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
+    const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
+    expect(notices.map((n) => [n.key, n.taskId])).toEqual([['budget-cap:task:task-1:tokens:2000000', 'task-1']]);
+    expect(notices[0]!.text).toMatch(/^task-1 reached the per-task spend cap: 3M of 2M tokens\. Its reviewer stage waits/);
+    env.config.budgets = { dailyUsd: null, taskUsd: null, taskTokens: 20_000_000 }; // the owner's /budget task 20M
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+    expect(v.runs).toHaveLength(1);
   });
 
   it('per-task token cap on a subscription: the stage waits, the owner is told and the task is held for the coordinator once', async () => {
@@ -463,39 +460,33 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
   });
 
   it('at the daily cap: nothing starts, a stage waiting for verification is still verified, one notice per day', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: 5, taskUsd: null }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp);
-      await disp.pass(); await disp.settled();
-      expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
-      expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
-      const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
-      expect(notices.map((n) => n.key)).toEqual([expect.stringMatching(/^budget-cap:day:\d{4}-\d{2}-\d{2}:5$/)]);
-      expect(notices[0]!.text).toMatch(/^Daily spend cap reached: ~\$9\.00 of \$5 \(estimated\) today .*Raise it with \/budget day \$<amount> \(or off\)\.$/);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    const { env, disp, launches } = setup(approve, (c) => { unit(c); c.budgets = { dailyUsd: null, taskUsd: null, dailyTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    await disp.pass(); await disp.settled();
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer']);
+    expect(v.runs.map((r) => r.key)).toEqual(['task-1']);
+    const notices = pending(env.db, { includeWaiting: true }).filter((n) => n.key.startsWith('budget-cap:'));
+    expect(notices.map((n) => n.key)).toEqual([expect.stringMatching(/^budget-cap:day:\d{4}-\d{2}-\d{2}:tokens:2000000$/)]);
+    expect(notices[0]!.text).toMatch(/^Daily spend cap reached: 3M of 2M tokens today .*Raise it with e\.g\. \/budget day 4M \(or off\)\.$/);
   });
 
   it('at the daily cap: a gate stage behind a blocked dependency is not verified', async () => {
-    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
-    try {
-      const v = verifier();
-      const { env, disp } = setup(approve, (c) => { unit(c); c.workflows = { ...c.workflows, review: ['reviewer'] }; c.budgets = { dailyUsd: 5, taskUsd: null }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
-      env.backlog.add({ id: 'task-1' });
-      await drive(disp); // reaches the cap
-      v.runs.length = 0;
-      env.backlog.add({ id: 'task-2', status: 'blocked' });
-      env.backlog.add({ id: 'task-3', workflow: 'review', branch: env.db.leases({ taskId: 'task-1', all: true })[0]!.branch, dependencies: ['task-2'] });
-      const pass = async () => { const r = await disp.pass(); await disp.settled(); return r; };
-      expect((await pass()).blocked).toMatch(/^Daily spend cap reached/);
-      expect(v.runs).toEqual([]);
-      // The same stage is verified once only the cap holds it.
-      await env.backlog.closeTask('task-2', 'done');
-      await pass();
-      expect(v.runs.map((r) => r.key)).toEqual(['task-3']);
-    } finally { vi.unstubAllEnvs(); }
+    const v = verifier();
+    const { env, disp } = setup(approve, (c) => { unit(c); c.workflows = { ...c.workflows, review: ['reviewer'] }; c.budgets = { dailyUsd: null, taskUsd: null, dailyTokens: 2_000_000 }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp); // reaches the cap
+    v.runs.length = 0;
+    env.backlog.add({ id: 'task-2', status: 'blocked' });
+    env.backlog.add({ id: 'task-3', workflow: 'review', branch: env.db.leases({ taskId: 'task-1', all: true })[0]!.branch, dependencies: ['task-2'] });
+    const pass = async () => { const r = await disp.pass(); await disp.settled(); return r; };
+    expect((await pass()).blocked).toMatch(/^Daily spend cap reached/);
+    expect(v.runs).toEqual([]);
+    // The same stage is verified once only the cap holds it.
+    await env.backlog.closeTask('task-2', 'done');
+    await pass();
+    expect(v.runs.map((r) => r.key)).toEqual(['task-3']);
   });
 
   it('red: back to the engineer as a counted repair with the failing command and output tail in its brief', async () => {
@@ -807,7 +798,7 @@ describe('headless worker plumbing', () => {
 
   it('the worker env carries the lease marker and never the coordinator\'s Telegram or credentials', () => {
     const env = workerEnv({ PATH: '/bin', TELEGRAM_BOT_TOKEN: 'x', GH_TOKEN: 'y', ANTHROPIC_API_KEY: 'z', MINIONS_SESSION: 'general', SECRET_THING: 's' }, '/state/run/dispatch/config/lease-1',
-      { method: 'login', envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'tok', source: 'f' }, { leaseId: 'lease-1', role: 'engineer', tmp: '/tmp/x', scratchDir: '/scratch/lease-1' });
+      { envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'tok', source: 'f' }, { leaseId: 'lease-1', role: 'engineer', tmp: '/tmp/x', scratchDir: '/scratch/lease-1' });
     expect(env).toMatchObject({ PATH: '/bin', MINIONS_WORKER_LEASE: 'lease-1', MINIONS_WORKER_ROLE: 'engineer', CLAUDE_CODE_OAUTH_TOKEN: 'tok', TMPDIR: '/scratch/lease-1', CLAUDE_CONFIG_DIR: '/state/run/dispatch/config/lease-1' });
     for (const k of ['TELEGRAM_BOT_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'MINIONS_SESSION', 'SECRET_THING']) expect(env).not.toHaveProperty(k);
   });

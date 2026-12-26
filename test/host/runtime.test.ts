@@ -133,8 +133,8 @@ describe('host runtime coordinator settings', () => {
   const h = { home: '/Users/u', workspace: '/m/host/workspace', state: '/m/host/state', secretsDir: '/m/My Proj/secrets', credentialsDir: '/m/credentials', projectDir: '/m/proj', checkout: ownerCheckout() };
 
   it('adds the sandbox (sandboxed commands run without a prompt) and credential denies; bypass off by default; container settings are unchanged', () => {
-    const s = coordinatorSettings(defaults(), { auth: 'api-key', host: h, paths: { apiKeyFile: '/m/My Proj/secrets/anthropic-api-key' } }) as {
-      permissions: { deny: string[]; disableBypassPermissionsMode: string }; sandbox: Record<string, unknown>; apiKeyHelper: string };
+    const s = coordinatorSettings(defaults(), { host: h }) as {
+      permissions: { deny: string[]; disableBypassPermissionsMode: string }; sandbox: Record<string, unknown> };
     expect(s.permissions.disableBypassPermissionsMode).toBe('disable');
     expect(s.sandbox).toMatchObject({ enabled: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false, failIfUnavailable: true });
     expect((s.sandbox.filesystem as { allowWrite: string[] }).allowWrite).toEqual([h.workspace, h.state, ...ownerWritable(h.checkout)]);
@@ -145,17 +145,15 @@ describe('host runtime coordinator settings', () => {
     // no data root derivable from /m/proj: never deny `/` or the home directory
     expect(s.permissions.deny.some((d) => d.startsWith('Read(///'))).toBe(false);
     expect((s.sandbox.filesystem as { denyRead: string[] }).denyRead).not.toContain('/');
-    expect(s.apiKeyHelper).toBe("cat '/m/My Proj/secrets/anthropic-api-key'");
-    const c = coordinatorSettings(defaults(), { auth: 'api-key', host: null });
+    const c = coordinatorSettings(defaults(), { host: null });
     expect(c).not.toHaveProperty('sandbox');
-    expect(c.apiKeyHelper).toBe('cat /opt/minions/secrets/anthropic-api-key');
     expect(hostSettings(h).deny.some((d) => d.includes('bypass'))).toBe(false);
   });
 
   it('the owner\'s local choices: bypassPermissions keeps the deny rules; sandbox false drops only the sandbox', () => {
     type S = { permissions: { deny: string[]; disableBypassPermissionsMode?: string; blockReadsOutsideWorkingDirectories?: boolean }; sandbox?: unknown };
     const cfg = { ...defaults(), coordinator: { permissionMode: 'bypassPermissions' as const, sandbox: false } };
-    const s = coordinatorSettings(cfg, { auth: 'login', host: h }) as S;
+    const s = coordinatorSettings(cfg, { host: h }) as S;
     expect(s.permissions).not.toHaveProperty('disableBypassPermissionsMode');
     expect(s).not.toHaveProperty('sandbox');
     expect(s.permissions).not.toHaveProperty('blockReadsOutsideWorkingDirectories');

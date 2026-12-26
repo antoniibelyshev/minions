@@ -26,8 +26,8 @@ import { atomicWrite, ensureRealDir } from '../core/fsutil.js';
 import { CONTAINER } from '../core/paths.js';
 import { resolveOnPath } from '../host/auth.js';
 import {
-  coordinatorDisallowedTools, coordinatorSettings, effectivePermissionMode, hostPromptNote, readPrompt, runtimeAuthMethod,
-  type HostHardening, type RuntimeAuthMethod,
+  coordinatorDisallowedTools, coordinatorSettings, effectivePermissionMode, hostPromptNote, readPrompt,
+  type HostHardening,
 } from './coordinator.js';
 import { checkHeadlessArgs, credentialEnv, HEADLESS_DROP_ENV, prepareHeadlessCredential, type HeadlessCredential, type HeadlessLaunch, type ReadText } from './headless.js';
 import type { SessionKind } from './db.js';
@@ -71,7 +71,7 @@ export const sessionConfigDir = (paths: Pick<RuntimePaths, 'state'>, key: string
 
 /**
  * Creates (or reuses) the session's persistent config dir, every level 0700 and never a symlink, and (re)writes its
- * user settings (0600, atomically): the credential method may have changed since the last wake.
+ * user settings (0600, atomically): they may have changed since the last wake.
  */
 export async function ensureSessionConfigDir(paths: Pick<RuntimePaths, 'state'>, key: string, settings: Record<string, unknown>): Promise<string> {
   const dir = sessionDir(paths, key);
@@ -97,7 +97,7 @@ export const SESSION_ENV_ALLOW = [
   'CARGO_HOME', 'RUSTUP_HOME', 'GOPATH', 'UV_INSTALL_DIR', 'UV_TOOL_DIR', 'UV_TOOL_BIN_DIR', 'UV_PYTHON_INSTALL_DIR',
   // Runtime location and identity (never a worker marker such as MINIONS_ROLE or MINIONS_WORKER_LEASE).
   'MINIONS_RUNTIME', 'MINIONS_CONFIG', 'MINIONS_STATE_DIR', 'MINIONS_WORKSPACE', 'MINIONS_SECRETS_DIR', 'MINIONS_PLUGIN_DIR', 'MINIONS_SCRATCH_DIR',
-  'MINIONS_LOG_DIR', 'MINIONS_TMUX_SOCKET', 'MINIONS_AUTH_METHOD', 'MINIONS_HOME', 'MINIONS_PROJECT_ID', 'MINIONS_PROJECT_DIR',
+  'MINIONS_LOG_DIR', 'MINIONS_TMUX_SOCKET', 'MINIONS_HOME', 'MINIONS_PROJECT_ID', 'MINIONS_PROJECT_DIR',
   'MINIONS_CONTAINER_ROOT', 'MINIONS_CODEX_VERSION', 'MINIONS_BIN', 'MINIONS_BACKLOG_BIN',
 ] as const;
 /** Prefixes a session may inherit: locale, claudeAuth.env settings such as ANTHROPIC_BASE_URL (credentials stay dropped), and the shim's git settings (a checkout project). */
@@ -172,8 +172,6 @@ export function checkHookCommands(commands: readonly string[], o: { pluginDir: s
 // ---------------------------------------------------------------- the launch builder
 
 export interface SessionCommandDeps {
-  /** Default: MINIONS_AUTH_METHOD. */
-  method?: RuntimeAuthMethod;
   /** Default: runtimePaths(env). */
   paths?: RuntimePaths;
   /** The caller's environment (default process.env); only the allowlist passes. */
@@ -201,7 +199,7 @@ export interface SessionLaunch extends HeadlessLaunch {
   configDir: string;
   /** What `--settings` carries. */
   flagSettings: Record<string, unknown>;
-  /** settings.json of the config dir (credential helper only, never a secret). */
+  /** settings.json of the config dir (never a secret). */
   userSettings: Record<string, unknown>;
   /** How the credential reaches the child (no value). */
   credential: string;
@@ -221,17 +219,16 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
   const k = parseSessionKey(key);
   const env = deps.env ?? process.env;
   const paths = deps.paths ?? runtimePaths(env);
-  const method = deps.method ?? runtimeAuthMethod(env);
   const onHost = deps.hostRuntime ?? runtimeMode(env) === 'host-runtime';
   if (deps.resume !== undefined && !SESSION_ID.test(deps.resume)) throw new MinionsError('INVALID_CONFIG', 'Not a Claude session id for --resume.');
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
 
-  const plan = await prepareHeadlessCredential(method, paths, deps.readText);
+  const plan = await prepareHeadlessCredential(paths, deps.readText);
   // The owner's bypassPermissions: the session's own config dir must not disable it (coordinatorSettings below does otherwise).
   if (mode === 'bypassPermissions') plan.settings = { ...plan.settings, permissions: {} };
   const prompt = deps.prompt ?? await readPrompt(paths) + (onHost ? hostPromptNote(paths) : '') + (k.taskId ? TASK_SESSION_NOTE : k.kind === 'thread' ? THREAD_SESSION_NOTE : GENERAL_SESSION_NOTE);
   const flagSettings: Record<string, unknown> = {
-    ...coordinatorSettings(cfg, { telegram: false, auth: method, host: deps.host, paths }),
+    ...coordinatorSettings(cfg, { telegram: false, host: deps.host }),
   };
   checkHookCommands(hookCommands(flagSettings), { pluginDir: paths.pluginDir });
   checkHookCommands(hookCommands(await readPluginHooks(paths.pluginDir)), { pluginDir: paths.pluginDir });
@@ -243,7 +240,7 @@ export async function buildSessionCommand(cfg: MinionsConfig, key: string, deps:
     '--plugin-dir', paths.pluginDir,
     '--append-system-prompt', prompt,
     '--permission-mode', mode,
-    // Host runtime: no user/project/local settings (the credential helper is in --settings too) and the agents'
+    // Host runtime: no user/project/local settings and the agents'
     // clone and state as extra working dirs, as for the coordinator.
     ...(onHost ? ['--setting-sources=', '--add-dir', paths.workspace, paths.state] : []),
     '--strict-mcp-config',

@@ -38,7 +38,7 @@ import { HUB_CONSUMER, HUB_OWNER, HubTransport } from '../telegram/hub-gateway.j
 import { socketFetch, topicSender, type ProjectTopic } from '../telegram/topic.js';
 import type { Task } from '../backlog/types.js';
 import type { RuntimeDb, SessionRow } from './db.js';
-import { billingOf, parseTokens, sessionSpend, shortTokens, spendCaps, type Billing } from './spend.js';
+import { parseTokens, sessionSpend, shortTokens, spendCaps } from './spend.js';
 import { controlApply, controlSet, withControl } from './control.js';
 import { choiceOfVote } from './goal-blocks.js';
 import { adoptAck, adoptGoal, goalQuestionOf, markPollStopped, pollsToStop, proposalOfKey, recordPollVote } from './goal-intake.js';
@@ -84,7 +84,6 @@ export interface GatewayDeps {
   controlBase?: () => Promise<MinionsConfig>;
   /** Whether a Telegram user id is the paired owner (access.json allowFrom); without it `/budget` changes are refused. */
   isOwner?: (userId: string | undefined) => Promise<boolean>;
-  billing?: Billing;
   /** `/update`: starts the host's updater, or says what a running one does; the one-line reply. Omitted: unavailable. */
   startUpdate?: () => Promise<string>;
   /** Applies the owner's answer to a compute poll (`compute:<goal>:<fingerprint>`, Decision 18.2) before it is forwarded. */
@@ -297,7 +296,7 @@ export async function deliverDue(deps: GatewayDeps): Promise<{ sent: string[]; f
 
 export type BudgetCommand =
   | { kind: 'show' }
-  | { kind: 'set'; key: 'dailyUsd' | 'taskUsd'; usd: number | null }
+  | { kind: 'set'; key: 'dailyUsd' | 'taskUsd'; usd: number }
   | { kind: 'set-tokens'; key: 'dailyTokens' | 'taskTokens'; tokens: number }
   | { kind: 'off'; which: 'day' | 'task' }
   | { kind: 'usage'; why: string };
@@ -305,17 +304,17 @@ export type BudgetCommand =
 /** The gateway's own commands (never routed to a coordinator). */
 export const GATEWAY_COMMANDS: BotMenuCommand[] = [
   { command: 'sessions', description: 'open threads and their spend' },
-  { command: 'budget', description: 'spend vs caps; /budget day|task <amount|off> (on a subscription the amount needs a token unit: k/M/B or "tokens")' },
+  { command: 'budget', description: 'spend vs caps; /budget day|task <amount|off> (the amount needs a token unit: k/M/B or "tokens")' },
   { command: 'observe', description: 'file what you saw with the evidence (bare: the whole project) into the intake project' },
   { command: 'update', description: 'update minions: pull, build and upgrade every project on this machine' },
 ];
 
-export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <usd|tokens|off>, /budget task <usd|tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps). On a subscription the amount needs a token unit (k/M/B or "tokens"); USD caps are enforced with API-key billing only.';
+export const BUDGET_USAGE = 'Usage: /budget (show), /budget day <tokens|off>, /budget task <tokens|off> (tokens: 20M, 500k or 4000000 tokens; off clears both caps). An amount needs a token unit (k/M/B or "tokens"); USD caps are not enforced (USD is only an estimate at API prices).';
 
 /**
  * `/budget [day|task <amount|off>]`; null when the message is not a /budget command. An amount with a k/M/B suffix or
  * the word "tokens" is a token cap (`budgets.dailyTokens` / `taskTokens`); a plain or $ amount is USD (refused by
- * budgetReply on a subscription, where USD caps are not enforced); off clears both.
+ * budgetReply: USD caps are not enforced); off clears both.
  */
 export function parseBudgetCommand(text: string): BudgetCommand | null {
   const m = /^\/budget(?:@\w+)?(?:\s+(.*))?$/is.exec(text.trim());
@@ -346,14 +345,14 @@ const tokCapText = (n: number | null) => (n === null ? 'off' : `${shortTokens(n)
 /** Runs a /budget command and returns the reply. Changes need the paired owner and the control base. */
 export async function budgetReply(d: GatewayDeps, c: BudgetCommand, userId: string | undefined, now: Date): Promise<string> {
   if (c.kind === 'usage') return `${c.why}. ${BUDGET_USAGE}`;
-  if (c.kind === 'set' && c.usd !== null && (d.billing ?? billingOf()) !== 'api-key') {
+  if (c.kind === 'set') {
     // A small number was meant in millions; a large one (4000000) as plain tokens.
     const meant = c.usd < 10_000 ? `${c.usd}M` : `${c.usd} tokens`;
-    return `Nothing changed. Did you mean /budget ${c.key === 'dailyUsd' ? 'day' : 'task'} ${meant}${c.usd < 10_000 ? ' (tokens)' : ''}? USD caps are not enforced on a subscription. ${BUDGET_USAGE}`;
+    return `Nothing changed. Did you mean /budget ${c.key === 'dailyUsd' ? 'day' : 'task'} ${meant}${c.usd < 10_000 ? ' (tokens)' : ''}? ${BUDGET_USAGE}`;
   }
   if (!d.controlBase) return 'Budget caps are unavailable here (no runtime config).';
   const base = await d.controlBase();
-  if (c.kind === 'set' || c.kind === 'set-tokens' || c.kind === 'off') {
+  if (c.kind === 'set-tokens' || c.kind === 'off') {
     if (!d.isOwner || !(await d.isOwner(userId))) return 'Only the paired owner changes the budget.';
     const which = c.kind === 'off' ? c.which : c.key.startsWith('daily') ? 'day' : 'task';
     const label = which === 'day' ? 'Daily' : 'Per-task';
@@ -366,27 +365,25 @@ export async function budgetReply(d: GatewayDeps, c: BudgetCommand, userId: stri
       r = await controlApply(deps, { budgets: keys }, `owner: /budget ${which} off (Telegram)`);
       d.db.addEvent('budget-cap', null, { keys: Object.keys(keys).map((k) => `budgets.${k}`), off: true, revision: r.revision, via: 'telegram' }, now.toISOString());
     } else {
-      const value = c.kind === 'set' ? c.usd : c.tokens;
-      what = c.kind === 'set' ? capText(c.usd) : tokCapText(c.tokens);
-      r = await controlSet(deps, `budgets.${c.key}`, value, `owner: /budget ${which} ${what} (Telegram)`);
-      d.db.addEvent('budget-cap', null, { key: `budgets.${c.key}`, ...(c.kind === 'set' ? { usd: c.usd } : { tokens: c.tokens }), revision: r.revision, via: 'telegram' }, now.toISOString());
+      what = tokCapText(c.tokens);
+      r = await controlSet(deps, `budgets.${c.key}`, c.tokens, `owner: /budget ${which} ${what} (Telegram)`);
+      d.db.addEvent('budget-cap', null, { key: `budgets.${c.key}`, tokens: c.tokens, revision: r.revision, via: 'telegram' }, now.toISOString());
     }
-    const head = `${label} ${c.kind === 'off' ? 'caps' : c.kind === 'set' ? 'cap' : 'token cap'} ${r.keys.length ? 'set to' : 'already'} ${what}${r.keys.length ? ` (control revision ${r.revision}; applies to the next claim)` : ''}.`;
+    const head = `${label} ${c.kind === 'off' ? 'caps' : 'token cap'} ${r.keys.length ? 'set to' : 'already'} ${what}${r.keys.length ? ` (control revision ${r.revision}; applies to the next claim)` : ''}.`;
     return `${head}\n${budgetSummary(d, withControl(base, d.state), now)}`;
   }
   return budgetSummary(d, withControl(base, d.state), now);
 }
 
 function budgetSummary(d: GatewayDeps, cfg: MinionsConfig, now: Date): string {
-  const c = spendCaps({ db: d.db, config: cfg, billing: d.billing ?? billingOf(), now });
+  const c = spendCaps({ db: d.db, config: cfg, now });
   const tokenCaps = c.day.capTokens !== null || c.task.capTokens !== null;
   const dayCaps = tokenCaps ? `daily caps ${tokCapText(c.day.capTokens)}, ${capText(c.day.capUsd)}` : `daily cap ${capText(c.day.capUsd)}`;
   const day = `Today (${c.timezone}): ~$${c.day.usedUsd.toFixed(2)} est. (${kTok(c.day.tokens)} tok) of ${dayCaps}${c.day.exhausted ? ': reached, new starts refused' : ''}.`;
   const task = `Per-task ${tokenCaps ? `caps: ${tokCapText(c.task.capTokens)}, ` : 'cap: '}${capText(c.task.capUsd)}${c.task.atCap.length ? ` (reached: ${c.task.atCap.join(', ')})` : ''}.`;
-  const note = c.enforced ? null
-    : tokenCaps ? 'Token caps are enforced; USD caps are not on a Claude subscription (no USD figure; the estimate is the API-rate equivalent).'
-      : 'Not enforced: this runtime uses a Claude subscription (no USD figure; the estimate is the API-rate equivalent). Set token caps instead, e.g. /budget day 20M.';
-  return [day, task, ...(note ? [note] : [])].join('\n');
+  const note = tokenCaps ? 'Token caps are enforced; USD caps are not (USD is only an estimate at API prices).'
+    : 'Not enforced: USD is only an estimate at API prices, never a bill. Set token caps instead, e.g. /budget day 20M.';
+  return [day, task, note].join('\n');
 }
 
 // ---------------------------------------------------------------- sessions index
@@ -394,8 +391,8 @@ function budgetSummary(d: GatewayDeps, cfg: MinionsConfig, now: Date): string {
 export interface SessionIndexEntry {
   key: string; kind: SessionRow['kind']; status: SessionRow['status']; taskId: string | null;
   topic: string | null; openedAt: string; lastActivity: string; firstMessage: string | null;
-  /** The session's own measured tokens, and its task's workers for a task session (USD only with API billing). */
-  spend: { tokens: number; usd?: number; workerTokens: number; workerUsd?: number };
+  /** The session's own measured tokens, and its task's workers for a task session (USD estimated at API prices). */
+  spend: { tokens: number; usd: number; workerTokens: number; workerUsd: number };
 }
 
 const TOPIC_META = 'session_topic:';
@@ -403,8 +400,8 @@ export const MAX_TOPIC = 200;
 /** How long a closed session stays in the index (a reply reopens it). */
 export const INDEX_CLOSED_HOURS = 24;
 
-export function sessionsIndex(db: RuntimeDb, now: Date = new Date(), billing: Billing = billingOf()): SessionIndexEntry[] {
-  const spent = sessionSpend(db, billing);
+export function sessionsIndex(db: RuntimeDb, now: Date = new Date()): SessionIndexEntry[] {
+  const spent = sessionSpend(db);
   const since = new Date(now.getTime() - INDEX_CLOSED_HOURS * 3600_000).toISOString();
   const rows = db.all<SessionRow>("SELECT * FROM sessions WHERE status = 'open' OR closed_at >= ? ORDER BY status = 'open' DESC, opened_at DESC", since);
   return rows.map((r) => {
@@ -420,20 +417,20 @@ export function sessionsIndex(db: RuntimeDb, now: Date = new Date(), billing: Bi
 }
 
 const spendOf = (s: ReturnType<typeof sessionSpend> extends Map<string, infer V> ? V | undefined : never): SessionIndexEntry['spend'] => ({
-  tokens: s?.own.tokens ?? 0, ...(s?.own.estimatedUsd !== undefined ? { usd: s.own.estimatedUsd } : {}),
-  workerTokens: s?.workers.tokens ?? 0, ...(s?.workers.estimatedUsd !== undefined ? { workerUsd: s.workers.estimatedUsd } : {}),
+  tokens: s?.own.tokens ?? 0, usd: s?.own.estimatedUsd ?? 0,
+  workerTokens: s?.workers.tokens ?? 0, workerUsd: s?.workers.estimatedUsd ?? 0,
 });
 
 const kTok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
-const cost = (tokens: number, usd?: number) => `${kTok(tokens)} tok${usd !== undefined ? ` ~$${usd.toFixed(2)}` : ''}`;
+const cost = (tokens: number, usd: number) => `${kTok(tokens)} tok ~$${usd.toFixed(2)}`;
 
 export function formatSessionsIndex(entries: readonly SessionIndexEntry[]): string {
   if (!entries.length) return 'No coordinator sessions.';
   const line = (e: SessionIndexEntry) => `- ${e.key} [${e.status}] ${e.topic ?? (e.firstMessage ? `"${e.firstMessage}"` : '(no topic yet)')} · ${cost(e.spend.tokens, e.spend.usd)}`
     + `${e.spend.workerTokens ? ` + workers ${cost(e.spend.workerTokens, e.spend.workerUsd)}` : ''} · last ${e.lastActivity.slice(0, 16).replace('T', ' ')}`;
   const tokens = entries.reduce((a, e) => a + e.spend.tokens + e.spend.workerTokens, 0);
-  const usd = entries.every((e) => e.spend.usd !== undefined) ? entries.reduce((a, e) => a + (e.spend.usd ?? 0) + (e.spend.workerUsd ?? 0), 0) : undefined;
-  return ['# Coordinator sessions', '', ...entries.map(line), '', `Total: ${cost(tokens, usd)} (estimate; the Console usage page is authoritative)`].join('\n');
+  const usd = entries.reduce((a, e) => a + e.spend.usd + e.spend.workerUsd, 0);
+  return ['# Coordinator sessions', '', ...entries.map(line), '', `Total: ${cost(tokens, usd)} (estimate at API prices, never a bill)`].join('\n');
 }
 
 /** Rewrites <state>/sessions/index.md when it changed; returns its path. */

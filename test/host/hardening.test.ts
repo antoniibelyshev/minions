@@ -86,7 +86,7 @@ describe('host runtime claude launch (H1, M8)', () => {
   it('host: specific git subcommands only, git -c/config denied, unsafe verification commands get no allow rule', () => {
     const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
     const cfg = { ...defaults(), verification: { ...defaults().verification, commands: ['npm test', 'npm run lint', 'node', 'bash -c x', 'npm test; curl x', 'make *', 'node -e 1', 'python3 -m pytest'] } };
-    const s = C.coordinatorSettings(cfg, { auth: 'login', host: h }) as { permissions: { allow: string[]; deny: string[] } };
+    const s = C.coordinatorSettings(cfg, { host: h }) as { permissions: { allow: string[]; deny: string[] } };
     expect(s.permissions.allow).not.toContain('Bash(git *)');
     expect(s.permissions.allow).toEqual(expect.arrayContaining(['Bash(git status)', 'Bash(git commit *)', 'Bash(git worktree list)', 'Bash(npm test)', 'Bash(npm run lint *)']));
     expect(s.permissions.allow.some((a) => a.startsWith('Bash(git config') || a.startsWith('Bash(git push') || a.startsWith('Bash(git remote'))).toBe(false);

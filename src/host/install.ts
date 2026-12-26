@@ -15,7 +15,7 @@ import { VERSION } from '../core/version.js';
 import { generatePlugin } from '../plugin/generate.js';
 import { GOALS_FILE, GOALS_MAX_BYTES } from '../runtime/goals.js';
 import { HOST_GIT, discover, type Discovery } from './discovery.js';
-import { authOf, ensureSecretsDir, isKeyAuth, loadDefaults, resolveOnPath, summarize, type AuthSummary, type ClaudeAuth } from './auth.js';
+import { authOf, ensureSecretsDir, loadDefaults, summarize, type AuthSummary } from './auth.js';
 import {
   backendLabel, loadCredentialRefs, provisionTelegramToken,
   type CredentialsJson, type Fetch, type TelegramProvisionResult,
@@ -159,8 +159,6 @@ export interface InitOptions {
    */
   reconfigure?: boolean;
   runner?: Runner;
-  /** Wizard: whether `central` is on PATH (default: PATH lookup, never executed). */
-  centralOnPath?: boolean;
   /** Telegram Bot API client for token verification (tests). */
   fetch?: Fetch;
 }
@@ -274,7 +272,8 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   if (prevProject) requireHostProject(prevProject);
   const runtime: RuntimeKind = 'host';
   warnings.push(`${HOST_RUNTIME_SHORT}`);
-  let claudeAuth: ClaudeAuth | undefined = prevProject?.claudeAuth ?? defaults.claudeAuth;
+  // A default of a removed key method is ignored: a new project uses the login.
+  const claudeAuth = prevProject?.claudeAuth ?? (defaults.claudeAuth?.method === 'login' ? defaults.claudeAuth : undefined);
   const gitIdentity = { name: defaults.git?.name ?? discovery.git.userName ?? '', email: defaults.git?.email ?? discovery.git.userEmail ?? '' };
   let config!: MinionsConfig;
   if (existingRaw && !opts.configFile) {
@@ -293,13 +292,11 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   if (!existingRaw || opts.configFile || reconfigure) {
     const r = await runWizard({
       discovery, projectId, mode, visibility: reconfigure ? visibility ?? config.visibility : visibility, configFile: opts.configFile,
-      yes: !interactive, io: opts.io, runtime, gitIdentity: defaults.git,
-      auth: { default: claudeAuth, centralOnPath: opts.centralOnPath ?? !!(await resolveOnPath('central')) },
+      yes: !interactive, io: opts.io, gitIdentity: defaults.git,
       ...(reconfigure ? { existing: config } : {}),
     });
     if (reconfigure) notes.splice(notes.indexOf(`Reusing existing configuration ${existingFile}.`), 1, `Reconfigured ${existingFile} (previous values were the defaults).`);
     config = r.config;
-    claudeAuth = r.claudeAuth ?? claudeAuth;
     notes.push(...r.notes);
   }
   config = validateConfig({ ...config, projectId }, 'install');
@@ -406,14 +403,12 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     externalSetup: [
       'Host runtime: tmux, claude (Claude Code) and backlog (backlog.md) on PATH; `minions doctor` checks them.',
       `Agents work in git worktrees of this repository under ${hostRuntimePaths(projectId).workspace}; finished work lands on minions/${project.baseBranch}, and your ${project.baseBranch} follows when that is safe.`,
-      isKeyAuth(authOf(project))
-        ? `Claude key from ${summarize(authOf(project)).source} is provisioned by the host on every \`minions start\` (0600 file read by apiKeyHelper).`
-        : 'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
+      'Claude Code uses your existing host login (run `claude` once and /login if you are not logged in).',
       'The coordinator gets the Claude Code sandbox (Bash writes limited to the workspace/state, credential directories unreadable); sandboxed commands run without prompts. For fully unattended work set `coordinator.permissionMode bypassPermissions` (and optionally `coordinator.sandbox false`) in your local config.',
     ],
     notes, warnings,
     gitIdentity: config.git.identity,
-    claudeAuth: summarize(authOf(project), paths.secretsDir, runtime),
+    claudeAuth: summarize(authOf(project), runtime),
     runtime,
     discovery,
   };
@@ -710,7 +705,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
     const applied = await apply(prep);
     // After a move of the owner's repository its worktrees still name the old place.
     if (opts.attach) await run('git', [...HOST_GIT, 'worktree', 'repair'], { cwd: plan.repoPath, allowFailure: true, timeoutMs: 60_000 });
-    // The secrets directory holds the Claude key copy and the token copies.
+    // The secrets directory holds the token copies.
     await ensureSecretsDir(plan.projectId);
     // `minions setup` runs the Telegram step itself after the plan is applied.
     const telegram = opts.skipIntegrations ? undefined : await offerTelegramToken(opts, plan);
@@ -719,9 +714,7 @@ export async function runInit(opts: InitOptions): Promise<InitResult> {
       nextSteps: [
         'Run `minions start` in this repository.',
         'Host runtime: agents run as your macOS user without Docker (see the warning above).',
-        prep.plan.claudeAuth.method === 'login'
-          ? 'The first start prepares the host runtime workspace and opens the coordinator with your existing Claude Code login.'
-          : 'The first start provisions the Claude key, prepares the host runtime workspace, and opens the coordinator.',
+        'The first start prepares the host runtime workspace and opens the coordinator with your existing Claude Code login.',
         'Run `minions doctor` to check readiness at any time.',
       ],
     };
@@ -740,7 +733,7 @@ export function formatPlan(plan: InitResult['plan']): string {
   L.push('', `Git identity for agent commits: ${plan.gitIdentity.name} <${plan.gitIdentity.email}>`);
   L.push('Agent runtime: host');
   L.push(`Verification commands (run by the agents in the host runtime workspace): ${plan.verificationCommands.join('; ') || 'none inferred'}`);
-  L.push(`Claude authorization: ${plan.claudeAuth.method}${plan.claudeAuth.preset ? ` (${plan.claudeAuth.preset})` : ''}: ${plan.claudeAuth.source}`);
+  L.push(`Claude authorization: ${plan.claudeAuth.method}: ${plan.claudeAuth.source}`);
   L.push(`Communication: ${plan.communication.channel}${plan.communication.channel === 'telegram' ? ' (terminal stays available; restart-required changes)'
     : plan.communication.channel === 'auto' ? ' (Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal)' : ''}`);
   L.push('', 'Unavailable in v0.1:');

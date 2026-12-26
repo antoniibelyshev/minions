@@ -304,7 +304,7 @@ them.
   refuses `budgets.*` from the coordinator (set, apply, or an undo that would touch them), so the overlay being
   coordinator-writable does not reopen the hole. `budgets.*` stop being prompt text: they refuse claims against the
   USD estimate, with API-key billing only (a subscription has no USD figure; they are shown, not enforced; Decision 15
-  adds token caps enforced on any billing). The per-task cap counts the task's workers; the daily cap counts everything
+  adds token caps enforced on any billing; the key methods are gone since Decision 35, so USD caps are never enforced). The per-task cap counts the task's workers; the daily cap counts everything
   since the UTC day start (local midnight in routine.timezone since Decision 15). A cap that stops
   work queues one owner notice per cap value (per UTC day for the daily cap), since a silent wait looks like a hang.
   The verify step still runs for stages a cap holds back: it spends no tokens, and the stage is ready when the owner
@@ -357,8 +357,8 @@ On a Claude subscription the USD caps of Decision 13 are shown, not enforced, so
   The owner sets them with `minions settings set budgets.<key> <n|off>` or `/budget day|task <n>M|<n>k|<n> tokens`
   (`/budget ... off` clears both caps of that kind); the coordinator never can (Decision 13's owner-only keys).
 - **Token caps are enforced whatever the billing**: tokens are what minions records for every agent, and the plan
-  quota they stand for is not visible. USD caps stay enforced with API-key billing only. With API-key billing both
-  apply and the first reached stops work.
+  quota they stand for is not visible. USD caps were enforced with API-key billing only; since Decision 35 there
+  is none, so they are only shown.
 - **What counts.** The daily caps count everything recorded (coordinator sessions and workers): the coordinator's own
   turns spend the same quota. The per-task caps count the task's workers over all its attempts, as before: the
   coordinator's share is not attributable to one task.
@@ -1365,3 +1365,9 @@ measured result of each removal is under [Removals (round 2)](smaller-minions.md
 - **Kept:** the data it read, and `status --json` unchanged. Finding 0003 reads the session transcripts directly.
 - **Trade-off accepted:** no command shows the tokens and time per stage of each task; the leases, evidence and usage
   events in the runtime DB still hold them.
+- **R18, the Claude key methods: removed (task-324.12).** The owner voted to remove `api-key`, `helper`, `jbcentral` and
+  `auth refresh`: every project runs on the subscription login. The login and its headless token stay as they were.
+- **A project that still stores a key method is refused** by `minions start` and reported by `minions doctor`; both name
+  `minions auth set login`, which replaces the setting and deletes the old key file. A `defaults.json` with one is ignored.
+- **USD is only an estimate at API prices, never a bill.** The billing detection is gone: every tally has tokens and the
+  estimate, a USD budget is refused, and USD caps are shown, not enforced. Token caps (Decision 15) are the real stop.

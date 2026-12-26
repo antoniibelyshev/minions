@@ -50,7 +50,7 @@ export async function leaseCommand(l: FenceLayout, leaseId: string, o: { sandbox
     claim: { leaseId, briefMarker: `minions-lease: ${leaseId}`, taskId: 'task-1', title: 't', role: 'engineer', attempt: 1, branch: 'b', worktree, expectedHead: 'h', briefCommand: '', scratchDir },
   } as unknown as LaunchInput;
   const cmd = await buildWorkerCommand(input, {
-    paths: l.paths, env: {}, method: 'login', host: l.host, hostRuntime: true, readText: async () => TOKEN, permissionModes: ['auto'],
+    paths: l.paths, env: {}, host: l.host, hostRuntime: true, readText: async () => TOKEN, permissionModes: ['auto'],
     pluginDir: async () => join(l.projectDir, 'plugin'), claudeBin: '/usr/bin/true',
   });
   const settings = JSON.parse(cmd.argv[cmd.argv.indexOf('--settings') + 1]!) as {

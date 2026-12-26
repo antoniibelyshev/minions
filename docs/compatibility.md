@@ -19,7 +19,7 @@ runtime, its image and its pins were removed ([design/host-only-runtime.md](desi
 doctor host checks, `start --no-attach` (worktree of the repository, 0700 dirs), the lease
 flow through the shim, host-delegated status/pause/resume, a coordinator launch through a fake tmux and
 fake claude (dedicated `-L` server, sandbox settings, user `GH_TOKEN` dropped), a shim path with a space,
-helper-mode Claude key (`apiKeyHelper` quoting), and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
+and `uninstall --delete-data`. It installs the real `backlog.md@1.54.0` into its temp dir.
 A unit test (test/e2e-scripts.test.ts) resolves every `minions` invocation in the script against the real
 command tree, so a removed command or option fails `npm run test:unit`.
 
@@ -34,13 +34,7 @@ worked only through the removed Docker runtime, as a preview with no live run re
 
 - **Intel (amd64) Macs** are not tested.
 - **Windows** is not supported (later, low priority).
-- **Claude authorization** defaults to your existing Claude Code login on this Mac. Host-provisioned
-  keys (`minions auth set api-key|helper|jbcentral`) are supported: the key file
-  (`projects/<id>/secrets/anthropic-api-key`, 0600) is read by Claude Code 2.1.292 through
-  `apiKeyHelper` (re-read every `CLAUDE_CODE_API_KEY_HELPER_TTL_MS` = 5 min). `npm run e2e:host`
-  checks the `apiKeyHelper` quoting with a fake helper. The real JetBrains Central flow
-  (`central proxy start … --return-key` + the local proxy on `127.0.0.1:19516`) is not exercised by
-  the automated tests.
+- **Claude authorization** is your existing Claude Code login on this Mac, the only method.
 - **The agents run as your macOS user** ([guide: Security model](guide.md#security-model)): the Claude
   Code sandbox confines Bash writes and denies credential reads, but the Read/Edit tools rely on
   permission rules only, network outside the allowlist prompts rather than being blocked, and there

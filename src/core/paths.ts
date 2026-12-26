@@ -142,7 +142,7 @@ export function containerPaths(root = process.env.MINIONS_CONTAINER_ROOT ?? '') 
     configDir: p('/opt/minions/config'),
     secretsDir: p('/opt/minions/secrets'),
     telegramTokenFile: p('/opt/minions/secrets/telegram-bot-token'),
-    /** Host-provisioned Claude key (api-key/helper methods), read by the in-container apiKeyHelper. */
+    /** Claude key file an older minions may have left; kept so that it stays denied, masked and deletable. */
     apiKeyFile: p('/opt/minions/secrets/anthropic-api-key'),
     /** Headless Claude token (login method), read only by `minions coordinator live-run`, passed to its claude in env. */
     claudeHeadlessTokenFile: p(`/opt/minions/secrets/${CLAUDE_HEADLESS_TOKEN_FILE}`),

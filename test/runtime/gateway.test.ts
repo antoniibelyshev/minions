@@ -210,28 +210,26 @@ describe('gateway: /budget', () => {
   const budgetGateway = (owner: string | null) => {
     const g = gateway();
     g.d.controlBase = async () => cfg();
-    g.d.billing = 'api-key';
     if (owner !== null) g.d.isOwner = async (id) => id === owner;
     return g;
   };
 
   it('the paired owner changes a cap: written to the control overlay as the owner, confirmed, never routed to a session', async () => {
     const { d, sent } = budgetGateway('42');
-    expect(await routeInbound(d, msg('/budget day 20', { message_id: '700', user_id: '42' }))).toEqual({ command: 'budget' });
+    expect(await routeInbound(d, msg('/budget day 20M', { message_id: '700', user_id: '42' }))).toEqual({ command: 'budget' });
     expect(sent[0]).toMatchObject({ kind: 'text', replyTo: 700 });
-    expect(sent[0]!.text).toMatch(/^Daily cap set to \$20 \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily cap \$20\.\nPer-task cap: off\./);
-    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: 20, taskUsd: null });
-    expect(readJournal(state)[0]).toMatchObject({ actor: 'owner (telegram)', keys: ['budgets.dailyUsd'] });
+    expect(sent[0]!.text).toMatch(/^Daily token cap set to 20M tokens \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily caps 20M tokens, off\.\nPer-task caps: off, off\./);
+    expect(withControl(cfg(), state).budgets).toEqual({ dailyUsd: null, taskUsd: null, dailyTokens: 20_000_000 });
+    expect(readJournal(state)[0]).toMatchObject({ actor: 'owner (telegram)', keys: ['budgets.dailyTokens'] });
     expect(getSession(db, 'thread:700')).toBeNull();
     await routeInbound(d, msg('/budget day off', { message_id: '701', user_id: '42' }));
-    expect(withControl(cfg(), state).budgets.dailyUsd).toBeNull();
+    expect(withControl(cfg(), state).budgets.dailyTokens).toBeNull();
     await routeInbound(d, msg('/budget', { message_id: '702', user_id: '42' }));
     expect(sent[2]!.text).toContain('of daily cap off');
   });
 
-  it('token caps: the owner sets them in tokens on a subscription, the summary says they are enforced, off clears both', async () => {
+  it('token caps: the owner sets them in tokens, the summary says they are enforced, off clears both', async () => {
     const { d, sent } = budgetGateway('42');
-    d.billing = 'subscription';
     await routeInbound(d, msg('/budget day 20M', { message_id: '720', user_id: '42' }));
     expect(sent[0]!.text).toMatch(/^Daily token cap set to 20M tokens \(control revision 1; applies to the next claim\)\.\nToday \(Europe\/Berlin\): ~\$0\.00 est\. \(0 tok\) of daily caps 20M tokens, off\.\nPer-task caps: off, off\.\nToken caps are enforced; USD caps are not/);
     await routeInbound(d, msg('/budget task 4M', { message_id: '721', user_id: '42' }));
@@ -240,32 +238,28 @@ describe('gateway: /budget', () => {
     await routeInbound(d, msg('/budget task off', { message_id: '723', user_id: '42' }));
     expect(sent[2]!.text).toMatch(/^Per-task caps set to off/);
     expect(withControl(cfg(), state).budgets).toMatchObject({ taskUsd: null, taskTokens: null, dailyTokens: 20_000_000 });
-    // No token cap on a subscription: the summary points at token caps.
+    // No token cap: the summary points at token caps.
     await routeInbound(d, msg('/budget day off', { message_id: '724', user_id: '42' }));
     await routeInbound(d, msg('/budget', { message_id: '725', user_id: '42' }));
-    expect(sent.at(-1)!.text).toContain('Not enforced: this runtime uses a Claude subscription');
+    expect(sent.at(-1)!.text).toContain('Not enforced: USD is only an estimate at API prices, never a bill.');
     expect(sent.at(-1)!.text).toContain('Set token caps instead, e.g. /budget day 20M.');
   });
 
-  it('a bare or $ amount on a subscription changes nothing and names the token form; with API-key billing it is USD', async () => {
+  it('a bare or $ amount changes nothing and names the token form', async () => {
     const { d, sent } = budgetGateway('42');
-    d.billing = 'subscription';
     const ask = async (text: string) => { await routeInbound(d, msg(text, { message_id: '730', user_id: '42' })); return sent.at(-1)!.text; };
-    expect(await ask('/budget day 50')).toBe(`Nothing changed. Did you mean /budget day 50M (tokens)? USD caps are not enforced on a subscription. ${BUDGET_USAGE}`);
+    expect(await ask('/budget day 50')).toBe(`Nothing changed. Did you mean /budget day 50M (tokens)? ${BUDGET_USAGE}`);
     expect(await ask('/budget task $4')).toContain('Did you mean /budget task 4M (tokens)?');
     expect(await ask('/budget task 4000000')).toContain('Did you mean /budget task 4000000 tokens?');
     expect(readJournal(state)).toEqual([]);
     expect(await ask('/budget day 50M')).toMatch(/^Daily token cap set to 50M tokens/);
     expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: null, dailyTokens: 50_000_000 });
-    d.billing = 'api-key';
-    expect(await ask('/budget day $50')).toMatch(/^Daily cap set to \$50 /);
-    expect(withControl(cfg(), state).budgets).toMatchObject({ dailyUsd: 50, dailyTokens: 50_000_000 });
   });
 
   it('refuses a change from anyone but the paired owner (or without an owner check), and a poll vote is never a command', async () => {
     for (const [owner, user] of [['42', '43'], [null, '42']] as const) {
       const { d, sent } = budgetGateway(owner);
-      expect(await routeInbound(d, msg('/budget task 1', { message_id: '710', user_id: user }))).toEqual({ command: 'budget' });
+      expect(await routeInbound(d, msg('/budget task 1M', { message_id: '710', user_id: user }))).toEqual({ command: 'budget' });
       expect(sent[0]!.text).toBe('Only the paired owner changes the budget.');
       expect(readJournal(state)).toEqual([]);
     }
@@ -334,15 +328,13 @@ describe('gateway: sessions index, topics and handover', () => {
     usage({ key: 'session:s2', scope: 'session', session: 's2', sessionKey: 'thread:500', tokens: 20_000, model: 'claude-opus-5-5', source: 'transcript', components: { input: 0, cacheRead: 0, cacheWrite: 20_000, output: 0 } });
     db.exec("INSERT INTO sessions (key, kind, claude_session_id, status, model, config_dir, opened_at, resumes) VALUES ('task:task-7', 'task', NULL, 'open', NULL, '/x', ?, 0)", T0.toISOString());
     usage({ key: 'lease:l1', scope: 'lease', leaseId: 'l1', role: 'engineer', attempt: 1, tokens: 1_000_000, model: 'claude-sonnet-5-5', source: 'record' }, 'task-7');
-    const idx = sessionsIndex(db, at(1), 'api-key');
+    const idx = sessionsIndex(db, at(1));
     expect(idx.find((e) => e.key === 'thread:500')!.spend).toEqual({ tokens: 120_000, usd: 0.18, workerTokens: 0, workerUsd: 0 });
     expect(idx.find((e) => e.key === 'task:task-7')!.spend).toMatchObject({ tokens: 0, workerTokens: 1_000_000, workerUsd: 3 });
     const text = formatSessionsIndex(idx);
     expect(text).toContain('thread:500 [open] "cost me" · 120k tok ~$0.18');
     expect(text).toContain('+ workers 1.0M tok ~$3.00');
     expect(text).toMatch(/Total: 1\.1M tok ~\$3\.18/);
-    // A subscription: tokens only.
-    expect(formatSessionsIndex(sessionsIndex(db, at(1), 'subscription'))).toContain('thread:500 [open] "cost me" · 120k tok ·');
   });
 
   it('the gateway replaces the router only with the minions channel server', () => {
@@ -468,7 +460,7 @@ it.each([['task:task-57', 'task:task-290.1', TASK_SESSION_NOTE], ['thread:100', 
   const paths = runtimePaths(env);
   writeProjectFacts(paths.configJson);
   writeFileSync(paths.claudeHeadlessTokenFile, `sk-ant-oat01-${'A'.repeat(80)}`, { mode: 0o600 });
-  const build = (key: string) => buildSessionCommand(defaults(), key, { method: 'login', paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
+  const build = (key: string) => buildSessionCommand(defaults(), key, { paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
   const [x, y] = [await build(a), await build(b)];
   expect(x.args[x.args.indexOf('--append-system-prompt') + 1]!.endsWith(note)).toBe(true);
   expect(x.flagSettings).toHaveProperty('sandbox');
