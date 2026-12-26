@@ -37,6 +37,14 @@ it('writes only the worktree and run directories; denies secrets, the data root 
   expect(lines[order[2]!]).not.toContain(W);
 });
 
+it('lets a gate read the Rust toolchain store but not write it', async () => {
+  const g = await gate(0);
+  if ('problem' in g) throw new Error(g.problem);
+  const lines = g.argv[2]!.split('\n');
+  const naming = lines.filter((l) => l.includes('"/m/projects/p/host/rust"')).map((l) => l.split(' (')[0]);
+  expect(naming).toEqual(['(deny file-write*', '(allow file-read*']);
+});
+
 it('gives no command prefix when the profile cannot be applied or the owner\'s working tree is unknown', async () => {
   vi.stubEnv('SANDBOX_RUNTIME', undefined);
   expect(await gate(71, 'sandbox_apply: Operation not permitted')).toEqual({ problem: 'sandbox_apply: Operation not permitted', nested: false });

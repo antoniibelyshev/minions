@@ -15,9 +15,9 @@ export interface VerifyRun { key: string; head: string; commands: string[]; setu
 export type Verifier = (r: VerifyRun) => Promise<VerifyResult>;
 
 /** The production verifier: runVerification in `dir` (never the integrator's worktree), logs under `logDir`. */
-export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; logDir: string; env?: NodeJS.ProcessEnv; gate: Gate }): Verifier => (r) =>
+export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; rustStore: string; logDir: string; env?: NodeJS.ProcessEnv; gate: Gate }): Verifier => (r) =>
   runVerification({
-    repo: o.repo, dir: o.dir, runDir: o.runDir, candidate: r.head, setupCommands: r.setupCommands, commands: r.commands, timeoutMs: r.timeoutMs,
+    repo: o.repo, dir: o.dir, runDir: o.runDir, rustStore: o.rustStore, candidate: r.head, setupCommands: r.setupCommands, commands: r.commands, timeoutMs: r.timeoutMs,
     logPath: join(o.logDir, `${r.key.replace(/[^A-Za-z0-9._-]/g, '_')}-${r.head.slice(0, 12)}.log`), shouldStop: r.shouldStop, ...(o.env ? { env: o.env } : {}), gate: o.gate,
   });
 

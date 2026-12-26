@@ -54,7 +54,7 @@ async function approveTask(env: Env, id: string, file = `${id}.txt`, content = `
 function integrate(env: LocalEnv) {
   const deps: IntegratorDeps = {
     db: env.db, repo: env.layout.repo,
-    integrationDir: join(env.root, 'integration'), runDir: join(env.root, 'run', 'integration'), logDir: join(env.root, 'logs', 'integration'),
+    integrationDir: join(env.root, 'integration'), runDir: join(env.root, 'run', 'integration'), rustStore: join(env.root, 'rust'), logDir: join(env.root, 'logs', 'integration'),
     team: { agentsDir: env.root, gate: async () => ({ argv: [] }) },
     config: () => env.config, env: { PATH: process.env.PATH },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
