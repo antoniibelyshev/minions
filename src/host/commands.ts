@@ -19,6 +19,7 @@ import {
 import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
 import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
+import { collectFootprint, formatFootprint } from './footprint.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
@@ -387,17 +388,19 @@ export function register(program: Command): void {
     }));
 
   program.command('doctor')
-    .description('Check host tools, the host runtime, Claude auth, and configuration; outside a repository: every project on this machine')
+    .description('Check host tools, the host runtime, Claude auth, configuration, and the files minions keeps on disk; outside a repository: every project on this machine')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       if (await outsideRepo()) {
         const f = await runFleetDoctor(realFleetDoctorOps(process.cwd()));
-        emit(json ? { host: f.host, projects: f.projects } : f, { json, human: formatFleetDoctor });
+        const footprint = await collectFootprint();
+        emit(json ? { host: f.host, projects: f.projects, footprint } : f, { json, human: (d) => `${formatFleetDoctor(d)}\n\n${formatFootprint(footprint)}` });
         return applyDoctorExit(f);
       }
       const r = await runDoctor({ cwd: process.cwd() });
-      emit(r, { json, human: formatDoctor });
+      const footprint = r.projectId ? await collectFootprint({ projectId: r.projectId }) : null;
+      emit({ ...r, footprint }, { json, human: (d) => `${formatDoctor(d)}${footprint ? `\n\n${formatFootprint(footprint)}\n  Run doctor outside a repository for every project and the folders of unregistered ones.` : ''}` });
       applyDoctorExit(r);
     }));
 
