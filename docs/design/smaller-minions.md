@@ -501,8 +501,8 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 | R1 | Execution of process harnesses (Codex) | 1,990 | ~3,600; agent-runtimes.md, guide.md | **Unreachable:** `work run` and `work probe` throw on the host runtime, the only runtime | none (both commands keep refusing) | medium | coordinator may file, after the vote on R2 |
 | R2 | Codex choices: setup step, key, settings, doctor checks | 739 | ~800; guide.md, cli.md, agent-runtimes.md | No effect: guide.md says Codex workers "cannot run" | 7 keys (`harnesses.*`, `roles.engineer.harness`); `auth codex`, `work run`, `work probe` | medium | owner vote needed |
 | R3 | Non-host branches of `minions setup` | 67 | setup, setup-edge, setup-harness (854) | **Unreachable:** the CLI's `kind()` always returns `host` | none | low | coordinator may file |
-| R4 | Exports without a caller in `src/` | 57 | bot-guard, fastpath-gate, host-hardening-29, host-channel-launch, fake-adapter | Only tests use them, or nothing does | none | low | coordinator may file |
-| R5 | Remains of Docker projects | 39, plus call sites | docker-refusal (104); host-only-runtime.md | Only refuses old projects; whether one is left: unknown, ask the owner | none | low | coordinator may file |
+| R4 | Exports without a caller in `src/` | 49 | bot-guard, fastpath-gate, host-hardening-29, host-channel-launch | Only tests use them, or nothing does | none | low | coordinator may file |
+| R5 | Remains of Docker projects | 39, plus call sites | docker-refusal (104); host-only-runtime.md | Refuses old projects with the migration steps; `minions uninstall` prints their Docker volumes. Whether one is left: unknown, ask the owner | none | low | coordinator may file, once the owner confirms no such project is left |
 | R6 | The bound Telegram group with topics | 649 | topic-hub, topic-gateway, general (1,187); guide.md, cli.md, troubleshooting.md, minions-server.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `/here`, `defaults unset telegram.group` | medium | owner vote needed |
 | R7 | A bot of its own per project | 172 | bot-guard, telegram (499); guide.md, troubleshooting.md, telegram.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `auth telegram` without `--hub`, `telegram access` | medium | owner vote needed |
 | R8 | `minions channel set` | 165 | channel (201); guide.md, cli.md, troubleshooting.md, telegram.md | Twin of `settings set communication.channel` | top-level `channel` | low | owner vote needed |
@@ -514,8 +514,9 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 | R14 | Long-running jobs and compute polls | 905 | jobs, goal-blocks (736); autonomy.md Decision 18 | Called by the dispatcher, scheduler and `sleep`; the prompts offer it. Runs so far: unknown, ask the owner | `dispatch.maxJobs`; `work job`, `backlog goals answer` | **high** | owner vote needed |
 | R15 | Observations and tasks across projects | 720 | observation, observation-filing, file-task, fleet-pass (833); multi-project.md, guide.md, cli.md | Finding 0003 cites "the task-290 observation", so observations are probably used. `file-task`: unknown, ask the owner | `/observe`, `settings requests observe`, `file-task`, `defaults intake` | medium | owner vote needed |
 | R16 | Goals drafted in chat and adopted by vote | 428 | goal-intake, goals-export, goals-intake-cli (421); autonomy.md Decision 20 | Called by the gateway, `minions start` and the intake skill. Use: unknown, ask the owner | `backlog goals propose`, `adopt`, `proposals`, `adopted` | medium | owner vote needed |
-| R17 | Publishing as a pull request, and the deploy key | 37 | publish-git, publisher (680, shared); guide.md, troubleshooting.md | Not the default (`direct`). Use: unknown, ask the owner | `publish.mode`, `publish.deployKey` | low | owner vote needed |
+| R17 | Publishing as a pull request | 37 | publish-git, publisher (680, shared); guide.md, troubleshooting.md | Not the default (`direct`). Use: unknown, ask the owner | `publish.mode` | low | owner vote needed |
 | R18 | Claude keys from the host: `api-key`, `helper`, `jbcentral` | 183 | auth (367); guide.md, cli.md | This project runs on a subscription. The others: unknown, ask the owner | three `auth set` methods, `auth refresh` | medium | owner vote needed |
+| R19 | Deploy key for publishing | 29 | control (1 line, the refusal), config-key-history.json; guide.md, troubleshooting.md, autonomy.md Decision 17 | Applies to every push, the default `direct` mode included; the docs advise it when the service has no ssh-agent. Use: unknown, ask the owner | `publish.deployKey` | medium | owner vote needed |
 
 ### Files and notes per row
 
@@ -531,11 +532,14 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 - **R3** host/setup.ts: the bot question (54), the dry-run branch (7), `PAIRING_STEPS` (6). `runtimeOfProject` in
   host/commands.ts refuses anything but `host`. Setup tests use a fake `docker` kind, so they need the host kind first.
   `--telegram-token-stdin` has no effect left either; dropping the option belongs to the vote on R7.
-- **R4** `startBotCheck` (21), `backlogCliCheck` (14), `sumUsage` (8), `relayStripped` (6), `printChannelServer` (4),
+- **R4** `startBotCheck` (21), `backlogCliCheck` (14), `relayStripped` (6), `printChannelServer` (4),
   `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH` and `imageTag` (4). Found with a script over every `export`, then `grep`.
+  `sumUsage` in runner/adapter.ts has no caller either; R1 counts it.
 - **R5** `requireHostProject`, `dockerMigrationHint` and the runtime kind in host/project.ts (34), the volume names in
-  core/paths.ts (5). `grep -rni docker src` finds 98 lines in 29 files, many of them comments. Risk: an old Docker project
-  gets a plain error instead of the migration steps.
+  core/paths.ts (5). `grep -rni docker src` finds 98 lines in 29 files, many of them comments. `volumeNames` has two
+  callers: the migration steps and host/uninstall.ts, which lists the kept volumes of a Docker project with the `docker volume rm`
+  command. Risk: an old Docker project gets a plain error instead of the migration steps, and its uninstall no longer names the
+  volumes left on disk. File it once the owner confirms that no such project is left, or keep `volumeNames` and the uninstall output.
 - **R6** host/topic-hub.ts (548), telegram/topic.ts (65), `here`, `hereGroup` and `GeneralBot` in host/general.ts (36). The other
   fleet commands in general.ts stay: the hub's topic **fleet** uses them. Risk: a project with a `topicId` must be moved first.
 - **R7** the bot guard (69), token guidance and checks in credentials.ts (51), `auth telegram` (28), `telegram access` (24).
@@ -554,9 +558,12 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
   gateway.ts (14). `repoName` has a caller outside the group (runtime/commands.ts). The weekly review reads the fleet snapshot. The vote can
   split it: observations stay, `file-task` goes.
 - **R16** runtime/goal-intake.ts (262), host/goals-export.ts (144), gateway.ts (22). The owner would edit goals.md by hand.
-- **R17** `openPublishPrs` and helpers (20), the pull request end of `publishCommit` (17), in host/publish.ts. It frees 2 keys.
+- **R17** `openPublishPrs` and helpers (20), the pull request end of `publishCommit` (17), in host/publish.ts. It frees 1 key.
 - **R18** presets, key fetch and refresh in host/auth.ts; the callers in auth-cli.ts, wizard.ts, doctor.ts and headless.ts are
   not counted. Risk: a project without a subscription login could not run.
+- **R19** the lines that name the key (`grep -ciE 'deployKey|deploy.?key'`): publish.ts (10, plus `shellQuote`, 1), publisher.ts (9),
+  publisher-cli.ts (3), publisher-service.ts (2), settings.ts (2), schema.ts (2). About half would shrink, not go. Risk: with an SSH
+  remote (this repository has one) and no ssh-agent in the service's session, pushes fail without the key.
 
 ### Checked, not candidates
 
@@ -573,13 +580,13 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 
 | Group | Lines | Commands | Keys |
 |---|---|---|---|
-| Coordinator may file: R1, R3, R4, R5 | 2,153 | 0 | 0 |
+| Coordinator may file: R1, R3, R4, R5 | 2,145 | 0 | 0 |
 | Vote, no known use: R2, R6 to R10 | 2,557 | -4 | -7 |
-| Vote, in use or unknown: R11 to R18 | 3,349 | 0 | -3 |
-| **All** | **8,059** | **-4** | **-10** |
+| Vote, in use or unknown: R11 to R19 | 3,378 | 0 | -3 |
+| **All** | **8,080** | **-4** | **-10** |
 | Gap | 5,459 | | |
 
-The rows without a surface change close about 39% of the gap. With every row of the second group the total is 4,710, still
-**749 lines short**, and that needs R6 and R7 against Decision 33. So the measure of 2027-04-01 also needs features from the
-third group, or smaller files elsewhere, and any new code until then adds to the gap. Suggested order: R3 to R5 now, one vote on
-R2 (then R1), then a vote on R8 to R10, then R11 to R18.
+The rows without a surface change close about 39% of the gap. With every row of the second group the total is 4,702, still
+**757 lines short**, and that needs R6 and R7 against Decision 33. So the measure of 2027-04-01 also needs features from the
+third group, or smaller files elsewhere, and any new code until then adds to the gap. Suggested order: R3 and R4 now, R5
+once the owner confirms that no Docker project is left, one vote on R2 (then R1), then a vote on R8 to R10, then R11 to R19.
