@@ -111,7 +111,6 @@ export interface SetupResult {
   attach: string | null;
   /** `cd <repo> && minions start`: the attach command that works from any directory. */
   attachStart?: string;
-  pairing: string[];
   nextSteps: string[];
 }
 
@@ -357,7 +356,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const attach = start ? opts.runtime.attachCommand(projectId) : null;
   return {
     dryRun: false, projectId, rerun: priorId !== null, init, steps, localConfig: { path: localPath, changed }, ready,
-    attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`, pairing: [],
+    attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`,
     nextSteps: [
       ready ? `Attach to the coordinator: ${cmds.inRepo('minions start')} (or the command below); detach with Ctrl-b d, it keeps running.`
         : `Run ${cmds.inRepo('minions start')} to start the host runtime and attach the coordinator.`,
@@ -414,7 +413,7 @@ function dryRunResult(init: InitResult, steps: SetupStep[], rerun: boolean, loca
   if (stops.length) { // the real run ends here, before anything is written: no later step is planned
     return {
       dryRun: true, projectId: init.plan.projectId, rerun, init, steps: [{ id: 'init', status: 'planned', detail: 'setup would stop here; nothing would be written', lines: stops }],
-      localConfig: { path: localPath, changed: [] }, ready: false, attach: null, pairing: [],
+      localConfig: { path: localPath, changed: [] }, ready: false, attach: null,
       nextSteps: [`Setup would stop: ${stops.join(' ')}`, 'Fix this first, then rerun with --dry-run to check again.'],
     };
   }
@@ -428,7 +427,7 @@ function dryRunResult(init: InitResult, steps: SetupStep[], rerun: boolean, loca
   would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   return {
     dryRun: true, projectId: init.plan.projectId, rerun, init, steps, localConfig: { path: localPath, changed: [] }, ready: false,
-    attach: null, pairing: [], nextSteps: ['Rerun without --dry-run to apply.'],
+    attach: null, nextSteps: ['Rerun without --dry-run to apply.'],
   };
 }
 

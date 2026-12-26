@@ -112,7 +112,6 @@ describe('minions setup', () => {
     expect(formatSetup(r)).not.toMatch(/BotFather|container|docker|no Telegram/i);
     expect(formatSetup(r)).toMatch(/Communication: auto \(Telegram when a bot token is stored with `minions auth telegram`/);
     expect(formatSetup(r)).toMatch(/^ {2}host runtime planned /m);
-    expect(r.pairing).toEqual([]);
     expect(r.steps.slice(1).filter((s) => s.id !== 'telegram').every((s) => s.status === 'planned')).toBe(true);
     expect(formatSetup(r)).toContain('Setup plan');
   });
@@ -141,7 +140,6 @@ describe('minions setup', () => {
     expect(formatSetup(r)).toMatch(/^ {2}host runtime done /m);
     expect(formatSetup(r) + a.info.join('\n')).not.toMatch(/container|docker/i);
     expect(await readTelegramToken(r.projectId)).toBeNull();
-    expect(r.pairing).toEqual([]);
   });
 });
 
@@ -242,7 +240,6 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect((await (await import('../../src/host/auth.js')).loadDefaults()).telegram?.owner).toBe('424242');
     expect(r.ready).toBe(true);
     const out = formatSetup(r);
-    expect(r.pairing).toEqual([]);
     expect(out).toContain('The host runtime uses your existing Claude Code login on this Mac.');
     expect(out).toContain('Attach: ');
     expect(r.attach).toContain('tmux attach');
