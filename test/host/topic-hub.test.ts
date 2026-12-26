@@ -1,8 +1,9 @@
 // The topic hub, inbound (docs/design/minions-server.md S2): the host service's real poll loop against a fake Bot API
 // that keeps an update until a getUpdates call confirms it with a higher offset, as Telegram does.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { dirname, join } from 'node:path';
+import { duplexPair } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { publisherPaths } from '../../src/core/paths.js';
 import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
@@ -339,6 +340,21 @@ const ask = (project: string, path: string, body: string | Fields = {}) => new P
   req.on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body));
 });
 const isSocket = (project: string) => existsSync(socketFile(project)) && statSync(socketFile(project)).isSocket();
+
+// Over a stream pair in memory, so it also runs where Unix sockets are refused.
+it.each(['/bot/getMe', '/file/bot/photos/1.jpg', '/bot/setMyCommands'])('answers %s only after the whole request is read: a caller still sending when the hub closes would crash with EPIPE', async (path) => {
+  const h = hub([], { fetch: (async () => new Response(JSON.stringify({ ok: true, result: {} }))) as unknown as typeof globalThis.fetch });
+  await h.accept([inTopic(11, { document: { file_id: 'photos/1.jpg' } })]);
+  const [near, far] = duplexPair();
+  createServer((req, res) => void h['handle'](SHOP, req, res)).emit('connection', far);
+  const sent = await new Promise<boolean>((resolve, reject) => {
+    const req = request({ createConnection: () => near, path, method: 'POST' }, (res) => { resolve(req.writableFinished); res.resume(); });
+    req.on('error', reject);
+    for (let i = 0; i < 48; i++) req.write(' '.repeat(64 * 1024)); // in pieces: the pair passes one on only when the hub reads
+    req.end();
+  });
+  expect(sent).toBe(true);
+});
 
 describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
   let open: TopicHub | undefined;
