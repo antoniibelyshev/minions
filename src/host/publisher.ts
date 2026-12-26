@@ -50,7 +50,8 @@ import { parseEnvelope } from './transfer.js';
 import { autostartPass } from './autostart.js';
 import { sleepPass } from './sleep.js';
 import { updatePass } from './update-pass.js';
-import { fileTasksPass, fleetPass } from './fleet-pass.js';
+import { fileTasksPass, fleetPass, type FleetCollection } from './fleet-pass.js';
+import { fleetWatchPass } from './fleet-watch.js';
 import { readRuntime, tickReads, type TickReads } from './tick-reads.js';
 import { HUB_UPDATES, TopicHub, socketPathProblem } from './topic-hub.js';
 import { GENERAL_MENU, GeneralBot, handleGeneral, here, hereGroup } from './general.js';
@@ -726,15 +727,21 @@ export async function openObservations(p: PublisherProject, h: Exec, reads?: Tic
   return (Array.isArray(d.requests) ? d.requests : []).filter((r) => r?.kind === 'observation' && r.status === 'proposed' && r.payload?.via !== 'terminal');
 }
 
+export interface FiledTask { id: string; status?: string; description?: string }
+/** `backlog create` of one observation in the target runtime, as an idea; `created: false`: the key's earlier task. */
+export async function createObservation(ih: Exec, o: { key: string; title: string; labels: string[]; provenance?: string }, description: string): Promise<{ created: boolean; task: FiledTask }> {
+  const r = await inRuntime<{ created?: boolean; task?: Partial<FiledTask> }>(ih, ['minions', 'backlog', 'create', '--key', o.key, '--title', o.title,
+    ...o.labels.flatMap((l) => ['--label', l]), '--status', 'idea', ...(o.provenance ? ['--provenance', o.provenance] : []), '--description-file', '-'], 'backlog create', description);
+  if (typeof r.task?.id !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
+  return { created: r.created !== false, task: r.task as FiledTask };
+}
+
 /** Files one request into the intake project (idempotent by the key), marks it applied and acks in the source thread. */
 export async function fileObservation(source: PublisherProject, sh: Exec, intake: PublisherProject, ih: Exec, r: ChangeRequestView): Promise<string> {
   const bundle = typeof r.payload.bundle === 'string' && r.payload.bundle ? r.payload.bundle : `Observation: ${r.reason ?? '(no text)'}`;
   const label = displayText(source.name).replace(/[,\s]+/g, '-');
-  const created = await inRuntime<{ task?: { id?: string } }>(ih, ['minions', 'backlog', 'create', '--key', `obs-${source.projectId.slice(0, 8)}-${r.id}`,
-    '--title', `Observation from ${label}: ${oneLine(displayText(r.reason ?? 'no text'), 80)}`, '--label', 'observation', '--label', `source:${label}`,
-    '--status', 'idea', '--description-file', '-'], 'backlog create', bundle);
-  const taskId = created.task?.id;
-  if (typeof taskId !== 'string') throw new MinionsError('INTERNAL', 'backlog create: no task id in the answer');
+  const { task: { id: taskId } } = await createObservation(ih, { key: `obs-${source.projectId.slice(0, 8)}-${r.id}`,
+    title: `Observation from ${label}: ${oneLine(displayText(r.reason ?? 'no text'), 80)}`, labels: ['observation', `source:${label}`] }, bundle);
   await markIn(sh, r.id, 'applied', `filed as ${taskId} in ${intake.name}`);
   if (r.payload.reportTo === undefined) await ackIn(sh, r.id, `Filed as ${taskId} in ${intake.name}`).catch(() => undefined);
   return taskId;
@@ -772,8 +779,11 @@ export function observationPass(deps: Partial<ObservationDeps> = {}): ProjectPas
   };
 }
 
+/** The hourly status collection, shared by the two fleet passes. */
+const fleetCollection: FleetCollection = {};
+
 /** The extension point: the passes the host service runs for every registered project, in this order, each minute. */
-export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(), startPass, observationPass(), fileTasksPass(), fleetPass(), approvalPass(), updatePass()];
+export const PROJECT_PASSES: readonly ProjectPass[] = [publishPass, sleepPass(), startPass, observationPass(), fileTasksPass(), fleetPass({}, fleetCollection), fleetWatchPass(fleetCollection), approvalPass(), updatePass()];
 
 /** Runs every pass for every project, in order; a pass that throws is logged and never stops the others. */
 export async function runProjectPasses(projects: PublisherProject[], passes: readonly ProjectPass[], ctx: PassContext): Promise<void> {

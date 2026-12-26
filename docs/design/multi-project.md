@@ -288,7 +288,7 @@ config is never changed from outside.
 
 ## Part 7. Fleet watch
 
-Status: **design (task-327), owner-confirmed 2026-12-26** (poll `question:general:fw1-confirm`). Not built; the two tasks are
+Status: **built (task-328, task-329), owner-confirmed 2026-12-26** (poll `question:general:fw1-confirm`). The two tasks are
 [below](#implementation-tasks-of-part-7). Goal "Fleet watch: faults in other teams become tasks here". Summary:
 [autonomy.md Decision 34](autonomy.md#decision-34-fleet-watch-owner-2026-12-26).
 
@@ -357,16 +357,17 @@ The `fleet-watch` pass follows `fleetPass()` in `PROJECT_PASSES`. Both share one
 twice. Per project it evaluates each new collection once:
 
 1. **Skip** a project whose row is not `running: true`: the owner stopped it, or the session check could not run. A
-   registry entry whose project.json cannot be read has no runtime to ask; `doctor` reports it. Without an
+   registry entry whose project.json cannot be read has no runtime to ask; `doctor` reports it. A skipped project gets one
+   log line per collection. Without an
    intake project or a prepared intake runtime the pass logs one line and tries at the next collection.
 2. **Evaluate** the row: a pure function returns the breaches, each with cause, stamp and first line.
 3. **Look up** the cause in the intake backlog, and stop there when nothing is to be filed (next section).
 4. **Record the bundle** in the source runtime: `minions settings requests observe --json` with **empty** stdin. A text on stdin
    would make it a task observation, without the project's sections, so the host adds the cause line. The
    request is recorded `via: terminal`, so the observation pass leaves it alone.
-5. **File** through `fileObservation`, which gains optional overrides (key, title, labels, provenance, first line, no
-   acknowledgement). Without them it behaves as today, so `/observe` does not change. It runs `backlog create` in the intake
-   runtime: title `Fleet watch: <cause> in <project>`, labels `fleet-watch`, `source:<project>` and
+5. **File** through `createObservation`, the filing step taken out of `fileObservation` (which marks and acknowledges as
+   before, so `/observe` does not change): a generation tried again, or a breach without a bundle, needs the create without
+   the mark. It runs `backlog create` in the intake runtime: title `Fleet watch: <cause> in <project>`, labels `fleet-watch`, `source:<project>` and
    `fleet:<projectId>:<cause>`, status `idea`, provenance `observed-result`; not the label `observation`.
 6. **Mark** the source request `applied` with the task id, or `rejected` with the reason. No `notify enqueue` anywhere.
 
@@ -414,7 +415,7 @@ masked error only. A failure without a bundle is still a failure; this is the on
 
 About 165 non-test lines, no command and no setting: status fields ~10 (src/runtime/commands.ts), row fields ~25
 (src/host/status-all.ts), evaluation ~50 and pass ~55 (a new src/host/fleet-watch.ts), the shared collection ~10
-(src/host/fleet-pass.ts), `fileObservation` overrides and registration ~10 (src/host/publisher.ts), scrub before the cuts ~5
+(src/host/fleet-pass.ts), `createObservation` and registration ~10 (src/host/publisher.ts), scrub before the cuts ~5
 (src/host/transfer.ts, src/host/status-all.ts, src/core/exec.ts).
 
 **Rejected.** (a) A state file of filed breaches on the host: the backlog already knows. (b) Letting the source runtime
@@ -429,7 +430,7 @@ have to ask the other project, which it cannot reach.
    0.70 against 0.50; no relative breach when the recent window is not inside the 30 days; a stopped project and a row
    without the new fields give none; the two lock causes need two collections; for each of the three cuts of the status
    error, a planted token that straddles the cut leaves no part of itself in the row's `error` (for `run`, in its error message).
-2. **Fleet watch pass and filing** (depends 1). The pass, the shared collection and the `fileObservation` overrides. AC, with
+2. **Fleet watch pass and filing** (depends 1). **Built (task-329).** The pass, the shared collection and `createObservation`. AC, with
    fake runtimes: one task per cause across repeated passes, with the key, labels, status and provenance above; an
    open task blocks a second one and builds no bundle; after closure a live failure files generation 2, and a stamped cause
    only with a new stamp; an edited label files no duplicate; a planted token (also one that straddles a cut) and

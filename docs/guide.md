@@ -211,6 +211,8 @@ If a task turns out to be too large, the worker reports `needs_split`. The coord
 
 After three repair cycles on a task (configurable), the coordinator replans instead of retrying again.
 
+**Fleet watch.** Once an hour the host service checks every running project for faults: a red periodic run, a halted or blocked integration, a stale dispatcher, a failing `minions status`, or repairs, retries, holds and regressions well above the project's own 30-day figures. Each one becomes an idea labelled `fleet-watch` in the intake project (`minions defaults intake here`), with the same redacted evidence as a bare `/observe`. There is one open task per cause and project, and no message to you ([design](design/multi-project.md#part-7-fleet-watch)).
+
 ### Coordinator defaults
 
 Every project's coordinator follows these defaults unless you tell it otherwise. The generated coordinator prompt is the single source for them (its *Owner defaults* section, built in `src/plugin/generate.ts`); this is a summary.

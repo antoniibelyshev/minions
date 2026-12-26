@@ -1341,7 +1341,7 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 
 ## Decision 34. Fleet watch (owner, 2026-12-26)
 
-Status: **design, owner-confirmed; not built.** [multi-project.md Part 7](multi-project.md#part-7-fleet-watch) has the owner's
+Status: **built (task-328, task-329), owner-confirmed.** [multi-project.md Part 7](multi-project.md#part-7-fleet-watch) has the owner's
 decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 from a weekly look to an hourly watch.
 
 - **What.** A host service pass checks every running project, minions included, on the hourly status collection.
