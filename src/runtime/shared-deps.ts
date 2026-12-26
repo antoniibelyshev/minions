@@ -7,7 +7,8 @@
 //   worker installs its own as before.
 // - The lockfile is a candidate's file. Filling runs none of its code: `npm ci --ignore-scripts` in a directory with only
 //   the lockfile (read from the commit, so never through a symlink) and a package.json made from it, and only when every
-//   package is a registry tarball with a checksum. A changed lockfile has another hash, so another copy.
+//   package is a tarball of registry.npmjs.org with a checksum. Never from git: npm runs a nested `npm install` in the
+//   cloned repository, whose .npmrc can name programs to run. A changed lockfile has another hash, so another copy.
 // - A worktree gets a real node_modules directory with one link per top-level entry: `node_modules/` stays ignored by git,
 //   and tools can write `.vite` or `.cache` there.
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, renameSync, symlinkSync } from 'node:fs';
@@ -30,16 +31,25 @@ export const LINKED_DEPS_NOTE = 'node_modules is ready: links to a shared read-o
 /** Packages with an install script that work without it. Any other one: every worktree installs its own. */
 const WORKS_WITHOUT_SCRIPT = new Set(['esbuild', 'fsevents']);
 const PACKAGE_PATH = /^node_modules\/(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*(?:\/node_modules\/(?:@[\w~-][\w.~-]*\/)?[\w~-][\w.~-]*)*$/;
+/** As text, not parsed: npm reads some https URLs as git repositories (https://github.com/a/b). */
+const REGISTRY_TARBALL = /^https:\/\/registry\.npmjs\.org\/[\w@.~\/%+-]+\.tgz$/;
+/** A version range or tag, also behind an `npm:` alias; no git, URL or file spec. */
+const REGISTRY_SPEC = /^(?:npm:(?:@[\w.~-]+\/)?[\w.~-]+(?:@|$))?(?!\.)[\w\s.^~<>=|*+-]*$/;
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const FILL_TIMEOUT_MS = 15 * 60_000;
 
 /** The package.json for filling a copy of this lockfile, or null when the copy could run code or would not be complete. */
 export function shareablePackage(lockfile: string): Record<string, unknown> | null {
   try {
     const { '': root, ...packages } = (JSON.parse(lockfile) as { packages: Record<string, Record<string, unknown>> }).packages;
-    const ok = Object.entries(packages).every(([path, p]) => PACKAGE_PATH.test(path) && !p.link
-      && (p.inBundle === true || (typeof p.integrity === 'string' && typeof p.resolved === 'string' && p.resolved.startsWith('https://')))
+    // The specs too: `npm ci` fetches a package again when its lockfile entry does not match what asks for it.
+    const specsOk = (p: Record<string, unknown>) => DEPENDENCY_FIELDS.every((f) => Object.values(p[f] ?? {}).every((s) => typeof s === 'string' && REGISTRY_SPEC.test(s)));
+    const ok = Object.entries(packages).every(([path, p]) => PACKAGE_PATH.test(path) && !p.link && !p.hasShrinkwrap && specsOk(p)
+      && typeof p.integrity === 'string' && typeof p.resolved === 'string' && REGISTRY_TARBALL.test(p.resolved)
       && (!p.hasInstallScript || WORKS_WITHOUT_SCRIPT.has(path.split('node_modules/').at(-1)!)));
-    return root && ok ? root : null;
+    if (!root || !ok || !specsOk(root)) return null;
+    // Only the dependencies: `workspaces` or `overrides` would bring in what was not checked.
+    return Object.fromEntries([...DEPENDENCY_FIELDS, 'peerDependenciesMeta'].filter((f) => root[f]).map((f) => [f, root[f]]));
   } catch { return null; }
 }
 
@@ -88,9 +98,11 @@ export function sharedDeps(o: { dir: string; layout: WorkspaceLayout; log(line: 
     try {
       await writeFile(join(staging, 'package.json'), JSON.stringify(pkg));
       await writeFile(join(staging, 'package-lock.json'), lockfile);
+      const npm = (args: string[]) => (o.exec ?? run)('npm', args, { cwd: staging, timeoutMs: FILL_TIMEOUT_MS, killGroup: true });
+      // An older npm ignores the option. It must hold: a package npm looks up again can depend on a git repository.
+      if (!/^(all|none|root)$/.test((await npm(['config', 'get', 'allow-git'])).stdout.trim())) throw new Error('this npm has no allow-git option, update npm');
       // A cache of its own: workers can write the shared one.
-      await (o.exec ?? run)('npm', ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', join(o.dir, '.npm-cache')],
-        { cwd: staging, timeoutMs: FILL_TIMEOUT_MS, killGroup: true });
+      await npm(['ci', '--include=dev', '--ignore-scripts', '--allow-git=none', '--no-audit', '--no-fund', '--cache', join(o.dir, '.npm-cache')]);
       mkdirSync(join(staging, 'node_modules'), { recursive: true });
       setWritable(join(staging, 'node_modules'), false);
       renameSync(staging, copy);

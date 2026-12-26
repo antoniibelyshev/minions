@@ -28,6 +28,7 @@ function setup(mutate?: Parameters<typeof makeEnv>[0], npm?: Runner) {
   roots.push(dir);
   const calls: { args: string[]; files: string[] }[] = [];
   const exec: Runner = npm ?? (async (_cmd, args, o) => {
+    if (args[0] === 'config') return { code: 0, stdout: 'all\n', stderr: '' };
     const cwd = o!.cwd!;
     calls.push({ args, files: readdirSync(cwd).sort() });
     const { packages } = JSON.parse(readFileSync(join(cwd, 'package-lock.json'), 'utf8')) as { packages: Record<string, unknown> };
@@ -52,7 +53,7 @@ describe('shared node_modules', () => {
     const first = await t.claimAndFill('task-1');
     expect(first.nodeModules).toBeUndefined();
     expect(existsSync(nm(first))).toBe(false);
-    expect(t.calls).toEqual([{ args: expect.arrayContaining(['ci', '--ignore-scripts', join(t.dir, '.npm-cache')]), files: ['package-lock.json', 'package.json'] }]);
+    expect(t.calls).toEqual([{ args: expect.arrayContaining(['ci', '--ignore-scripts', '--allow-git=none', join(t.dir, '.npm-cache')]), files: ['package-lock.json', 'package.json'] }]);
 
     const next = await t.claim('task-2');
     expect(next.nodeModules).toMatch(/Do not run `npm ci`/);
@@ -106,6 +107,15 @@ describe('shared node_modules', () => {
     expect(t.log.join('\n')).toMatch(/registry down/);
   });
 
+  it('an npm without the allow-git option fills nothing', async () => {
+    const ran: string[] = [];
+    const t = setup(undefined, async (_cmd, args) => { ran.push(args[0]!); return { code: 0, stdout: 'undefined\n', stderr: '' }; });
+    await t.claimAndFill('task-1');
+    expect(ran).toEqual(['config']);
+    expect(t.copies()).toEqual([]);
+    expect(t.log.join('\n')).toMatch(/no allow-git option/);
+  });
+
   it.each<[string, (e: Env) => void]>([
     ['the sandbox is off', (e) => { e.config.coordinator = { ...e.config.coordinator, sandbox: false }; }],
     ['the project does not set up with `npm ci`', (e) => { e.config.verification.setupCommands = ['pnpm i']; }],
@@ -119,10 +129,18 @@ describe('shared node_modules', () => {
 });
 
 it('shares only a lockfile of checksummed registry packages that work without install scripts', () => {
-  const root = { name: 'app', devDependencies: { a: '^1' } };
-  const good = { 'node_modules/a': pkg(), 'node_modules/@s/b/node_modules/c.d': pkg(), 'node_modules/esbuild': pkg({ hasInstallScript: true }), 'node_modules/x': { inBundle: true } };
-  expect(shareablePackage(lockfile(good, root))).toEqual(root);
+  const deps = { devDependencies: { a: '^1 || >=2.0.0-beta.1 <3', x: 'npm:@s/b@~1.2', y: '*', z: 'latest' } };
+  const root = { ...deps, workspaces: ['../x'], overrides: { a: 'github:a/b' } };
+  const good = { 'node_modules/a': pkg(), 'node_modules/@s/b/node_modules/c.d': pkg(), 'node_modules/esbuild': pkg({ hasInstallScript: true }) };
+  expect(shareablePackage(lockfile(good, root))).toEqual(deps);
+  const git = 'https://github.com/a/b.git#0123456789012345678901234567890123456789';
   const bad: Record<string, unknown>[] = [
+    ...[git, 'https://github.com/a/b', 'https://example.com/a/-/a-1.0.0.tgz', 'https://registry.npmjs.org@example.com/a.tgz', 'https://registry.npmjs.org.example.com/a.tgz',
+      'http://registry.npmjs.org/a/-/a-1.0.0.tgz', 'https://registry.npmjs.org/a/-/a#1.tgz'].map((resolved) => ({ 'node_modules/a': pkg({ resolved }) })),
+    { 'node_modules/a': { inBundle: true, resolved: 'git+ssh://git@github.com/a/a.git#1' } }, { 'node_modules/a': { inBundle: true, version: 'github:a/b' } },
+    { 'node_modules/a': pkg({ hasShrinkwrap: true }) },
+    ...[git, 'github:a/b', 'a/b', 'git+ssh://git@github.com/a/a.git', 'https://example.com/a.tgz', 'file:../a', '..', 'npm:a@github:a/b', 1]
+      .flatMap((a) => [{ 'node_modules/a': pkg({ dependencies: { a } }) }, { '': { ...root, optionalDependencies: { a } } }]),
     { 'node_modules/a': pkg({ integrity: undefined }) }, { 'node_modules/a': pkg({ resolved: 'git+ssh://git@github.com/a/a.git#1' }) },
     { 'node_modules/a': pkg({ resolved: 'file:../a' }) }, { 'node_modules/a': pkg({ hasInstallScript: true }) },
     { 'node_modules/a': { link: true, resolved: 'packages/a' } }, { 'packages/a': pkg() }, { '../a': pkg() }, { 'node_modules/..': pkg() }, { 'node_modules/a/../../b': pkg() },
