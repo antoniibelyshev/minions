@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { APPROVAL_PUBLIC_KEY_NAME } from '../core/approval.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, containerPaths } from '../core/paths.js';
+import { rustStoreDir } from './rust-toolchain.js';
 
 /**
  * Where the approval verifier looks when MINIONS_CONFIG is unset: a literal path under /opt/minions, which
@@ -83,6 +84,8 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     integration: join(workspace, 'integration'),
     /** The dispatcher's detached verification worktree (the verify step and the periodic run; src/runtime/verify-step.ts). */
     verify: join(workspace, 'verify'),
+    /** The Rust toolchains of gate runs and jobs; the project directory as hostHardeningFromEnv finds it. */
+    rustStore: rustStoreDir(env.MINIONS_PROJECT_DIR || join(state, '..', '..')),
     configJson: env.MINIONS_CONFIG || c.configJson,
     /** Public key verifying host-signed publication approvals (see approvalPublicKeyPath). */
     approvalPublicKey: approvalPublicKeyPath(env),

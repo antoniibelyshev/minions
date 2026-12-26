@@ -61,7 +61,7 @@ async function setup() {
   const backlog = new FakeBacklog();
   const layout = workspaceLayout(hp.workspace);
   const sched = new Scheduler({ db, backlog, config: cfg, layout });
-  const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), logDir: join(env.root, 'logs'),
+  const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), rustStore: join(env.root, 'rust'), logDir: join(env.root, 'logs'),
     team: { agentsDir: hp.workspace, gate: async () => ({ argv: [] }) }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
   /** A worker's git, with the environment the dispatcher gives it. */
   const agentGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8',
