@@ -29,7 +29,7 @@ import { realStatusAllOps } from './status-all.js';
 import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
 import { rm } from 'node:fs/promises';
-import { addRepoWorktree, exportRepo, exportState, importState, inspectStateBackup, ownerRepoProblem, type RepoWorktree, type TransferTarget } from './transfer.js';
+import { addRepoWorktree, exportState, importState, inspectStateBackup, ownerRepoProblem, type RepoWorktree, type TransferTarget } from './transfer.js';
 import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';

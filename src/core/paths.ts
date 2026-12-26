@@ -103,8 +103,8 @@ export function hostRuntimePaths(projectId: string) {
     /** Tool caches (npm, XDG, corepack, pip, ...) of the agents: inside the state dir, never ~/.npm or ~/.cache. */
     cache: join(root, 'state', 'cache'),
     /**
-     * Bundle transfer dirs owned by the host CLI (not agent-writable: the sandbox may write only the
-     * workspace and state): bundles are never copied through a path an agent could swap for a symlink.
+     * State backup transfer dirs owned by the host CLI (not agent-writable: the sandbox may write only the
+     * workspace and state): backups are never copied through a path an agent could swap for a symlink.
      */
     transfer: join(root, 'transfer'),
     import: join(root, 'transfer', 'import'),

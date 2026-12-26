@@ -5,6 +5,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { run } from '../../src/core/exec.js';
+import { hostRuntimePaths } from '../../src/core/paths.js';
+import { LAST_CLONE_COMMIT, type ProjectJson } from '../../src/host/project.js';
 import { fastForwardBase } from '../../src/host/pull.js';
 import { runOwnerUpdate, updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
 import type { CliCheck } from '../../src/host/upgrade-source.js';
@@ -91,12 +93,23 @@ function world() {
     return git(dir, 'rev-parse', 'HEAD');
   };
   const ok = (data: unknown) => ({ code: 0, stdout: JSON.stringify({ ok: true, data }), stderr: '' });
-  const project = { projectId: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'minions', repoPath: repo, baseBranch: 'main' };
+  const project = { projectId: 'aaaaaaaa-1111-4111-8111-111111111111', name: 'minions', repoPath: repo, baseBranch: 'main', project: undefined as ProjectJson | undefined };
   const w = {
     repo, commit, start: git(repo, 'rev-parse', 'main'), agents: '', built: [] as string[], outbox: [] as string[],
     push: (sha: string) => git(repo, 'push', '-q', origin, `${sha}:refs/heads/main`),
     head: () => git(repo, 'rev-parse', 'HEAD'),
+    /** The project was started and has no `layout`; the real agentsMissing() then answers. */
+    oldClone() {
+      const { bin, minionsShim } = hostRuntimePaths(project.projectId);
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(minionsShim, '');
+      project.project = {
+        version: 1, projectId: project.projectId, repoPath: repo, gitCommonDir: join(repo, '.git'), visibility: 'private', runtime: 'host',
+        mode: 'supervised', baseBranch: 'main', remoteUrl: null, gitIdentity: { name: 'Ada', email: 'ada@example.com' },
+      };
+    },
     async update(request = false) {
+      if (w.agents) git(repo, 'update-ref', 'refs/remotes/minions/main', w.agents);
       const deps: Partial<UpdateDeps> = {
         handle: async () => async (args, input) => {
           if (args[1] === 'notify') w.outbox.push(input!);
@@ -107,7 +120,7 @@ function world() {
         check: async () => ({ action: 'rebuild' }) as CliCheck,
         apply: async () => { w.built.push(w.head()); },
         backup: async () => ({ name: 'b', file: join(home.root, 'b.tgz'), version: '0.1.0', stamp: '' }),
-        exportAgents: async () => { if (w.agents) git(repo, 'update-ref', 'refs/remotes/minions/main', w.agents); return true; },
+        ...(project.project ? {} : { agentsMissing: async () => null }),
       };
       if (request) await updatePass(deps).run(project, { publisher: null, log: () => undefined, projects: [project] });
       else await runOwnerUpdate(project.projectId, [project], () => undefined, deps);
@@ -148,6 +161,18 @@ describe('/update pulls a linked checkout', () => {
     const text = await w.update();
     expect(w.built).toEqual([w.agents]);
     expect(text).toContain('Upstream origin could not be reached, so its new commits are not included');
+  });
+
+  it('a project whose agents have a private clone: builds without their work and the report says so', async () => {
+    const w = world();
+    const up = w.commit('main', 'upstream.txt');
+    w.push(up);
+    w.agents = w.commit(up, 'agents.txt'); // left by an older version's export
+    w.oldClone();
+    const text = await w.update();
+    expect(w.built).toEqual([up]);
+    expect(text).toContain('The agents\' work was not fetched: its agents still work in a private clone');
+    expect(text).toContain(LAST_CLONE_COMMIT);
   });
 
   it('stops before the build and changes nothing: diverged, a tracked change in the way, another branch', async () => {

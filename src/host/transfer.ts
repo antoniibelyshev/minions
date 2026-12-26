@@ -1,7 +1,5 @@
-// Explicit repository transfer between the owner's checkout and the runtime workspace via Git bundles (spec §3A "Repository access").
-// addRepoWorktree makes the workspace a worktree of the owner's repository; exportRepo fetches agent branches into
-// refs/remotes/minions/* on the host, naming delivered/landed tasks minions/task-<id> (never touches local branches or the
-// working tree).
+// addRepoWorktree makes the workspace a worktree of the owner's repository (spec §3A "Repository access"); exportState and
+// importState copy state backups out of and into the runtime.
 import { chmod, lstat, readFile, rm } from 'node:fs/promises';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { matchesAny } from '../config/capabilities.js';
@@ -9,7 +7,6 @@ import { MinionsError } from '../core/errors.js';
 import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { ensureDir, exists } from '../core/fsutil.js';
 import { hostRuntimePaths, projectPaths } from '../core/paths.js';
-import { HOST_GIT } from './discovery.js';
 import type { Runner } from '../core/exec.js';
 import { parseStateBackup, stateBackupName, type StateExportResult, type StateImportResult, type StateManifest } from '../runtime/state-backup.js';
 import { hardenedGit } from '../runtime/git-hardening.js';
@@ -29,7 +26,7 @@ export function secretLikePaths(tracked: string[]): string[] {
 }
 
 /**
- * Where bundles go and how runtime commands run: the host runtime (<project>/host/state/{import,exports}, the
+ * Where state backups go and how runtime commands run: the host runtime (<project>/host/state/{import,exports}, the
  * `minions` shim; HostRuntime.transferTarget). Remote paths are runtime paths.
  */
 export interface TransferTarget {
@@ -86,80 +83,6 @@ export async function addRepoWorktree(p: ProjectJson): Promise<RepoWorktree> {
   if (bad) throw new MinionsError('PRECONDITION', `${repo} is not a worktree of ${p.repoPath}: ${bad.message}.`, 'Move it aside, then run `minions start` again.');
   const head = (await hardenedGit(repo, ['rev-parse', 'HEAD'], false)).stdout.trim();
   return { commit: head, baseBranch: p.baseBranch, imported };
-}
-
-export interface TaskRef { taskId: string; ref: string; source: string }
-export interface ExportResult { bundle: string; refs: string[]; changes: { ref: string; from: string | null; to: string | null }[]; tasks: (TaskRef & { sha: string })[] }
-
-const TASK_ID = /^task-\d+(?:\.\d+)*$/i;
-const AGENT_BRANCH = /^agent\/[A-Za-z0-9._-]+$/;
-
-/**
- * The refs/remotes/minions/task-<id> refs for the delivered tasks the runtime reported (`workspace export` tasks): only
- * task ids of the minions form and agent/* branches that were fetched; the first entry per task wins. Runtime output is
- * agent-influenced, so anything else is dropped.
- */
-export function taskRefs(tasks: unknown, fetched: ReadonlySet<string>): TaskRef[] {
-  if (!Array.isArray(tasks)) return [];
-  const out = new Map<string, TaskRef>();
-  for (const t of tasks as unknown[]) {
-    const { taskId, branch } = (t ?? {}) as { taskId?: unknown; branch?: unknown };
-    if (typeof taskId !== 'string' || typeof branch !== 'string' || !TASK_ID.test(taskId) || !AGENT_BRANCH.test(branch) || branch.includes('..') || branch.endsWith('.lock')) continue;
-    const id = taskId.toLowerCase();
-    const source = `refs/remotes/minions/${branch}`;
-    if (!out.has(id) && fetched.has(source)) out.set(id, { taskId: id, ref: `refs/remotes/minions/${id}`, source });
-  }
-  return [...out.values()];
-}
-
-async function minionsRefs(runner: Runner, repo: string): Promise<Map<string, string>> {
-  const r = await runner('git', [...HOST_GIT, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/minions/'], { cwd: repo, allowFailure: true });
-  return new Map(r.stdout.split('\n').filter(Boolean).map((l) => l.split(' ') as [string, string]));
-}
-
-export async function exportRepo(project: ProjectJson, opts: { runner?: Runner; repoPath?: string; target: TransferTarget }): Promise<ExportResult> {
-  // The fetch below would overwrite minions/<base>, where this project's landings are.
-  if (project.layout) throw new MinionsError('PRECONDITION', 'The agents of this project work in your repository: there is nothing to export.', `To take waiting work, run \`git merge --ff-only minions/${project.baseBranch}\` in your checkout.`);
-  const runner = opts.runner ?? run;
-  const repo = opts.repoPath ?? project.repoPath;
-  const { target } = opts;
-  const file = `export-${new Date().toISOString().replace(/[:.]/g, '-')}.bundle`;
-  const r = await target.exec(['minions', 'workspace', 'export', `${target.dirs.exports}/${file}`, '--json'], { allowFailure: true, timeoutMs: 600_000 });
-  const data = parseEnvelope<{ path: string; refs: string[]; tasks?: unknown }>(r.stdout, 'workspace export');
-  const exportsDir = projectPaths(project.projectId).exportsDir;
-  await ensureDir(exportsDir);
-  // The bundle name is chosen here, never taken from container output; the copied file must be a
-  // regular file (an agent could swap it for a symlink or directory inside the container).
-  const local = join(exportsDir, file);
-  // Host runtime: refuse a non-regular bundle before copying it (copyFile follows symlinks).
-  if (target.hostFs) {
-    const src = await lstat(`${target.dirs.exports}/${file}`).catch(() => null);
-    if (!src?.isFile()) throw new MinionsError('PRECONDITION', 'The exported bundle is not a regular file; refusing to fetch it.', `Inspect ${target.dirs.exports}.`);
-  }
-  await target.getFile(`${target.dirs.exports}/${file}`, local);
-  const st = await lstat(local).catch(() => null);
-  if (!st?.isFile()) {
-    await rm(local, { recursive: true, force: true });
-    throw new MinionsError('PRECONDITION', 'The exported bundle is not a regular file; refusing to fetch it.', `Inspect ${target.dirs.exports} in the runtime.`);
-  }
-  const before = await minionsRefs(runner, repo);
-  // Remote-tracking refs under refs/remotes/minions/ are minions-owned; forced updates there never touch local branches.
-  // --prune also drops the task refs below (not in the bundle): they are recreated from the fetched branches.
-  await runner('git', [...HOST_GIT, 'fetch', '--no-tags', '--no-recurse-submodules', '--prune', local, '+refs/heads/*:refs/remotes/minions/*'], { cwd: repo, timeoutMs: 300_000 });
-  const fetched = await minionsRefs(runner, repo);
-  const tasks: ExportResult['tasks'] = [];
-  for (const t of taskRefs(data.tasks, new Set(fetched.keys()))) {
-    const sha = fetched.get(t.source)!;
-    await runner('git', [...HOST_GIT, 'update-ref', '-m', 'minions export', t.ref, sha], { cwd: repo, timeoutMs: 60_000 });
-    tasks.push({ ...t, sha });
-  }
-  const after = await minionsRefs(runner, repo);
-  const changes: ExportResult['changes'] = [];
-  for (const ref of new Set([...before.keys(), ...after.keys()])) {
-    const from = before.get(ref) ?? null, to = after.get(ref) ?? null;
-    if (from !== to) changes.push({ ref, from, to });
-  }
-  return { bundle: local, refs: data.refs ?? [], changes: changes.sort((a, b) => a.ref.localeCompare(b.ref)), tasks };
 }
 
 export interface StateExportHostResult {

@@ -301,7 +301,7 @@ export class HostRuntime {
   async prepared(): Promise<boolean> { return exists(this.paths.minionsShim); }
 
   /**
-   * Transfer target: bundles go through <project>/host/transfer/{import,exports}, which only the host
+   * Transfer target: state backups go through <project>/host/transfer/{import,exports}, which only the host
    * CLI writes (the sandbox may write the workspace and state only). Copies never follow symlinks: the
    * dirs must be real 0700 dirs, sources are opened O_NOFOLLOW and fstat-checked, targets created O_EXCL.
    */

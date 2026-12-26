@@ -1,23 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-import { mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { modeDefaults } from '../../src/config/modes.js';
-import { projectPaths } from '../../src/core/paths.js';
 import { discover, proposeSetup, proposeVerification, sanitizeRemoteUrl } from '../../src/host/discovery.js';
 import { nodeVersionOk } from '../../src/host/doctor.js';
-import type { ProjectJson } from '../../src/host/project.js';
 import { bindProject, resolveIdentity, sharedProjectId, type Registry } from '../../src/host/registry.js';
-import { exportRepo, secretLikePaths, type TransferTarget } from '../../src/host/transfer.js';
+import { secretLikePaths } from '../../src/host/transfer.js';
 import { runWizard, type WizardIO } from '../../src/host/wizard.js';
 import { makeRepo, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-const project = (): ProjectJson => ({
-  version: 1, projectId: ID, repoPath: '/Users/x/repo', gitCommonDir: '/Users/x/repo/.git', visibility: 'private',
-  mode: 'supervised', baseBranch: 'main', remoteUrl: null,
-  gitIdentity: { name: 'Ada', email: 'ada@example.com' },
-});
 
 describe('registry identity', () => {
   const reg = (projects: Registry['projects'] = {}): Registry => ({ version: 1, projects });
@@ -162,29 +155,6 @@ describe('transfer + doctor helpers', () => {
   it('flags tracked secret-looking files but not examples', () => {
     expect(secretLikePaths(['.env', 'app/.env.production', '.env.example', 'certs/server.pem', 'keys/id_rsa', 'keys/id_rsa.pub', 'src/index.ts', '.npmrc']))
       .toEqual(['.env', 'app/.env.production', 'certs/server.pem', 'keys/id_rsa', '.npmrc']);
-  });
-
-  it('export uses its own bundle name and refuses a copied file that is not a regular file', async () => {
-    const env = withHome();
-    try {
-      const repo = makeRepo(env.root);
-      const dirs = { import: join(env.root, 'rt', 'import'), exports: join(env.root, 'rt', 'exports') };
-      mkdirSync(dirs.exports, { recursive: true });
-      const fetched: string[][] = [];
-      const target: TransferTarget = {
-        dirs, hostFs: true,
-        // runtime output names a traversal path: it must be ignored; the agent-writable bundle is swapped for a symlink
-        exec: async (args) => {
-          symlinkSync(join(repo, '.git', 'config'), args[3]!);
-          return { code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: { path: `${dirs.exports}/..`, refs: ['refs/heads/main'] } }) };
-        },
-        putFile: async () => undefined,
-        getFile: async (src, dst) => { fetched.push([src, dst]); },
-      };
-      await expect(exportRepo({ ...project(), repoPath: repo }, { target, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
-      expect(fetched).toEqual([]);
-      expect(readdirSync(projectPaths(ID).exportsDir)).toEqual([]);
-    } finally { env.cleanup(); }
   });
 
   it('node version check', () => {

@@ -34,7 +34,7 @@ import type { StatusReport } from '../runtime/commands.js';
 import { takeFileLock } from '../runtime/db.js';
 import { backupInstalledCli } from './cli-backup.js';
 import { HOST_GIT, sanitizeRemoteUrl } from './discovery.js';
-import { loadProjectJson } from './project.js';
+import { CLONE_LAYOUT_REFUSED, loadProjectJson } from './project.js';
 import { publishEnv } from './publish.js';
 import type { PassContext, ProjectPass, PublisherProject } from './publisher.js';
 import { fastForwardBase } from './pull.js';
@@ -42,7 +42,7 @@ import { loadRegistry } from './registry.js';
 import { agentWritableDirs, agentWritableHit, HostRuntime, realPathOf, runtimeOf } from './runtime.js';
 import { shellQuote } from './setup.js';
 import { readRuntime, type TickReads } from './tick-reads.js';
-import { exportRepo, parseEnvelope } from './transfer.js';
+import { parseEnvelope } from './transfer.js';
 import type { FleetUpgradeReport } from './upgrade.js';
 import { applyCli, checkCli, detectInstalled, isMinionsCheckout, type InstalledCli } from './upgrade-source.js';
 
@@ -106,8 +106,8 @@ export interface UpdateDeps {
   check: typeof checkCli;
   apply: typeof applyCli;
   backup: typeof backupInstalledCli;
-  /** Exports the agents' branches into refs/remotes/minions/* of `repo` when they work in a private clone; false when the runtime was never started. */
-  exportAgents(p: PublisherProject, repo: string): Promise<boolean>;
+  /** Why the agents' work is not in the project's repository; null: it is. */
+  agentsMissing(p: PublisherProject): Promise<string | null>;
   now(): number;
   sleep(ms: number): Promise<void>;
 }
@@ -123,11 +123,10 @@ const realDeps = (timeoutMs = 120_000): UpdateDeps => ({
   },
   running: async (p) => (await (await hostOf(p))?.isRunning()) ?? false,
   runner: run, installed: () => detectInstalled(), check: checkCli, apply: applyCli, backup: backupInstalledCli,
-  async exportAgents(p, repo) {
+  async agentsMissing(p) {
     const host = await hostOf(p);
-    if (!host || !(await host.prepared())) return false;
-    if (!host.project.layout) await exportRepo(host.project, { repoPath: repo, target: host.transferTarget() });
-    return true;
+    if (!host || !(await host.prepared())) return 'the project was never started.';
+    return host.project.layout ? null : `${CLONE_LAYOUT_REFUSED}.`;
   },
   now: () => Date.now(), sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 });
@@ -501,8 +500,11 @@ class Updater {
       else await add(upstream);
     }
     if (!project) u.notes.push('The checkout is not a minions project, so there is no agents\' work to bring in.');
-    else if (await o.exportAgents(project, dir)) await add(`refs/remotes/minions/${base}`);
-    else u.notes.push('The agents\' work was not fetched: the project was never started.');
+    else {
+      const why = await o.agentsMissing(project);
+      if (why) u.notes.push(`The agents' work was not fetched: ${why}`);
+      else await add(`refs/remotes/minions/${base}`);
+    }
 
     const missing: typeof sources = [];
     for (const s of sources) if (!(await contains('HEAD', s.sha))) missing.push(s);
