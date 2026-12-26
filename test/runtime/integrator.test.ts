@@ -275,7 +275,7 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const long = 'i=0; while [ $i -lt 30 ]; do printf "%0300d\\n" $i; i=$((i+1)); done';
     const verify = (setupCommands: string[], commands: string[]) => runVerification({
       repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
-      logPath: join(e.root, 'verify.log'), env: e.deps.env, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false,
+      logPath: join(e.root, 'verify.log'), env: e.deps.env, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
     });
     const hang = `${long}; exec sleep 30`;
     const t = await verify([], [hang]);

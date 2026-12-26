@@ -7,7 +7,7 @@ import { collectDashboard, renderDashboard } from '../../src/runtime/dashboard.j
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { runHook } from '../../src/runtime/hooks.js';
 import { PRE_READ_HOOK_COMMAND, readBlockPrompts, relativeReadAfterCd, startReadBlockCount } from '../../src/runtime/read-block.js';
-import { defaults } from '../helpers.js';
+import { defaults, ownerCheckout } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
 const bash = (command: unknown) => JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
@@ -73,7 +73,7 @@ describe('minions hook pre-read', () => {
   });
 });
 
-const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
 type Settings = { permissions: { deny: string[]; blockReadsOutsideWorkingDirectories?: boolean }; hooks?: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
 const settings = (o: { coordinator?: MinionsConfig['coordinator']; host?: null; readySignal?: boolean; telegram?: boolean }) => {
   const cfg: MinionsConfig = { ...defaults(), coordinator: { ...defaults().coordinator, ...o.coordinator } };

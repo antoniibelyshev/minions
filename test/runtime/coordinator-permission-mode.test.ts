@@ -11,7 +11,7 @@ import {
   parsePermissionModes, probeRuntime, runCoordinator, type Runner,
 } from '../../src/runtime/coordinator.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { defaults } from '../helpers.js';
+import { defaults, writeProjectFacts } from '../helpers.js';
 
 // Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
 const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
@@ -61,6 +61,8 @@ function pluginPaths() {
   const root = mkTmp('minions-perm-');
   mkdirSync(join(root, 'plugin'), { recursive: true });
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
+  process.env.MINIONS_CONFIG = join(root, 'config.json'); // the sandbox rules read project.json beside it
+  writeProjectFacts(process.env.MINIONS_CONFIG);
   return { root, env: { MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets') } };
 }
 
@@ -188,7 +190,7 @@ describe('minions coordinator --print-command / --probe (stub claude on PATH)', 
     stub('claude', `case "$1" in --version) echo "2.1.292 (Claude Code)";; --help) cat "${join(root, 'help.txt')}";; *) exit 2;; esac`);
     stub('tmux', 'echo "tmux 3.4"');
     writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
-    Object.assign(process.env, env, { MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: 'host', PATH: `${bin}${delimiter}${process.env.PATH}` });
+    Object.assign(process.env, env, { MINIONS_RUNTIME: 'host', PATH: `${bin}${delimiter}${process.env.PATH}` });
     // Fresh modules per call: the runtime commands cache the loaded config.
     vi.resetModules();
     const { buildProgram } = await import('../../src/program.js');

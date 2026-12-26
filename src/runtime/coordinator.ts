@@ -124,8 +124,8 @@ export interface HostHardening {
   telegramStateDir?: string;
   /** tmux socket directory of this user (/private/tmp/tmux-<uid>), denied to sandboxed commands. */
   tmuxDir?: string;
-  /** `layout: "checkout"`: the owner's repository, whose git directory the agents' worktrees share. */
-  checkout?: { repoPath: string; gitCommonDir: string; baseBranch: string };
+  /** The owner's repository, whose git directory the agents' worktrees share. */
+  checkout: { repoPath: string; gitCommonDir: string; baseBranch: string };
 }
 
 /** Credential locations agents never need (relative to ~): keys, cloud CLIs, logins, browsers, mail, histories. */
@@ -186,9 +186,9 @@ export function hostHardeningFromEnv(env: NodeJS.ProcessEnv = process.env, paths
   const root = env.MINIONS_HOME || (basename(dirname(projectDir)) === 'projects' ? dirname(dirname(projectDir)) : undefined);
   let otherProjects: string[] = [];
   if (root) try { otherProjects = readdirSync(join(root, 'projects')).map((n) => join(root, 'projects', n)).filter((d) => d !== projectDir); } catch { /* none */ }
-  const { checkout, repoPath = '', gitCommonDir = '', baseBranch } = runtimeProjectFacts(paths.configJson);
+  const { repoPath, gitCommonDir, baseBranch } = runtimeProjectFacts(paths.configJson);
   return {
-    ...(checkout ? { checkout: { repoPath, gitCommonDir, baseBranch: baseBranch ?? '' } } : {}),
+    checkout: { repoPath, gitCommonDir, baseBranch: baseBranch ?? '' },
     home, workspace: paths.workspace, state: paths.state, secretsDir: paths.secretsDir,
     credentialsDir: credentialStoreDir(), projectDir, hostRoot: root, pluginDir: paths.pluginDir, otherProjects,
     readable: readableToolDirs(home, env, [process.execPath, ...(process.argv[1] ? [process.argv[1]] : [])]),
@@ -213,12 +213,12 @@ function dataRootOf(h: HostHardening): string | null {
 const ruleAbs = (p: string) => `/${p.startsWith('/') ? p : `/${p}`}`;
 
 /**
- * A checkout project's rules (docs/design/minions-server.md, S3 "Sandbox"): the owner's working tree is closed, of the git
+ * The rules of the owner's repository (docs/design/minions-server.md, S3 "Sandbox"): the owner's working tree is closed, of the git
  * directory only new objects and `agent/*` are writable. The write denies name what is closed by default too, because
  * Claude Code may open the shared git directory itself; a glob has no negation, so branches with "a" are denied by name.
  * Never an `Edit` deny on the whole repository: it becomes a sandbox write deny that beats the allows, and commits fail.
  */
-function checkoutRules({ repoPath, gitCommonDir: g, baseBranch }: NonNullable<HostHardening['checkout']>) {
+function checkoutRules({ repoPath, gitCommonDir: g, baseBranch }: HostHardening['checkout']) {
   if (!baseBranch || [repoPath, g].some((p) => !isAbsolute(p) || /[*?[\]]/.test(p))) {
     throw new MinionsError('PRECONDITION', `No sandbox rules for the repository "${repoPath}" (git directory "${g}").`, 'Run `minions start` again; the path must not contain *, ?, [ or ].');
   }
@@ -275,8 +275,8 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   const ws = ruleAbs(h.workspace);
   deny.push(`Edit(${ws}/repo/.git/config)`, `Edit(${ws}/repo/.git/config.worktree)`, `Edit(${ws}/repo/.git/hooks/**)`,
     `Edit(${ws}/repo/.git/worktrees/*/config.worktree)`, `Edit(${ws}/**/.claude/**)`, `Edit(${ws}/**/.mcp.json)`);
-  const co = h.checkout ? checkoutRules(h.checkout) : null;
-  if (co) deny.push(...co.deny);
+  const co = checkoutRules(h.checkout);
+  deny.push(...co.deny);
   // Keychain and credential CLIs (best effort: the sandbox and the file store are the real protection).
   deny.push('Bash(security *)', 'Bash(security)', 'Bash(secret-tool *)', 'Bash(secret-tool)', 'Bash(gh auth *)');
   // Git options that change configuration or programs (the allowlist below has no `git config` either).
@@ -296,13 +296,13 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
       failIfUnavailable: true,
       filesystem: {
         // Tool caches are redirected into the state dir (hostRuntimeVars), so no home paths are writable.
-        allowWrite: [h.workspace, h.state, ...(co?.allowWrite ?? [])],
-        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, ...(co?.denyWrite ?? [])],
+        allowWrite: [h.workspace, h.state, ...co.allowWrite],
+        denyWrite: [join(h.workspace, 'repo', '.git', 'config'), join(h.workspace, 'repo', '.git', 'hooks'), ...tmuxDirs, ...co.denyWrite],
         // The whole data root is unreadable; the agent's own dirs, the shim and its config/plugin are re-opened.
         denyRead: [...secretHome, ...(root ? [root] : []), h.credentialsDir, join(h.secretsDir, 'anthropic-api-key'), join(h.secretsDir, 'telegram-bot-token'), join(h.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE),
-          join(h.secretsDir, 'env'), ...tmuxDirs, ...(co?.denyRead ?? [])],
+          join(h.secretsDir, 'env'), ...tmuxDirs, ...co.denyRead],
         allowRead: [...new Set([h.workspace, h.state, join(h.projectDir, 'host', 'bin'), join(h.projectDir, 'runtime'), pluginDir,
-          ...(h.readable ?? []).filter((d) => !co?.overlaps(d)), ...(co?.allowRead ?? [])])],
+          ...(h.readable ?? []).filter((d) => !co.overlaps(d)), ...co.allowRead])],
       },
       network: {
         allowedDomains: HOST_SANDBOX_DOMAINS,

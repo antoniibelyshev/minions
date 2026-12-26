@@ -17,7 +17,6 @@ import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 import { withControl } from '../runtime/control.js';
 import { runtimePaths } from '../runtime/paths.js';
-import { runtimeProjectFacts } from '../runtime/change-requests.js';
 import { maturityReport } from '../runtime/maturity.js';
 import { teamRecord } from '../runtime/team-base.js';
 import { BRANCH_PREFIX, workspaceLayout } from '../runtime/worktree.js';
@@ -528,7 +527,7 @@ export function register(program: Command): void {
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
       const { cfg, backlog } = await open();
-      const report = await maturityReport(workspaceLayout().repo, cfg, new Date(), runtimeProjectFacts().checkout ? teamRecord(requireGoalsDb()) : null);
+      const report = await maturityReport(workspaceLayout().repo, cfg, new Date(), teamRecord(requireGoalsDb()));
       // Branch -> task id from the backlog; a branch no task records keeps its name.
       const ids = new Map((await backlog.listTasks()).map((t) => [t.branch, t.id]));
       const components = report.components.map((c) => ({ ...c, tasks: c.tasks.map((b) => ids.get(BRANCH_PREFIX + b) ?? b) }));

@@ -10,7 +10,6 @@
 import type { MinionsConfig } from '../config/schema.js';
 import { gateGit } from './git-hardening.js';
 import { teamBase, type TeamRecord } from './team-base.js';
-import { resolveBaseBranch } from './worktree.js';
 
 export const SRC_ROOT = 'src root';
 /** Lines of the brief block at most (rule included). */
@@ -76,15 +75,14 @@ function treeComponents(lsTree: string): string[] {
   return [...new Set(names.filter((n) => n !== null))];
 }
 
-/** The commit the table is read at. While a checkout project (`team`) has no base, minions/<branch> still has the landings. */
-async function tableHead(repo: string, branch: string, team: TeamRecord | null): Promise<string> {
-  if (!team) return (await resolveBaseBranch(repo, branch)).sha;
+/** The commit the table is read at. While there is no team base, minions/<branch> still has the landings. */
+async function tableHead(repo: string, branch: string, team: TeamRecord): Promise<string> {
   const tb = await teamBase(repo, { ...team, branch });
   return tb.base ?? tb.minions ?? tb.main;
 }
 
-/** Reads the table from the repository (read-only); tasks are branch names without `agent/`. `team`: the record of a checkout project. */
-export async function maturityReport(repo: string, cfg: MinionsConfig, now: Date = new Date(), team: TeamRecord | null = null): Promise<MaturityReport> {
+/** Reads the table from the repository (read-only); tasks are branch names without `agent/`. */
+export async function maturityReport(repo: string, cfg: MinionsConfig, now: Date, team: TeamRecord): Promise<MaturityReport> {
   const s = maturitySettings(cfg);
   const since = new Date(now.getTime() - s.windowDays * 86_400_000).toISOString();
   const sha = await tableHead(repo, cfg.git.baseBranch, team);

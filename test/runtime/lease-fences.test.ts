@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CLAUDE_HEADLESS_TOKEN_FILE } from '../../src/core/paths.js';
 import { hostHardeningFromEnv, hostSettings, withLeaseFences } from '../../src/runtime/coordinator.js';
 import { leaseResultsDir, removeLeaseFiles, submissionPath } from '../../src/runtime/handoff.js';
-import { fenceLayout, leaseCommand, type FenceLayout } from './lease-fences-fixture.js';
+import { addWorktree, fenceLayout, leaseCommand, type FenceLayout } from './lease-fences-fixture.js';
 
 let dir: string;
 let l: FenceLayout;
@@ -25,7 +25,7 @@ describe('worker launch: per-lease sandbox fences', () => {
     const own = [configDir, join(run, 'dispatch', 'lease-a.log'), scratchDir, join(l.state, 'results', 'lease-a')];
     expect(added(fs.denyRead, base.denyRead)).toEqual([join(run, 'dispatch'), join(run, 'sessions'), join(l.state, 'results'), join(l.state, 'cache', 'tmp', 'leases')].map((d) => `${d}/**/*`));
     expect(added(fs.allowRead, base.allowRead)).toEqual([join(run, 'dispatch', 'plugin'), ...own]);
-    expect(added(fs.allowWrite, base.allowWrite)).toEqual(own);
+    expect(added(fs.allowWrite, base.allowWrite)).toEqual([...own, join(l.host.checkout.gitCommonDir, 'worktrees', 'task-lease-a1')]);
     // The base lists are kept whole: the secrets dir and the three token files stay denied.
     expect(fs.denyRead.slice(0, base.denyRead.length)).toEqual(base.denyRead);
     expect(fs.denyRead).toEqual(expect.arrayContaining([join(l.secretsDir, 'env'), join(l.secretsDir, 'anthropic-api-key'), join(l.secretsDir, 'telegram-bot-token'), join(l.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE)]));
@@ -49,22 +49,17 @@ describe('worker launch: per-lease sandbox fences', () => {
   });
 });
 
-// `layout: "checkout"` (docs/design/minions-server.md, S3 "Sandbox"). lease-isolation.test.ts runs these rules under Seatbelt.
-describe('checkout project: the owner\'s repository', () => {
+// The owner's repository (docs/design/minions-server.md, S3 "Sandbox"). lease-isolation.test.ts runs these rules under Seatbelt.
+describe('the owner\'s repository', () => {
   let repo: string, g: string;
   const put = (file: string, text = '') => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
-  /** What `git worktree add` leaves in the git directory. */
-  const addWorktree = (name: string, path: string) => put(join(g, 'worktrees', name, 'gitdir'), `${join(path, '.git')}\n`);
   beforeEach(() => {
-    repo = join(l.root, 'home', 'app');
-    g = join(repo, '.git');
+    ({ repoPath: repo, gitCommonDir: g } = l.host.checkout);
     put(join(repo, 'src', 'a.ts')); put(join(repo, '.github', 'x.yml'));
     put(join(g, 'refs', 'heads', 'main')); put(join(g, 'refs', 'heads', 'agent', 'x')); put(join(g, 'refs', 'heads', 'api', 'v2'));
     put(join(g, 'packed-refs'), '# pack-refs with: peeled\nabc refs/heads/archive/old\nabc refs/heads/agent/y\n');
-    addWorktree('task-lease-a1', join(l.paths.worktrees, 'task-lease-a')); // git adds a number when the name was taken
-    addWorktree('task-lease-a', join(l.workspace, 'review', 'task-lease-a'));
-    addWorktree('mine', join(l.root, 'home', 'mine'));
-    l.host.checkout = { repoPath: repo, gitCommonDir: g, baseBranch: 'main' };
+    addWorktree(l.host, 'task-lease-a', join(l.workspace, 'review', 'task-lease-a'));
+    addWorktree(l.host, 'mine', join(l.root, 'home', 'mine'));
   });
 
   it('closes the working tree and opens only objects, agent branches and the lease\'s own git dir', async () => {
@@ -95,19 +90,16 @@ describe('checkout project: the owner\'s repository', () => {
     await expect(leaseCommand(l, 'lease-c')).rejects.toThrow(/is not a worktree of/);
   });
 
-  it('takes the repository from the runtime\'s project.json, and refuses a checkout project without it', () => {
+  it('takes the repository from the runtime\'s project.json, and refuses a project without it', () => {
     const file = join(dirname(l.paths.configJson), 'project.json');
     const load = () => hostHardeningFromEnv({ MINIONS_PROJECT_DIR: l.projectDir, MINIONS_HOME: l.root }, l.paths);
     put(file, JSON.stringify({ baseBranch: 'main', layout: 'checkout', repoPath: repo, gitCommonDir: g }));
     expect(load().checkout).toEqual(l.host.checkout);
     put(file, JSON.stringify({ baseBranch: 'main', layout: 'checkout' }));
     expect(() => hostSettings(load())).toThrow(/No sandbox rules/);
-    put(file, JSON.stringify({ baseBranch: 'main' }));
-    expect(load()).not.toHaveProperty('checkout');
   });
 
-  it.each(['old', 'checkout'])('%s project: the server\'s files are denied to Read and Edit', async (kind) => {
-    if (kind === 'old') delete l.host.checkout;
+  it('the server\'s files are denied to Read and Edit', async () => {
     l.host.home = '/Users/u'; // the fixture's home is inside the data root, which is then no safe deny target
     const { deny } = (await leaseCommand(l, 'lease-a')).settings.permissions;
     for (const file of ['service/update.json', 'service/queue/0b1c.json']) {

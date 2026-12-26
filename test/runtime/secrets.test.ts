@@ -8,7 +8,7 @@ import { projectPaths } from '../../src/core/paths.js';
 import { changeGrant, ownerSecrets, removeOwnerSecret, setOwnerSecret, shortSecretWarning, strayValues } from '../../src/host/owner-secrets.js';
 import { hostSettings, ownerSecretDenies } from '../../src/runtime/coordinator.js';
 import { readManifest, secretEnv, secretManifestPath } from '../../src/runtime/secrets.js';
-import { defaults } from '../helpers.js';
+import { defaults, ownerCheckout } from '../helpers.js';
 
 const PID = '11111111-2222-4333-8444-555555555555';
 let home: string;
@@ -68,7 +68,7 @@ describe('owner secrets', () => {
   });
 
   it('agents cannot read the values: denied to the host sandbox and file tools, and to the container file tools', () => {
-    const h = hostSettings({ projectDir: '/data/projects/p', workspace: '/data/projects/p/host/workspace', state: '/data/projects/p/host/state', secretsDir: '/data/projects/p/secrets', credentialsDir: '/data/credentials', home: '/Users/me' } as never);
+    const h = hostSettings({ projectDir: '/data/projects/p', workspace: '/data/projects/p/host/workspace', state: '/data/projects/p/host/state', secretsDir: '/data/projects/p/secrets', credentialsDir: '/data/credentials', home: '/Users/me', checkout: ownerCheckout() });
     expect((h.sandbox as { filesystem: { denyRead: string[] } }).filesystem.denyRead).toContain('/data/projects/p/secrets/env');
     expect(h.deny).toEqual(expect.arrayContaining(['Read(//data/projects/p/secrets/env/**)', 'Edit(//data/projects/p/secrets/env/**)']));
     expect(ownerSecretDenies('/opt/minions/secrets')).toEqual(expect.arrayContaining(['Read(//opt/minions/secrets/env/**)']));

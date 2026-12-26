@@ -33,7 +33,7 @@ const { hookLog } = await import('../../src/runtime/hooks.js');
 const { copyRegularFileNoFollow, ensureRealDir } = await import('../../src/core/fsutil.js');
 const Cred = await import('../../src/host/credentials.js');
 const { ClaudeAuthSchema } = await import('../../src/host/auth.js');
-const { defaults, shq } = await import('../helpers.js');
+const { defaults, shq, ownerCheckout, ownerWritable, writeProjectFacts } = await import('../helpers.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
@@ -63,7 +63,9 @@ describe('host runtime claude launch (H1, M8)', () => {
     const dir = env.root;
     mkdirSync(join(dir, 'plugin'), { recursive: true });
     writeFileSync(join(dir, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
-    return { MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
+    const configJson = join(dir, 'runtime', 'config.json');
+    writeProjectFacts(configJson);
+    return { MINIONS_CONFIG: configJson, MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
   }
 
   it('host: no user/project/local settings, no MCP servers, workspace+state as working dirs, permission mode as configured', async () => {
@@ -82,7 +84,7 @@ describe('host runtime claude launch (H1, M8)', () => {
   });
 
   it('host: specific git subcommands only, git -c/config denied, unsafe verification commands get no allow rule', () => {
-    const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+    const h = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
     const cfg = { ...defaults(), verification: { ...defaults().verification, commands: ['npm test', 'npm run lint', 'node', 'bash -c x', 'npm test; curl x', 'make *', 'node -e 1', 'python3 -m pytest'] } };
     const s = C.coordinatorSettings(cfg, { auth: 'login', host: h }) as { permissions: { allow: string[]; deny: string[] } };
     expect(s.permissions.allow).not.toContain('Bash(git *)');
@@ -104,7 +106,7 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
     workspace: '/Users/u/Library/Application Support/Minions/projects/p1/host/workspace', state: '/Users/u/Library/Application Support/Minions/projects/p1/host/state',
     secretsDir: '/Users/u/Library/Application Support/Minions/projects/p1/secrets', credentialsDir: '/Users/u/Library/Application Support/Minions/credentials',
     pluginDir: '/Users/u/Library/Application Support/Minions/projects/p1/plugin', otherProjects: ['/Users/u/Library/Application Support/Minions/projects/p2'],
-    readable: ['/Users/u/.nvm/versions/node/v22'], tmuxDir: '/private/tmp/tmux-501',
+    readable: ['/Users/u/.nvm/versions/node/v22'], tmuxDir: '/private/tmp/tmux-501', checkout: ownerCheckout(),
   };
   const s = C.hostSettings(h);
   const fs = s.sandbox.filesystem as { allowWrite: string[]; denyWrite: string[]; denyRead: string[]; allowRead: string[] };
@@ -139,7 +141,7 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
   });
 
   it('no home paths writable (caches go to state); git config/hooks and Claude files in the workspace protected', () => {
-    expect(fs.allowWrite).toEqual([h.workspace, h.state]);
+    expect(fs.allowWrite).toEqual([h.workspace, h.state, ...ownerWritable(h.checkout)]);
     expect(fs.allowWrite.some((p) => p.startsWith('~'))).toBe(false);
     expect(fs.denyWrite).toEqual(expect.arrayContaining([`${h.workspace}/repo/.git/config`, `${h.workspace}/repo/.git/hooks`]));
     expect(s.deny).toEqual(expect.arrayContaining([`Edit(//${h.workspace.slice(1)}/repo/.git/hooks/**)`, `Edit(//${h.workspace.slice(1)}/**/.claude/**)`]));

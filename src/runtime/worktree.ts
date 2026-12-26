@@ -1,5 +1,4 @@
 import { realpathSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
@@ -43,19 +42,6 @@ export async function revParse(repo: string, ref: string): Promise<string | null
 /** Commit SHA of a local branch, or null if it does not exist. */
 export const headOf = (repo: string, branch: string) => revParse(repo, `refs/heads/${branch}`);
 
-/**
- * Resolves the configured base branch (never assumes main): local branch first, then the imported
- * host ref, then origin. PRECONDITION if none exists.
- */
-export async function resolveBaseBranch(repo: string, configured: string): Promise<{ branch: string; ref: string; sha: string }> {
-  for (const ref of [`refs/heads/${configured}`, `refs/remotes/host/${configured}`, `refs/remotes/origin/${configured}`]) {
-    const sha = await revParse(repo, ref);
-    if (sha) return { branch: configured, ref, sha };
-  }
-  throw new MinionsError('PRECONDITION', `Base branch "${configured}" does not exist in ${repo}.`,
-    'Run `minions start` on the host to prepare the workspace, or fix git.baseBranch in the configuration.');
-}
-
 export interface WorktreeEntry { path: string; head: string | null; branch: string | null; detached: boolean }
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
@@ -92,29 +78,11 @@ export async function isDirty(path: string): Promise<boolean> {
 
 export interface BranchWorktree { slug: string; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; created: boolean }
 
-/**
- * Makes sure `<repo>/.git/worktrees` exists before `git worktree add` (task-3). In the host runtime the sandbox
- * cannot create it (the Edit deny of `.git/worktrees/<name>/config.worktree` becomes a write deny of its missing
- * ancestors), and git removes it when the last worktree goes: fail with a clear hint instead of git's
- * "could not create leading directories". The host CLI creates it outside the sandbox (prepareHostRuntime).
- */
-export async function ensureGitWorktreesDir(repo: string): Promise<void> {
-  try { await mkdir(join(repo, '.git', 'worktrees')); } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (isHostRuntime() && (code === 'EPERM' || code === 'EACCES')) {
-      throw new MinionsError('PRECONDITION', `${join(repo, '.git', 'worktrees')} is missing and cannot be created from the sandbox.`,
-        'Run `minions start --no-attach` (or `minions doctor`) on the host: it creates the directory outside the sandbox. Then claim again.');
-    }
-    // EEXIST, a `.git` file (ENOTDIR) or no repo: git reports anything that is really wrong.
-  }
-}
-
-/** Creates or reuses branch agent/<slug> (from the base; `teamSha`: the team base of a checkout project) and its worktree under worktrees/<slug>. */
-export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, baseBranch: string, teamSha?: string | null): Promise<BranchWorktree> {
+/** Creates or reuses branch agent/<slug> (from the team base `base`) and its worktree under worktrees/<slug>. */
+export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, base: { branch: string; sha: string }): Promise<BranchWorktree> {
   const { repo } = layout;
   const branch = branchFor(slug);
   const worktree = join(layout.worktrees, slug);
-  const base = teamSha ? { branch: baseBranch, sha: teamSha } : await resolveBaseBranch(repo, baseBranch);
   let created = false;
   if (!(await headOf(repo, branch))) {
     await git(repo, ['branch', '--no-track', branch, base.sha]);
@@ -135,7 +103,6 @@ export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string
       throw new MinionsError('PRECONDITION', `Branch ${branch} is already checked out at ${elsewhere.path}.`, 'Only one worktree may write a task branch.');
     }
     await ensureDir(layout.worktrees);
-    await ensureGitWorktreesDir(repo);
     await git(repo, ['worktree', 'add', worktree, branch]);
     created = true;
   }
@@ -165,7 +132,6 @@ export async function ensureReviewWorktree(layout: WorkspaceLayout, slug: string
     throw new MinionsError('PRECONDITION', `${worktree} exists but is not a registered git worktree.`, 'Move it aside manually; minions will not delete it.');
   }
   await ensureDir(layout.review);
-  await ensureGitWorktreesDir(repo);
   await git(repo, ['worktree', 'add', '--detach', worktree, commit]);
   return { worktree, sha: commit, recreated };
 }

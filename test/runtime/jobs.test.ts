@@ -41,7 +41,7 @@ class FakeHost implements JobHost {
   integrationBusy() { return this.integration; }
 }
 
-function setup(mutate?: (c: MinionsConfig) => void, checkout = false) {
+function setup(mutate?: (c: MinionsConfig) => void) {
   const env = makeDefaultEnv((c) => { c.execution.maxActiveTasks = 2; mutate?.(c); });
   const host = new FakeHost(env.baseSha);
   const notified: DispatchHold[] = [];
@@ -50,7 +50,7 @@ function setup(mutate?: (c: MinionsConfig) => void, checkout = false) {
   const paths = { briefs: join(state, 'briefs'), results: join(state, 'results'), state };
   const dispatcher = () => new Dispatcher({
     db: env.db, paths, config: async () => structuredClone(env.config),
-    scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths, now: () => now, checkout }),
+    scheduler: async (cfg) => new Scheduler({ db: env.db, backlog: env.backlog, config: cfg, layout: env.layout, handoff: paths, now: () => now }),
     launch: async () => ({ done: new Promise(() => undefined), pid: () => 1, sessionId: () => null }),
     taskStatus: async (_s, id) => (await env.backlog.getTask(id)).status, notify: (h) => { notified.push(h); },
     jobs: host, now: () => now,
@@ -208,8 +208,8 @@ describe('jobs: run detached, collect, zero worker tokens', () => {
   });
 });
 
-it('a checkout project: a job on `base` runs on minions/main while main waits, and stays queued without a common base', async () => {
-  const { env, host, dispatcher, jobTask, now } = setup(undefined, true);
+it('a job on `base` runs on minions/main while main waits, and stays queued without a common base', async () => {
+  const { env, host, dispatcher, jobTask, now } = setup();
   const { repo } = env.layout;
   host.resolveRef = systemJobHost({ repo }).resolveRef;
   const wt = join(env.root, 'landed');

@@ -134,7 +134,7 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
     shared: [runDir, join(deps.paths.state, 'run', 'sessions'), deps.paths.results, deps.paths.scratch],
     readable: [join(runDir, 'plugin')],
     own: [configDir, workerLogPath(deps.paths.state, claim.leaseId), claim.scratchDir ?? join(deps.paths.scratch, claim.leaseId), resultsDir],
-    ...(host?.checkout ? { git: leaseGitDirs(host.checkout.gitCommonDir, host.workspace, claim.worktree) } : {}),
+    ...(host ? { git: leaseGitDirs(host.checkout.gitCommonDir, host.workspace, claim.worktree) } : {}),
   });
   const pluginDir = deps.pluginDir ? await deps.pluginDir(cfg) : await livePluginDir(cfg, deps.paths);
   const model = stage.agentModel ?? stage.suggestedModel;

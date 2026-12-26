@@ -30,7 +30,6 @@ export const INTEGRATION_TESTS: readonly string[] = [
   'test/host/telegram.test.ts',
   'test/host/upgrade-host-cli.test.ts',
   'test/host/upgrade-source.test.ts',
-  'test/host/worktrees-dir.test.ts',
   'test/install.test.ts',
   'test/plugin/generate-hooks.test.ts',
   'test/runtime/codex-live.test.ts',

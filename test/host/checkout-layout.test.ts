@@ -60,7 +60,7 @@ async function setup() {
   cfg.verification.setupCommands = [];
   const backlog = new FakeBacklog();
   const layout = workspaceLayout(hp.workspace);
-  const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout });
+  const sched = new Scheduler({ db, backlog, config: cfg, layout });
   const integrate = () => runIntegrator({ db, repo: hp.repo, integrationDir: join(hp.workspace, 'integration'), runDir: join(env.root, 'run'), logDir: join(env.root, 'logs'),
     team: { agentsDir: hp.workspace, gate: async () => ({ argv: [] }) }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
   /** A worker's git, with the environment the dispatcher gives it. */
@@ -80,7 +80,7 @@ async function setup() {
   const clean = async () => {
     db.exec("UPDATE leases SET status = 'completed'");
     const tasks = (await backlog.listTasks()).map((t) => ({ ...t, status: 'done' as const }));
-    await cleanWorktreesStep({ db, layout, checkout: true, baseBranch: 'main', tasks, busy: new Set(), now: new Date(), log: () => undefined });
+    await cleanWorktreesStep({ db, layout, baseBranch: 'main', tasks, busy: new Set(), now: new Date(), log: () => undefined });
   };
   return { repo, mark, project, hp, start, db, backlog, sched, integrate, work, clean };
 }

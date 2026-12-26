@@ -7,9 +7,9 @@ import { coordinatorSettings, sshPatterns } from '../../src/runtime/coordinator.
 import { ownerOnlyKey } from '../../src/runtime/control.js';
 import { sandboxExceptionGuidance } from '../../src/plugin/generate.js';
 import { preSshHook, sshFormProblem } from '../../src/runtime/hooks.js';
-import { defaults } from '../helpers.js';
+import { defaults, ownerCheckout } from '../helpers.js';
 
-const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r' };
+const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', state: '/r/projects/p/host/state', secretsDir: '/r/projects/p/secrets', credentialsDir: '/r/credentials', projectDir: '/r/projects/p', hostRoot: '/r', checkout: ownerCheckout() };
 const withHosts = (sshHosts?: string[], sandbox?: boolean): MinionsConfig => ({ ...defaults(), coordinator: { ...defaults().coordinator, sshHosts, ...(sandbox === undefined ? {} : { sandbox }) } });
 type Settings = { permissions: { allow: string[] }; sandbox?: { excludedCommands?: string[] } };
 

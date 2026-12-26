@@ -59,7 +59,6 @@ import { groupMembers, hostIdentity, isAlive, procIdentity, type ProcSource } fr
 import { supervise, type StopReason } from './runner/supervise.js';
 import { systemLockView, type LockProcessView } from './supervisor.js';
 import { ensureTeamRef, finishSwap, moveBranch, moveMain, repoState, saveTeam, swapTeamRef, teamBase, teamRecord, type TeamBase, type TeamRecord } from './team-base.js';
-import { ensureGitWorktreesDir } from './worktree.js';
 
 export const INTEGRATION_LOCK_META = 'integration_lock';
 export const INTEGRATION_BASE_META = 'integration_base';
@@ -247,8 +246,8 @@ export interface VerifyInput {
   onSpawn?: (pid: number) => void | Promise<void>;
   /** Rerun a failed verification command once before it counts as red (Decision 2; default true). */
   rerunFailed?: boolean;
-  /** Checkout project: every command runs under this profile, or none runs (gate-sandbox.ts). */
-  gate?: Gate;
+  /** Every command runs under this profile, or none runs (gate-sandbox.ts). */
+  gate: Gate;
 }
 
 /** The allowlisted env of a verification command (see the header). */
@@ -304,10 +303,8 @@ export async function prepareIntegrationWorktree(repo: string, dir: string, cand
     if (!problem) return { ok: true, recreated: false };
     // Missing or broken: recreate it once.
     await rm(dir, { recursive: true, force: true });
-    // No `worktree prune`: in a checkout project it would drop the owner's worktrees on an unmounted volume; `add --force`
-    // reuses a missing path. git drops an empty .git/worktrees, which the host sandbox cannot recreate (task-3).
-    const missing = await ensureGitWorktreesDir(repo).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
-    if (missing) return { ok: false, message: missing };
+    // No `worktree prune`: it would drop the owner's worktrees on an unmounted volume; `add --force`
+    // reuses a missing path.
     const add = await allowlistedGit(repo, [...ADD_CONFIG, 'worktree', 'add', '--detach', '--no-checkout', '--force', dir, candidate], true, { home });
     if (add.code !== 0) return { ok: false, message: `git worktree add ${dir} failed: ${add.stderr.trim().slice(-400) || `exit ${add.code}`}` };
     const again = await reset();
@@ -363,11 +360,9 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       await rm(join(i.runDir, sub), { recursive: true, force: true });
       await mkdir(join(i.runDir, sub), { recursive: true });
     }
-    if (i.gate) {
-      const g = await i.gate(i);
-      if ('problem' in g) return { state: 'transient', detail: gateRefusal(g.problem) };
-      i.box = g.argv;
-    }
+    const g = await i.gate(i);
+    if ('problem' in g) return { state: 'transient', detail: gateRefusal(g.problem) };
+    i.box = g.argv;
     const tail: string[] = [];
     const minutes = `${Math.round(i.timeoutMs / 60_000 * 10) / 10} min`;
     if (i.setupCommands.length) {

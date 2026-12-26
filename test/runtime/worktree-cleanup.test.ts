@@ -17,14 +17,15 @@ const T0 = Date.parse('2026-12-23T10:00:00Z');
 function setup() {
   const env = makeDefaultEnv();
   const log: string[] = [];
-  const step = async (o: { at?: number; busy?: string[]; checkout?: boolean } = {}) => cleanWorktreesStep({
-    db: env.db, layout: env.layout, checkout: !!o.checkout, baseBranch: 'main', tasks: await env.backlog.listTasks(), busy: new Set(o.busy ?? []), now: new Date(o.at ?? T0), log: (l) => { log.push(l); },
+  const step = async (o: { at?: number; busy?: string[] } = {}) => cleanWorktreesStep({
+    db: env.db, layout: env.layout, baseBranch: 'main', tasks: await env.backlog.listTasks(), busy: new Set(o.busy ?? []), now: new Date(o.at ?? T0), log: (l) => { log.push(l); },
   });
   const steps = async (n: number) => { for (let i = 0; i < n; i++) await step(); };
   const reasons = () => Object.fromEntries(keptWorktrees(env.db).map((k) => [k.path.slice(env.layout.root.length + 1), k.reason]));
   return { env, log, step, steps, reasons };
 }
 
+const base = (env: Env) => ({ branch: 'main', sha: gitSync(env.layout.repo, 'rev-parse', 'main') });
 const lease = (env: Env, id: string, taskId: string, branch: string, worktree: string, status = 'completed') =>
   env.db.exec(`INSERT INTO leases (id, task_id, role, attempt, branch, worktree, config_revision, started_at, status) VALUES (?, ?, 'engineer', 1, ?, ?, 1, '2026-12-01T00:00:00Z', ?)`, id, taskId, branch, worktree, status);
 
@@ -32,7 +33,7 @@ const lease = (env: Env, id: string, taskId: string, branch: string, worktree: s
 async function task(env: Env, n: number, status: TaskStatus, o: { land?: boolean } = {}) {
   const id = `task-${n}`;
   env.backlog.add({ id, status });
-  const wt = await ensureBranchWorktree(env.layout, `${id}-x`, 'main');
+  const wt = await ensureBranchWorktree(env.layout, `${id}-x`, base(env));
   const head = commitFile(wt.worktree, `${id}.txt`, 'work');
   lease(env, `lease-${n}`, id, wt.branch, wt.worktree);
   if (o.land) gitSync(env.layout.repo, 'branch', '-f', 'main', head);
@@ -40,7 +41,7 @@ async function task(env: Env, n: number, status: TaskStatus, o: { land?: boolean
 }
 
 describe('worktree cleanup', () => {
-  it('a landed task loses its task and review worktrees one step at a time; the branch stays and a reopened task gets a new worktree', async () => {
+  it('a landed task loses its task and review worktrees one step at a time, and its branch; a reopened task gets a new worktree', async () => {
     const { env, log, step, reasons } = setup();
     const t = await task(env, 1, 'done', { land: true });
     const review = (await ensureReviewWorktree(env.layout, 'task-1-x', t.head)).worktree;
@@ -51,19 +52,17 @@ describe('worktree cleanup', () => {
     expect(reasons()).toEqual({});
     expect(log).toEqual([expect.stringContaining(`removed worktree ${t.path} (task-1; ${t.head.slice(0, 12)} in main)`), expect.stringContaining(`removed worktree ${review}`)]);
     expect(env.db.events('task-1', 'worktree-removed').map((e) => (e.data as { path: string }).path)).toEqual([t.path, review]);
-    expect(await headOf(env.layout.repo, t.branch)).toBe(t.head);
-    expect(await ensureBranchWorktree(env.layout, 'task-1-x', 'main')).toMatchObject({ worktree: t.path, head: t.head, created: true });
+    expect(await headOf(env.layout.repo, t.branch)).toBeNull();
+    expect(await ensureBranchWorktree(env.layout, 'task-1-x', base(env))).toMatchObject({ worktree: t.path, head: t.head, created: true });
   });
 
-  it('a checkout project: work on minions/main counts as landed while main waits; without the layout it does not', async () => {
-    const { env, log, step, reasons } = setup();
+  it('work on minions/main counts as landed while main waits', async () => {
+    const { env, log, step } = setup();
     const { repo } = env.layout;
     const t = await task(env, 1, 'done');
     gitSync(repo, 'update-ref', 'refs/remotes/minions/main', t.head);
     saveTeam(env.db, { shared: gitSync(repo, 'rev-parse', 'main') });
     await step();
-    expect(reasons()).toEqual({ 'worktrees/task-1-x': `unmerged: ${t.head.slice(0, 12)} is not in main` });
-    await step({ checkout: true, at: T0 + RECHECK_MS });
     expect(existsSync(t.path)).toBe(false);
     expect(log).toEqual([expect.stringContaining('in minions/main)')]);
   });
@@ -82,7 +81,7 @@ describe('worktree cleanup', () => {
     await steps(6);
     const expected = {
       'worktrees/task-1-x': 'uncommitted or untracked files',
-      'worktrees/task-2-x': `unmerged: ${unmerged.head.slice(0, 12)} is not in main`,
+      'worktrees/task-2-x': `unmerged: ${unmerged.head.slice(0, 12)} is not in minions/main`,
       'worktrees/task-3-x': 'leased (lease-now, task-3)',
       'worktrees/task-4-x': 'task-4 is changes-requested',
       'worktrees/stray': 'not a registered git worktree',
@@ -162,7 +161,7 @@ describe('worktree cleanup', () => {
     expect(s.worktrees?.map((k) => [k.tasks[0], k.inUse])).toEqual([['task-1', false], ['task-2', true]]);
     expect(s.worktrees![0]!.bytes).toBeGreaterThan(0);
     expect(humanStatus(s)).toContain('worktrees kept: 1 (1 MB)');
-    expect(humanStatus(s)).toContain(`  ${kept.path}  1 MB  unmerged: ${kept.head.slice(0, 12)} is not in main`);
+    expect(humanStatus(s)).toContain(`  ${kept.path}  1 MB  unmerged: ${kept.head.slice(0, 12)} is not in minions/main`);
     expect(humanStatus(s)).not.toContain('task-2-x');
   });
 });
