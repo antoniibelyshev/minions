@@ -321,10 +321,12 @@ The rest of this part is the coordinator's design of what those decisions leave 
 | `repair-rate` | `recent.repairRate >= 0.50` and `recent.repairRate - base.repairRate >= 0.20` | `recent.since` |
 | `integration-retries` | `recent.integrationRetries >= 2` and `recent.integrationRetries * base.landed >= 2 * base.integrationRetries * recent.landed` | `recent.since` |
 | `holds` | `recent.holds >= 5` and `recent.holds * base.landed >= 2 * base.holds * recent.landed` | `recent.since` |
-| `regressions` | `recent.regressions >= 1`; absent (backlog unread) is no breach | `recent.since` |
+| `regressions` | `recent.regressions >= 2` and `recent.regressions * base.landed > base.regressions * recent.landed`; absent (backlog unread) is no breach | `recent.since` |
 
-- **All four metric causes** need `recent.landed >= 5`. The three relative ones also need `recent.since` later than
-  `base.since`: without a review in the last 30 days the recent window contains the base, and the comparison means nothing.
+- **All four metric causes** need `recent.landed >= 5` and `recent.since` later than `base.since`: without a review in the
+  last 30 days the recent window contains the base, and the comparison means nothing.
+- **Regressions** were first a breach at any count (decision 2). The first real one, 1 over 27 landed against 1 over 35 in
+  30 days, was the process working, so the cause is now relative like the others (task-335.1).
 - **Exact arithmetic.** Rates are rounded to two decimals, so they are compared in whole hundredths (`0.70 - 0.50` is
   below `0.20` in floating point). The per-landed ratios are cross-multiplied, so nothing is divided.
 - **Two collections in a row**, for the two faults the coordinator wrapper repairs by itself: it checks the dispatcher every

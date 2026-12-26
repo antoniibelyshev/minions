@@ -24,8 +24,11 @@ export interface FleetBreach {
   summary: string;
 }
 
-/** The design's defaults. `ratio`: the per-landed figure against the 30-day one. Rates are in hundredths. */
-export const FLEET_THRESHOLDS = { landed: 5, repairRate: 50, repairRateRise: 20, ratio: 2, integrationRetries: 2, holds: 5, regressions: 1 } as const;
+/**
+ * The design's defaults. `ratio`: the per-landed figure against the 30-day one. Rates are in hundredths.
+ * `regressions`: the least count since the review; their per-landed rate must also exceed the 30-day one.
+ */
+export const FLEET_THRESHOLDS = { landed: 5, repairRate: 50, repairRateRise: 20, ratio: 2, integrationRetries: 2, holds: 5, regressions: 2 } as const;
 export const FLEET_SUMMARY_MAX_BYTES = 300;
 const NAME_MAX_BYTES = 80;
 
@@ -51,8 +54,8 @@ function metricFaults(recent: FleetFigures, base: FleetFigures): Found[] {
   if (recent.landed < T.landed) return [];
   const out: Found[] = [];
   const add = (cause: FleetCause, text: string) => out.push({ cause, stamp: recent.since, text });
-  const perLanded = (cause: FleetCause, now: number, before: number | undefined) =>
-    add(cause, `${now} over ${recent.landed} landed since ${recent.since} (30 days: ${before ?? '?'} over ${base.landed} landed)`);
+  const perLanded = (cause: FleetCause, now: number, before: number) =>
+    add(cause, `${now} over ${recent.landed} landed since ${recent.since} (30 days: ${before} over ${base.landed} landed)`);
   // Without a review in the last 30 days the recent window contains the base: nothing to compare.
   if (Date.parse(recent.since) > Date.parse(base.since)) {
     // Whole hundredths and cross-multiplied ratios: no floating point error at the limit, no division.
@@ -63,8 +66,10 @@ function metricFaults(recent: FleetFigures, base: FleetFigures): Found[] {
     for (const [cause, key] of [['integration-retries', 'integrationRetries'], ['holds', 'holds']] as const) {
       if (recent[key] >= T[key] && recent[key] * base.landed >= T.ratio * base[key] * recent.landed) perLanded(cause, recent[key], base[key]);
     }
+    // Absent when the backlog could not be read: no breach.
+    const [regressions, usual] = [recent.regressions ?? 0, base.regressions];
+    if (usual !== undefined && regressions >= T.regressions && regressions * base.landed > usual * recent.landed) perLanded('regressions', regressions, usual);
   }
-  if ((recent.regressions ?? 0) >= T.regressions) perLanded('regressions', recent.regressions!, base.regressions);
   return out;
 }
 
