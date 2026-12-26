@@ -381,6 +381,7 @@ describe('job shim', () => {
   async function shim(outcome: Partial<SuperviseOutcome>, o: { cancel?: boolean; toolchain?: string; output?: string[] } = {}) {
     const s = setup();
     const rustStore = join(s.env.root, 'rust');
+    const npmStore = join(s.env.root, 'npm');
     const id = 'job-0123456789ab';
     const p = jobPaths(s.state, id);
     mkdirSync(p.dir, { recursive: true });
@@ -389,7 +390,7 @@ describe('job shim', () => {
     if (o.toolchain) { mkdirSync(p.tree); writeFileSync(join(p.tree, 'rust-toolchain'), o.toolchain); }
     const calls: { argv: string[]; cwd: string; timeoutMs: number; poll: string | null }[] = [];
     const exit = await runJobShim(s.state, id, {
-      rustStore,
+      rustStore, npmStore,
       procStart: async () => 'st',
       now: () => new Date('2026-11-14T12:00:00Z'),
       supervise: async (spec, timing, hooks) => {
@@ -399,23 +400,23 @@ describe('job shim', () => {
         return { code: 0, signal: null, stopped: null, stderrTail: '', spawnError: null, ...outcome };
       },
     });
-    return { exit, calls, p, rustStore };
+    return { exit, calls, p, rustStore, npmStore };
   }
 
   it('runs the command as sh -c in the job tree with the wall limit, logs its output and writes exit.json', async () => {
-    const { exit, calls, p, rustStore } = await shim({});
-    expect(calls).toEqual([{ argv: [...storeGuard(rustStore), 'sh', '-c', 'exec 2>&1\nmake sprt'], cwd: p.tree, timeoutMs: 7 * 60_000, poll: null }]);
+    const { exit, calls, p, rustStore, npmStore } = await shim({});
+    expect(calls).toEqual([{ argv: [...storeGuard(rustStore, npmStore), 'sh', '-c', 'exec 2>&1\nmake sprt'], cwd: p.tree, timeoutMs: 7 * 60_000, poll: null }]);
     expect(readFileSync(p.log, 'utf8')).toBe('line 1\nline 2\n');
     expect(JSON.parse(readFileSync(p.child, 'utf8'))).toEqual({ pid: 4321, startTime: 'st' });
     expect(exit).toEqual({ code: 0, signal: null, stopReason: null, endedAt: '2026-11-14T12:00:00.000Z' });
     expect(JSON.parse(readFileSync(p.exit, 'utf8'))).toEqual(exit);
   });
 
-  it('runs under a profile that denies writes to the Rust store even before it exists, and names the install command when a toolchain is missing', async () => {
+  it('runs under a profile that denies writes to the Rust store and the npm cache even before it exists, and names the install command when a toolchain is missing', async () => {
     const { calls, p, rustStore } = await shim({ code: 1 }, { output: ["error: toolchain '1.70.0' is not installed"] });
     expect(existsSync(rustStore)).toBe(false);
     expect(calls[0]!.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-p']);
-    expect(calls[0]!.argv[2]).toMatch(/\(deny file-write\* \(subpath ".*\/rust"\)\)$/);
+    expect(calls[0]!.argv[2]).toMatch(/\(deny file-write\* \(subpath ".*\/rust"\) \(subpath ".*\/npm"\)\)$/);
     expect(calls[0]!.argv.slice(3)).toEqual(['sh', '-c', 'exec 2>&1\nmake sprt']);
     expect(readFileSync(p.log, 'utf8')).toContain(`install it with \`RUSTUP_HOME='${rustStore}' rustup toolchain install 1.70.0 --profile minimal`);
   });

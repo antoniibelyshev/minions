@@ -17,10 +17,10 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const TOOLCHAIN_FILE_MAX = 64 * 1024;
 
 /** A regular file's text, or null when there is none (never through a link: the candidate chose it). */
-async function readPlain(path: string): Promise<string | null> {
+export async function readPlain(path: string, max = TOOLCHAIN_FILE_MAX): Promise<string | null> {
   const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
   if (!fh) return null;
-  try { const s = await fh.stat(); return s.isFile() && s.size <= TOOLCHAIN_FILE_MAX ? await fh.readFile('utf8') : null; } finally { await fh.close(); }
+  try { const s = await fh.stat(); return s.isFile() && s.size <= max ? await fh.readFile('utf8') : null; } finally { await fh.close(); }
 }
 
 /**

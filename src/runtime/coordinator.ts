@@ -267,7 +267,7 @@ export function hostSettings(h: HostHardening): { sandbox: Record<string, unknow
   if (root) readEdit(`${ruleAbs(root)}/service`);
   deny.push(`Read(${ruleAbs(h.projectDir)}/credentials.json)`,
     `Edit(${ruleAbs(h.projectDir)}/*.json)`, `Edit(${ruleAbs(h.projectDir)}/*.yaml)`, `Edit(${secretsAbs}/**)`);
-  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer', 'host/rust']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
+  for (const d of ['runtime', 'plugin', 'logs', 'exports', 'config-history', 'host/bin', 'host/logs', 'host/transfer', 'host/rust', 'host/npm']) deny.push(`Edit(${ruleAbs(h.projectDir)}/${d}/**)`);
   // Telegram channel state (task-6): access.json (pairing), the lock and the offset. Outside allowWrite and under the
   // denied data root, so sandboxed Bash can neither read nor change it; these rules cover the file tools.
   readEdit(ruleAbs(h.telegramStateDir ?? join(h.projectDir, 'host', 'claude', 'channels', 'telegram')));

@@ -43,7 +43,7 @@ function setup(o: { commands?: string[]; setupCommands?: string[] } = {}) {
   cfg.verification.commands = o.commands ?? ['true'];
   cfg.verification.setupCommands = o.setupCommands ?? [];
   const deps: IntegratorDeps = {
-    db, repo, integrationDir: join(root, 'integration'), runDir: join(root, 'run', 'integration'), rustStore: join(root, 'rust'), logDir: join(root, 'logs', 'integration'),
+    db, repo, integrationDir: join(root, 'integration'), runDir: join(root, 'run', 'integration'), rustStore: join(root, 'rust'), npmStore: join(root, 'npm'), logDir: join(root, 'logs', 'integration'),
     team: { agentsDir: root, gate: async () => ({ argv: [] }) },
     config: () => cfg, env: { PATH: process.env.PATH, TELEGRAM_BOT_TOKEN: 'secret-token', ANTHROPIC_API_KEY: 'secret-key' },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
@@ -274,7 +274,7 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const e = setup();
     const long = 'i=0; while [ $i -lt 30 ]; do printf "%0300d\\n" $i; i=$((i+1)); done';
     const verify = (setupCommands: string[], commands: string[]) => runVerification({
-      repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, rustStore: e.deps.rustStore, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
+      repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, rustStore: e.deps.rustStore, npmStore: e.deps.npmStore, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
       logPath: join(e.root, 'verify.log'), env: e.deps.env, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
     });
     const hang = `${long}; exec sleep 30`;
@@ -301,7 +301,7 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     writeFileSync(join(bin, 'cargo'), '#!/bin/sh\n[ -f "$RUSTUP_HOME/toolchains/$1/cargo" ] && exit 0\necho "info: syncing channel updates for $1-aarch64-apple-darwin"\necho "error: could not create temp file $RUSTUP_HOME/tmp/x: Operation not permitted (os error 1)" >&2\nexit 1\n', { mode: 0o755 });
     const candidate = commit(s.repo, 'rust-toolchain.toml', '[toolchain]\nchannel = "1.80.0"\ncomponents = ["clippy"]\n');
     const verify = (commands: string[]) => runVerification({
-      repo: s.repo, dir: s.deps.integrationDir, runDir: s.deps.runDir, rustStore: store, candidate, setupCommands: [], commands, timeoutMs: 10_000,
+      repo: s.repo, dir: s.deps.integrationDir, runDir: s.deps.runDir, rustStore: store, npmStore: s.deps.npmStore, candidate, setupCommands: [], commands, timeoutMs: 10_000,
       logPath: join(s.root, 'verify.log'), env: { PATH: `${bin}:${process.env.PATH}` }, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
     });
     const calls = () => readFileSync(join(s.root, 'calls'), 'utf8').trim().split('\n');
@@ -320,6 +320,34 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const onRerun = await verify([`[ -e "$HOME/ran" ] || { touch "$HOME/ran"; echo flaky; exit 1; }; cargo 1.70.0`]);
     if (onRerun.state !== 'transient') throw new Error(onRerun.state);
     expect(onRerun.detail.split('\n')[0]).toMatch(/failed on its rerun: .*setup problem, not a code failure.*rustup toolchain install 1\.70\.0-/);
+  });
+
+  it('npm: `npm ci` reads the shared cache and leaves nothing in the fresh HOME; when that fails it runs again with a cache in HOME', async () => {
+    const s = setup();
+    const bin = join(s.root, 'bin');
+    mkdirSync(bin);
+    const store = s.deps.npmStore;
+    const file = join(store, '_cacache', 'content-v2', 'sha512', '01', '01');
+    // Like npm, `ci` fails on a shared cache it cannot use ($BROKEN in the tree), and otherwise fills the one in HOME.
+    writeFileSync(join(bin, 'npm'), `#!/bin/sh
+echo "$1 \${npm_config_cache:-home}" >> '${s.root}/calls'
+if [ "$1" = cache ]; then mkdir -p '${file}' && echo x > '${file}/${'01'.repeat(62)}'; exit; fi
+if [ -n "$npm_config_cache" ]; then [ ! -e BROKEN ]; else mkdir -p "$HOME/.npm" && echo x > "$HOME/.npm/x"; fi
+`, { mode: 0o755 });
+    const lock = JSON.stringify({ packages: { 'node_modules/a': { resolved: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz', integrity: `sha512-${Buffer.alloc(64, 1).toString('base64')}` } } });
+    const verify = (candidate: string, setupCommands: string[], commands: string[]) => runVerification({
+      repo: s.repo, dir: s.deps.integrationDir, runDir: s.deps.runDir, rustStore: s.deps.rustStore, npmStore: store, candidate, setupCommands, commands, timeoutMs: 10_000,
+      logPath: join(s.root, 'verify.log'), env: { PATH: `${bin}:${process.env.PATH}` }, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
+    });
+    const calls = () => readFileSync(join(s.root, 'calls'), 'utf8').trim().split('\n');
+    const good = commit(s.repo, 'package-lock.json', lock);
+    expect(await verify(good, ['npm ci'], ['test -z "$(ls -A "$HOME")" && test -z "$npm_config_cache"'])).toEqual({ state: 'passed' });
+    expect(calls()).toEqual(['cache home', `ci ${store}`]);
+    // Another command keeps its cache in the fresh HOME.
+    expect(await verify(good, ['npm install'], ['test -f "$HOME/.npm/x"'])).toEqual({ state: 'passed' });
+    expect(calls().slice(2)).toEqual(['install home']);
+    expect(await verify(commit(s.repo, 'BROKEN', ''), ['npm ci'], ['test -f "$HOME/.npm/x"'])).toEqual({ state: 'passed' });
+    expect(calls().slice(3)).toEqual([`ci ${store}`, 'ci home']);
   });
 
   it('refuses to land anything without verification commands (transient at once: the task is blocked with the hint)', async () => {

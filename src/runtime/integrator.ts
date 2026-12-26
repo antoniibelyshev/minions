@@ -26,6 +26,7 @@
 //   delivery.integrationTimeoutMinutes and an allowlisted env: PATH, LANG, TZ, CI=1, MINIONS_TEST_MAX_WORKERS=2,
 //   a fresh HOME, MINIONS_HOME and TMPDIR under <state>/run/integration (no coordinator or Telegram secrets), and
 //   RUSTUP_HOME: the project's read-only toolchain store, filled before the first command (rust-toolchain.ts).
+//   A setup command `npm ci` reads the project's shared npm cache (npm-cache.ts); other caches stay in the fresh HOME.
 //   Output goes to <state>/logs/integration/<task>-<row>.log; the tail goes into the row's detail.
 //   A failing command is `red`; a timeout, a spawn error, a setup failure or exit 127 (command not found: the
 //   worktree lacks its tools, e.g. no node_modules because verification.setupCommands is empty) is transient,
@@ -53,6 +54,7 @@ import { redact } from '../core/output.js';
 import { FULL_SHA, withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb, SupervisorLock } from './db.js';
 import { GATE_RUN_DIRS, gateRefusal, type Gate } from './gate-sandbox.js';
+import { fillNpmCache, usesNpmStore } from './npm-cache.js';
 import { ensureRustToolchain, rustProblem } from './rust-toolchain.js';
 import { allowlistedGit, gateGit } from './git-hardening.js';
 import { enqueue } from './outbox.js';
@@ -236,6 +238,8 @@ export interface VerifyInput {
   runDir: string;
   /** The shared Rust toolchain store (rust-toolchain.ts). */
   rustStore: string;
+  /** The shared npm cache (npm-cache.ts). */
+  npmStore: string;
   candidate: string;
   setupCommands: string[];
   commands: string[];
@@ -322,11 +326,11 @@ type CommandOutcome = { state: 'passed' } | { state: 'failed'; code: number | nu
 
 const TAIL_LINES = 30;
 
-async function runOne(cmd: string, i: VerifyInput & { box: string[] }, log: WriteStream, tail: string[]): Promise<CommandOutcome> {
+async function runOne(cmd: string, i: VerifyInput & { box: string[] }, log: WriteStream, tail: string[], extraEnv: Record<string, string> = {}): Promise<CommandOutcome> {
   log.write(`\n$ ${cmd}\n`);
   const t = i.timing ?? {};
   const out = await supervise(
-    { argv: [...i.box, 'sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: verifyEnv(i.env ?? process.env, i.runDir, i.rustStore), stdin: null },
+    { argv: [...i.box, 'sh', '-c', `exec 2>&1\n${cmd}`], cwd: i.dir, env: { ...verifyEnv(i.env ?? process.env, i.runDir, i.rustStore), ...extraEnv }, stdin: null },
     { timeoutMs: i.timeoutMs, pollMs: t.pollMs ?? 2_000, killGraceMs: t.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
     {
       onSpawn: async (pid) => { await i.onSpawn?.(pid); },
@@ -381,8 +385,19 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       const done = await readFile(hashFile, 'utf8').then((s) => s.trim(), () => '');
       if (done !== hash) {
         await rm(hashFile, { force: true });
+        const npm = i.setupCommands.some(usesNpmStore) ? await fillNpmCache({
+          store: i.npmStore, dir: i.dir, env: i.env ?? process.env, ...(i.timing ? { timing: i.timing } : {}), shouldStop: i.shouldStop,
+          ...(i.onSpawn ? { onSpawn: i.onSpawn } : {}), onLine: (line) => { log?.write(line + '\n'); },
+        }).catch(() => 'unavailable' as const) : 'unavailable';
+        if (npm === 'stopped') return { state: 'stopped' };
         for (const cmd of i.setupCommands) {
-          const r = await runOne(cmd, i, log, tail);
+          const shared = npm === 'ready' && usesNpmStore(cmd);
+          let r = await runOne(cmd, i, log, tail, shared ? { npm_config_cache: i.npmStore } : {});
+          if (shared && (r.state === 'failed' || r.state === 'timeout')) {
+            log.write(`\n# ${cmd} did not work with the shared npm cache; running it with an empty one\n`);
+            tail.length = 0;
+            r = await runOne(cmd, i, log, tail);
+          }
           if (r.state === 'stopped') return r;
           if (r.state !== 'passed') {
             const why = r.state === 'timeout' ? `timed out after ${minutes}` : r.state === 'spawn-error' ? `could not start: ${r.message}` : `failed (${r.signal ?? `exit ${r.code}`})`;
@@ -498,6 +513,8 @@ export interface IntegratorDeps {
   runDir: string;
   /** The shared Rust toolchain store (rust-toolchain.ts). */
   rustStore: string;
+  /** The shared npm cache (npm-cache.ts). */
+  npmStore: string;
   /** <state>/logs/integration. */
   logDir: string;
   config: () => MinionsConfig | Promise<MinionsConfig>;
@@ -670,7 +687,7 @@ export async function runIntegrator(d: IntegratorDeps): Promise<IntegratorReport
 
   function verify(cfg: MinionsConfig, candidate: string, logPath: string, spawned: (g: VerifyGroup) => void): Promise<VerifyResult> {
     return runVerification({
-      repo: d.repo, dir: d.integrationDir, runDir: d.runDir, rustStore: d.rustStore, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
+      repo: d.repo, dir: d.integrationDir, runDir: d.runDir, rustStore: d.rustStore, npmStore: d.npmStore, candidate, logPath, timeoutMs: d.timing?.commandTimeoutMs ?? verifyTimeoutMs(cfg),
       setupCommands: cfg.verification.setupCommands ?? [], commands: cfg.verification.commands,
       ...(d.env ? { env: d.env } : {}), ...(d.timing ? { timing: d.timing } : {}),
       shouldStop: stopRequested, gate: d.team.gate,

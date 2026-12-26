@@ -983,7 +983,7 @@ export function register(program: Command): void {
       for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(s, () => stop.abort());
       const r = await runIntegrator({
         db: d, repo: paths.repo, integrationDir: paths.integration,
-        runDir: join(paths.state, 'run', 'integration'), rustStore: paths.rustStore, logDir: join(paths.logs, 'integration'),
+        runDir: join(paths.state, 'run', 'integration'), rustStore: paths.rustStore, npmStore: paths.npmStore, logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
         team: { agentsDir: paths.workspace, gate: seatbeltGate() },
         unmetDependencies: async (taskId) => {
@@ -1034,7 +1034,7 @@ export function register(program: Command): void {
         workerAlive: async (rec) => rec.pid !== null && (rec.procStart ? isAlive({ pid: rec.pid, startTime: rec.procStart }) : pidAlive(rec.pid)),
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
-        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), rustStore: paths.rustStore, logDir: join(paths.logs, 'verify'), gate: seatbeltGate() }),
+        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), rustStore: paths.rustStore, npmStore: paths.npmStore, logDir: join(paths.logs, 'verify'), gate: seatbeltGate() }),
         mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).
@@ -1098,7 +1098,7 @@ export function register(program: Command): void {
   job.command('exec <jobId>', { hidden: true }).description('Internal: the detached job shim the dispatcher starts; runs the command with the wall-time limit and writes exit.json')
     .action(action(async (jobId: string, _o: unknown, cmd: Command) => {
       requireMode('runtime');
-      const exit = await runJobShim(runtimePaths().state, jobId, { rustStore: runtimePaths().rustStore });
+      const exit = await runJobShim(runtimePaths().state, jobId, { rustStore: runtimePaths().rustStore, npmStore: runtimePaths().npmStore });
       emit(exit, { json: globalOpts(cmd).json, human: (x: typeof exit) => `minions job ${jobId}: exit ${x.code ?? x.signal ?? '?'}${x.stopReason ? ` (${x.stopReason})` : ''}` });
     }));
   const autopilot = work.command('autopilot').description('The autopilot dispatcher: what it runs, which tasks wait for your decision, and resume a task after you handled it');

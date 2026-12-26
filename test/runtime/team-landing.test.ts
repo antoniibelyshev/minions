@@ -25,7 +25,7 @@ function setup(commands = ['true']) {
   cfg.verification.setupCommands = [];
   const agents = join(root, 'agents');
   const deps: IntegratorDeps = {
-    db, repo, integrationDir: join(agents, 'integration'), runDir: join(root, 'run'), rustStore: join(root, 'rust'), logDir: join(root, 'logs'), team: { agentsDir: agents, gate: async () => ({ argv: [] }) },
+    db, repo, integrationDir: join(agents, 'integration'), runDir: join(root, 'run'), rustStore: join(root, 'rust'), npmStore: join(root, 'npm'), logDir: join(root, 'logs'), team: { agentsDir: agents, gate: async () => ({ argv: [] }) },
     config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
   };
   const ref = (name: string) => gitSync(repo, 'rev-parse', name);
@@ -78,7 +78,7 @@ describe('landing on minions/main', () => {
     for (let i = 0; i < 2; i++) expect(await runIntegrator(team({}))).toMatchObject({ exit: 'held', settled: [] });
     expect(s.notices('gate')).toEqual([expect.stringContaining('cannot be applied: no sandbox-exec')]);
     expect([s.main(), s.row('task-1').phase, s.row('task-1').attempt]).toEqual([s.init, 'queued', 0]);
-    const verify = worktreeVerifier({ repo: s.repo, dir: join(s.root, 'agents', 'verify'), runDir: join(s.root, 'run-v'), rustStore: join(s.root, 'rust'), logDir: join(s.root, 'logs'), gate: team({}).team.gate });
+    const verify = worktreeVerifier({ repo: s.repo, dir: join(s.root, 'agents', 'verify'), runDir: join(s.root, 'run-v'), rustStore: join(s.root, 'rust'), npmStore: join(s.root, 'npm'), logDir: join(s.root, 'logs'), gate: team({}).team.gate });
     expect(await verify({ key: 'k', head, commands: [command], setupCommands: [command], timeoutMs: 5_000, shouldStop: () => false }))
       .toEqual({ state: 'transient', detail: expect.stringContaining('cannot be applied: no sandbox-exec') });
     expect(existsSync(mark)).toBe(false);
