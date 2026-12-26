@@ -224,8 +224,9 @@ export function sessionTranscript(db: Pick<RuntimeDb, 'getMeta'>, scope: Session
  * contextResetCheck for a session (decision 9). The session (its current claude session) starts when the Stop hook
  * first saw its current transcript; a reset gives it a new one. Only its own leases (holder = key)
  * block, and only its own events count: records and releases of those leases, and its own handoffs. The coordinator lock plays no part.
+ * `holders`: the lease holders already looked up, shared by the checks of one overview.
  */
-function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): ContextResetCheck {
+function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope, holders = new Map<string, string | null>()): ContextResetCheck {
   const { db } = deps;
   const settings = contextResetSettings(deps.config);
   const rec = sessionTranscript(db, scope);
@@ -245,7 +246,6 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   const delivered: string[] = [];
   if (since) {
     const rows = db.all<EventRow>(`SELECT kind, task_id, data_json FROM events WHERE at >= ? AND kind IN ('record', 'release', '${SESSION_HANDOFF_EVENT}') ORDER BY id`, since);
-    const holders = new Map<string, string | null>();
     const mine = (leaseId: string | undefined): boolean => {
       if (!leaseId) return false;
       if (!holders.has(leaseId)) holders.set(leaseId, db.lease(leaseId)?.holder ?? null);
@@ -284,11 +284,12 @@ export function sessionsResetOverview(deps: Omit<ContextResetDeps, 'session'>): 
   const rows = deps.db.all<{ key: string }>('SELECT key FROM meta WHERE key LIKE ? ORDER BY key', `${TRANSCRIPT_META}:%`);
   const due: { key: string; reason: string }[] = [];
   let tracked = 0;
+  const holders = new Map<string, string | null>(); // one lookup per lease, not one per session and lease
   for (const r of rows) {
     let scope: SessionScope;
     try { scope = parseScope(r.key.slice(TRANSCRIPT_META.length + 1)); } catch { continue; }
     tracked++;
-    try { const c = sessionResetCheck(deps, scope); if (c.due) due.push({ key: scope.key, reason: c.reason }); } catch { /* skip an unreadable session */ }
+    try { const c = sessionResetCheck(deps, scope, holders); if (c.due) due.push({ key: scope.key, reason: c.reason }); } catch { /* skip an unreadable session */ }
   }
   const reason = `coordinator sessions reset themselves (${tracked} tracked${due.length ? `, due: ${due.map((d) => d.key).join(', ')}` : ', none due'})`;
   return {

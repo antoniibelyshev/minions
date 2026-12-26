@@ -7,6 +7,8 @@
 // - Projects are asked in parallel (at most STATUS_ALL_CONCURRENCY at a time), each with a short timeout
 //   (STATUS_ALL_TIMEOUT_MS), so hung runtimes cost about one timeout, not one each; a runtime that is not running is
 //   reported, never started, and a bad or late answer becomes `reachable: false` with a short error (exit 0).
+// - The hourly fleet collection asks a late project whose session runs once more, with STATUS_ALL_RETRY_TIMEOUT_MS: the
+//   host service runs at background priority, where a busy team's status can take longer than the first limit.
 // - project.json is loaded once per project (in projects()) and reused for the status call.
 // - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to billing, today
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
@@ -40,11 +42,13 @@ export interface StatusAllProject {
 /** Per-project answer limit and parallelism. */
 export const STATUS_ALL_TIMEOUT_MS = 15_000;
 export const STATUS_ALL_CONCURRENCY = 8;
+/** The second try's limit (fleet collection only). Both tries together stay below the service's minute tick. */
+export const STATUS_ALL_RETRY_TIMEOUT_MS = 30_000;
 
 export interface StatusAllOps {
   projects(): Promise<StatusAllProject[]>;
-  /** The runtime's `minions status --json` run, or null when the runtime is not running. */
-  status(p: StatusAllProject): Promise<RunResult | null>;
+  /** The runtime's `minions status --json` run, killed after timeoutMs, or null when the runtime is not running. */
+  status(p: StatusAllProject, timeoutMs: number): Promise<RunResult | null>;
   /** The coordinator's session. */
   runState?(p: StatusAllProject): Promise<RunState>;
 }
@@ -131,19 +135,30 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
     ...(periodic ? { periodic } : {}), ...(dispatcher ? { dispatcher } : {}), ...(integration ? { integration } : {}) };
 }
 
-/** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
+class LateAnswer extends Error {
+  constructor(timeoutMs: number) { super(`no answer within ${Math.round(timeoutMs / 100) / 10} s (timed out)`); }
+}
+
+/** ops.status(p), rejected with LateAnswer when it does not answer within timeoutMs. */
 async function statusWithin(ops: StatusAllOps, p: StatusAllProject, timeoutMs: number): Promise<RunResult | null> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${Math.round(timeoutMs / 100) / 10} s (timed out)`)), timeoutMs);
+    timer = setTimeout(() => reject(new LateAnswer(timeoutMs)), timeoutMs);
   });
-  try { return await Promise.race([ops.status(p), late]); } finally { clearTimeout(timer); }
+  try {
+    const r = await Promise.race([ops.status(p, timeoutMs), late]);
+    if (r?.timedOut) throw new LateAnswer(timeoutMs); // the run's own limit fired first
+    return r;
+  } finally { clearTimeout(timer); }
 }
 
-/** Asks every registered project's runtime, in parallel (bounded), each within timeoutMs; rows keep the registry order. */
+/**
+ * Asks every registered project's runtime, in parallel (bounded), each within timeoutMs; rows keep the registry order.
+ * With retryTimeoutMs, a project whose session runs is asked once more within it when its first answer is late.
+ */
 export async function collectStatusAll(
   ops: StatusAllOps = realStatusAllOps(),
-  opts: { timeoutMs?: number; concurrency?: number } = {},
+  opts: { timeoutMs?: number; retryTimeoutMs?: number; concurrency?: number } = {},
 ): Promise<StatusAllReport> {
   const timeoutMs = opts.timeoutMs ?? STATUS_ALL_TIMEOUT_MS;
   const list = await ops.projects();
@@ -159,8 +174,14 @@ export async function collectStatusAll(
       let running: boolean | undefined;
       if (!p.error) {
         const state = ops.runState?.(p).catch(() => null);
-        try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+        const ask = async (limit: number): Promise<boolean> => {
+          error = undefined;
+          try { r = await statusWithin(ops, p, limit); } catch (e) { error = e instanceof Error ? e.message : String(e); return e instanceof LateAnswer; }
+          return false;
+        };
+        const late = await ask(timeoutMs);
         const s = await state;
+        if (late && opts.retryTimeoutMs && s?.state === 'running') await ask(opts.retryTimeoutMs);
         if (s?.state === 'unknown') unchecked = s.reason;
         else if (s) running = s.state === 'running';
         if (!r) error ??= unchecked;
@@ -209,8 +230,8 @@ export function realStatusAllOps(): StatusAllOps {
       }
       return out;
     },
-    async status(p) {
-      const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS });
+    async status(p, timeoutMs) {
+      const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs });
       return h ? h.exec(['minions', 'status', '--json']) : null;
     },
     runState: async (p) => new HostRuntime(p.project ?? await loadProjectJson(p.projectId)).runState(),

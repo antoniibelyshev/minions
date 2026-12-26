@@ -317,7 +317,7 @@ The rest of this part is the coordinator's design of what those decisions leave 
 | `integration-halted` | the integration queue is halted | none |
 | `integration-blocked` | not halted, starts not paused, no drain, and the integration lock is stale while a run or a queued integration waits for it; in two collections in a row | none |
 | `dispatcher-stale` | the dispatcher lock is `stale` or `none`; in two collections in a row | none |
-| `status-error` | the coordinator's session runs, but `minions status --json` failed, timed out or was malformed | none |
+| `status-error` | the coordinator's session runs, but `minions status --json` failed, timed out twice or was malformed | none |
 | `repair-rate` | `recent.repairRate >= 0.50` and `recent.repairRate - base.repairRate >= 0.20` | `recent.since` |
 | `integration-retries` | `recent.integrationRetries >= 2` and `recent.integrationRetries * base.landed >= 2 * base.integrationRetries * recent.landed` | `recent.since` |
 | `holds` | `recent.holds >= 5` and `recent.holds * base.landed >= 2 * base.holds * recent.landed` | `recent.since` |
@@ -332,6 +332,11 @@ The rest of this part is the coordinator's design of what those decisions leave 
 - **Two collections in a row**, for the two faults the coordinator wrapper repairs by itself: it checks the dispatcher every
   20 s and the integrator every minute, so one sample may fall into a restart. The fault is the one that outlasts that. The previous
   collection is kept in memory; a service restart only delays such a task by an hour.
+- **A late status is asked for once more** (task-334.1), so a slow but live team is no `status-error`. The host service is a
+  launchd agent of type `Background`, so what it starts runs at low CPU and disk priority, and a busy team's status can take
+  longer than the 15 s limit. When the first answer is late and the coordinator's session runs, the collection asks again with
+  30 s; only a second late answer counts. Both together stay below the service's minute tick. A status that failed or was
+  malformed is not asked again. `minions status` in the terminal keeps the single 15 s limit.
 - **Not a failure:** an integration that waits for the owner's approval, and a red integration of one task (it is
   repaired, and counts as a retry).
 - **Known misses.** The recent window is part of the 30 days, so a rise is diluted; a ratio cannot double when the window

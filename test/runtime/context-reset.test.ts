@@ -332,6 +332,19 @@ describe('without a session (task-152.4: no unscoped reset)', () => {
     expect(c.steps).toBeUndefined();
   });
 
+  it('the overview looks each lease up once, however many sessions are tracked (task-334.1)', () => {
+    const db = freshDb();
+    const scopes = ['task:task-1', 'task:task-2', 'task:task-3'].map(parseScope);
+    for (const s of scopes) noteTranscript(db, { transcript_path: NO_TRANSCRIPT, session_id: s.key }, new Date(Date.now() - 1000), s);
+    for (const n of [1, 2]) {
+      addLease(db, `lease-r${n}`, `task-${n}`, 'completed', `task:task-${n}`);
+      db.addEvent('record', `task-${n}`, { leaseId: `lease-r${n}`, status: 'completed', to: 'delivered' });
+    }
+    const lease = vi.spyOn(db, 'lease');
+    expect(contextResetCheck({ db, config: defaults(), session: null }).sessions).toMatchObject({ tracked: 3, due: [{ key: 'task:task-1' }, { key: 'task:task-2' }] });
+    expect(lease).toHaveBeenCalledTimes(2);
+  });
+
   it('status reports that sessions reset themselves, not a main-session reset due', async () => {
     const env: Env = makeDefaultEnv();
     env.db.acquireCoordinatorLock('coordinator', 4242, () => false);
