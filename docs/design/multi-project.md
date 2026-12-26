@@ -149,6 +149,9 @@ Recommended: no default change; the owner turns them off per project.
 
 ## Part 4. Teams that come back after a reboot
 
+**Replaced (task-316.2):** the once-per-boot start pass below, its boot id file and its notices are gone. The team watch
+([minions-server.md S1](minions-server.md#s1-the-server)) starts every awake project, also after a reboot.
+
 **Problem.** After a restart or a crash nothing runs until the owner opens a terminal and runs `minions start` in
 each repo; an overnight reboot (macOS update) loses the night.
 

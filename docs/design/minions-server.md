@@ -990,8 +990,8 @@ The coordinator runs the live parts.
   started.
 - Starts run in the background queue; chat is answered meanwhile.
 - Two processes writing the registry at once lose no change.
-- Built in `src/host/autostart.ts`. Only a project with a `topicId` or `layout` is watched; the others keep the start pass
-  once per boot until they migrate. The first start comes 1 minute after the coordinator was found gone, so the watch does
+- Built in `src/host/autostart.ts`. Every awake project is watched; the once-per-boot start pass of the old clone
+  layout is removed (task-316.2). The first start comes 1 minute after the coordinator was found gone, so the watch does
   not race a restart by `upgrade`. A coordinator that stops within 15 minutes of a start counts as a failure. The counters
   are in memory: any restart of the service tries again.
 - Decision (task-277): the watch skips a project without Telegram (no topic and no bot of its own, or `communication.channel:
@@ -1033,8 +1033,8 @@ The coordinator runs the live parts.
 - Built as `outsideRepo()` in `src/host/registry.ts`. A `.git` that git refuses to read counts as a repository. The minions
   home always counts as outside, so the pass also works when the home lies in a repository (dotfiles).
 - `minions down` outside a repository is `sleepAll()` in `src/host/sleep.ts`. It parks every team, also one with a bot of its
-  own, then removes the service and `autostart.json`, and restores the awake marks. An error, or a team woken meanwhile, keeps
-  the service. It needs a terminal for the confirmation.
+  own, then removes the service and a leftover `service/autostart.json` of an older version, and restores the
+  awake marks. An error, or a team woken meanwhile, keeps the service. It needs a terminal for the confirmation.
 - In an unregistered repository `upgrade --all` gives the setup hint too, and `doctor` keeps its warning with that hint.
 
 **15. `minions upgrade --server`: check, back up, copy.** Depends: 4, 5, 6, 12. Size: src 110, tests 220.
