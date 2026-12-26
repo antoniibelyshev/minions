@@ -309,6 +309,13 @@ describe('aggregates since the last retrospective', () => {
     await settle('ddd', 80, 'green');
     expect(outcomeAggregate(env.db, iso(50)).periodicFailures).toBe(1);
     expect(outcomeAggregate(env.db, iso(0)).periodicFailures).toBe(2);
+
+    // `minions status` carries the last run while periodic commands are configured, and the dispatcher's lock state.
+    const status = () => collectStatus({ db: env.db, config: env.config, backlog: async () => backlog });
+    expect(await status()).toMatchObject({ dispatcher: 'none' });
+    expect(await status()).not.toHaveProperty('periodic');
+    env.config.verification.periodic = { commands: ['npm run test:integration'] };
+    expect((await status()).periodic).toEqual({ base: 'ddd', at: iso(80), outcome: 'green' });
   });
 
   it('backlog goals shows the retro aggregates', () => {
