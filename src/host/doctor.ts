@@ -376,7 +376,7 @@ export async function runDoctor(opts: {
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
     checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
-    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: 'host' } as const;
+    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: hostMode ? 'host' : 'docker' } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
     if (tgCred.sharedWith?.length) {
       add('telegram.bot', 'warn', `bot ${tgCred.botId} is also provisioned for project(s) ${tgCred.sharedWith.join(', ')}; only one coordinator can poll a bot at a time`,

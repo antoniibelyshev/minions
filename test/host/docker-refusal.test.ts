@@ -3,10 +3,11 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
+vi.mock('../../src/plugin/generate.js', async () => ({ generatePlugin: vi.fn((await import('./setup-fakes.js')).pluginMock().generatePlugin) }));
 import { writeJson } from '../../src/core/fsutil.js';
 import { projectPaths } from '../../src/core/paths.js';
 import { DOCKER_RUNTIME_REFUSED, loadHostProject, requireHostProject, runtimeOf, type ProjectJson } from '../../src/host/project.js';
+import { generatePlugin } from '../../src/plugin/generate.js';
 import { runDoctor } from '../../src/host/doctor.js';
 import { formatUninstall, runUninstall } from '../../src/host/uninstall.js';
 import { buildProgram } from '../../src/program.js';
@@ -82,6 +83,17 @@ describe('a Docker project through the CLI', () => {
     const { repo } = await dockerProject();
     const r = await runDoctor({ cwd: repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }) });
     expect(r.checks.find((c) => c.name === 'runtime')).toEqual({ name: 'runtime', status: 'fail', detail: DOCKER_RUNTIME_REFUSED });
+  });
+
+  it('doctor does not check the plugin and channel of a refused project as if it ran on the host runtime', async () => {
+    const { repo } = await dockerProject();
+    vi.mocked(generatePlugin).mockClear();
+    const r = await runDoctor({ cwd: repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }) });
+    expect(vi.mocked(generatePlugin).mock.calls.map((c) => c[2]?.runtime)).toEqual(['docker']);
+    expect(r.checks.find((c) => c.name === 'plugin')).toMatchObject({ status: 'ok' });
+    const channel = r.checks.find((c) => c.name === 'communication.channel');
+    expect(channel?.detail).toContain('effective terminal');
+    expect(channel?.detail).not.toContain('host runtime');
   });
 
   it('uninstall still works, without stopping a runtime or naming Docker volumes', async () => {
