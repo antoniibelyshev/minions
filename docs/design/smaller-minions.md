@@ -475,16 +475,19 @@ requests apply` are new. Command 5 finds no alias. `minions help --all` differs 
 description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
 `c7906aed`, `src/` grew by 115 lines (the table above).
 
-## Removals (inventory round 2)
+## Removals (round 2)
 
-| Item | What was done | Removed functions | Files | Lines |
-|---|---|---|---|---|
-| R4 (task-324.2) | Deleted the exports without a caller, what only they used, and the tests that only covered them. Command 1: 47,192 at the base `6bf2a9cf`, 47,132 after | `startBotCheck`, `backlogCliCheck`, `relayStripped`, `printChannelServer`, `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH`, `imageTag` | core/control-chars.ts, core/paths.ts, host/bot-guard.ts, host/doctor.ts, runtime/coordinator.ts | -60 |
+Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the difference of command 1 before and after.
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| R3 | Deleted the unreachable non-host branches of `minions setup`: the bot question, the non-host dry-run branch and `PAIRING_STEPS`, with the helpers and the `pairing` result field only they used (task-324.1). Command 1: 47,192 before, 47,116 after (180 files) | host/setup.ts | -76 |
+| R4 | Deleted the exports without a caller in src (startBotCheck, backlogCliCheck, relayStripped, printChannelServer, SERVICE_NAME, TELEGRAM_TOKEN_CONTAINER_PATH, imageTag), what only they used, and the tests that only covered them (task-324.2). Command 1: 47,192 before, 47,132 after, against the same base as R3 | core/control-chars.ts, core/paths.ts, host/bot-guard.ts, host/doctor.ts, runtime/coordinator.ts | -60 |
 
 ## Inventory round 2 (2026-12)
 
-Status: **inventory; only R4 removed so far** (task-324.2, the section above). Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6
-above, after `npm ci` (it also builds).
+Status: **R3 and R4 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
+Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6 above, after `npm ci` (it also builds).
 
 | Measure | Command | Now | Limit for 2027-04-01 | Gap |
 |---|---|---|---|---|
