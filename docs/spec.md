@@ -98,7 +98,7 @@ The agents never work in the user's checkout, and uncommitted changes there neve
 
 ## Credentials and authentication
 
-Claude uses the user's existing Claude Code login, or a host-provisioned key in a 0600 file read through `apiKeyHelper`. Tokens are kept in minions' 0600 file store (the sandbox denies it), never in arguments or logs. Approvals are signed on the host with a key the agents cannot read. Workers share one runtime: distinct identities give attribution, not separation.
+Claude uses the user's existing Claude Code login. Tokens are kept in minions' 0600 file store (the sandbox denies it), never in arguments or logs. Approvals are signed on the host with a key the agents cannot read. Workers share one runtime: distinct identities give attribution, not separation.
 
 ## Networking
 

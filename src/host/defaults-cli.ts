@@ -6,7 +6,7 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { defaultsPath, hostRoot } from '../core/paths.js';
-import { AUTH_SET_METHODS, buildAuth } from './auth-cli.js';
+import { buildAuth } from './auth-cli.js';
 import { DefaultsSchema, expandHome, loadDefaults, projectsDir, saveDefaults, summarize, type Defaults } from './auth.js';
 import { intakeOf, loadRegistry, projectForPath, setIntake } from './registry.js';
 import { isInside, realPathOf } from './runtime.js';
@@ -21,7 +21,7 @@ const intakeName = async () => { const e = intakeOf(await loadRegistry().catch((
 
 const view = (d: Defaults, intake: string | null = null): DefaultsView => ({
   path: defaultsPath(),
-  auth: d.claudeAuth ? `${d.claudeAuth.method}${d.claudeAuth.preset ? ` (preset ${d.claudeAuth.preset})` : ''}: ${summarize(d.claudeAuth).source}` : null,
+  auth: d.claudeAuth ? `${d.claudeAuth.method}: ${summarize(d.claudeAuth).source}` : null,
   runtime: d.runtime ?? null,
   git: { name: d.git?.name ?? null, email: d.git?.email ?? null },
   telegram: { owner: d.telegram?.owner ?? null },
@@ -31,17 +31,13 @@ const view = (d: Defaults, intake: string | null = null): DefaultsView => ({
 });
 
 /** Sets (value) or removes (undefined) one default; validated before anything is written. */
-export async function runDefaultsSet(key: string, value: string | undefined, deps: { home?: string } = {}): Promise<DefaultsView> {
+export async function runDefaultsSet(key: string, value: string | undefined): Promise<DefaultsView> {
   if (!(DEFAULT_KEYS as readonly string[]).includes(key)) throw new MinionsError('INVALID_CONFIG', `Unknown default "${key}".`, `Use one of: ${DEFAULT_KEYS.join(', ')}.`);
   const d = structuredClone(await loadDefaults());
   const k = key as DefaultKey;
   if (k === 'auth') {
     if (value === undefined) delete d.claudeAuth;
-    else {
-      try { d.claudeAuth = await buildAuth(value, [], {}, { home: deps.home }); } catch (e) {
-        throw new MinionsError('INVALID_CONFIG', `auth ${value}: ${(e as Error).message}`, `Methods with a source or a command need their flags: \`minions auth set <method> --global ...\` (${AUTH_SET_METHODS.join(', ')}).`);
-      }
-    }
+    else d.claudeAuth = buildAuth(value, {});
   } else {
     const [section, field] = k.split('.') as ['git' | 'telegram' | 'claude' | 'projects', string];
     const sec: Record<string, string> = { ...(d[section] ?? {}) };

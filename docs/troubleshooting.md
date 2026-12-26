@@ -24,7 +24,7 @@ minions export --state --dry-run             # what is included and excluded
 
 The archive is a tarball with a `manifest.json` (format version, creation time, minions version, DB
 schema version, every file's size and sha256) and a consistent snapshot of the runtime database
-(`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, the Claude key
+(`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, a Claude key
 and the Claude login are not in the state dir, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
@@ -105,16 +105,13 @@ Symptoms: the coordinator or workers report authentication errors, `minions star
   minions settings restart  # or: minions down && minions start
   ```
 
-- `api-key` / `helper` / `jbcentral`: re-read the key source on the host.
+- "The Claude authorization method … was removed": the project still has a key method (`api-key`, `helper` or the
+  JetBrains Central preset) from an older version. Every project runs on the subscription login:
 
   ```sh
-  minions auth show         # method, source, key file status and the last refresh (never the key)
-  minions auth refresh      # re-run the helper / re-read the source now
+  minions auth set login    # also deletes the old key file
+  minions start
   ```
-
-  For `jbcentral`, make sure the Central proxy works on the host (`central proxy start --ensure-updated`)
-  and rerun `minions auth refresh`. To switch methods: `minions auth set <login|api-key|helper|jbcentral>`,
-  then `minions down && minions start`.
 
 ## The coordinator died or is unresponsive
 

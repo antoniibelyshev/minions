@@ -23,7 +23,6 @@ import { outsideRepo, projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { startReadBlockCount } from './read-block.js';
-import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
@@ -36,7 +35,7 @@ import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
   buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
-  coordinatorPidAlive, procStartTime, readExitRecord, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
+  coordinatorPidAlive, procStartTime, readExitRecord, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
 import { pidAlive } from './db.js';
 import { run as runChild } from '../core/exec.js';
@@ -55,7 +54,7 @@ import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorke
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { coordinatorReady, humanReady, isReady, parseTurnWait, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
-import { completeOpenSessions, noteResetRequest, sessionFirstCalls } from './coordinator-usage.js';
+import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
@@ -417,7 +416,7 @@ export interface StatusReport {
   telegramPoller?: PollerCheck;
   /** Notification outbox: undelivered items wait here until the coordinator sends them (`minions notify pending`). */
   notifications?: OutboxCounts;
-  /** Spend tally (tokens; estimated USD with API-key billing) and the owner budget (src/runtime/spend.ts). */
+  /** Spend tally (tokens; estimated USD at API prices) and the owner budget (src/runtime/spend.ts). */
   spend?: SpendReport;
   /** Routine context resets (coordinator.contextReset; src/runtime/context-reset.ts): triggers and blockers for this session. */
   contextReset?: Omit<ContextResetCheck, 'steps'>;
@@ -615,13 +614,6 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
-}
-
-/** A numeric flag of at least `min`; undefined when it was not given. */
-function wholeNumber(flag: string, value: string | undefined, min: number): number | undefined {
-  if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value) || Number(value) < min) throw new MinionsError('PRECONDITION', `${flag} must be a whole number of at least ${min} (got ${value}).`);
-  return Number(value);
 }
 
 /** Host CLI: run the same command in the project's host runtime and exit with its code. */
@@ -825,7 +817,7 @@ export function register(program: Command): void {
     .option('--result-file <path>', 'read the WorkerResult from a file ("-" = stdin)')
     .option('--correction', 'the single allowed correction after an invalid result')
     .option('--usage <tokens>', USAGE_HELP)
-    .option('--model <name>', 'model the worker ran on (for the USD estimate with API-key billing)')
+    .option('--model <name>', 'model the worker ran on (for the USD estimate)')
     .action(action(async (leaseId: string, o: { submitted?: boolean; resultFile?: string; correction?: boolean; usage?: string; model?: string }, cmd: Command) => {
       requireMode('runtime');
       if (o.submitted && o.resultFile) throw new MinionsError('PRECONDITION', 'Use --submitted or --result-file, not both.');
@@ -839,19 +831,19 @@ export function register(program: Command): void {
   work.command('release <leaseId>').description('Release a lease without a result (worktree is kept)')
     .requiredOption('--reason <text>', 'why the lease is released')
     .option('--usage <tokens>', USAGE_HELP)
-    .option('--model <name>', 'model the worker ran on (for the USD estimate with API-key billing)')
+    .option('--model <name>', 'model the worker ran on (for the USD estimate)')
     .action(action(async (leaseId: string, o: { reason: string; usage?: string; model?: string }, cmd: Command) => {
       requireMode('runtime');
       const r = withContextReset(await (await scheduler()).release(leaseId, o.reason, { usage: usageFlag(o) }), { db: getDb(), config: await getConfig() });
       emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [`Released ${d.leaseId} (${d.taskId}); worktree kept at ${d.worktree ?? '-'}`, ...(d.budget ? [d.budget.message] : []), ...resetLine(d)].join('\n') });
     }));
   work.command('spend').description('Spend tally and owner budget: show it, set the budget in plain language, or record usage after the fact')
-    .option('--budget <amount>', 'set the budget, e.g. "5M tokens", "500k tokens per day", "$50" (API-key billing), "20 attempts"; "off" clears it')
+    .option('--budget <amount>', 'set the budget, e.g. "5M tokens", "500k tokens per day", "20 attempts"; "off" clears it')
     .option('--by <name>', 'who set the budget (e.g. owner via Telegram)')
     .option('--lease <leaseId>', 'record the token total for this lease (any status; the latest figure per lease counts)')
     .option('--session [id]', 'record the coordinator session\'s own token total (default id: the coordinator lock session)')
     .option('--tokens <n>', 'cumulative token total for --lease or --session')
-    .option('--model <name>', 'model, for the USD estimate with API-key billing')
+    .option('--model <name>', 'model, for the USD estimate')
     .option('--report', 'the measured cost and reliability report, as markdown (read-only; not with the options above)')
     .option('--since <date>', 'with --report: tasks first started on or after this UTC date (YYYY-MM-DD or an ISO time)')
     .option('--until <date>', 'with --report: tasks first started up to this UTC date (a plain date includes that day)')
@@ -1361,10 +1353,10 @@ export function register(program: Command): void {
       const d = getDb();
       const workers = dryRun ? () => d.activeLeases() : leaseBlockers(d, () => d.activeLeases());
       const r = await liveRun(claudeArgs, { cwd: o.cwd, keepDir: o.keepDir, dryRun }, {
-        activeLeases: workers, method: runtimeAuthMethod(), paths: runtimePaths(), log: (line) => process.stderr.write(line + '\n'),
+        activeLeases: workers, paths: runtimePaths(), log: (line) => process.stderr.write(line + '\n'),
       });
       if (dryRun) {
-        emit(r, { json, human: (x: LiveRunReport) => [`live run (dry run): ${x.method} method; credential: ${x.credential}`, `  argv: ${JSON.stringify([x.command, ...x.args])}`,
+        emit(r, { json, human: (x: LiveRunReport) => [`live run (dry run): credential: ${x.credential}`, `  argv: ${JSON.stringify([x.command, ...x.args])}`,
           `  cwd: ${x.cwd}`, `  fresh config dir settings: ${JSON.stringify(x.settings)}`, `  env set by minions: ${x.setEnv.join(', ')}`,
           ...(x.refused ? [`  refused now: ${x.refused}`] : [])].join('\n') });
         return;
@@ -1516,17 +1508,8 @@ export function register(program: Command): void {
 
   // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); outside a repository: every project on this machine, one row each')
-    .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
-    .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
-    .option('--sessions <n>', 'with --dashboard: also the prompt-cache tokens of the first call of the last <n> headless coordinator sessions, from their transcripts')
-    .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
-    .action(action(async (o: { dashboard?: boolean; recent?: string; sessions?: string; width?: string }, cmd: Command) => {
-      if (!o.dashboard && (o.recent !== undefined || o.sessions !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent, --sessions and --width are only used with --dashboard.');
-      const recent = wholeNumber('--recent', o.recent, 0);
-      const sessions = wholeNumber('--sessions', o.sessions, 1);
-      const width = wholeNumber('--width', o.width, 20);
+    .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host' && await outsideRepo()) {
-        if (o.dashboard) throw new MinionsError('PRECONDITION', '--dashboard shows one project.', 'Run it inside that project\'s repository.');
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
@@ -1535,13 +1518,6 @@ export function register(program: Command): void {
         if (warning) process.stderr.write(warning + '\n');
         if ((await projectForPath(process.cwd()).catch(() => null))?.entry.sleeping) process.stderr.write('falling asleep: the team stops when its workers and jobs have finished\n');
         return delegate(cmd);
-      }
-      if (o.dashboard) {
-        const now = new Date();
-        const model: DashboardModel = { ...collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent }),
-          ...(sessions ? { sessionFirstCalls: sessionFirstCalls(runtimePaths().state, sessions) } : {}) };
-        emit(model, { json: globalOpts(cmd).json, human: (m: DashboardModel) => renderDashboard(m, { width: width ?? (process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 100), now }) });
-        return;
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), ready: () => runtimeCoordinatorReady(getDb()), poller: () => telegramPollerStatus(),

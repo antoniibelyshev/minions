@@ -103,23 +103,19 @@ describe('wizard', () => {
   beforeEach(() => { env = withHome(); });
   afterEach(() => env.cleanup());
 
-  it('asks only what nothing else answers: Claude auth without a default; never secrets', async () => {
+  it('asks nothing when the git identity is known; never secrets', async () => {
     const repo = makeRepo(env.root);
     const discovery = await discover(repo);
     const questions: string[] = [];
     const io: WizardIO = {
-      ask: async (q, def) => { questions.push(q); return q.startsWith('Claude authorization') ? '1' : def; },
+      ask: async (q, def) => { questions.push(q); return def; },
       info: () => undefined,
     };
     const r = await runWizard({ discovery, projectId: ID, mode: 'supervised', yes: false, io });
-    expect(r.asked).toEqual(['claudeAuth.method']);
-    expect(r.claudeAuth).toEqual({ method: 'login' });
+    expect(r.asked).toEqual([]);
     expect(r.config).toMatchObject({ mode: 'supervised', visibility: 'private', intake: { startReady: true }, delivery: { merge: 'disabled' } });
     expect(r.config.verification.commands).toEqual(['npm run lint', 'npm test']);
-    for (const q of questions) expect(q).not.toMatch(/token|password|secret|api key/i);
-    // A default authorization (defaults.json or the previous project) answers that question too.
-    const quiet = await runWizard({ discovery, projectId: ID, mode: 'independent', yes: false, io, auth: { default: { method: 'login' } } });
-    expect(quiet.asked).toEqual([]);
+    expect(questions).toEqual([]);
   });
 
   it('takes the git identity from defaults.json over the repository config', async () => {

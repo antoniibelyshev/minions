@@ -130,8 +130,7 @@ export const CODEX_CREDENTIAL: CredentialKind = {
  * Headless Claude token of the `login` method (task-96): a `claude setup-token` OAuth token (or an Anthropic API key) for
  * minions-launched headless runs in a fresh CLAUDE_CONFIG_DIR (`minions coordinator live-run`), which cannot use the
  * coordinator's interactive /login. Only that command reads the materialized copy and passes it to its claude child in
- * the environment (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, by its prefix). The key methods need none: headless runs
- * reuse the provisioned key through an apiKeyHelper.
+ * the environment (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY, by its prefix).
  */
 export const CLAUDE_HEADLESS_CREDENTIAL: CredentialKind = {
   name: 'claude', label: 'headless Claude token', keychainService: 'minions.claude-headless', keychainLabel: 'minions-claude-headless-token',

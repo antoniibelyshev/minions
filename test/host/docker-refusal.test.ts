@@ -1,6 +1,6 @@
 // host-only-runtime.md H2/H3: a project.json without runtime (or "docker") is a project set up for Docker.
 // Every command that needs the runtime refuses it with INCOMPATIBLE_RUNTIME and one plain sentence.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 vi.mock('../../src/plugin/generate.js', async () => ({ generatePlugin: vi.fn((await import('./setup-fakes.js')).pluginMock().generatePlugin) }));
@@ -104,5 +104,25 @@ describe('a Docker project through the CLI', () => {
     expect(r.removed.length).toBeGreaterThan(0);
     expect(runner).not.toHaveBeenCalled();
     expect(formatUninstall(r)).not.toMatch(/docker|volume/i);
+  });
+});
+
+describe('a project with a removed Claude key method', () => {
+  it('start and doctor refuse it and name the login; `auth set login` repairs it and deletes the key file', async () => {
+    const { repo, projectId } = await initFromTemplate(home.root);
+    const p = projectPaths(projectId);
+    const raw = JSON.parse(readFileSync(p.projectJson, 'utf8')) as Record<string, unknown>;
+    await writeJson(p.projectJson, { ...raw, claudeAuth: { method: 'helper', preset: 'jbcentral', command: ['central', 'proxy'], env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1/x' } } });
+    writeFileSync(p.apiKeyFile, 'fixture-key', { mode: 0o600 });
+    const started = await cli(repo, ['start', '--no-attach']);
+    expect(started).toContain('error [AUTH_REQUIRED]: The Claude authorization method "helper" was removed');
+    expect(started).toContain('Run `minions auth set login`');
+    const doctor = () => runDoctor({ cwd: repo, runner: async () => ({ code: 1, stdout: '', stderr: 'unavailable' }) });
+    const check = async () => (await doctor()).checks.find((c) => c.name === 'claude.auth.method');
+    expect(await check()).toMatchObject({ status: 'fail', hint: expect.stringContaining('minions auth set login') });
+    await cli(repo, ['auth', 'set', 'login', '--yes']);
+    expect(await check()).toMatchObject({ status: 'ok' });
+    expect((JSON.parse(readFileSync(p.projectJson, 'utf8')) as { claudeAuth: unknown }).claudeAuth).toEqual({ method: 'login' });
+    expect(existsSync(p.apiKeyFile)).toBe(false);
   });
 });

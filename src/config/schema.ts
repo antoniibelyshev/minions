@@ -300,8 +300,8 @@ export const MinionsConfigSchema = z.object({
     progress: z.enum(['milestones', 'tasks', 'quiet']),
   }).strict(),
   /**
-   * The owner's spend caps (docs/design/autonomy.md Decisions 13 and 15); only the owner changes them. USD caps count
-   * the estimate and are enforced with API-key billing only; token caps are enforced on any billing. Daily caps count
+   * The owner's spend caps (docs/design/autonomy.md Decisions 13 and 15); only the owner changes them. USD caps are
+   * shown against the estimate at API prices, never enforced; token caps are enforced. Daily caps count
    * everything (coordinator and workers) since local midnight in routine.timezone; per-task caps count the task's workers.
    */
   budgets: z.object({

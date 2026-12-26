@@ -68,7 +68,7 @@ starts.
 `layout: "checkout"` (absent: the private clone) and the registry's `topicId` (absent: the project's own bot). The
 migration sets both; new projects start with both.
 **Built (task 33):** `layout` is always `checkout` on the host and selects nothing. The bound group is
-removed (autonomy.md Decision 35): a leftover `topicId` only makes `minions start` refuse the project.
+removed (autonomy.md Decision 36): a leftover `topicId` only makes `minions start` refuse the project.
 
 **What happens to [multi-project.md](multi-project.md).** Parts 1, 4 and 5 are reused (`runFleetDoctor`,
 `runFleetUpgrade`, the start pass, `/observe`). Part 2 (shared budget) stays out of scope. Part 3 option A (host bot
@@ -118,7 +118,7 @@ owns its DB schema version.
 
 ## S2. One bot, a topic per project
 
-**Removed (task-324.8, [autonomy.md Decision 35](autonomy.md#decision-35-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).**
+**Removed (task-324.8, [autonomy.md Decision 36](autonomy.md#decision-36-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).**
 The bound group, its topics, `/here` and the project sockets are gone; telegram-hub does this job
 ([The server on telegram-hub](#the-server-on-telegram-hub)). The rest of S2 and tasks 7 to 10 are kept as history.
 
@@ -723,7 +723,7 @@ path beside the pass, with its own progress, rollback and report.
 
 ### The owner's steps
 
-History: the group and `/here` are removed (autonomy.md Decision 35).
+History: the group and `/here` are removed (autonomy.md Decision 36).
 
 Once, before the first project:
 
@@ -777,7 +777,7 @@ that checkout. No other self-update flow is needed. And it runs with `coordinato
 
 The bundle import and export of the clone, `minions pull`, `upgrade --from-container`, `--server`, `upgrade --all` and the
 branches on an absent `layout`. The `topicId` branches went with
-the bound group (autonomy.md Decision 35). Kept by Decision 33, because hub projects and bots of their own need them: the stored per-project tokens, `auth telegram`, pairing, `channel set` and the bot guard. The owner deletes the
+the bound group (autonomy.md Decision 36). Kept by Decision 33, because hub projects and bots of their own need them: the stored per-project tokens, `auth telegram`, pairing, `channel set` and the bot guard. The owner deletes the
 old bots in BotFather and, when satisfied, the retired workspaces with the command `minions doctor` prints.
 (`doctor` lists them with their size and the command, in its footprint section; it sends no reminder.)
 
@@ -1207,7 +1207,7 @@ key uses the same token store. Nothing of them was built; the entries stay as th
 
 **33. Remove the `layout` switch and `upgrade --all`.** Depends: 14, 19, 27. Size: src about 30, tests 150 (measured: [Size](#size)).
 - Every branch on an absent `layout` is gone. The `topicId` branches went later,
-  with the bound group (autonomy.md Decision 35).
+  with the bound group (autonomy.md Decision 36).
 - Built in five parts: `upgrade --all` (task-316.1), the once-per-boot start pass (task-316.2), the integrator without a team
   base (task-316.3), the other host branches (task-316.4) and the runtime switches (task-316.5.1).
 - Host side: `init` always writes `layout: "checkout"`. The field stays optional in `ProjectJsonSchema`,

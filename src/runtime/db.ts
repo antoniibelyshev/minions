@@ -263,7 +263,7 @@ const MIGRATIONS: Record<number, Migration> = {
       baseline_json TEXT NOT NULL, started_at TEXT NOT NULL, state TEXT NOT NULL, numbers_json TEXT, detail TEXT,
       finished_at TEXT, reported_at TEXT);
   `,
-  // Unused since the Telegram group mode was removed (docs/design/autonomy.md Decision 35).
+  // Unused since the Telegram group mode was removed (docs/design/autonomy.md Decision 36).
   21: (sql) => { addColumn(sql, 'tg_messages', 'chat_id', 'TEXT'); },
 };
 

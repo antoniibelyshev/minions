@@ -144,12 +144,12 @@ describe('two sessions on one DB', () => {
     expect(contextResetCheck({ db: env.db, config: env.config, session: parseScope('task:task-1') }).session).toMatchObject({ contextTokens: 5_010, handoffs: 0 });
 
     // The baseline shows tokens per role.
-    const bl = spendReport({ db: env.db, config: env.config, billing: 'subscription' }).coordinator.baseline;
+    const bl = spendReport({ db: env.db, config: env.config }).coordinator.baseline;
     expect(bl.perRole).toEqual({
-      task: { sessions: 2, open: 1, tokens: 60_010 + 5_010, turns: 2 },
-      general: { sessions: 1, open: 1, tokens: 20_010, turns: 1 },
+      task: { sessions: 2, open: 1, tokens: 60_010 + 5_010, turns: 2, estimatedUsd: 0.03 },
+      general: { sessions: 1, open: 1, tokens: 20_010, turns: 1, estimatedUsd: 0.01 },
     });
-    expect(humanBaseline(bl)).toMatch(/per role: task 65k tokens \(2 session\(s\), 2 turns\); general 20k tokens/);
+    expect(humanBaseline(bl)).toMatch(/per role: task 65k tokens \(2 session\(s\), 2 turns, ~\$0\.03\); general 20k tokens/);
   });
 
   it('a malformed MINIONS_SESSION allows the stop and records nothing', async () => {
@@ -189,7 +189,7 @@ describe('MINIONS_SESSION unset: nothing changes', () => {
     const e = await claimWithBrief(env.sched, paths(env), 'task-1', 'engineer');
     expect(env.db.lease(e.leaseId)!.holder).toBe(`pid:${process.pid}`);
     expect(handoffPathFor(join(env.root, 'state'), sessionScope())).toBe(join(env.root, 'state', 'coordinator-handoff.json'));
-    const bl = spendReport({ db: env.db, config: env.config, billing: 'subscription' }).coordinator.baseline;
+    const bl = spendReport({ db: env.db, config: env.config }).coordinator.baseline;
     expect(bl).not.toHaveProperty('perRole');
     expect(humanBaseline(bl)).not.toMatch(/per role/);
     expect(sessionStates(env.db)).toHaveLength(1);

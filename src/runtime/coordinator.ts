@@ -75,19 +75,8 @@ export const RECOVERY_PROMPT = '/minions:recover The coordinator was just restar
 export interface CoordinatorCommand { cmd: string; args: string[]; cwd: string }
 export type Runner = (cmd: string, args: string[], opts?: RunOptions) => Promise<RunResult>;
 
-export type RuntimeAuthMethod = 'login' | 'api-key' | 'helper';
-
-/** Claude auth method from the non-secret MINIONS_AUTH_METHOD set by the host in compose.yaml. */
-export function runtimeAuthMethod(env: NodeJS.ProcessEnv = process.env): RuntimeAuthMethod {
-  const m = env.MINIONS_AUTH_METHOD;
-  return m === 'api-key' || m === 'helper' ? m : 'login';
-}
-
 /** Quotes a value for a POSIX shell command line (kept bare when it has only safe characters). */
 export const shQuote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
-
-/** apiKeyHelper for a runtime (the host runtime reads <project>/secrets/anthropic-api-key; the path may contain spaces). */
-export const apiKeyHelperFor = (paths: Pick<RuntimePaths, 'apiKeyFile'>) => `cat ${shQuote(paths.apiKeyFile)}`;
 
 /**
  * Host runtime (no Docker) hardening, added to the coordinator settings. Keys verified against the
@@ -443,11 +432,9 @@ export const APPROVE_RULES = ['Bash(minions work approve *)', 'Bash(minions work
 
 /**
  * Claude Code settings passed with --settings: an allowlist for deterministic CLIs; bypass mode disabled.
- * Key methods (api-key/helper) add apiKeyHelper; the login method relies on /login state instead.
  * The host runtime adds the sandbox and credential denies (`host`; default: from the environment).
  */
-export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; auth?: RuntimeAuthMethod; host?: HostHardening | null; paths?: Pick<RuntimePaths, 'apiKeyFile'>; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Record<string, unknown> {
-  const auth = opts.auth ?? runtimeAuthMethod();
+export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boolean; telegramServer?: TelegramServer; host?: HostHardening | null; notices?: boolean; readySignal?: boolean; bypassAccepted?: boolean } = {}): Record<string, unknown> {
   const host = opts.host === undefined ? defaultHost() : opts.host;
   const hs = host ? hostSettings(host) : null;
   const sandboxed = !!hs && cfg.coordinator?.sandbox !== false;
@@ -499,7 +486,6 @@ export function coordinatorSettings(cfg: MinionsConfig, opts: { telegram?: boole
       ...(bypass ? {} : { disableBypassPermissionsMode: 'disable' }),
       ...(sandboxed ? { blockReadsOutsideWorkingDirectories: true } : {}),
     },
-    ...(auth === 'login' ? {} : { apiKeyHelper: apiKeyHelperFor(opts.paths ?? runtimePaths()) }),
     ...(sandbox ? { sandbox } : {}),
     // Startup context trim (task-48, src/config/coordinator-tools.ts): tool search on (rarely used tool
     // definitions are deferred, not sent in full every turn) and no bundled skills; plugin skills stay.
@@ -692,7 +678,7 @@ export async function buildClaudeCommand(cfg: MinionsConfig, paths: RuntimePaths
       ...(effort ? ['--effort', effort] : []),
       // Startup context trim (task-48). One comma-separated value: the option is variadic.
       ...(disallowed.length ? ['--disallowedTools', disallowed.join(',')] : []),
-      '--settings', JSON.stringify(coordinatorSettings(cfg, { ...settingsOpts, paths })),
+      '--settings', JSON.stringify(coordinatorSettings(cfg, { ...settingsOpts })),
       // After `--` so a variadic option cannot swallow the prompt.
       ...(startupPrompt ? ['--', startupPrompt] : []),
     ],

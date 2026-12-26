@@ -304,7 +304,7 @@ them.
   refuses `budgets.*` from the coordinator (set, apply, or an undo that would touch them), so the overlay being
   coordinator-writable does not reopen the hole. `budgets.*` stop being prompt text: they refuse claims against the
   USD estimate, with API-key billing only (a subscription has no USD figure; they are shown, not enforced; Decision 15
-  adds token caps enforced on any billing). The per-task cap counts the task's workers; the daily cap counts everything
+  adds token caps enforced on any billing; the key methods are gone since Decision 35, so USD caps are never enforced). The per-task cap counts the task's workers; the daily cap counts everything
   since the UTC day start (local midnight in routine.timezone since Decision 15). A cap that stops
   work queues one owner notice per cap value (per UTC day for the daily cap), since a silent wait looks like a hang.
   The verify step still runs for stages a cap holds back: it spends no tokens, and the stage is ready when the owner
@@ -357,8 +357,8 @@ On a Claude subscription the USD caps of Decision 13 are shown, not enforced, so
   The owner sets them with `minions settings set budgets.<key> <n|off>` or `/budget day|task <n>M|<n>k|<n> tokens`
   (`/budget ... off` clears both caps of that kind); the coordinator never can (Decision 13's owner-only keys).
 - **Token caps are enforced whatever the billing**: tokens are what minions records for every agent, and the plan
-  quota they stand for is not visible. USD caps stay enforced with API-key billing only. With API-key billing both
-  apply and the first reached stops work.
+  quota they stand for is not visible. USD caps were enforced with API-key billing only; since Decision 35 there
+  is none, so they are only shown.
 - **What counts.** The daily caps count everything recorded (coordinator sessions and workers): the coordinator's own
   turns spend the same quota. The per-task caps count the task's workers over all its attempts, as before: the
   coordinator's share is not attributable to one task.
@@ -1050,7 +1050,7 @@ my projects".
 
 - **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
   projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
-- **One bot, one forum group** (removed, Decision 35). General takes the fleet commands and publish taps, and each project has a topic. Only
+- **One bot, one forum group** (removed, Decision 36). General takes the fleet commands and publish taps, and each project has a topic. Only
   the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
   token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
   [telegram-threads.md](telegram-threads.md).
@@ -1338,8 +1338,8 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 - **Who the owner is.** The hub accepts one paired Telegram account, so `telegram.owner` is not needed.
 - **What is weaker.** An agent outside the sandbox (`coordinator.sandbox false`) could read the server's key and reword a
   question, though not press its button. Such an agent already acts as the owner's user (Decision 31).
-- **Opt-in.** A bot of its own works as before. The bound group is removed ([Decision 35](#decision-35-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).
-- **Projects with a topic in the group** moved along with `minions auth publisher --hub` (task-283) until Decision 35.
+- **Opt-in.** A bot of its own works as before. The bound group is removed ([Decision 36](#decision-36-telegram-hub-is-the-only-channel-owner-vote-2026-12-26)).
+- **Projects with a topic in the group** moved along with `minions auth publisher --hub` (task-283) until Decision 36.
 
 ## Decision 34. Fleet watch (owner, 2026-12-26)
 
@@ -1353,7 +1353,24 @@ decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 fr
   No message to the owner. `/observe` stays for free-text reports.
 - **No new state, setting or command.** The intake backlog's own tasks decide whether a cause is filed again.
 
-## Decision 35. telegram-hub is the only channel (owner vote, 2026-12-26)
+## Decision 35. Smaller minions, round 2 (owner votes, 2026-12-26)
+
+Status: **being built, one task per row** of [Inventory round 2](smaller-minions.md#inventory-round-2-2026-12); the
+measured result of each removal is under [Removals (round 2)](smaller-minions.md#removals-round-2).
+
+- **R11, dashboard: remove (built, task-324.11).** The owner's vote: remove it, finding 0003 can measure another way. Gone:
+  `minions status --dashboard` with its options, and `/dashboard` in the chat (now an ordinary message to the coordinator).
+- **Kept:** the data it read, and `status --json` unchanged. Finding 0003 reads the session transcripts directly.
+- **Trade-off accepted:** no command shows the tokens and time per stage of each task; the leases, evidence and usage
+  events in the runtime DB still hold them.
+- **R18, the Claude key methods: removed (task-324.12).** The owner voted to remove `api-key`, `helper`, `jbcentral` and
+  `auth refresh`: every project runs on the subscription login. The login and its headless token stay as they were.
+- **A project that still stores a key method is refused** by `minions start` and reported by `minions doctor`; both name
+  `minions auth set login`, which replaces the setting and deletes the old key file. A `defaults.json` with one is ignored.
+- **USD is only an estimate at API prices, never a bill.** The billing detection is gone: every tally has tokens and the
+  estimate, a USD budget is refused, and USD caps are shown, not enforced. Token caps (Decision 15) are the real stop.
+
+## Decision 36. telegram-hub is the only channel (owner vote, 2026-12-26)
 
 Status: **built (task-324.8).** Amends Decision 33: the bound Telegram group with a topic per project is no longer an
 opt-in. The owner voted to remove it together with a project's own bot ("the hub is the only channel"). A bot of its own per

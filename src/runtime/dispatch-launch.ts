@@ -18,7 +18,7 @@ import { maskValues } from '../core/redact.js';
 import { CONTAINER } from '../core/paths.js';
 import { resolveOnPath } from '../host/auth.js';
 import { generatePlugin } from '../plugin/generate.js';
-import { coordinatorSettings, defaultHost, effectivePermissionMode, leaseGitDirs, runtimeAuthMethod, withLeaseFences, type HostHardening, type RuntimeAuthMethod } from './coordinator.js';
+import { coordinatorSettings, defaultHost, effectivePermissionMode, leaseGitDirs, withLeaseFences, type HostHardening } from './coordinator.js';
 import type { RuntimeDb } from './db.js';
 import { dispatchRunDir, workerPrompt, type LaunchInput, type WorkerExit, type WorkerHandle } from './dispatcher.js';
 import { leaseResultsDir } from './handoff.js';
@@ -37,7 +37,6 @@ export interface WorkerCommand { argv: string[]; cwd: string; env: Record<string
 export interface WorkerLaunchDeps {
   paths: RuntimePaths;
   env?: NodeJS.ProcessEnv;
-  method?: RuntimeAuthMethod;
   host?: HostHardening | null;
   hostRuntime?: boolean;
   readText?: ReadText;
@@ -106,9 +105,8 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   const { stage, claim, cfg } = i;
   if (!claim.worktree) throw new MinionsError('PRECONDITION', `Lease ${claim.leaseId} has no worktree.`);
   const onHost = deps.hostRuntime ?? runtimeMode(env) === 'host-runtime';
-  const method = deps.method ?? runtimeAuthMethod(env);
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
-  const plan = await prepareHeadlessCredential(method, deps.paths, deps.readText);
+  const plan = await prepareHeadlessCredential(deps.paths, deps.readText);
   if (mode === 'bypassPermissions') plan.settings = { ...plan.settings, permissions: {} };
   // A fresh config dir per lease (the correction resumes the session, so it reuses the lease's dir).
   const runDir = dispatchRunDir(deps.paths.state);
@@ -116,7 +114,7 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   const resultsDir = leaseResultsDir(deps.paths, claim.leaseId);
   // Per-lease read fences (docs/design/security-gaps.md B1): other leases' files stay out of the sandboxed Bash.
   const host = deps.host === undefined ? defaultHost() : deps.host;
-  const flagSettings = withLeaseFences(coordinatorSettings(cfg, { telegram: false, auth: method, host, paths: deps.paths }), {
+  const flagSettings = withLeaseFences(coordinatorSettings(cfg, { telegram: false, host }), {
     shared: [runDir, join(deps.paths.state, 'run', 'sessions'), deps.paths.results, deps.paths.scratch],
     readable: [join(runDir, 'plugin')],
     own: [configDir, workerLogPath(deps.paths.state, claim.leaseId), claim.scratchDir ?? join(deps.paths.scratch, claim.leaseId), resultsDir],

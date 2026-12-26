@@ -110,7 +110,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       [['hook', '--help'], ['stop', 'pre-agent', 'pre-telegram', 'pre-bash', 'pre-file']],
       [['coordinator', '--help'], ['run', 'sync', 'restart']],
       [['workspace', '--help'], ['setup', 'state-import', 'state-export']],
-      [['auth', '--help'], ['show', 'set', 'refresh', 'telegram', 'remove']],
+      [['auth', '--help'], ['show', 'set', 'telegram', 'remove']],
       [['help', 'work'], ['claim', 'record']],
     ] as const) {
       const { out, code } = await run([...args]);

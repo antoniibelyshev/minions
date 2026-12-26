@@ -10,7 +10,7 @@ import { CONTAINER, projectPaths } from '../core/paths.js';
 import { DB_NAME, PRE_RESTORE_KEEP, STATE_BACKUP_DIRS, STATE_BACKUP_FILES } from '../runtime/state-backup.js';
 import { orphanStopLines, stopStateDirOrphans } from './helper-orphans.js';
 import { recordClaudeDir, registerAuth } from './auth-cli.js';
-import { authOf, isKeyAuth, refreshKey, startRefreshTimer } from './auth.js';
+import { authOf, requireLoginAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import {
   backendLabel, clearSecrets, materializeSecrets, provisionTelegramToken,
@@ -122,7 +122,7 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
 const runtimeOfProject = async (projectId: string) => { requireHostProject(await loadProjectJson(projectId)); return 'host' as const; };
 
 /**
- * Prepares the host runtime: host tools, Claude key (key methods), token copies,
+ * Prepares the host runtime: host tools, token copies,
  * shims, and the state layout. Nothing Docker-related runs.
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
@@ -130,14 +130,10 @@ async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: stri
   if ((await loadRegistry()).projects[p.project.projectId]?.topicId !== undefined) {
     throw new MinionsError('PRECONDITION', 'Not started: this project uses a topic of a Telegram group, which minions no longer supports; telegram-hub is the only channel.', 'Run `minions auth telegram --hub` in this repository, then start again.');
   }
+  requireLoginAuth(authOf(p.project));
   const bad = await ownerRepoProblem(p.project);
   if (bad) throw new MinionsError('PRECONDITION', `Not started: ${bad.message}.`, bad.hint);
   await requireHostTools();
-  const auth = authOf(p.project);
-  if (isKeyAuth(auth) && opts.provision) {
-    say(json, `Refreshing the Claude key on the host (${auth.method === 'helper' ? `running \`${auth.command[0]}\`` : 'reading the configured source'})…`);
-    await refreshKey(p.project.projectId, auth);
-  }
   if (opts.provision) {
     const r = await recordClaudeDir(p.project);
     p.project = r.project;
@@ -175,14 +171,8 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
       { json, human: () => `Host runtime prepared (workspace ${host.paths.repo}). Run \`minions start\` in a terminal to attach the coordinator.` });
     return;
   }
-  const auth = authOf(project);
-  say(json, auth.method === 'login'
-    ? `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude Code uses your existing host login.`
-    : `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude uses the host-provisioned key.`);
-  // Shown after the detach: a line written now would cover the coordinator's screen.
-  let refreshWarning = '';
-  const stopRefresh = startRefreshTimer(project.projectId, auth, { onWarn: (line) => { refreshWarning = line; } });
-  try { process.exitCode = await host.execInherit(['minions', 'coordinator']); } finally { stopRefresh(); if (refreshWarning) say(json, refreshWarning); }
+  say(json, `Attaching the coordinator (tmux server ${host.paths.tmuxSocket}, session "coordinator"). Claude Code uses your existing host login.`);
+  process.exitCode = await host.execInherit(['minions', 'coordinator']);
 }
 
 /** `minions down` of a project on the minions server: the server finishes a park that waits; without one this command does. */
