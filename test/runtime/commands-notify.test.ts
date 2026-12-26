@@ -162,8 +162,7 @@ describe('task-57 phase 8: sessions and the router', () => {
     const { leaseBlockers } = await import('../../src/runtime/commands.js');
     const holders: Record<string, string> = { 'l-task': 'task:task-1', 'l-gen': 'general', 'l-coord': 'coordinator', 'l-router': 'router' };
     const db = { lease: (id: string) => (holders[id] ? { holder: holders[id] } : undefined) } as never;
-    // withOpenRuns labels an unfinished run without an active lease "<leaseId> (unfinished process run)"; the lease id is the first word.
-    const leases = () => [{ id: 'l-task' }, { id: 'l-gen (unfinished process run)' }, { id: 'l-coord' }, { id: 'l-router' }, { id: 'l-gone' }];
+    const leases = () => [{ id: 'l-task' }, { id: 'l-gen' }, { id: 'l-coord' }, { id: 'l-router' }, { id: 'l-gone' }];
     expect(leaseBlockers(db, leases, { exceptSessions: true })().map((l) => l.id)).toEqual(['l-coord', 'l-router', 'l-gone']);
     expect(leaseBlockers(db, leases)().map((l) => l.id)).toEqual(leases().map((l) => l.id));
     expect(leaseBlockers(db, leases, { exceptSessions: false })()).toHaveLength(5);

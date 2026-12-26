@@ -4,7 +4,6 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { scrubCredentials } from '../core/redact.js';
 import type { RuntimeDb } from './db.js';
-import { withOpenRuns } from './runner/record.js';
 import { parseScope, scopedMetaKey, sessionScope, type SessionScope } from './session-scope.js';
 
 /**
@@ -195,11 +194,6 @@ export interface ContextResetCheck {
 export interface ContextResetDeps {
   db: RuntimeDb;
   config: Pick<MinionsConfig, 'coordinator'>;
-  /**
-   * The runtime state dir: when given, unfinished process runs (run records not `done`) block a reset like active
-   * leases, counted exactly as `coordinator restart` counts them (withOpenRuns). Every runtime caller passes it.
-   */
-  state?: string;
   /** Transcript tail reader (tests inject it). */
   readTranscript?: (path: string) => string | null;
   /**
@@ -228,9 +222,8 @@ export function sessionTranscript(db: Pick<RuntimeDb, 'getMeta'>, scope: Session
 
 /**
  * contextResetCheck for a session (decision 9). The session (its current claude session) starts when the Stop hook
- * first saw its current transcript; a reset gives it a new one. Only its own leases (holder = key, with their
- * unfinished process runs) block, and only its own events count: records and releases of those leases, and its
- * own handoffs. The coordinator lock plays no part.
+ * first saw its current transcript; a reset gives it a new one. Only its own leases (holder = key)
+ * block, and only its own events count: records and releases of those leases, and its own handoffs. The coordinator lock plays no part.
  */
 function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): ContextResetCheck {
   const { db } = deps;
@@ -241,11 +234,7 @@ function sessionResetCheck(deps: ContextResetDeps, scope: SessionScope): Context
   if (!settings.enabled) blockers.push('context resets are off (coordinator.contextReset.enabled)');
   // The terminal session (session:<name>) is the owner's conversation: never reset automatically (the owner uses /clear).
   if (scope.kind === 'interactive') blockers.push(`session ${scope.key} is the owner's terminal conversation (cleared with /clear, never reset automatically)`);
-  const own = () => db.activeLeases().filter((l) => l.holder === scope.key);
-  const runId = (id: string) => id.split(' ')[0]!;
-  const leases = deps.state !== undefined
-    ? withOpenRuns(own, deps.state)().filter((l) => db.lease(runId(l.id))?.holder === scope.key)
-    : own();
+  const leases = db.activeLeases().filter((l) => l.holder === scope.key);
   if (leases.length) blockers.push(`${leases.length} active worker lease(s) of session ${scope.key} (${leases.map((l) => l.id).join(', ')})`);
   const draining = !!db.drain();
   if (draining) blockers.push('a drain is in progress (the upgrade restarts the coordinator itself)');
@@ -354,9 +343,9 @@ export function humanContextReset(c: ContextResetCheck): string {
 }
 
 /** Adds `contextReset` to a record/release response when a reset is due (task-45). Never fails the record. */
-export function withContextReset<T extends object>(r: T, deps: { db: RuntimeDb; config: MinionsConfig; state?: string }): T & { contextReset?: ReturnType<typeof dueNotice> } {
+export function withContextReset<T extends object>(r: T, deps: { db: RuntimeDb; config: MinionsConfig }): T & { contextReset?: ReturnType<typeof dueNotice> } {
   try {
-    const notice = dueNotice(contextResetCheck({ db: deps.db, config: deps.config, ...(deps.state !== undefined ? { state: deps.state } : {}) }));
+    const notice = dueNotice(contextResetCheck({ db: deps.db, config: deps.config }));
     return notice ? { ...r, contextReset: notice } : r;
   } catch { return r; }
 }

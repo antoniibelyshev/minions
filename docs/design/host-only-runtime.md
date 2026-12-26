@@ -8,7 +8,7 @@ only the host runtime and drop the Docker runtime. This document is the decision
 Measured on `main` at `f09ffcfc` (2026-11-16). On that commit command 1 of
 [smaller-minions.md, Baseline](smaller-minions.md#baseline-2026-11-14) gives **41,923** non-test lines under `src/`.
 Related: [host-runtime.md](host-runtime.md) (how the host runtime works),
-[agent-runtimes.md](agent-runtimes.md) (process harnesses), guide
+[agent-runtimes.md](agent-runtimes.md) (the agent runtime), guide
 [The runtime](../guide.md#the-runtime), [compatibility.md](../compatibility.md).
 
 ## Summary

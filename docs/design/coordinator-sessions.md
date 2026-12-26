@@ -29,7 +29,7 @@ Owner decisions so far:
 
 Related: [unattended-delivery.md](autonomy.md#removed-designs) (task-68: routine pass, wakes, digest, `work advance`,
 dispatcher spike), [telegram-channel.md](telegram-channel.md) (task-67: minions-owned channel server, reply
-metadata), [agent-runtimes.md](agent-runtimes.md) (runner, D11 Telegram rule). See
+metadata), [agent-runtimes.md](agent-runtimes.md) (supervision, Telegram rule). See
 [Fit with unattended delivery](#fit-with-unattended-delivery) for how the two designs fit and which comes first.
 
 ## Summary (for Telegram)

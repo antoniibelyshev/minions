@@ -279,7 +279,7 @@ export interface RoutinePassDeps {
   /** Whether a routine lock holder still runs (pid alive with the recorded start time). */
   lockAlive: (l: RoutineLock) => boolean;
   coordinator: () => Promise<CoordinatorView>;
-  /** Active leases as the restart counts them (open process runs included). */
+  /** Active leases as the restart counts them. */
   activeLeases: () => Promise<string[]>;
   budgetExhausted: () => boolean;
   /** An upgrade the host is applying (it starts the coordinator itself): treated like a drain. */

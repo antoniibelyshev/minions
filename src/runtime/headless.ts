@@ -213,7 +213,7 @@ export type HeadlessSpawn = (cmd: string, args: string[], opts: { cwd: string; e
 const defaultSpawn: HeadlessSpawn = (cmd, args, opts) => nodeSpawn(cmd, args, opts);
 
 export interface LiveRunDeps {
-  /** Active worker leases (and unfinished process runs): a live run is refused while there is any. */
+  /** Active worker leases: a live run is refused while there is any. */
   activeLeases: () => { id: string }[];
   method: RuntimeAuthMethod;
   paths: Pick<RuntimePaths, 'claudeHeadlessTokenFile' | 'apiKeyFile' | 'tmp'>;

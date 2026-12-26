@@ -1,4 +1,4 @@
-// Phase rules of the process runner (docs/design/agent-runtimes.md D9). No config can choose a process harness.
+// Claim rules by harness (src/config/harnesses.ts). No config can choose a process harness.
 import { describe, expect, it } from 'vitest';
 import { CURRENT_PHASE, PHASE_RULES, phaseAllows } from '../src/config/harnesses.js';
 

@@ -5,8 +5,7 @@
 // the file-tool hook (exact, symlink-aware) and the Bash hook (a text check, best effort).
 //
 // Not a security boundary on its own: a Bash command can build a path at run time (variables, `cd` then a relative
-// path, an interpreter script) that no text check sees. Only a separate uid for Claude workers closes that, as the
-// process workers already have (src/runtime/sandbox/rules.ts, containerProtectedPaths).
+// path, an interpreter script) that no text check sees. Only a separate uid for Claude workers closes that.
 import { lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix } from 'node:path';
