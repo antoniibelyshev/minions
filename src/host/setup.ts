@@ -1,26 +1,24 @@
 // `minions setup`: one guided command for the whole host-side setup (decision record:
 // docs/design/bootstrap.md, "Guided setup").
 //
-// Order: init (mode first; Claude auth and git identity only when defaults.json does not answer them) -> Telegram (token + pairing guidance) -> host service (installed with or without a git remote; publishing through its bot, docs/design/autonomy.md Decision 17) -> agents (which harness does
+// Order: init (mode first; Claude auth and git identity only when defaults.json does not answer them) -> Telegram (the project's topic; no bot token is asked) -> host service (installed with or without a git remote; publishing through its bot, docs/design/autonomy.md Decision 17) -> agents (which harness does
 // the work; src/host/harness-setup.ts) -> runtime start
-// (container, or the host runtime; with the agents' repository), coordinator launch -> attach/pair instructions.
+// (container, or the host runtime; with the agents' repository), coordinator launch -> attach instructions.
 //
-// - Reuses runInit (wizard, plan, apply), the credential provisioning of `auth telegram`, and (through
-//   SetupRuntime) the start code of `minions start`.
+// - Reuses runInit (wizard, plan, apply) and (through SetupRuntime) the start code of `minions start`.
 // - Integration choices that differ from the project configuration (communication.channel, harnesses) go
 //   into the host-only config.local.json, never into shared repo files. The mode decides local integration.
 // - Secrets are read only through the non-echoing terminal prompt or from stdin (never argv), and never
 //   appear in the result, the notes, or any prompt text.
 import { basename } from 'node:path';
 import { BotApi } from '../../packages/telegram-channel/src/index.js';
-import { botLabel } from '../telegram/hub-client.js';
 import { rm } from 'node:fs/promises';
 import type { MinionsConfig, Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { exists, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import {
-  backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, provisionTelegramToken, publisherOnHub, readPublisherToken, telegramBotGuidance, type CredentialsJson, type Fetch,
+  backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, publisherOnHub, readPublisherToken, type CredentialsJson, type Fetch,
 } from './credentials.js';
 import { run, type Runner } from '../core/exec.js';
 import { HOST_GIT } from './discovery.js';
@@ -140,16 +138,7 @@ async function yesNo(io: WizardIO, q: string, def: boolean): Promise<boolean> {
 const errMsg = (e: unknown, fallback: string) => (e instanceof MinionsError ? e.message : fallback);
 /** The error message followed by its fix hint, so a failed answer says how to fix it. */
 const errFix = (e: unknown, fallback: string) => (e instanceof MinionsError && e.hint ? `${e.message} ${e.hint}` : errMsg(e, fallback));
-/** A wrong answer the user can correct at the prompt (bad format, rejected by Telegram, publisher's bot). */
-const retryable = (e: unknown) => e instanceof MinionsError && ['INVALID_CONFIG', 'AUTH_REQUIRED', 'CONFLICT'].includes(e.code);
 const TOKEN_TRIES = 3;
-
-export const PAIRING_STEPS = [
-  'Telegram pairing happens in the coordinator terminal (setup cannot approve it):',
-  '  1. Attach to the coordinator and DM your bot on Telegram; it replies with a pairing code.',
-  '  2. On the host run: minions telegram access pair <code>',
-  '  3. Then lock access to the allowlist: minions telegram access policy allowlist (pair only yourself).',
-];
 
 /** POSIX shell quoting: plain paths stay as they are, anything else is single-quoted. */
 export function shellQuote(s: string): string {
@@ -167,7 +156,6 @@ export function setupCommands(repoPath: string) {
   return {
     setup, inRepo,
     later: {
-      telegram: `Run ${setup} again (or ${inRepo('minions auth telegram')}) to connect a Telegram bot.`,
       container: `Run ${setup} again or ${inRepo('minions start')} to start the host runtime and attach the coordinator.`,
     },
   };
@@ -247,7 +235,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     const conflicts = init.plan.writes.filter((w) => w.action === 'conflict').map((w) => w.path);
     const stops = [...(shallow ? [shallow] : []),
       ...(conflicts.length ? [`files not owned by minions are in the way: ${conflicts.join(', ')}. Move or delete them.`] : [])];
-    return dryRunResult(init, steps, refs, priorId !== null, localPath, group && !priorId, stops);
+    return dryRunResult(init, steps, priorId !== null, localPath, group && !priorId, stops);
   }
   const unused = (name: string) => `; the token piped with --${name}-token-stdin was not used (nothing was stored)`;
 
@@ -297,62 +285,9 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     } catch (e) {
       step({ id: 'telegram', status: 'failed', detail: `no Telegram topic: ${errFix(e, 'could not create it')}`, later: `Run ${cmds.setup} again.` });
     }
-  } else if (hostRuntime) {
+  } else {
     step({ id: 'telegram', status: 'skipped', detail: `setup asks for no bot token; without a stored one the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
       later: `Set up Telegram with ${cmds.inRepo('minions auth telegram')} (a bot of its own) or ${cmds.inRepo('minions auth telegram --hub')} (this machine's telegram-hub).` });
-  } else {
-    if (interactive) say('  Optional: talk to the coordinator from your phone through a Telegram bot of your own; without it you use the terminal.');
-    type TgAction = 'keep' | 'change' | 'disable' | 'setup' | 'reuse' | 'skip';
-    let action: TgAction;
-    if (opts.tokens?.telegram) action = tg ? 'change' : 'setup';
-    else if (channel !== 'terminal' && tg) {
-      action = interactive ? await choose(io!, `Telegram is set up (bot ${tg.botId}${channel === 'auto' ? ', communication.channel auto' : ''}). Keep it, change the bot token, or disable Telegram?`, 'keep', ['keep', 'change', 'disable'] as const) : 'keep';
-    } else if (!interactive) action = 'skip';
-    else if (channel === 'telegram') {
-      action = await yesNo(io!, 'Telegram is selected but no bot token is stored. Set up Telegram now?', false) ? 'setup' : 'skip';
-    } else if (opts.configFile) action = 'skip'; // the config file selects the channel (terminal)
-    else if (await yesNo(io!, 'Set up Telegram (talk to the coordinator through your own bot)?', false)) {
-      action = tg && await yesNo(io!, `A bot token is already stored (${botLabel(tg.botId)}). Use it?`, true) ? 'reuse' : 'setup';
-    } else action = 'skip';
-
-    if (action === 'setup' || action === 'change') {
-      for (const l of telegramBotGuidance()) say(`  ${l}`);
-      try {
-        const readToken = () => opts.tokens?.telegram ?? (io?.secret ? io.secret('Telegram bot token (input hidden): ')
-          : (() => { throw new MinionsError('PRECONDITION', 'no terminal for a non-echoing prompt; pipe it with --telegram-token-stdin'); })());
-        let token = await readToken();
-        const verify = interactive ? await yesNo(io!, 'Check the token with Telegram now (Bot API getMe; sends it to api.telegram.org)?', false) : false;
-        // A wrong token typed at the prompt is retried (the message says how to fix it); a piped one is not.
-        const provision = async (): Promise<Awaited<ReturnType<typeof provisionTelegramToken>>> => {
-          for (let i = 1; ; i++) {
-            try {
-              return await provisionTelegramToken({ projectId, token, repoPath: project.repoPath, verify, runner: opts.runner, fetch: opts.fetch });
-            } catch (e) {
-              if (opts.tokens?.telegram !== undefined || !interactive || !retryable(e) || i >= TOKEN_TRIES) throw e;
-              say(`  ${errFix(e, 'could not store the token')} Try again (${TOKEN_TRIES - i} attempt(s) left).`);
-              token = await readToken();
-            }
-          }
-        };
-        const r = await provision();
-        channel = telegramChannel;
-        step({ id: 'telegram', status: action === 'change' ? 'changed' : 'done',
-          detail: `${botLabel(r.botId)} stored in ${backendLabel(r.backend)}; communication.channel ${channel}`,
-          ...(r.warnings.length ? { lines: r.warnings.map((w) => `warning: ${w}`) } : {}) });
-      } catch (e) {
-        step({ id: 'telegram', status: 'failed', detail: `${errFix(e, 'could not store the token')}; nothing was stored, the coordinator stays terminal-only`, later: LATER.telegram });
-      }
-    } else if (action === 'reuse') {
-      channel = telegramChannel;
-      step({ id: 'telegram', status: 'changed', detail: `using the stored ${botLabel(tg!.botId)}; communication.channel ${channel}` });
-    } else if (action === 'disable') {
-      channel = 'terminal';
-      step({ id: 'telegram', status: 'changed', detail: `communication.channel terminal; the bot token is kept (remove it with ${cmds.inRepo('minions auth telegram --remove')})`, later: LATER.telegram });
-    } else if (action === 'keep') {
-      step({ id: 'telegram', status: 'kept', detail: `${botLabel(tg!.botId)}; communication.channel ${channel}` });
-    } else {
-      step({ id: 'telegram', status: 'skipped', detail: channel === 'telegram' ? 'no bot token stored; the coordinator runs terminal-only' : 'terminal only', later: LATER.telegram });
-    }
   }
   if (channel !== config.communication.channel) setLocal('communication.channel', channel);
 
@@ -418,18 +353,16 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
   }
 
-  const telegramOn = !hostRuntime && (config.communication.channel === 'telegram' || (config.communication.channel === 'auto' && !!(await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram));
   const login = (project.claudeAuth?.method ?? 'login') === 'login';
   const attach = start ? opts.runtime.attachCommand(projectId) : null;
   return {
     dryRun: false, projectId, rerun: priorId !== null, init, steps, localConfig: { path: localPath, changed }, ready,
-    attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`, pairing: telegramOn ? PAIRING_STEPS : [],
+    attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`, pairing: [],
     nextSteps: [
       ready ? `Attach to the coordinator: ${cmds.inRepo('minions start')} (or the command below); detach with Ctrl-b d, it keeps running.`
         : `Run ${cmds.inRepo('minions start')} to start the host runtime and attach the coordinator.`,
       ...(!login ? [] : hostRuntime ? ['The host runtime uses your existing Claude Code login on this Mac.']
         : ['First time only: log in to Claude inside the coordinator session with /login (your host login is not reused).']),
-      ...(telegramOn ? PAIRING_STEPS : []),
       `Run ${cmds.inRepo('minions doctor')} to check readiness at any time; rerun ${cmds.setup} to keep or change any of these choices.`,
     ],
   };
@@ -477,7 +410,7 @@ async function publishStep(o: { interactive: boolean; io?: WizardIO; remoteUrl: 
   }
 }
 
-function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string, topic: boolean, stops: string[]): SetupResult {
+function dryRunResult(init: InitResult, steps: SetupStep[], rerun: boolean, localPath: string, topic: boolean, stops: string[]): SetupResult {
   if (stops.length) { // the real run ends here, before anything is written: no later step is planned
     return {
       dryRun: true, projectId: init.plan.projectId, rerun, init, steps: [{ id: 'init', status: 'planned', detail: 'setup would stop here; nothing would be written', lines: stops }],
@@ -487,20 +420,12 @@ function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJso
   }
   const would = (id: StepId, detail: string) => steps.push({ id, status: 'planned', detail });
   // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
-  if (init.plan.runtime === 'host') {
-    if (topic) would('telegram', 'would create the project\'s Telegram topic');
-    else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
-    would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
-    would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
-    would('container', 'would prepare the host runtime (agents run as your macOS user, in worktrees of this repository)');
-    would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
-  } else {
-    would('telegram', refs.telegram ? `${botLabel(refs.telegram.botId)} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
-    would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
-    would('harness', 'would ask "Which agent should do the work?" (default Claude Code; OpenAI Codex: OpenAI API key without echo, model, and in this version the read-only codex-reviewer stage after the Claude reviewer)');
-    would('container', 'would build the image if needed and start the container (idempotent)');
-    would('coordinator', 'would launch the coordinator detached and print how to attach and pair');
-  }
+  if (topic) would('telegram', 'would create the project\'s Telegram topic');
+  else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
+  would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
+  would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
+  would('container', 'would prepare the host runtime (agents run as your macOS user, in worktrees of this repository)');
+  would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   return {
     dryRun: true, projectId: init.plan.projectId, rerun, init, steps, localConfig: { path: localPath, changed: [] }, ready: false,
     attach: null, pairing: [], nextSteps: ['Rerun without --dry-run to apply.'],

@@ -475,6 +475,14 @@ requests apply` are new. Command 5 finds no alias. `minions help --all` differs 
 description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
 `c7906aed`, `src/` grew by 115 lines (the table above).
 
+## Removals (round 2)
+
+Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the difference of command 1 before and after.
+
+| Item | What was done | Files | Lines |
+|---|---|---|---|
+| R3 | Deleted the unreachable non-host branches of `minions setup`: the bot question, the non-host dry-run branch and `PAIRING_STEPS`, with the helpers only they used (task-324.1). Command 1: 47,192 before, 47,117 after (180 files) | host/setup.ts | -75 |
+
 ## Inventory round 2 (2026-12)
 
 Status: **inventory, nothing removed** (task-324). Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6
