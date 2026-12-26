@@ -116,8 +116,8 @@ Decisions:
    host refuses (CONFLICT) when another registered Docker project with the same bot ID has a running coordinator session
    whose launch record says Telegram is enabled (`src/host/bot-guard.ts`; a running session with an unreadable record
    counts as polling). The message names the bot ID and the other project only, never the token, and offers terminal
-   mode (`minions channel set terminal`), stopping the other coordinator, or a separate bot. Terminal launches are never
-   checked. When this project's own coordinator session is already running, `minions start` warns and attaches to it
+   mode (`minions settings set communication.channel terminal`), stopping the other coordinator, or a separate bot.
+   Terminal launches are never checked. When this project's own coordinator session is already running, `minions start` warns and attaches to it
    (plain `tmux attach-session`, no sync or relaunch), since attaching adds no second poller. At runtime, a `409 Conflict` in the plugin's stderr maps to the precise message "another process is polling
    this bot".
 7. **Terminal stays the baseline** (spec §76, §813). Every Telegram failure degrades to a terminal-only launch with a
@@ -186,7 +186,7 @@ Reuse the shared host credential mechanism (task-1.1) for a new credential kind 
 ## Channel selection: `terminal` | `telegram` | `auto`
 
 `communication.channel` is resolved in one place, `resolveChannel` in `src/telegram/channel.ts`, used by the
-launch (`decideTelegram`), `minions status`, `minions channel show|set`, `minions start`, doctor and `auth telegram`:
+launch (`decideTelegram`), `minions status`, `minions start`, doctor and `auth telegram`:
 
 | Configured | Token stored | Runtime | Effective | Notes |
 | - | - | - | - | - |
@@ -200,22 +200,15 @@ launch (`decideTelegram`), `minions status`, `minions channel show|set`, `minion
 
 "Token stored" is the host credential reference on the host (no secret store read, no network) and the
 read-only token mount inside the runtime. The plugin probe runs only at launch, so host-side views
-(`channel show`, doctor without a running container) report Telegram as *predicted* (`cause: unchecked`).
+(`minions start`, doctor without a running container) report Telegram as *predicted* (`cause: unchecked`).
 Telegram is *intended* (`wantsTelegram`) for `telegram`, and for `auto` with a stored token: only then does
 `minions start` install the plugin and start the coordinator detached, and does doctor check `telegram.access`.
 
-- `minions channel show`: configured value and its layer (project file / `config.local.json` / default), the
-  effective channel and reason, token stored, runtime.
-- `minions channel set <value> [--dry-run] [--yes]`: edits `communication.channel` in the config file the install
-  uses (shared `.minions/config.json` or private config) through `editProjectConfig` (`src/host/config-write.ts`,
-  also used by `setDeliveryMode`): strict parse first (a file that does not parse is never overwritten),
-  `configRevision` bump, full validation with `config.local.json`, atomic write, derived files refreshed. A
-  hand-edited file is written but stays "edited" in the manifest. Never commits. Next steps: `minions auth telegram`
-  when no token is stored, commit reminder for shared configs, `minions down && minions start` when the runtime is
-  running (restart-required); host runtime: a warning that Telegram is unavailable there.
+- `minions settings set communication.channel <value>`: like every setting (validated, `config.local.json` or, with
+  `--shared`, `.minions/config.json`; restart-required).
 - `minions auth telegram`: after storing the token, an explicit `terminal` channel gets an offer (interactive,
-  default yes) to switch to `auto` through the same `setChannel` path; with `--stdin`, `--json` or no terminal it
-  only prints the hint `minions channel set auto`.
+  default yes) to switch to `auto` through the same path (`applySetting`); with `--stdin`, `--json` or no terminal it
+  only prints the hint `minions settings set communication.channel auto`.
 - `minions status` (runtime): `channel: { configured, effective, reason, source: launch|predicted, restartRequired? }`,
   from the running coordinator's launch record when there is one.
 
