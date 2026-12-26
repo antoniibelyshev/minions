@@ -475,17 +475,11 @@ requests apply` are new. Command 5 finds no alias. `minions help --all` differs 
 description, which no longer says "in the runtime: record an upgrade request for the owner". Before the merge, against
 `c7906aed`, `src/` grew by 115 lines (the table above).
 
-## Removals (inventory round 2)
-
-"Lines" is command 1 before and after the item.
-
-| Item | What was done | Removed functions | Files | Lines |
-|---|---|---|---|---|
-| R4 (task-324.2) | Exports without a caller in `src/` deleted, with the tests that only covered them, and what only they used (`StartBotCheck`, `PRINT_LAUNCH_ID`) | `startBotCheck`, `backlogCliCheck`, `relayStripped`, `printChannelServer`, `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH`, `imageTag` | host/bot-guard.ts, host/doctor.ts, core/control-chars.ts, runtime/coordinator.ts, core/paths.ts | 47,192 -> 47,132 (-60) |
+**Inventory round 2, R4 (task-324.2).** Deleted `startBotCheck`, `backlogCliCheck`, `relayStripped`, `printChannelServer`, `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH` and `imageTag`, what only they used, and the tests that only covered them: **-60** non-test lines under `src/` (command 1: 47,192 at the base `6bf2a9cf`, 47,132 after).
 
 ## Inventory round 2 (2026-12)
 
-Status: **inventory, nothing removed** (task-324). Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6
+Status: **inventory; only R4 removed so far** (task-324.2, the entry above this section). Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6
 above, after `npm ci` (it also builds).
 
 | Measure | Command | Now | Limit for 2027-04-01 | Gap |

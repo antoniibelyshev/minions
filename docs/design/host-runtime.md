@@ -263,8 +263,8 @@ What is missing (the gaps this design closes):
 - **Detached start.** It already exists (`coordinator sync --start-detached` when Telegram is wanted).
   `resolveChannel` drops the `host-runtime` cause once the server is available. The `setup` wizard stops skipping the
   Telegram step on the host (`src/host/wizard.ts`).
-- **Bot guard.** `findBotConflict` counts host coordinators. `startBotCheck`'s own-coordinator check works for both
-  runtimes.
+- **Bot guard.** `findBotConflict` counts host coordinators. `ownCoordinatorRunning` checks the project's own
+  host session.
 
 ## Auto permission mode on the host
 
@@ -444,7 +444,7 @@ The Docker volumes are deleted only after the owner says so (Q6).
    `integration_lock` (`integratorAlive`, and the integrator's recovery match of the verify group leader) check pid,
    start time and the `work integrate` command line on macOS; a macOS boot id (`sysctl -n kern.boottime`, or
    `kern.bootsessionuuid`) for those locks and for `HostIdentity` (`src/runtime/runner/record.ts`), so a lock from
-   before a reboot is stale; `findBotConflict`/`startBotCheck` count host coordinators; unit tests with a fake `ps`
+   before a reboot is stale; `findBotConflict` counts host coordinators; unit tests with a fake `ps`
    and a fake `sysctl`, including PID reuse and a reboot; existing `/proc` tests unchanged. Depends: none.
 2. **Per-project Claude config dir and versioned runtime CLI.** Criteria: the shim sets
    `CLAUDE_CONFIG_DIR=<project>/host/claude` and `DISABLE_AUTOUPDATER=1`; `start` snapshots the CLI into
