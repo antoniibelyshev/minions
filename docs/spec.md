@@ -1,6 +1,6 @@
 > **Naming note (19 October 2026):** The product, npm package, and CLI executable are named **minions** (originally drafted as "Agent Squad" / `agent-squad`). Read `agent-squad`, `AgentSquad`, and `.agent-squad/` below as `minions`, `Minions`, and `.minions/`. Namespaced prefixes such as `squad-*` skills/workers and `squad:*` labels are to be renamed consistently at implementation time.
 >
-> **Runtime note (29 November 2026):** The Docker execution boundary of this specification was superseded by the owner's decision to keep only the host runtime ([design/host-only-runtime.md](design/host-only-runtime.md), approved 2026-11-16). Sections 1, 2, 3 and 3A and the "Host runtime boundary" acceptance scenarios below are restated for it. Where other sections still mention the container, its image, mounts, named volumes, Compose or companion containers, read them as the host runtime: the agents' own clone and state under `<MINIONS_HOME>/projects/<id>/host/`, the Claude Code sandbox, and host-side configuration the agents cannot write. The [guide](guide.md#the-runtime) and [Security model](guide.md#security-model) describe the result.
+> **Runtime note (29 November 2026):** The Docker execution boundary of this specification was superseded by the owner's decision to keep only the host runtime ([design/host-only-runtime.md](design/host-only-runtime.md), approved 2026-11-16). Sections 1, 2, 3 and 3A and the "Host runtime boundary" acceptance scenarios below are restated for it. Where other sections still mention the container, its image, mounts, named volumes, Compose or companion containers, read them as the host runtime: the agents' own worktrees and state under `<MINIONS_HOME>/projects/<id>/host/`, the Claude Code sandbox, and host-side configuration the agents cannot write. The [guide](guide.md#the-runtime) and [Security model](guide.md#security-model) describe the result.
 >
 > The GitHub label list in section 8 was garbled in the source text (it lost the label suffixes); the lifecycle label set must be defined during implementation, e.g. one `squad:<state>` label per active lifecycle state plus `squad:ready`.
 
@@ -94,7 +94,7 @@ One runtime per project: the coordinator, native subagents, Git worktrees, backl
 
 ## Repository access
 
-The agents never work in the user's checkout, and uncommitted changes there never reach them. With `layout: "checkout"` (every new project) the agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls in the clone run with a neutralized config (no hooks, filters, askpass or ssh commands).
+The agents never work in the user's checkout, and uncommitted changes there never reach them. The agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls there run with a neutralized config (no hooks, filters, askpass or ssh commands).
 
 ## Credentials and authentication
 

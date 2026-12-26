@@ -66,15 +66,15 @@ describe('minions status of every project', () => {
     expect(alpha.outcomes?.sinceRetro.byOutcome).toEqual({ landed: 3, cancelled: 1, blocked: 0 });
     expect(alpha.spend).toEqual({ billing: 'subscription', today: { tokens: 50_000 }, total: { tokens: 900_000 } });
     expect(alpha.error).toBeUndefined();
-    expect(r.projects[2]).toEqual({ projectId: C, name: 'gamma', repoPath: '/repos/gamma', runtime: 'host', reachable: false, outcomes: null, spend: null, error: expect.stringContaining('not running') });
+    expect(r.projects[2]).toEqual({ projectId: C, name: 'gamma', repoPath: '/repos/gamma', runtime: 'host', reachable: false, sleep: 'asleep', outcomes: null, spend: null, error: expect.stringContaining('not running') });
     expect(r.totals).toEqual({ projects: 3, reachable: 2, landed: 5, cancelled: 1, blocked: 1, tokensToday: 75_000, tokensTotal: 1_000_000 });
 
     const text = humanStatusAll(r);
-    expect(text).toContain('alpha (host): outcomes since the last retrospective: 3 landed, 1 cancelled');
+    expect(text).toContain('alpha (host): asleep: outcomes since the last retrospective: 3 landed, 1 cancelled');
     expect(text).toContain('tokens today 50k, total 0.9M; queue 3; 2 active workers; base abcdef012345 (halted)');
-    expect(text).toMatch(/gamma \(host\): not running/);
+    expect(text).toMatch(/gamma \(host\): asleep: not running/);
     const unchecked = humanStatusAll(await collectStatusAll({ ...o, runState: async () => ({ state: 'unknown', reason: 'the check could not run' }) }));
-    expect(unchecked).toMatch(/alpha \(host\): the check could not run; outcomes[^]*gamma \(host\): the check could not run\n/);
+    expect(unchecked).toMatch(/alpha \(host\): asleep: the check could not run; outcomes[^]*gamma \(host\): asleep: the check could not run\n/);
     expect(text).toContain('total: 3 projects (2 reachable), 5 landed, 1 cancelled, 1 blocked, tokens today 75k');
   });
 
@@ -104,7 +104,7 @@ describe('minions status of every project', () => {
     const r = await collectStatusAll(o);
     expect(r.projects.every((p) => !p.reachable && p.outcomes === null && p.spend === null)).toBe(true);
     expect(r.projects[0]!.error).toBe('status: unexpected output from the runtime (exit 3: at open (db.js:12) Error: database is locked).');
-    expect(humanStatusAll(r)).toContain(`alpha (host): ${r.projects[0]!.error}`);
+    expect(humanStatusAll(r)).toContain(`alpha (host): asleep: ${r.projects[0]!.error}`);
     expect(humanStatusAll(r)).not.toContain('container');
     expect(r.projects[1]!.error).toMatch(/db locked/);
     expect(r.projects[2]!.error).toBe('exec timed out');

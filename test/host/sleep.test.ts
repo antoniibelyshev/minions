@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const fake = vi.hoisted(() => ({ service: [] as string[], answer: 'y', run: null as unknown as (cmd: string, args: string[], cwd?: string) => Promise<string | null> }));
+const fake = vi.hoisted(() => ({ service: [] as string[], answer: 'y', worktree: async (): Promise<object> => ({}), run: null as unknown as (cmd: string, args: string[], cwd?: string) => Promise<string | null> }));
 vi.mock('../../src/core/exec.js', async (original) => (await import('./fs-git.js')).withFsGit({
   ...await original<typeof import('../../src/core/exec.js')>(),
   run: async (cmd, args, o = {}) => {
@@ -14,7 +14,7 @@ vi.mock('../../src/core/exec.js', async (original) => (await import('./fs-git.js
     return { code: out === null ? 1 : 0, stdout: out ?? '', stderr: '' };
   },
 }));
-vi.mock('../../src/host/transfer.js', async (original) => ({ ...await original<typeof import('../../src/host/transfer.js')>(), addRepoWorktree: async () => ({}) }));
+vi.mock('../../src/host/transfer.js', async (original) => ({ ...await original<typeof import('../../src/host/transfer.js')>(), addRepoWorktree: () => fake.worktree() }));
 vi.mock('../../src/host/publisher-service.js', async (original) => {
   const change = (action: string) => async () => { fake.service.push(action); return { action, kind: null, path: null, started: true, warnings: [] }; };
   return { ...await original<typeof import('../../src/host/publisher-service.js')>(), installPublisherService: change('installed'), removePublisherService: change('removed') };
@@ -27,8 +27,8 @@ import { approvalPass } from '../../src/host/approval-pass.js';
 import { fileTasksPass } from '../../src/host/fleet-pass.js';
 import { backgroundQueue, observationPass, publishPass, PublisherCore, realOps, runProjectPasses, type PublisherState } from '../../src/host/publisher.js';
 import { autostartFile, realAutostartDeps } from '../../src/host/autostart.js';
+import { provisionTelegramToken } from '../../src/host/credentials.js';
 import { loadRegistry, outsideRepo, updateRegistry } from '../../src/host/registry.js';
-import { LAST_CLONE_COMMIT } from '../../src/host/project.js';
 import { sleepPass } from '../../src/host/sleep.js';
 import { humanStatusAll, collectStatusAll } from '../../src/host/status-all.js';
 import { updatePass, type UpdateDeps } from '../../src/host/update-pass.js';
@@ -102,7 +102,7 @@ const entry = async (t: Team) => (await loadRegistry()).projects[t.id]!;
 
 beforeEach(async () => {
   home = withHome();
-  Object.assign(fake, { service: [], answer: 'y' });
+  Object.assign(fake, { service: [], answer: 'y', worktree: async () => ({}) });
   fake.run = async () => '';
   teams = { shop: await team('shop', 11), blog: await team('blog', 12) };
   fake.run = async (cmd, args, cwd) => {
@@ -119,13 +119,27 @@ beforeEach(async () => {
   };
   service = server();
 });
-afterEach(() => { for (const t of Object.values(teams)) t.db.close(); vi.restoreAllMocks(); home.cleanup(); });
+afterEach(() => { for (const t of Object.values(teams)) t.db.close(); vi.restoreAllMocks(); vi.unstubAllEnvs(); home.cleanup(); });
 
-it('a project of the old layout starts with the clone it has; without one the start is refused, naming the version that made it', async () => {
+it.each(['a bound group', 'telegram-hub'])('a project on %s falls asleep with `down` and starts again', async (server) => {
   const { shop } = teams;
-  await expect(cli(shop, 'start', '--no-attach')).resolves.toContain('Host runtime prepared');
-  rmSync(hostRuntimePaths(shop.id).repo, { recursive: true });
-  await expect(cli(shop, 'start', '--no-attach')).rejects.toThrow(new RegExp(`private clone is missing[\\s\\S]*${LAST_CLONE_COMMIT}`));
+  if (server === 'telegram-hub') {
+    vi.stubEnv('MINIONS_CREDENTIAL_STORE', 'file');
+    await provisionTelegramToken({ projectId: shop.id, token: `thub_${'a'.repeat(32)}`, repoPath: shop.repo }); // clears the topic
+  }
+  expect((await entry(shop)).topicId).toBe(server === 'telegram-hub' ? undefined : 11);
+  expect(await cli(shop, 'down')).toContain('Asleep: the team is stopped');
+  expect([shop.live, shop.db.paused().starts, (await entry(shop)).autostart]).toEqual([false, true, undefined]);
+  await cli(shop, 'start', '--no-attach');
+  expect([shop.live, shop.db.paused().starts, (await entry(shop)).autostart]).toEqual([true, false, true]);
+});
+
+it('start fails before the coordinator when workspace/repo is refused (a leftover clone)', async () => {
+  const { shop } = teams;
+  await cli(shop, 'down');
+  fake.worktree = async () => { throw new Error('not a worktree of the repository'); };
+  await expect(cli(shop, 'start', '--no-attach')).rejects.toThrow('not a worktree of the repository');
+  expect(shop.live).toBe(false);
 });
 
 describe('sleep and wake', () => {
@@ -334,14 +348,6 @@ describe('minions down in a repo', () => {
     Object.assign(shop, { live: true, workers: 1 });
     await cli(shop, 'down', '--now');
     expect(shop.stops).toBe(2);
-  });
-
-  it('a project with a bot of its own stops at once, as before, without touching its pause', async () => {
-    const { shop } = teams;
-    await updateRegistry((r) => { delete r.projects[shop.id]!.topicId; return r; });
-    shop.workers = 1;
-    expect(await cli(shop, 'down')).toContain('Stopped the host runtime');
-    expect([shop.stops, shop.db.paused().starts]).toEqual([1, false]);
   });
 });
 

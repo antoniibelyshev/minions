@@ -117,7 +117,7 @@ async function create(name: string, path: string, isNew: boolean, o: Tools): Pro
     await mkdir(path, { recursive: true });
     await bootstrapRepo(path, { readme: { title: name, author: { name: git!.name!, email: git!.email! } } });
   }
-  const { projectId } = (await runInit({ path, mode: 'independent', visibility: 'private', layout: 'checkout', yes: true, skipIntegrations: true })).plan;
+  const { projectId } = (await runInit({ path, mode: 'independent', visibility: 'private', yes: true, skipIntegrations: true })).plan;
   const link = await createTopic(o.api, projectId, name);
   await setAutostart(projectId, true);
   const r = await o.deps.start({ projectId, name, repoPath: path });

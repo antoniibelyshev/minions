@@ -90,11 +90,10 @@ describe('runtime selection is host-controlled', () => {
     await expect(runInit({ mode: 'independent', path: repo, yes: true })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
-  it('only a checkout project gets git settings in its environment: identity, no hooks, no signing', async () => {
+  it('the agents get git settings in their environment: identity, no hooks, no signing', async () => {
     const { id } = await hostProject();
     const project = await loadProjectJson(id);
-    expect(Object.keys(hostRuntimeEnv(project)).filter((k) => k.startsWith('GIT_CONFIG_'))).toEqual([]);
-    const e = hostRuntimeEnv({ ...project, layout: 'checkout' });
+    const e = hostRuntimeEnv(project);
     const config = Object.fromEntries(Array.from({ length: Number(e.GIT_CONFIG_COUNT) }, (_, i) => [e[`GIT_CONFIG_KEY_${i}`], e[`GIT_CONFIG_VALUE_${i}`]]));
     expect(config).toMatchObject({ 'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hostRuntimePaths(id).gitHooks, 'commit.gpgSign': 'false', 'gc.auto': '0' });
   });
@@ -230,7 +229,6 @@ describe('host runtime processes', () => {
     expect(by('host.backlog')).toMatchObject({ status: 'fail', hint: expect.stringMatching(/backlog.md/) });
     expect(by('docker.daemon')).toBeUndefined();
     expect(by('coordinator')!.status).toBe('warn');
-    expect(by('workspace.worktrees')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/no repository yet/) });
     expect(calls).not.toContain('docker');
   });
 

@@ -53,15 +53,15 @@ it.each([false, true])('setup refuses it before any write (dry run: %s)', async 
   expect(existsSync(`${repo}/.minions`)).toBe(false);
 });
 
-it('doctor reports it for every registered project: a failure in the checkout layout, else a warning', async () => {
-  for (const name of ['a-checkout', 'b-clone', 'c-clean']) {
+it('doctor reports it for every registered project: a failure', async () => {
+  for (const name of ['a-token', 'b-clean']) {
     const repo = makeRepo(env.root, name);
-    if (name !== 'c-clean') addOrigin(repo, URL_WITH_TOKEN);
-    await runInit({ path: repo, mode: 'independent', visibility: 'private', yes: true, skipIntegrations: true, ...(name === 'a-checkout' ? { layout: 'checkout' as const } : {}) });
+    if (name !== 'b-clean') addOrigin(repo, URL_WITH_TOKEN);
+    await runInit({ path: repo, mode: 'independent', visibility: 'private', yes: true, skipIntegrations: true });
   }
   const runner = async () => ({ code: 1, stdout: '', stderr: 'unavailable' });
   const r = await runFleetDoctor({ ...realFleetDoctorOps(env.root), doctor: (p) => runDoctor({ cwd: p.repoPath, runner, helperProcesses: async () => [] }) });
-  expect(r.projects.map((p) => [p.name, p.checks.find((c) => c.name === 'remote.credentials')?.status])).toEqual([['a-checkout', 'fail'], ['b-clone', 'warn'], ['c-clean', undefined]]);
+  expect(r.projects.map((p) => [p.name, p.checks.find((c) => c.name === 'remote.credentials')?.status])).toEqual([['a-token', 'fail'], ['b-clean', undefined]]);
   expect(r.projects[0]!.checks.find((c) => c.name === 'remote.credentials')).toMatchObject({ detail: expect.stringContaining('remote origin'), hint: expect.stringMatching(FIX) });
   expect(JSON.stringify(r)).not.toContain(TOKEN);
 });

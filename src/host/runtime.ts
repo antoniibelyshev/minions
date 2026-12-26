@@ -3,9 +3,8 @@
 // - The selection lives only in host-side files (project.json, <MINIONS_HOME>/defaults.json). The
 //   strict MinionsConfig schema has no such field, so a repository's .minions/config.json cannot
 //   downgrade isolation.
-// - Agents never work in the user's checkout: they get worktrees of its repository (`layout: "checkout"`,
-//   docs/design/minions-server.md) or, without a layout, their own clone and state under
-//   <project>/host/{workspace,state}, seeded from a Git bundle of the base branch.
+// - Agents never work in the user's checkout: they get worktrees of its repository (docs/design/minions-server.md)
+//   and their own state under <project>/host/{workspace,state}.
 // - Every runtime process (coordinator, hooks, helpers, git credential helper) gets the same environment
 //   from the `minions` shim in <project>/host/bin, which pins MINIONS_RUNTIME=host and the paths.
 // - The coordinator runs in a dedicated tmux server (`tmux -L minions-<id>`), never the user's default one.
@@ -89,10 +88,10 @@ export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
     MINIONS_TMUX_SOCKET: hp.tmuxSocket,
     MINIONS_AUTH_METHOD: auth.method,
     GIT_TERMINAL_PROMPT: '0',
-    ...(project.layout ? gitConfigVars({
+    ...gitConfigVars({
       'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hp.gitHooks,
       'core.fsmonitor': 'false', 'commit.gpgSign': 'false', 'gc.auto': '0', 'maintenance.auto': 'false',
-    }) : {}),
+    }),
     // Tool caches live in the agent state, so sandboxed commands never write ~/.npm or ~/.cache (cache poisoning).
     ...cacheVars(hp.cache),
     ...(isKeyAuth(auth) ? { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: String(KEY_HELPER_TTL_MS) } : {}),
@@ -196,7 +195,7 @@ export async function prepareHostRuntime(project: ProjectJson, opts: { target?: 
   assertShimTargetSafe(project.projectId, target); // before any write: a refused target leaves the shim as it was
   const hp = hostRuntimePaths(project.projectId);
   for (const d of [hp.root, hp.bin, hp.workspace, hp.state, hp.cache, hp.logs, hp.transfer, hp.import, hp.exports]) { await ensureRealDir(d, 0o700); await chmod(d, 0o700); }
-  if (project.layout) await ensureRealDir(hp.gitHooks, 0o500);
+  await ensureRealDir(hp.gitHooks, 0o500);
   await ensureDir(projectPaths(project.projectId).secretsDir, 0o700);
   const moved = await moveKeychainTokensToFileStore(opts.runner ?? run);
   await atomicWrite(hp.minionsShim, minionsShim(project, target), { mode: 0o755 });
@@ -228,7 +227,7 @@ export async function hostWorktreesDirState(repo: string): Promise<WorktreesDirS
  * deny that also refuses creating the missing ancestors of the denied path, so a sandboxed `git worktree add`
  * could never create `.git/worktrees` itself. Once the directory exists, `.git/worktrees/<name>/` can be created
  * (the glob only matches the `config.worktree` file). Never follows a symlinked `.git`; an invalid layout is
- * left alone and reported (doctor `workspace.worktrees`).
+ * left alone and reported.
  */
 export async function ensureHostWorktreesDir(repo: string): Promise<WorktreesDirState> {
   const state = await hostWorktreesDirState(repo);

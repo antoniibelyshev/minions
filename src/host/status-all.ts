@@ -31,7 +31,7 @@ export interface StatusAllProject {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; error?: string;
   /** The loaded project.json (real ops), reused by status() so it is read once per project. */
   project?: ProjectJson;
-  /** The registry's mark; `asleep` only for a project on the minions server (a topic or `layout`). */
+  /** The registry's mark; `asleep` never for a Docker project. */
   sleep?: 'awake' | 'falling asleep' | 'asleep';
 }
 
@@ -176,7 +176,7 @@ export function realStatusAllOps(): StatusAllOps {
           continue;
         }
         const docker = runtimeOf(pj) !== 'host'; // set up for Docker: listed, never asked (host-only-runtime.md H3)
-        const sleep = e.sleeping ? 'falling asleep' : e.autostart ? 'awake' : (e.topicId || pj.layout) ? 'asleep' : undefined;
+        const sleep = e.sleeping ? 'falling asleep' : e.autostart ? 'awake' : docker ? undefined : 'asleep';
         out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(sleep ? { sleep } : {}), ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;

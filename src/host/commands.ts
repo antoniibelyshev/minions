@@ -20,7 +20,7 @@ import { assertBotFree, ownCoordinatorRunning } from './bot-guard.js';
 import { packageRoot } from '../core/paths.js';
 import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, runDoctor, runFleetDoctor } from './doctor.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
-import { LAST_CLONE_COMMIT, loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
+import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
 import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
@@ -29,7 +29,7 @@ import { realStatusAllOps } from './status-all.js';
 import { autostartFile } from './autostart.js';
 import { displayText } from '../core/control-chars.js';
 import { rm } from 'node:fs/promises';
-import { addRepoWorktree, exportState, importState, inspectStateBackup, ownerRepoProblem, type RepoWorktree, type TransferTarget } from './transfer.js';
+import { addRepoWorktree, exportState, importState, inspectStateBackup, ownerRepoProblem, type TransferTarget } from './transfer.js';
 import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-export.js';
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
@@ -103,12 +103,12 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
     containerRunning: async (projectId) => new HostRuntime(await loadHostProject(projectId)).isRunning().catch(() => false),
     async start() {
       hostOpened = await ensureHost(json, { provision: true, cwd });
-      await ensureWorkspaceRepo(hostOpened.project, hostOpened.host);
+      await addRepoWorktree(hostOpened.project);
     },
     async launchCoordinator() {
       // Without a topic the session starts when the user attaches (`minions start`).
-      const { projectId, layout } = up().project;
-      const topic = await topicIdOf(projectId) !== undefined || (!!layout && await projectOnHub(projectId));
+      const { projectId } = up().project;
+      const topic = await topicIdOf(projectId) !== undefined || await projectOnHub(projectId);
       const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
@@ -153,7 +153,7 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   await exportGoals(json, project, config, (args) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 }));
   // Helpers left over from a state restore keep looping on a replaced DB: stop them before the coordinator starts.
   for (const line of orphanStopLines(await stopStateDirOrphans(host.paths.state, join(host.paths.state, DB_NAME)))) say(json, line);
-  const imported = await ensureWorkspaceRepo(project, host);
+  const imported = await addRepoWorktree(project);
   // Telegram intended (telegram, or auto with a stored token): the minions channel server (task-6).
   const channel = await hostChannel(project, config);
   if (channel.wantsTelegram) say(json, `note: ${HOST_CHANNEL_NOTE}`);
@@ -161,8 +161,8 @@ async function startHost(json: boolean, o: { attach: boolean }): Promise<void> {
   const sync = await host.exec(['minions', 'coordinator', 'sync', '--json', ...(!attach && channel.wantsTelegram ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
   let coordinator: unknown = null;
   try { coordinator = (JSON.parse(sync.stdout) as { data?: unknown }).data ?? null; } catch { say(json, `warning: coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`); }
-  // The server's team watch reads the cause from the exit; other projects keep the exit code until they migrate.
-  if (!attach && (sync.code !== 0 || !coordinator) && (project.layout || await topicIdOf(project.projectId) !== undefined)) {
+  // The server's team watch reads the cause from the exit.
+  if (!attach && (sync.code !== 0 || !coordinator)) {
     throw new MinionsError('INTERNAL', `The coordinator sync failed: ${lastLine(sync.stdout, sync.stderr)}`, 'Run `minions doctor` in this repository.');
   }
   const dirWarning = (coordinator as { warning?: string } | null)?.warning;
@@ -220,14 +220,6 @@ async function downServer(o: { json: boolean; dryRun: boolean; now: boolean }): 
     return r;
   } });
   emit({ teams: names, service }, { json: o.json, human: () => `${names.length ? `Asleep: ${names.join(', ')}. ` : ''}Minions server: ${service.action}.` });
-}
-
-/** The agents' repository: a worktree of the owner's. A project of the old layout keeps the clone it has (null); a missing one is not made again. */
-async function ensureWorkspaceRepo(project: ProjectJson, host: HostRuntime): Promise<RepoWorktree | null> {
-  if (project.layout) return addRepoWorktree(project);
-  if ((await host.exec(['git', '-C', host.paths.repo, 'rev-parse', '--git-dir'], { allowFailure: true, timeoutMs: 30_000 })).code === 0) return null;
-  throw new MinionsError('PRECONDITION', `The agents' private clone is missing at ${host.paths.repo}, and this minions version no longer makes one.`,
-    `The last known version that does is github:antoniibelyshev/minions#${LAST_CLONE_COMMIT} (npm install -g); start the project with it, then move it with \`minions upgrade --server\`.`);
 }
 
 /** Yes/no with yes as the default; null without a terminal. */
@@ -340,7 +332,7 @@ export function register(program: Command): void {
         const r = await runInit({
           path: resolvePath(path ?? '.'), mode: o.mode, visibility: o.private ? 'private' : o.shared ? 'shared' : undefined,
           yes: !interactive, configFile: o.config ? resolvePath(o.config) : undefined, dryRun: o.dryRun,
-          attach: o.attach, newIdentity: o.newIdentity, layout: 'checkout', io,
+          attach: o.attach, newIdentity: o.newIdentity, io,
         });
         emit(r, { json, human: formatInit });
       } finally { io?.close?.(); }
@@ -500,9 +492,9 @@ export function register(program: Command): void {
       requireMode('host');
       const { json, dryRun } = globalOpts(cmd);
       if (await outsideRepo()) return downServer({ json, dryRun, now: !!o.now });
-      const { projectId, entry } = await projectForPath(process.cwd());
+      const { projectId } = await projectForPath(process.cwd());
       const project = await loadHostProject(projectId);
-      if (!o.now && !dryRun && (project.layout || entry.topicId !== undefined)) return sleepHere(json, projectId);
+      if (!o.now && !dryRun) return sleepHere(json, projectId);
       if (!dryRun) await setAutostart(projectId, false); // stopped on purpose: not started again after a reboot
       const host = new HostRuntime(project);
       const was = dryRun ? false : await host.down();

@@ -67,6 +67,7 @@ starts.
 **Two per-project switches** keep the old path working until migration, both host-written in `project.json`:
 `layout: "checkout"` (absent: the private clone) and the registry's `topicId` (absent: the project's own bot). The
 migration sets both; new projects start with both. The last tasks delete the absent branches.
+**Built (task-316.4):** on the host `layout` is always `checkout` and selects nothing; a project on the hub has no `topicId`.
 
 **What happens to [multi-project.md](multi-project.md).** Parts 1, 4 and 5 are reused (`runFleetDoctor`,
 `runFleetUpgrade`, the start pass, `/observe`). Part 2 (shared budget) stays out of scope. Part 3 option A (host bot
@@ -247,7 +248,7 @@ is then the hub project `fleet`, and the hub does what this section describes: i
 
 - `src/host/server-hub.ts` turns the publisher's messages, edits and buttons into hub calls, and hub events into the updates
   `PublisherCore` and `handleGeneral` already read. Neither has a second version. `topic-hub.ts` does not run.
-- A project on the hub has its own hub key and no `topicId`; `layout: "checkout"` alone marks it as the server's.
+- A project on the hub has its own hub key and no `topicId`: hub means no topic, a bound group means a topic.
 - `new project`, `minions setup` and `minions upgrade --server` (removed by task 24) accept "the server is on the hub" where they need a bound
   group. The first two register the project with the hub; the migration requires that it is registered.
 - An event is acknowledged before it is handled, so a crash can lose a tap but never repeat one. The owner taps again.
@@ -997,8 +998,7 @@ The coordinator runs the live parts.
 - Decision (task-277): the watch skips a project without Telegram (no topic and no bot of its own, or `communication.channel:
   terminal`) with one log line. `start --no-attach` launches a coordinator only for Telegram, and nobody could talk to a
   detached one without it. The check runs every pass, so a project that gets its topic later is started.
-- `start --no-attach` of a project with a `topicId` or `layout` exits non-zero when the coordinator sync fails, so the notice
-  carries the cause. Other projects keep the warning and exit 0.
+- `start --no-attach` exits non-zero when the coordinator sync fails, so the notice carries the cause.
 - The queue is `backgroundQueue()` in `src/host/publisher.ts`. The update pass runs in it too (task 13), and a start
   also waits while a project's `/update` holds the update lock. The service restarts for a new CLI only when
   the queue is empty. `updateRegistry()` holds a SQLite lock (`registry.json.lock`), which ends with its process.
@@ -1012,7 +1012,7 @@ The coordinator runs the live parts.
 - `minions down` stops an idle team itself. A park waits while the coordinator or the detached dispatcher, which
   outlives it, is live. With both gone (a reboot) nothing would finish the leases, so the team is stopped at once and the
   recovery on wake takes them over.
-- `sleep` in General works for every project; `minions down` waits only for one with a `topicId` or `layout`.
+- `sleep` in General and `minions down` work the same for every project; only `down --now` does not wait.
 
 **13. `update` from General.** Depends: 10, 12, **task-210**. Size: src 25, tests 100.
 - `update` records one `upgrade` request through the existing runtime command, also when every project sleeps; task-210's
@@ -1085,7 +1085,8 @@ change becomes its own task.
 - Built: the refusal is at the publish step (`CLONE_LAYOUT_REFUSED` in `src/host/project.ts`, naming the commit
   `LAST_CLONE_COMMIT`, since every version is 0.1.0). Other commands still accept such a project, because `upgrade --server`
   needs its team started. `untrackedInTheWay` is in
-  `src/runtime/team-base.ts`. `fastForwardBase` stays in `src/host/pull.ts` for `/update` of a linked checkout.
+  `src/runtime/team-base.ts`. `fastForwardBase` stays in `src/host/pull.ts` for `/update` of a linked checkout. Task-316.4
+  removed the refusal again (see task 33).
 
 **22. Remove the `--from-container` option.** Depends: 20. Size: src 45, tests 190.
 - The option, its request payload, the sync step of `upgrade` and the docs are gone; an old stored request with the
@@ -1113,13 +1114,13 @@ change becomes its own task.
   works.
 - Built: nothing can seed a clone any more, so `minions setup` and `minions init` give every new project
   `layout: "checkout"`, also without a group or the hub (it then has no topic). A project of the old layout starts with
-  the clone it has; when that is missing, the start is refused with `LAST_CLONE_COMMIT`.
+  the clone it has; when that is missing, the start is refused with `LAST_CLONE_COMMIT` (until task-316.4, see task 33).
 
 **27. Remove the bundle export.** Depends: 21, 23, 25. Size: src 135, tests 110.
 - `exportRepo` and `exportWorkspace` are gone, with no caller left; `export --state` works.
 - Built: `minions workspace export` and the `minions/task-<id>` refs went with them. The last caller was `/update` of a
   linked checkout whose project has the old layout: it now builds without the agents' work, and its report says so with
-  `LAST_CLONE_COMMIT`.
+  `LAST_CLONE_COMMIT` (until task-316.4).
 
 **28. Remove the bot step from setup and doctor.** Depends: 19, 20. Size: src 145, tests 170.
 - `setup` asks for no token and `doctor` checks the server's bot, group and topic instead.
@@ -1138,7 +1139,10 @@ change becomes its own task.
 - The channel resolution and `telegram access` are gone; the standalone Telegram plugin still passes its tests.
 
 **33. Remove the two switches and `upgrade --all`.** Depends: 14, 19, 27, 32. Size: src about 30, tests 150.
-- Every branch on an absent `layout` or `topicId` is gone.
+- Every branch on an absent `layout` is gone. An absent `topicId` still means the hub, so those branches stay.
+- Built, host side (task-316.4): `init` always writes `layout: "checkout"`. The field stays optional in `ProjectJsonSchema`,
+  because status, doctor and uninstall read Docker projects, which have none. `CLONE_LAYOUT_REFUSED` and `LAST_CLONE_COMMIT`
+  are gone: `addRepoWorktree()` refuses a leftover clone at the start, and the guide names the last version that can move it.
 - The installed service has task 14 before `upgrade --all` goes, and one `update` onto the new CLI succeeds without a
   rollback.
 - The size table is updated with measured numbers.

@@ -40,7 +40,7 @@ import { publisherOnHub, readPublisherToken } from './credentials.js';
 import { HubClient, parseHubCredential } from '../telegram/hub-client.js';
 import { HUB_CHAT, HUB_SERVER_CONSUMER, HubBot, hubUpdate } from './server-hub.js';
 import { HOST_GIT } from './discovery.js';
-import { CLONE_LAYOUT_REFUSED, DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, projectConfigPath, type ProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson, projectConfigPath, type ProjectJson } from './project.js';
 import { authHint, planPublish, publishCommit, publishEnv, pushAuthFacts, remoteUrlOf, type PublishMode, type PublishPlan, type PublishResult } from './publish.js';
 import { cliChangeWatcher, PUBLISHER_RESTART_EXIT_CODE, takePublisherLock, writeHeartbeat, type Heartbeat } from './publisher-service.js';
 import { INTEGRATION_TRAILER_TASK } from '../runtime/integration.js';
@@ -601,9 +601,8 @@ export async function publishSettings(project: ProjectJson): Promise<{ mode: Pub
   return { mode: cfg.publish?.mode ?? 'direct', deployKey: cfg.publish?.deployKey ?? null };
 }
 
-/** Plans publishing `sha` (null: the head of minions/<base>). A project without the checkout layout is refused. */
+/** Plans publishing `sha` (null: the head of minions/<base>). */
 export async function preparePublish(project: ProjectJson, sha: string | null): Promise<{ plan: PublishPlan | null; tasks: string[]; error?: string }> {
-  if (runtimeOf(project) === 'host' && !project.layout) return { plan: null, tasks: [], error: CLONE_LAYOUT_REFUSED };
   const h = await runtimeHandle(project);
   if (!h) return { plan: null, tasks: [], error: runtimeOf(project) === 'host' ? 'the host runtime has not been started' : DOCKER_RUNTIME_REFUSED };
   await prepareHostRuntime(project);
