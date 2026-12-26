@@ -483,7 +483,7 @@ Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the differe
 |---|---|---|---|
 | R3 | Deleted the unreachable non-host branches of `minions setup`: the bot question, the non-host dry-run branch and `PAIRING_STEPS`, with the helpers and the `pairing` result field only they used (task-324.1). Command 1: 47,192 before, 47,116 after (180 files) | host/setup.ts | -76 |
 | R4 | Deleted the exports without a caller in src (startBotCheck, backlogCliCheck, relayStripped, printChannelServer, SERVICE_NAME, TELEGRAM_TOKEN_CONTAINER_PATH, imageTag), what only they used, and the tests that only covered them (task-324.2). Command 1: 47,192 before, 47,132 after, against the same base as R3 | core/control-chars.ts, core/paths.ts, host/bot-guard.ts, host/doctor.ts, runtime/coordinator.ts | -60 |
-| R9 | Deleted `minions mode set`, the whole top-level `mode` command, with `MODE_KEYS`, which only it used (task-324.4). `init --mode` and the mode defaults stay; the keys are changed one by one with `settings set`. Command 1: 47,285 before, 47,194 after (180 files). Command 3: 28 before, **27** after, `help` included (10 advanced) | host/mode-cli.ts, config/modes.ts, host/commands.ts, surface.ts | -91 |
+| R9 | Deleted `minions mode set`, the whole top-level `mode` command, with `MODE_KEYS`, which only it used (task-324.4). `init --mode` and the mode defaults stay; the keys are changed one by one with `settings set` (`sensitivePaths` and `coordinator.sessions` in the project config). Command 1: 47,285 before, 47,194 after (180 files). Command 3: 28 before, **27** after, `help` included (10 advanced) | host/mode-cli.ts, config/modes.ts, host/commands.ts, surface.ts | -91 |
 
 ## Inventory round 2 (2026-12)
 

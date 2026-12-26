@@ -33,7 +33,7 @@ describe('init --mode', () => {
     const before = readFileSync(file, 'utf8');
     const r = await runInit({ mode: 'supervised', path: repo, yes: true });
     expect(r.plan.warnings.filter((w) => w.startsWith('--mode'))).toEqual([
-      '--mode supervised ignored: the existing configuration uses independent; change the keys it decides one by one with `minions settings set`.']);
+      '--mode supervised ignored: the existing configuration uses independent; change the keys it decides one by one with `minions settings set` (sensitivePaths and coordinator.sessions: edit the project config).']);
     expect(readFileSync(file, 'utf8')).toBe(before);
   });
 });

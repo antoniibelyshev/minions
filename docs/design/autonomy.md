@@ -252,8 +252,9 @@ modes, `independent` and `supervised`, and the mode is a required choice (no def
   experiment; the prompt asks them to raise hard-to-review changes (dependencies, migrations, CI, broad refactors) and
   anything unclear with the owner. Host runtime, terminal, one coordinator, `architecture: propose`, no budget.
 
-The mode is chosen at `init --mode`; the keys it decides can be changed one by one with `minions settings set`
-(`minions mode set`, which rewrote them all, was removed: [smaller-minions.md](smaller-minions.md#removals-round-2), R9).
+The mode is chosen at `init --mode`; the keys it decides can be changed one by one with `minions settings set`,
+except `sensitivePaths` and `coordinator.sessions` (edit them in the project config) and the visibility, which is fixed
+at install. (`minions mode set` was removed: [smaller-minions.md](smaller-minions.md#removals-round-2), R9.)
 Answers that are the same for every project (Claude auth, the git identity of agent commits, the owner's
 Telegram id, which pre-allowlists a new bot) live in `minions defaults`, so init asks none of them. The mode only
 chooses the runtime of a new project; an installed project keeps its runtime. `external.*` capabilities existed only

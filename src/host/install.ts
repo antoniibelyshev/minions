@@ -242,7 +242,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   // The mode: the existing configuration's (a rerun), else --mode, else asked first; never a default.
   let mode: Mode | undefined = existingRaw && !opts.configFile && !reconfigure ? existingMode : opts.mode;
   if (existingRaw && !opts.configFile && !reconfigure && opts.mode && opts.mode !== existingMode) {
-    warnings.push(`--mode ${opts.mode} ignored: the existing configuration uses ${existingMode}; change the keys it decides one by one with \`minions settings set\`.`);
+    warnings.push(`--mode ${opts.mode} ignored: the existing configuration uses ${existingMode}; change the keys it decides one by one with \`minions settings set\` (sensitivePaths and coordinator.sessions: edit the project config).`);
   }
   if (!mode && interactive) mode = await askMode(opts.io!, reconfigure ? existingMode : undefined);
   if (!mode && opts.configFile) {
