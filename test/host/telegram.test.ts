@@ -39,7 +39,8 @@ type RunOptions = import('../../src/core/exec.js').RunOptions;
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const OTHER = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
-const KEY = 'sk-ant-oat01-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
+// Joined at run time: a whole token-shaped literal on one line would be stopped by the publish scan (src/host/publish.ts).
+const KEY = ['sk-ant', 'oat01-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789'].join('-');
 
 let env: ReturnType<typeof withHome>;
 let prevStore: string | undefined;

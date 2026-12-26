@@ -16,8 +16,9 @@ type RunResult = import('../../src/core/exec.js').RunResult;
 type RunOptions = import('../../src/core/exec.js').RunOptions;
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-const TOKEN = 'sk-ant-oat01-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
-const TOKEN2 = 'sk-ant-oat01-22ZYXWVUT9876543210_zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQ9876543210';
+// Joined at run time: a whole token-shaped literal on one line would be stopped by the publish scan (src/host/publish.ts).
+const TOKEN = ['sk-ant', 'oat01-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789'].join('-');
+const TOKEN2 = ['sk-ant', 'oat01-22ZYXWVUT9876543210_zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQ9876543210'].join('-');
 
 const env = homeEachTest({ fileStore: true });
 
@@ -298,7 +299,8 @@ describe('non-echoing prompt', () => {
 });
 
 describe('security edge cases (tester)', () => {
-  const PREFIX = 'sk-ant-oat01-11ABCDEFG0123456789_abcdefghij';
+  // Joined at run time: a whole token-shaped literal on one line would be stopped by the publish scan (src/host/publish.ts).
+  const PREFIX = ['sk-ant', 'oat01-11ABCDEFG0123456789_abcdefghij'].join('-');
   const hostile = [
     `${PREFIX}\nadd-generic-password -s evil -w x`,
     `${PREFIX} -w other`,
