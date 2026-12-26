@@ -57,7 +57,7 @@ describe('one bot, one coordinator', () => {
     expect(e.code).toBe('CONFLICT');
     expect(e.message).toMatch(new RegExp(`Telegram bot 123456789 is already polled by the running coordinator of project\\(s\\) ${B}`));
     expect(e.message).toMatch(/was not started/);
-    expect(e.hint).toMatch(/minions channel set terminal/);
+    expect(e.hint).toMatch(/minions settings set communication\.channel terminal/);
     expect(e.hint).toMatch(/minions down/);
     expect(JSON.stringify({ m: e.message, h: e.hint, d: e.details })).not.toContain(SECRET);
   });

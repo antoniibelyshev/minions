@@ -71,7 +71,7 @@ export const botConflictError = (c: BotConflict) => new MinionsError('CONFLICT',
   + 'A bot can serve only one coordinator at a time, so this Telegram coordinator was not started.',
   [
     'Choose one:',
-    '- start this project terminal-only: `minions channel set terminal`, then `minions start`;',
+    '- start this project terminal-only: `minions settings set communication.channel terminal`, then `minions start`;',
     '- stop the other coordinator first (`minions down` in that project);',
     '- or give this project its own bot (BotFather /newbot, then `minions auth telegram`).',
   ].join('\n'),
