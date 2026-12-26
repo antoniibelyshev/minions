@@ -319,7 +319,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   const cleanup = () => rm(staging, { recursive: true, force: true });
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: 'host' });
     for (const f of await walkFiles(staging)) add(join(paths.pluginDir, relative(staging, f)), await readFile(f));
   } catch (e) { await cleanup(); throw e; }
 
@@ -486,11 +486,14 @@ async function readGoalsSource(project: Pick<ProjectJson, 'visibility' | 'repoPa
   try { return (await readFile(goalsSourcePath(project))).subarray(0, GOALS_MAX_BYTES); } catch { return null; }
 }
 
-/** Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. */
+/**
+ * Renders the plugin from the installed package's templates: [absolute path under pluginDir, content]. A refused
+ * project gets here only through `doctor`: its plugin was generated for Docker, so it is compared with that.
+ */
 async function renderPlugin(pluginDir: string, effective: MinionsConfig, project: ProjectJson): Promise<[string, Buffer][]> {
   const staging = await mkdtemp(join(tmpdir(), 'minions-plugin-'));
   try {
-    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) });
+    await generatePlugin(effective, staging, { configDir: roleConfigDir(project), runtime: runtimeOf(project) ?? 'docker' });
     const out: [string, Buffer][] = [];
     for (const f of await walkFiles(staging)) out.push([join(pluginDir, relative(staging, f)), await readFile(f)]);
     return out;

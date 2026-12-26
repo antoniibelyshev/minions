@@ -15,7 +15,7 @@ import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
 import { configDirChanged, waitingText, withConfigDir, type CoordinatorReady } from '../runtime/coordinator-ready.js';
-import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
+import { DOCKER_RUNTIME_REFUSED, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
@@ -324,7 +324,7 @@ export async function runDoctor(opts: {
   // A project set up for Docker is refused (host-only-runtime.md H3); its read-only checks still run.
   const pre = await projectForPath(opts.cwd).then((r) => loadProjectJson(r.projectId)).catch(() => null);
   const hostMode = !!pre && runtimeOf(pre) === 'host';
-  if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));
+  if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED);
   if (hostMode) {
     for (const t of await hostTools(runner)) {
       add(`host.${t.name}`, t.ok ? 'ok' : t.required ? 'fail' : 'warn', t.detail, t.ok ? undefined : `Install: ${t.hint}`);
@@ -374,7 +374,7 @@ export async function runDoctor(opts: {
       .catch((e): TelegramCredentialStatus => ({ state: 'invalid', detail: `could not check (${short(String((e as Error).message ?? e))})` }));
     checks.push(telegramCredentialCheck(tgCred, channel));
     const tokenFact = tgCred.state === 'missing' ? 'missing' : tgCred.state === 'invalid' ? 'invalid' : 'ok';
-    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: runtimeOf(project) } as const;
+    const facts = { token: tokenFact, tokenDetail: tgCred.detail, runtime: hostMode ? 'host' : 'docker' } as const;
     const wantsTelegram = !!channel && resolveChannel(channel, facts).wantsTelegram;
     if (tgCred.sharedWith?.length) {
       add('telegram.bot', 'warn', `bot ${tgCred.botId} is also provisioned for project(s) ${tgCred.sharedWith.join(', ')}; only one coordinator can poll a bot at a time`,

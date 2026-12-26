@@ -32,7 +32,7 @@ Related: [host-runtime.md](host-runtime.md) (how the host runtime works),
 - **Migration: refuse and give instructions, no conversion.** The new CLI has no Docker code, so it cannot read the
   volumes. The owner moves the project with the **last Docker-capable release**: drain, `pull`, `export --state`,
   `down`, `runtime set host`, `start`, `import --state`. Then the owner installs the new release. On a Docker project,
-  every runtime command of the new CLI refuses with those steps. `project.json` `runtime` stays, with one allowed
+  every runtime command of the new CLI refuses (with those steps until task-324.7 removed them). `project.json` `runtime` stays, with one allowed
   value, `"host"`.
 - **Upgrade, host only:** the host step list stays as it is today (sync, cli, preflight, pause, drain, files, secrets,
   shim, workspace, helpers, resume, coordinator, helpers-check). The `image`, `recreate` and `import` steps go. The
@@ -52,9 +52,8 @@ Related: [host-runtime.md](host-runtime.md) (how the host runtime works),
   and `doctor` must still be able to list such a project). One guard, `requireHostProject(project)` (~25 lines in
   host/project.ts), runs where `runtimeOf` branches today: `start`, `upgrade`, `down`, `import`, `export`, `pull`,
   `doctor`, `status`, `settings`, `auth`, `channel`, `mode`, the runtime delegation and the publisher. It throws
-  `INCOMPATIBLE_RUNTIME` with the [migration steps](#migration-of-a-docker-project). `doctor` reports it as a fail, and
-  `status --all` shows the row as `docker (migrate)`. `uninstall` still removes the manifest files and prints the
-  `docker volume rm` names. A one-shot conversion inside the new CLI was rejected because it would need the Docker
+  `INCOMPATIBLE_RUNTIME` ([without migration steps](#migration-of-a-docker-project) since task-324.7). `doctor` reports it
+  as a fail, and `status --all` shows the row as `docker (migrate)`. `uninstall` still removes the manifest files. A one-shot conversion inside the new CLI was rejected because it would need the Docker
   code this package deletes (compose, `docker cp`, the running container), only to run once per project.
 - **H4. Settings classes: `live`, `restart`, `fixed`.** `recreate` goes from `SETTING_CLASSES`, and
   `container-recreate` goes from `AppliesOn` (runtime/control.ts:34). `git.identity` moves to `restart`: the host
@@ -201,36 +200,14 @@ unreachable code (see Trade-offs, point 6).
 
 ## Migration of a Docker project
 
-The owner runs this once per Docker project, **on the last Docker-capable release** (the commit on
-`main` before F-1 landed; `LAST_DOCKER_COMMIT` in host/project.ts), from the repository checkout:
+The owner confirmed on 2026-12-26 that no Docker project is left, so the migration steps and the Docker volume names were
+removed (task-324.7, row R5 of [smaller-minions.md](smaller-minions.md#removals-round-2)).
 
-```sh
-npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#410c1cbc5646a4e77f8d85f72e80920e9efb6b00
-minions pause --drain                 # wait until `minions status` shows no active workers
-minions pull                          # agents' branches into refs/remotes/minions/*; base fast-forwarded when clean
-minions export --state                # prints the archive path (backlog, notes, briefs, results, DB snapshot)
-minions down
-minions runtime set host --yes        # the old CLI's switch; writes "runtime": "host" (H2)
-minions start --no-attach             # seeds <MINIONS_HOME>/projects/<id>/host/workspace from the committed base
-minions import --state <archive>      # restores the state into the host runtime
-minions resume
-```
-
-Then the owner installs the new release and runs `minions upgrade` (host). What carries over: committed base history,
-delivered and landed task branches (as `minions/task-<id>` in the owner's checkout), the backlog, notes, briefs,
-results and the runtime DB. What does not carry over: in-flight `agent/*` branches (hence the drain first), the Claude
-login inside the container (log in again in the coordinator with the `login` method, as on any new host project), and
-agent-installed toolchains in `/opt/tools` (the host uses the owner's own tools). The Docker volumes are kept. The
-owner deletes them when satisfied, with `docker volume rm` on the names the new CLI's `uninstall` and refusal message
-print (`minions-<id8>-workspace`, `-state`, `-claude`, `-cache`, `-tools`; `volumeNames` in core/paths.ts). These are the same steps host-runtime.md D8 planned to
-fold into `runtime set`. That fold was never built, and with F1 it is not needed.
-
-**What the new CLI does with a Docker project** (`runtime` missing or `"docker"`): `start`, `upgrade`, `down`, `import`,
-`export`, `status`, `settings`, `auth` and `channel` refuse with `INCOMPATIBLE_RUNTIME`. The message is
-"This project uses the Docker runtime, which this minions version no longer supports.", and the hint gives the steps
-above, starting with the install from GitHub. `doctor` reports the same as a `runtime` fail.
-`status --all` lists the project as `docker (migrate)`. `uninstall` works and prints the volume names. Nothing is
-converted automatically. Projects created with the new CLI are always host.
+**What the CLI does with a project that is not a host project** (`runtime` missing or not `"host"`): `start`, `upgrade`,
+`down`, `import`, `export`, `status`, `settings` and `auth` refuse with `INCOMPATIBLE_RUNTIME` and one sentence:
+"This project was set up for Docker, which this minions version no longer supports." `doctor` reports the same as a
+`runtime` fail. `status --all` lists the project as `docker (migrate)`. `uninstall` works. Nothing is converted
+automatically. Projects created with the CLI are always host.
 
 ## Trade-offs for the owner
 

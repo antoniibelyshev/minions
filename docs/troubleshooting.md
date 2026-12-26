@@ -72,8 +72,7 @@ minions start             # restarts the runtime's tmux server and attaches
 Your work is not lost: the clone, worktrees, backlog and runtime database live under
 `<project>/host/{workspace,state}` and survive `minions down` and restarts. Never run
 `minions uninstall --delete-data` to "fix" a start: it deletes them. A project created for the removed
-Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
-([design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
+Docker runtime is refused with `INCOMPATIBLE_RUNTIME`.
 
 ## A team does not stay up
 

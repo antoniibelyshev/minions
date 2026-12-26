@@ -7,7 +7,7 @@ import { MinionsError } from '../src/core/errors.js';
 import { KILL_GRACE_MS, run } from '../src/core/exec.js';
 import { atomicWrite, readJson, sha256, sha256File } from '../src/core/fsutil.js';
 import { redact } from '../src/core/output.js';
-import { composeProjectName, projectPaths, volumeNames } from '../src/core/paths.js';
+import { projectPaths } from '../src/core/paths.js';
 
 describe('redact', () => {
   it('masks token shapes', () => {
@@ -132,11 +132,9 @@ describe('fsutil', () => {
 });
 
 describe('paths', () => {
-  it('names volumes and compose project from projectId', () => {
+  it('puts project files under MINIONS_HOME', () => {
     process.env.MINIONS_HOME = '/tmp/mh';
     const id = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-    expect(composeProjectName(id)).toBe('minions-3f2b8c1e');
-    expect(volumeNames(id).state).toBe('minions-3f2b8c1e-state');
     expect(projectPaths(id).configJson).toBe(`/tmp/mh/projects/${id}/config.json`);
   });
 });

@@ -487,10 +487,11 @@ Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the differe
 | R9 | Deleted `minions mode set`, the whole top-level `mode` command, with `MODE_KEYS`, which only it used (task-324.4). `init --mode` and the mode defaults stay; the keys are changed one by one with `settings set` (`sensitivePaths` and `coordinator.sessions` in the project config). Command 1: 47,152 before, 47,061 after (180 files), on top of R8. Command 3: 27 before, **26** after (`help` included; 9 advanced) | host/mode-cli.ts, config/modes.ts, host/commands.ts, surface.ts | -91 |
 | R2 | Removed the Codex choices after the owner's vote of 2026-12-26 (task-324.5): the setup step, the doctor checks, `auth codex`, `work run`, `work probe`, the launch kind `run`, the Codex settings items and 7 settings keys (`harnesses.*`, `roles.engineer.harness`), which `REMOVED_KEYS` drops from an old config. New: `auth remove codex` deletes a stored OpenAI key. The runner code waits for R1. Command 1: 47,061 before, 46,212 after (180 -> 178 files), on top of R9; command 3: 26 before and after; command 6: 110 before, 103 after. All three measured on the merge base `148cac98e` and on this branch, each after a build | host/harness-setup.ts, host/harness-checks.ts, host/{credentials,commands,auth-cli,settings,setup,doctor}.ts, config/{harnesses,launch,roles,schema,models,workflows,resolve}.ts, plugin/generate.ts, runtime/{commands,scheduler,dispatch-launch}.ts | -849 |
 | R1 | Deleted the process-harness runner and its sandbox code, unreachable after R2 (task-324.6): the runner and the Codex adapter, the `minions-sandbox` rules, self-test and probe (with `harnessView`, which doctor no longer read), the escapee sweep, and the run records with the hooks that read them in `work claim`, `work release`, restarts, context resets and `state-import`, and `runnerGit`, which only the runner used. Kept: supervise.ts and the process lookups in record.ts and escapees.ts, with tests of their own. Command 1: 46,212 before (`aae0ed9ed`), 43,870 after (178 -> 170 files) | runtime/runner/{run,repo,codex,adapter,adapters,record,escapees}.ts, runtime/sandbox/, runtime/{commands,scheduler,context-reset,handoff,state-backup,git-hardening}.ts, config/harnesses.ts | -2,342 |
+| R5 | Deleted the Docker migration steps (`dockerMigrationHint`, `LAST_DOCKER_COMMIT`), the `docker` runtime kind in host/project.ts, the Docker volume names and their listing in `minions uninstall`; a project that is not a host project is still refused, with one sentence (task-324.7; the owner confirmed on 2026-12-26 that no Docker project is left). Command 1: 47,061 before, 47,040 after (180 files), on top of R9 | core/paths.ts, host/project.ts, host/uninstall.ts, host/doctor.ts, host/channel-cli.ts, host/install.ts, host/status-all.ts | -21 |
 
 ## Inventory round 2 (2026-12)
 
-Status: **R1, R2, R3, R4, R8 and R9 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
+Status: **R1, R2, R3, R4, R5, R8 and R9 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
 Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6 above, after `npm ci` (it also builds).
 
 | Measure | Command | Now | Limit for 2027-04-01 | Gap |
@@ -515,7 +516,7 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 | R2 | Codex choices: setup step, key, settings, doctor checks | 739 | ~800; guide.md, cli.md, agent-runtimes.md | No effect: guide.md says Codex workers "cannot run" | 7 keys (`harnesses.*`, `roles.engineer.harness`); `auth codex`, `work run`, `work probe` | medium | owner vote needed |
 | R3 | Non-host branches of `minions setup` | 67 | setup, setup-edge, setup-harness (854) | **Unreachable:** the CLI's `kind()` always returns `host` | none | low | coordinator may file |
 | R4 | Exports without a caller in `src/` | 49 | bot-guard, fastpath-gate, host-hardening-29, host-channel-launch | Only tests use them, or nothing does | none | low | coordinator may file |
-| R5 | Remains of Docker projects | 39, plus call sites | docker-refusal (104); host-only-runtime.md | Refuses old projects with the migration steps; `minions uninstall` prints their Docker volumes. Whether one is left: unknown, ask the owner | none | low | coordinator may file, once the owner confirms no such project is left |
+| R5 | Remains of Docker projects | 39, plus call sites | docker-refusal (104); host-only-runtime.md | Refused old projects with the migration steps; `minions uninstall` printed their Docker volumes. The owner confirmed on 2026-12-26 that no such project is left | none | low | **removed** (task-324.7) |
 | R6 | The bound Telegram group with topics | 649 | topic-hub, topic-gateway, general (1,187); guide.md, cli.md, troubleshooting.md, minions-server.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `/here`, `defaults unset telegram.group` | medium | owner vote needed |
 | R7 | A bot of its own per project | 172 | bot-guard, telegram (499); guide.md, troubleshooting.md, telegram.md | Not used on telegram-hub; kept as an opt-in by Decision 33 | `auth telegram` without `--hub`, `telegram access` | medium | owner vote needed |
 | R8 | `minions channel set` | 165 | channel (201); guide.md, cli.md, troubleshooting.md, telegram.md | Twin of `settings set communication.channel` | top-level `channel` | low | owner vote needed |
@@ -548,11 +549,11 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 - **R4** `startBotCheck` (21), `backlogCliCheck` (14), `relayStripped` (6), `printChannelServer` (4),
   `SERVICE_NAME`, `TELEGRAM_TOKEN_CONTAINER_PATH` and `imageTag` (4). Found with a script over every `export`, then `grep`.
   `sumUsage` in runner/adapter.ts has no caller either; R1 counts it.
-- **R5** `requireHostProject`, `dockerMigrationHint` and the runtime kind in host/project.ts (34), the volume names in
-  core/paths.ts (5). `grep -rni docker src` finds 98 lines in 29 files, many of them comments. `volumeNames` has two
-  callers: the migration steps and host/uninstall.ts, which lists the kept volumes of a Docker project with the `docker volume rm`
+- **R5** (removed in task-324.7, see [Removals (round 2)](#removals-round-2)) `requireHostProject`,
+  `dockerMigrationHint` and the runtime kind in host/project.ts (34), the volume names in core/paths.ts (5). `grep -rni docker src` finds 98 lines in 29 files, many of them comments. `volumeNames` had two
+  callers: the migration steps and host/uninstall.ts, which listed the kept volumes of a Docker project with the `docker volume rm`
   command. Risk: an old Docker project gets a plain error instead of the migration steps, and its uninstall no longer names the
-  volumes left on disk. File it once the owner confirms that no such project is left, or keep `volumeNames` and the uninstall output.
+  volumes left on disk; accepted, because the owner confirmed on 2026-12-26 that no such project is left.
 - **R6** host/topic-hub.ts (548), telegram/topic.ts (65), `here`, `hereGroup` and `GeneralBot` in host/general.ts (36). The other
   fleet commands in general.ts stay: the hub's topic **fleet** uses them. Risk: a project with a `topicId` must be moved first.
 - **R7** the bot guard (69), token guidance and checks in credentials.ts (51), `auth telegram` (28), `telegram access` (24).

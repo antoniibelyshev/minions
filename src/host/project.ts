@@ -5,7 +5,7 @@ import { resolve, type EffectiveConfig } from '../config/resolve.js';
 import { MODES } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { readJson, readJsonIfExists } from '../core/fsutil.js';
-import { projectPaths, repoPaths, volumeNames } from '../core/paths.js';
+import { projectPaths, repoPaths } from '../core/paths.js';
 import { VERSION } from '../core/version.js';
 import { ClaudeAuthSchema, ClaudeDirSchema } from './auth.js';
 
@@ -37,9 +37,9 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
   claudeConfigDir: ClaudeDirSchema.optional(),
   /**
    * Agent runtime (host-only, like claudeAuth; docs/design/host-only-runtime.md H2): `init` writes "host", the only
-   * runtime. Absent or "docker" = a project set up for Docker (no longer supported), which requireHostProject refuses.
+   * runtime. Absent or any other value = not a host project (set up for Docker), which requireHostProject refuses.
    */
-  runtime: z.enum(['docker', 'host']).optional(),
+  runtime: z.string().optional(),
   /** "checkout": the agents work from the owner's repository and land on minions/<base> (docs/design/minions-server.md). `init` always writes it; absent only in a project set up for Docker. */
   layout: z.literal('checkout').optional(),
   /** Telegram user id allowlisted when the project's bot first starts (from `minions defaults set telegram.owner`). */
@@ -47,38 +47,23 @@ export const ProjectJsonSchema = z.preprocess(withoutDockerFields, z.object({
 }).strict());
 export type ProjectJson = z.infer<typeof ProjectJsonSchema>;
 
-/** "docker" only for a project set up for Docker (runtime absent or "docker"); see requireHostProject. */
-export type RuntimeKind = 'docker' | 'host';
-/** 'host' only for an explicit "host" (H2): a missing field means a project set up for Docker. */
-export const runtimeOf = (p: { runtime?: RuntimeKind }): RuntimeKind => (p.runtime === 'host' ? 'host' : 'docker');
+export type RuntimeKind = 'host';
+/** 'host' only for an explicit "host" (H2); null = not a host project (a missing field included), see requireHostProject. */
+export const runtimeOf = (p: Pick<ProjectJson, 'runtime'>): RuntimeKind | null => (p.runtime === 'host' ? 'host' : null);
 
-/** The last commit on main that runs projects in Docker, the parent of the F-1 merge 03b00664a (the migration steps need it). */
-export const LAST_DOCKER_COMMIT = '410c1cbc5646a4e77f8d85f72e80920e9efb6b00';
 export const DOCKER_RUNTIME_REFUSED = 'This project was set up for Docker, which this minions version no longer supports.';
 
-/** The migration steps for a Docker project (docs/design/host-only-runtime.md, "Migration of a Docker project"). */
-export function dockerMigrationHint(projectId: string): string {
-  const volumes = Object.values(volumeNames(projectId));
-  return [
-    `Move it to the host runtime with the last Docker-capable release, from the repository checkout: npm uninstall -g minions && npm install -g github:antoniibelyshev/minions#${LAST_DOCKER_COMMIT};`,
-    'minions pause --drain (wait until `minions status` shows no active workers); minions pull; minions export --state (note the archive path);',
-    'minions down; switch the project to the host runtime (the command is in docs/design/host-only-runtime.md, "Migration of a Docker project"); minions start --no-attach; minions import --state <archive>; minions resume.',
-    'Then install this release again and run `minions upgrade`.',
-    `The Docker volumes are kept; delete them when satisfied: docker volume rm ${volumes.join(' ')}`,
-  ].join(' ');
-}
-
 /**
- * H3: refuses a project set up for Docker (INCOMPATIBLE_RUNTIME, with the migration steps). Runs where a
- * command needs the project's runtime; the list of projects, `doctor` and `uninstall` read such a project without it.
+ * H3: refuses a project that is not a host project (INCOMPATIBLE_RUNTIME). Runs where a command needs the project's
+ * runtime; the list of projects, `doctor` and `uninstall` read such a project without it.
  */
-export function requireHostProject<P extends Pick<ProjectJson, 'projectId' | 'runtime'>>(project: P): P {
-  if (runtimeOf(project) !== 'host') throw new MinionsError('INCOMPATIBLE_RUNTIME', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(project.projectId));
+export function requireHostProject<P extends Pick<ProjectJson, 'runtime'>>(project: P): P {
+  if (runtimeOf(project) !== 'host') throw new MinionsError('INCOMPATIBLE_RUNTIME', DOCKER_RUNTIME_REFUSED);
   return project;
 }
 
 export const loadProjectJson = (projectId: string) => readJson(projectPaths(projectId).projectJson, ProjectJsonSchema);
-/** loadProjectJson, refusing a Docker project (requireHostProject). */
+/** loadProjectJson, refusing a project that is not a host project (requireHostProject). */
 export const loadHostProject = async (projectId: string) => requireHostProject(await loadProjectJson(projectId));
 
 /** Subset of project.json the runtime may read (runtime/project.json). */
