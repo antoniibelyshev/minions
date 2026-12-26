@@ -16,8 +16,8 @@ type RunResult = import('../../src/core/exec.js').RunResult;
 type RunOptions = import('../../src/core/exec.js').RunOptions;
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
-const TOKEN = 'sk-proj-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
-const TOKEN2 = 'sk-proj-22ZYXWVUT9876543210_zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQ9876543210';
+const TOKEN = 'sk-ant-oat01-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
+const TOKEN2 = 'sk-ant-oat01-22ZYXWVUT9876543210_zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQ9876543210';
 
 const env = homeEachTest({ fileStore: true });
 
@@ -42,9 +42,9 @@ function allFiles(dir: string): string[] {
 describe('file store', () => {
   it('stores a 0600 file in 0700 dirs under the host data root; reference file holds no token', async () => {
     const repo = makeRepo(env.root);
-    const r = await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo });
+    const r = await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo });
     expect(r).toMatchObject({ backend: 'file' });
-    const file = new C.FileStore(C.CODEX_CREDENTIAL).path(ID);
+    const file = new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).path(ID);
     expect(file.startsWith(credentialStoreDir() + '/')).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe(TOKEN + '\n');
     expect(mode(file)).toBe(0o600);
@@ -52,12 +52,12 @@ describe('file store', () => {
     expect(mode(credentialStoreDir())).toBe(0o700);
     const refText = readFileSync(projectPaths(ID).credentialsJson, 'utf8');
     expect(refText).not.toContain(TOKEN);
-    expect(JSON.parse(refText).codex).toMatchObject({ backend: 'file', ref: `file:${file}` });
+    expect(JSON.parse(refText).claude).toMatchObject({ backend: 'file', ref: `file:${file}` });
     expect(mode(projectPaths(ID).credentialsJson)).toBe(0o600);
     expect(JSON.stringify(r)).not.toContain(TOKEN);
     // Nothing was written into the repository.
     for (const p of allFiles(repo)) expect(readFileSync(p, 'utf8')).not.toContain(TOKEN);
-    expect(await C.readCodexKey(ID)).toBe(TOKEN);
+    expect(await C.readToken(ID, C.CLAUDE_HEADLESS_CREDENTIAL)).toBe(TOKEN);
   });
 
   it('refuses to store credentials when the host data root is inside the repository', async () => {
@@ -65,7 +65,7 @@ describe('file store', () => {
     const prev = process.env.MINIONS_HOME;
     process.env.MINIONS_HOME = join(repo, '.minions-home');
     try {
-      await expect(C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
+      await expect(C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
       expect(existsSync(join(repo, '.minions-home'))).toBe(false);
     } finally { process.env.MINIONS_HOME = prev; }
   });
@@ -90,53 +90,53 @@ describe('keychain store', () => {
 
   it('passes the token on stdin (security -i), never in argv, and verifies by reading back', async () => {
     const { calls, runner } = fakeKeychain();
-    const ks = new C.KeychainStore(runner, C.CODEX_CREDENTIAL);
+    const ks = new C.KeychainStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL);
     await ks.set(ID, TOKEN);
     expect(await ks.get(ID)).toBe(TOKEN);
     const add = calls.find((c) => c.args[0] === '-i')!;
     expect(add.args).toEqual(['-i']);
-    expect(add.opts?.input).toBe(`add-generic-password -U -s minions.codex -a ${ID} -l minions-codex-api-key -w ${TOKEN}\n`);
+    expect(add.opts?.input).toBe(`add-generic-password -U -s minions.claude-headless -a ${ID} -l minions-claude-headless-token -w ${TOKEN}\n`);
     for (const c of calls) expect(c.args.join(' ')).not.toContain(TOKEN);
-    expect(ks.ref(ID)).toBe(`keychain:minions.codex/${ID}`);
+    expect(ks.ref(ID)).toBe(`keychain:minions.claude-headless/${ID}`);
     await ks.delete(ID);
     expect(await ks.get(ID)).toBeNull();
   });
 
   it('fails loudly when the write did not land (locked keychain)', async () => {
     const { runner } = recorder(({ args }) => args[0] === '-i' ? { code: 0, stdout: '', stderr: '' } : { code: 44, stdout: '', stderr: '' });
-    await expect(new C.KeychainStore(runner, C.CODEX_CREDENTIAL).set(ID, TOKEN)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    await expect(new C.KeychainStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL).set(ID, TOKEN)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
   });
 
   it('selectStore: keychain on macOS when `security` works, file elsewhere, env override wins', async () => {
     const { runner } = fakeKeychain();
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'darwin', env: {} })).backend).toBe('keychain');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'linux', env: {} })).backend).toBe('file');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner: recorder().runner, platform: 'darwin', env: {} })).backend).toBe('file');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'darwin', env: { MINIONS_CREDENTIAL_STORE: 'file' } })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'darwin', env: {} })).backend).toBe('keychain');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'linux', env: {} })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner: recorder().runner, platform: 'darwin', env: {} })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'darwin', env: { MINIONS_CREDENTIAL_STORE: 'file' } })).backend).toBe('file');
   });
 
   it('provisioning via keychain records a reference and materializes from the keychain', async () => {
     const repo = makeRepo(env.root);
     const { calls, runner } = fakeKeychain();
-    const r = await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
+    const r = await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
     expect(r.backend).toBe('keychain');
-    expect(existsSync(new C.FileStore(C.CODEX_CREDENTIAL).path(ID))).toBe(false);
-    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: false, codex: true, claude: false });
-    expect(readFileSync(projectPaths(ID).codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
+    expect(existsSync(new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).path(ID))).toBe(false);
+    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: false, codex: false, claude: true });
+    expect(readFileSync(projectPaths(ID).claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN + '\n');
     for (const c of calls) expect(c.args.join(' ')).not.toContain(TOKEN);
   });
 
   it('a store read failure keeps the last materialized copy (the running container keeps the token) and rethrows', async () => {
     const repo = makeRepo(env.root);
     const { runner } = fakeKeychain();
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
+    await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
     await C.materializeSecrets(ID, runner);
     const locked = recorder(({ cmd }) => (cmd === 'security' ? { code: 51, stdout: '', stderr: 'locked' } : undefined)).runner;
     await expect(C.materializeSecrets(ID, locked)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
-    expect(readFileSync(projectPaths(ID).codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
+    expect(readFileSync(projectPaths(ID).claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN + '\n');
     // A token that is really gone (removed from the store) still drops the copy.
     await C.materializeSecrets(ID, fakeKeychain().runner);
-    expect(existsSync(projectPaths(ID).codexKeyFile)).toBe(false);
+    expect(existsSync(projectPaths(ID).claudeHeadlessTokenFile)).toBe(false);
   });
 
   const TG = '123456789:AAHfakefakefakefakefakefakefake_-0123';
@@ -147,22 +147,22 @@ describe('keychain store', () => {
     const repo = makeRepo(env.root);
     const { runner } = fakeKeychain();
     const p = projectPaths(ID);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
+    await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'darwin' });
     await C.provisionTelegramToken({ projectId: ID, token: TG, repoPath: repo, runner, env: {}, platform: 'linux' });
-    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: true, codex: true, claude: false });
-    // Rotate the file-stored telegram token, then lock the keychain that holds the Codex key.
+    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: true, codex: false, claude: true });
+    // Rotate the file-stored telegram token, then lock the keychain that holds the Claude token.
     await C.provisionTelegramToken({ projectId: ID, token: TG2, repoPath: repo, runner, env: {}, platform: 'linux' });
     await expect(C.materializeSecrets(ID, lockedKeychain())).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
-    expect(readFileSync(p.codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
+    expect(readFileSync(p.claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN + '\n');
     expect(readFileSync(p.telegramTokenFile, 'utf8')).toBe(TG2 + '\n');
-    expect(mode(p.codexKeyFile)).toBe(0o600);
+    expect(mode(p.claudeHeadlessTokenFile)).toBe(0o600);
     expect(mode(p.telegramTokenFile)).toBe(0o600);
     // A kind that is really absent is still removed while the other kind fails to read.
     await C.removeTelegramToken(ID, runner);
     await expect(C.materializeSecrets(ID, lockedKeychain())).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
     expect(existsSync(p.telegramTokenFile)).toBe(false);
-    expect(readFileSync(p.codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
-    expect(readdirSync(p.secretsDir)).toEqual(['codex-api-key']);
+    expect(readFileSync(p.claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN + '\n');
+    expect(readdirSync(p.secretsDir)).toEqual(['claude-headless-token']);
   });
 });
 
@@ -185,14 +185,14 @@ describe('secret service store (Linux, secret-tool)', () => {
 
   it('passes the token on stdin (secret-tool store), never in argv, and verifies by reading back', async () => {
     const { calls, runner, items } = fakeSecretTool();
-    const ss = new C.SecretServiceStore(runner, C.CODEX_CREDENTIAL);
+    const ss = new C.SecretServiceStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL);
     await ss.set(ID, TOKEN);
     expect(await ss.get(ID)).toBe(TOKEN);
     const store = calls.find((c) => c.args[0] === 'store')!;
-    expect(store.args).toEqual(['store', '--label=minions-codex-api-key', 'service', 'minions.codex', 'account', ID]);
+    expect(store.args).toEqual(['store', '--label=minions-claude-headless-token', 'service', 'minions.claude-headless', 'account', ID]);
     expect(store.opts?.input).toBe(TOKEN);
     for (const c of calls) expect(c.args.join(' ')).not.toContain(TOKEN);
-    expect(ss.ref(ID)).toBe(`secret-service:minions.codex/${ID}`);
+    expect(ss.ref(ID)).toBe(`secret-service:minions.claude-headless/${ID}`);
     await ss.delete(ID);
     expect(await ss.get(ID)).toBeNull();
     expect(items.size).toBe(0);
@@ -200,67 +200,67 @@ describe('secret service store (Linux, secret-tool)', () => {
 
   it('a locked or unreachable keyring is an error, not a missing token; a failed store fails loudly', async () => {
     const { runner } = fakeSecretTool({ broken: 'secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY' });
-    await expect(new C.SecretServiceStore(runner, C.CODEX_CREDENTIAL).get(ID)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
-    await expect(new C.SecretServiceStore(runner, C.CODEX_CREDENTIAL).set(ID, TOKEN)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    await expect(new C.SecretServiceStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL).get(ID)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    await expect(new C.SecretServiceStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL).set(ID, TOKEN)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
   });
 
   it('selectStore: Secret Service on Linux when secret-tool reaches one, else the 0600 file; macOS unchanged', async () => {
     const { runner } = fakeSecretTool();
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('secret-service');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('secret-service');
     // No session bus (headless/SSH): no probe at all, file store.
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'linux', env: {}, hostRuntime: false })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'linux', env: {}, hostRuntime: false })).backend).toBe('file');
     // secret-tool missing or no provider: file store.
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner: recorder().runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('file');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner: fakeSecretTool({ broken: 'No such interface org.freedesktop.Secret.Service' }).runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner: recorder().runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner: fakeSecretTool({ broken: 'No such interface org.freedesktop.Secret.Service' }).runner, platform: 'linux', env: DBUS, hostRuntime: false })).backend).toBe('file');
     // macOS never probes secret-tool.
     const mac = fakeSecretTool();
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner: mac.runner, platform: 'darwin', env: DBUS, hostRuntime: false })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner: mac.runner, platform: 'darwin', env: DBUS, hostRuntime: false })).backend).toBe('file');
     expect(mac.calls.some((c) => c.cmd === 'secret-tool')).toBe(false);
     // Overrides: file always wins; secret-service forced; host runtime forces the file store.
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'linux', env: { ...DBUS, MINIONS_CREDENTIAL_STORE: 'file' }, hostRuntime: false })).backend).toBe('file');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'darwin', env: { MINIONS_CREDENTIAL_STORE: 'secret-service' }, hostRuntime: false })).backend).toBe('secret-service');
-    expect((await C.selectStore({ kind: C.CODEX_CREDENTIAL, runner, platform: 'linux', env: DBUS, hostRuntime: true })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'linux', env: { ...DBUS, MINIONS_CREDENTIAL_STORE: 'file' }, hostRuntime: false })).backend).toBe('file');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'darwin', env: { MINIONS_CREDENTIAL_STORE: 'secret-service' }, hostRuntime: false })).backend).toBe('secret-service');
+    expect((await C.selectStore({ kind: C.CLAUDE_HEADLESS_CREDENTIAL, runner, platform: 'linux', env: DBUS, hostRuntime: true })).backend).toBe('file');
   });
 
   it('provisioning records a secret-service reference, materializes a 0600 copy, and removal clears the keyring item', async () => {
     const repo = makeRepo(env.root);
     const { calls, runner, items } = fakeSecretTool();
-    const r = await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux' });
+    const r = await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux' });
     expect(r.backend).toBe('secret-service');
     expect(C.backendLabel(r.backend)).toBe('the Secret Service keyring (secret-tool)');
-    expect(existsSync(new C.FileStore(C.CODEX_CREDENTIAL).path(ID))).toBe(false);
-    expect((await C.loadCredentialRefs(ID)).codex).toMatchObject({ backend: 'secret-service', ref: `secret-service:minions.codex/${ID}` });
-    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: false, codex: true, claude: false });
-    expect(readFileSync(projectPaths(ID).codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
-    expect(mode(projectPaths(ID).codexKeyFile)).toBe(0o600);
-    expect((await C.codexCredentialStatus(ID, { runner })).detail).toContain('Secret Service keyring');
+    expect(existsSync(new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).path(ID))).toBe(false);
+    expect((await C.loadCredentialRefs(ID)).claude).toMatchObject({ backend: 'secret-service', ref: `secret-service:minions.claude-headless/${ID}` });
+    expect(await C.materializeSecrets(ID, runner)).toEqual({ telegram: false, codex: false, claude: true });
+    expect(readFileSync(projectPaths(ID).claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN + '\n');
+    expect(mode(projectPaths(ID).claudeHeadlessTokenFile)).toBe(0o600);
+    expect((await C.claudeHeadlessCredentialStatus(ID, { runner })).detail).toContain('Secret Service keyring');
     for (const c of calls) expect(c.args.join(' ')).not.toContain(TOKEN);
-    await C.removeCodexKey(ID, runner);
+    await C.removeClaudeHeadlessToken(ID, runner);
     expect(items.size).toBe(0);
   });
 
   it('switching to the file store deletes the keyring copy', async () => {
     const repo = makeRepo(env.root);
     const { runner, items } = fakeSecretTool();
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux' });
+    await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux' });
     expect(items.size).toBe(1);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN2, repoPath: repo, runner, env: {}, platform: 'linux' });
+    await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN2, repoPath: repo, runner, env: {}, platform: 'linux' });
     expect(items.size).toBe(0);
-    expect((await C.loadCredentialRefs(ID)).codex?.backend).toBe('file');
-    expect(await C.readCodexKey(ID, runner)).toBe(TOKEN2);
+    expect((await C.loadCredentialRefs(ID)).claude?.backend).toBe('file');
+    expect(await C.readToken(ID, C.CLAUDE_HEADLESS_CREDENTIAL, runner)).toBe(TOKEN2);
   });
   it('host runtime: moveKeychainTokensToFileStore also moves Secret Service tokens to the 0600 file store', async () => {
     const repo = makeRepo(env.root);
     const { runner, items } = fakeSecretTool();
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
     const pid = r.plan.projectId;
-    await C.provisionCodexKey({ projectId: pid, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux', hostRuntime: false });
-    expect((await C.loadCredentialRefs(pid)).codex?.backend).toBe('secret-service');
+    await C.provisionClaudeHeadlessToken({ projectId: pid, token: TOKEN, repoPath: repo, runner, env: DBUS, platform: 'linux', hostRuntime: false });
+    expect((await C.loadCredentialRefs(pid)).claude?.backend).toBe('secret-service');
     const moved = await C.moveKeychainTokensToFileStore(runner);
-    expect(moved).toEqual({ moved: [{ projectId: pid, kind: 'codex' }], warnings: [] });
-    expect((await C.loadCredentialRefs(pid)).codex?.backend).toBe('file');
+    expect(moved).toEqual({ moved: [{ projectId: pid, kind: 'claude' }], warnings: [] });
+    expect((await C.loadCredentialRefs(pid)).claude?.backend).toBe('file');
     expect(items.size).toBe(0);
-    expect(mode(new C.FileStore(C.CODEX_CREDENTIAL).path(pid))).toBe(0o600);
+    expect(mode(new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).path(pid))).toBe(0o600);
   });
 });
 
@@ -298,7 +298,7 @@ describe('non-echoing prompt', () => {
 });
 
 describe('security edge cases (tester)', () => {
-  const PREFIX = 'sk-proj-11ABCDEFG0123456789_abcdefghij';
+  const PREFIX = 'sk-ant-oat01-11ABCDEFG0123456789_abcdefghij';
   const hostile = [
     `${PREFIX}\nadd-generic-password -s evil -w x`,
     `${PREFIX} -w other`,
@@ -314,9 +314,9 @@ describe('security edge cases (tester)', () => {
 
   it('security -i is never invoked for tokens with whitespace, quotes or metacharacters', async () => {
     const { calls, runner } = recorder();
-    const ks = new C.KeychainStore(runner, C.CODEX_CREDENTIAL);
+    const ks = new C.KeychainStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL);
     for (const t of hostile) {
-      expect(() => C.checkOpenAiKeyFormat(t)).toThrow();
+      expect(() => C.checkClaudeTokenFormat(t)).toThrow();
       await expect(ks.set(ID, t)).rejects.toBeInstanceOf(MinionsError);
     }
     expect(calls).toEqual([]);
@@ -325,8 +325,8 @@ describe('security edge cases (tester)', () => {
   it('security -i is never invoked with a non-UUID project id', async () => {
     const { calls, runner } = recorder();
     for (const id of ['x -w y', `${ID}\nfoo`, '../../etc', `${ID} `]) {
-      await expect(new C.KeychainStore(runner, C.CODEX_CREDENTIAL).set(id, TOKEN)).rejects.toBeInstanceOf(MinionsError);
-      await expect(new C.FileStore(C.CODEX_CREDENTIAL).set(id, TOKEN)).rejects.toBeInstanceOf(MinionsError);
+      await expect(new C.KeychainStore(runner, C.CLAUDE_HEADLESS_CREDENTIAL).set(id, TOKEN)).rejects.toBeInstanceOf(MinionsError);
+      await expect(new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).set(id, TOKEN)).rejects.toBeInstanceOf(MinionsError);
     }
     expect(calls).toEqual([]);
   });
@@ -335,19 +335,19 @@ describe('security edge cases (tester)', () => {
     const repo = makeRepo(env.root);
     const old = process.umask(0o000);
     try {
-      await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo });
-      await C.provisionCodexKey({ projectId: ID, token: TOKEN2, repoPath: repo });
+      await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN, repoPath: repo });
+      await C.provisionClaudeHeadlessToken({ projectId: ID, token: TOKEN2, repoPath: repo });
       await C.materializeSecrets(ID);
     } finally { process.umask(old); }
-    expect(mode(new C.FileStore(C.CODEX_CREDENTIAL).path(ID))).toBe(0o600);
+    expect(mode(new C.FileStore(C.CLAUDE_HEADLESS_CREDENTIAL).path(ID))).toBe(0o600);
     expect(mode(join(credentialStoreDir(), ID))).toBe(0o700);
-    expect(mode(projectPaths(ID).codexKeyFile)).toBe(0o600);
+    expect(mode(projectPaths(ID).claudeHeadlessTokenFile)).toBe(0o600);
     expect(mode(projectPaths(ID).secretsDir)).toBe(0o700);
     expect(mode(projectPaths(ID).credentialsJson)).toBe(0o600);
     for (const dir of [join(credentialStoreDir(), ID), projectPaths(ID).secretsDir]) {
       expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
     }
-    expect(readFileSync(projectPaths(ID).codexKeyFile, 'utf8')).toBe(TOKEN2 + '\n');
+    expect(readFileSync(projectPaths(ID).claudeHeadlessTokenFile, 'utf8')).toBe(TOKEN2 + '\n');
   });
 });
 

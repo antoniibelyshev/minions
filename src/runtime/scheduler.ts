@@ -5,10 +5,10 @@ import type { BacklogAdapter, ScopeFilter, Task, TaskStatus } from '../backlog/t
 import { can, matchesAny } from '../config/capabilities.js';
 import { autoMergeConfigReasons, dependencyDoneStatuses, localIntegrationEnabled } from '../config/delivery.js';
 import { dependencyBlock, dependencyStall, isSmall, notReadyReason, sortByPriority, type StallBlocker } from '../backlog/ready.js';
-import { CURRENT_PHASE, HARNESSES, harnessModels, isHarnessId, isProcessHarness, phaseAllows, type HarnessId, type PhaseRules } from '../config/harnesses.js';
+import { CURRENT_PHASE, harnessBlock, isHarnessId, isProcessHarness, phaseAllows, type HarnessId, type PhaseRules } from '../config/harnesses.js';
 import { launchFor, type Launch } from '../config/launch.js';
 import { suggestModel, type ModelSuggestion } from '../config/models.js';
-import { baseRoleName, defaultMovedGates, ENGINEER_ROLE, exactWorkerRole, harnessRoleEffort, TESTER_ROLE, REVIEWER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
+import { baseRoleName, ENGINEER_ROLE, exactWorkerRole, TESTER_ROLE, REVIEWER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
 import type { MinionsConfig, RoleContract } from '../config/schema.js';
 import {
   claimableStatuses, configuredStages, contractOf, derivePosition, finalGateIndex, parseStages, positionForRole, repairTarget,
@@ -147,10 +147,7 @@ export interface NextStage {
   modelRule: ModelSuggestion['rule'];
   /** The stage role's agent runtime (agent-runtimes D8); `claude` unless the role is on a process harness. */
   harness: HarnessId;
-  /**
-   * How to start the stage: `agent` = Agent tool with agentType / agentModel (as above); `run` = claim, then the
-   * runner command with the lease id (process harness).
-   */
+  /** How to start the stage: agentType / agentModel (as above). */
   launch: Launch;
   reason: string;
 }
@@ -184,11 +181,6 @@ export interface NextReport {
   /** The owner's spend caps at this pass (docs/design/autonomy.md Decisions 13 and 15): the dispatcher tells the owner when one stops work. */
   caps: SpendCaps;
   message: string;
-  /**
-   * Config notes the coordinator should relay (absent when there are none): gate roles that `harnesses.default`
-   * moved onto a process harness (agent-runtimes D8). Config validation has no warning channel.
-   */
-  warnings?: string[];
 }
 
 /** Readiness scope from config (mirrors backlog/commands scopeOf, kept local so hooks don't load the CLI module). */
@@ -673,8 +665,7 @@ export class Scheduler {
         // A QA sweep has no stage plan: a tester checks the base branch, claimed from ready only.
         if (task.status !== 'ready') { stuck.push({ taskId: task.id, status: task.status, reason: `QA sweep in "${task.status}" without a lease; a sweep is only claimed from ready` }); continue; }
         const def = workerRole(cfg, TESTER_ROLE)!;
-        const m = this.stageSuggestion(def, { roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, harness: def.harness, repairAfterFailure: this.attemptFailed(task, TESTER_ROLE, def) });
-        if ('stuck' in m) { stuck.push({ taskId: task.id, status: task.status, reason: m.stuck }); continue; }
+        const m = suggestModel(cfg, { roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, repairAfterFailure: this.attemptFailed(task, TESTER_ROLE, def) });
         const entry = this.nextEntry(task, def, m, { kind: 'qa-sweep', position: null, count: null, workflow: null },
           `QA sweep of ${cfg.git.baseBranch}: a tester checks the base branch head`);
         if (blockedOn.length) waitsOnBlocked(entry); else candidates.push(entry);
@@ -696,11 +687,10 @@ export class Scheduler {
       const def = workerRole(cfg, stage.role);
       if (!def) { stuck.push({ taskId: task.id, status: task.status, reason: `stage role ${stage.role} is not registered` }); continue; }
       const merge = this.isMergeStage(task, def);
-      const m = this.stageSuggestion(def, {
-        stageModel: stage.model, roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, harness: def.harness,
+      const m = suggestModel(cfg, {
+        stageModel: stage.model, roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant,
         allHinted: configuredStages(plan.stages).every((x) => x.model !== undefined), repairAfterFailure: !merge && this.attemptFailed(task, def.name, def),
       });
-      if ('stuck' in m) { stuck.push({ taskId: task.id, status: task.status, reason: m.stuck }); continue; }
       const at = `stage ${plan.position + 1}/${plan.stages.length} (${stage.role}) of workflow ${plan.workflow}`;
       const why = [
         task.status === 'changes-requested' ? `changes-requested: repair (cycle ${this.db.repairCycles(task.id)}) at ${at}` : `${task.status}: ${at}`,
@@ -775,35 +765,18 @@ export class Scheduler {
       : startsBlocked ? `Nothing runnable: ${startsBlocked.message}`
         : waiting.length ? `Nothing runnable: ${waiting.length} stage(s) waiting (${[...new Set(waiting.map((w) => w.waitingOn))].join(', ')}).`
           : 'Nothing runnable: no ready task and no task waiting for its next stage.';
-    const warnings = defaultMovedGates(cfg, this.phase).map(({ role, harness }) =>
-      `harnesses.default moves the gate role ${role} onto ${HARNESSES[harness].label} (harness ${harness}); set roles.${role}.harness to claude on the host to keep it on Claude Code, or to ${harness} to make it explicit`);
     const stall = leases.length || runnable.length || startsBlocked ? null : dependencyStall(tasks, readyCtx);
-    return { runnable, waiting, stuck, stall, startsBlocked, capacity: cap, caps, message, ...(warnings.length ? { warnings } : {}) };
+    return { runnable, waiting, stuck, stall, startsBlocked, capacity: cap, caps, message };
   }
 
   private nextEntry(task: Task, def: RoleDef, m: ModelSuggestion, at: Pick<NextStage, 'kind' | 'position' | 'count' | 'workflow'>, reason: string): NextStage {
-    const launch = launchFor(this.config, def, m);
+    const launch = launchFor(def, m);
     return {
       taskId: task.id, title: task.title, status: task.status, priority: task.priority, ...at,
-      // agentType names the Claude agent definition; a process-harness role has none to spawn (launch.kind "run").
-      role: def.name, agentType: launch.kind === 'agent' ? launch.agentType : `minions:${def.name}`,
+      role: def.name, agentType: launch.agentType,
       suggestedModel: m.model, agentModel: m.agentModel, modelRule: m.rule, harness: def.harness, launch,
       reason: `${reason}; model: ${m.rule}${m.deep ? ', deep variant' : ''}`,
     };
-  }
-
-  /**
-   * The model suggestion of one `work next` entry, or why the entry is stuck: a role on a process harness without
-   * its `harnesses.<id>` block (a config that skipped validateConfig) must not fail the whole listing.
-   */
-  private stageSuggestion(def: RoleDef, x: Parameters<typeof suggestModel>[1]): ModelSuggestion | { stuck: string } {
-    if (isProcessHarness(def.harness) && !harnessModels(this.config, def.harness)) {
-      return { stuck: `role ${def.name} runs on harness ${def.harness}, which has no harnesses.${def.harness} block (add it with its models on the host, or set roles.${def.name}.harness to claude)` };
-    }
-    try { return suggestModel(this.config, x); } catch (e) {
-      if (e instanceof MinionsError) return { stuck: `role ${def.name}: ${e.message}` };
-      throw e;
-    }
   }
 
   /**
@@ -1086,16 +1059,15 @@ export class Scheduler {
 
   /**
    * Brief model fields. Claude (unchanged): a stage model hint (D5; in models.allowed by config validation) replaces
-   * models.default, effort is in the agent definition. A process harness (agent-runtimes D8): stage hint > role model >
-   * harnesses.<id>.models.default (always the default with selection "fixed"), its allowed list, and the base effort
-   * mapped onto the harness's scale (the `-deep` choice is the launch entry's).
+   * models.default, effort is in the agent definition. A process harness (only the runner's tests reach it): its own
+   * models, stage hint > role model > default (always the default with selection "fixed").
    */
   private briefModel(def: RoleDef, stage: Stage | undefined): Pick<TaskBrief, 'model' | 'allowedModels' | 'effort'> {
     const cfg = this.config;
-    const hm = isProcessHarness(def.harness) ? harnessModels(cfg, def.harness) : undefined;
+    const hm = harnessBlock(cfg, def.harness)?.models;
     if (!hm) return { model: stage?.model ?? cfg.models.default, allowedModels: [...cfg.models.allowed], effort: null };
     const model = cfg.models.selection === 'fixed' ? hm.default : stage?.model ?? def.model ?? hm.default;
-    return { model, allowedModels: [...hm.allowed], effort: harnessRoleEffort(cfg, def, false).native };
+    return { model, allowedModels: [...hm.allowed], effort: null };
   }
 
   /** The last ended lease of the task, when it was a drain partial of the same role: what to continue from. */

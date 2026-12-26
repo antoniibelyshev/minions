@@ -1,12 +1,11 @@
 // `minions setup`: one guided command for the whole host-side setup (decision record:
 // docs/design/bootstrap.md, "Guided setup").
 //
-// Order: init (mode first; Claude auth and git identity only when defaults.json does not answer them) -> Telegram (the project's topic; no bot token is asked) -> host service (installed with or without a git remote; publishing through its bot, docs/design/autonomy.md Decision 17) -> agents (which harness does
-// the work; src/host/harness-setup.ts) -> runtime start
+// Order: init (mode first; Claude auth and git identity only when defaults.json does not answer them) -> Telegram (the project's topic; no bot token is asked) -> host service (installed with or without a git remote; publishing through its bot, docs/design/autonomy.md Decision 17) -> runtime start
 // (container, or the host runtime; with the agents' repository), coordinator launch -> attach instructions.
 //
 // - Reuses runInit (wizard, plan, apply) and (through SetupRuntime) the start code of `minions start`.
-// - Integration choices that differ from the project configuration (communication.channel, harnesses) go
+// - Integration choices that differ from the project configuration (communication.channel) go
 //   into the host-only config.local.json, never into shared repo files. The mode decides local integration.
 // - Secrets are read only through the non-echoing terminal prompt or from stdin (never argv), and never
 //   appear in the result, the notes, or any prompt text.
@@ -18,11 +17,10 @@ import { MinionsError } from '../core/errors.js';
 import { exists, readJsonIfExists, writeJson } from '../core/fsutil.js';
 import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import {
-  backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, publisherOnHub, readPublisherToken, type CredentialsJson, type Fetch,
+  backendLabel, loadCredentialRefs, loadPublisherCredentialRef, publisherOnHub, readPublisherToken, type CredentialsJson, type Fetch,
 } from './credentials.js';
 import { run, type Runner } from '../core/exec.js';
 import { HOST_GIT } from './discovery.js';
-import { harnessStep } from './harness-setup.js';
 import { loadDefaults } from './auth.js';
 import { runDefaultsSet } from './defaults-cli.js';
 import { enablePublishing, publisherBotGuidance, type EnablePublishingResult } from './publisher-cli.js';
@@ -91,7 +89,7 @@ const realPublisher = (o: Pick<SetupOptions, 'runner' | 'fetch'>): SetupPublishe
 });
 
 /** `publish` is the host service step (docs/design/multi-project.md "The host service") and `container` the host runtime step; the ids are kept for --json readers. */
-export type StepId = 'init' | 'telegram' | 'publish' | 'harness' | 'container' | 'coordinator';
+export type StepId = 'init' | 'telegram' | 'publish' | 'container' | 'coordinator';
 /** How a step is named in the summary (the id stays in --json). */
 export const STEP_LABELS: Partial<Record<StepId, string>> = { publish: 'host service', container: 'host runtime' };
 export type StepStatus = 'done' | 'kept' | 'changed' | 'skipped' | 'failed' | 'deferred' | 'planned';
@@ -296,15 +294,6 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const ownerBefore = await owner();
   step(await publishStep({ interactive, io, remoteUrl: project.remoteUrl, publisher: opts.publisher ?? realPublisher(opts), inRepo: cmds.inRepo }));
 
-  // ---------------------------------------------------------------- 5b. agents (harnesses; agent-runtimes D8)
-  if (interactive && !hostRuntime && !opts.configFile) say('\n== Agents ==');
-  const h = await harnessStep({
-    io: interactive && !opts.configFile ? io! : null, config, project, local, setLocal, hostRuntime,
-    codexKeyStored: !!refs.codex, inRepo: cmds.inRepo, setupCmd: cmds.setup,
-    storeCodexKey: async (token) => backendLabel((await provisionCodexKey({ projectId, token, repoPath: project.repoPath, runner: opts.runner })).backend),
-  });
-  step({ id: 'harness', ...h });
-
   // ---------------------------------------------------------------- record choices, regenerate derived files
   // The owner id stored by the publishing step is part of the project files too: regenerate now, so a rerun has nothing to apply.
   if (changed.length || await owner() !== ownerBefore) {
@@ -418,11 +407,10 @@ function dryRunResult(init: InitResult, steps: SetupStep[], rerun: boolean, loca
     };
   }
   const would = (id: StepId, detail: string) => steps.push({ id, status: 'planned', detail });
-  // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
+  // The host runtime (as the real run, runSetup): no Telegram step, no container; the coordinator runs in the terminal.
   if (topic) would('telegram', 'would create the project\'s Telegram topic');
   else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
   would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
-  would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
   would('container', 'would prepare the host runtime (agents run as your macOS user, in worktrees of this repository)');
   would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   return {

@@ -1,13 +1,11 @@
-// How the dispatcher starts a worker (docs/design/autonomy.md Decision 1). Two kinds, as `work next` reports them:
+// How the dispatcher starts a worker (docs/design/autonomy.md Decision 1): `claude -p --agent minions:<role>` in the
+// lease worktree, headless, with the task-96 credential in a fresh per-lease CLAUDE_CONFIG_DIR, no channel
+// (--strict-mcp-config, Telegram off), the coordinator's permission mode and settings (its allow list and, on the host
+// runtime, its sandbox: exactly what a subagent had), and a plugin generated from the *current* config so role, prompt,
+// model and tool changes apply to the next stage. The worker env carries MINIONS_WORKER_LEASE / MINIONS_WORKER_ROLE,
+// which the hooks treat as "a worker".
 //
-// - a Claude role: `claude -p --agent minions:<role>` in the lease worktree, headless, with the task-96 credential in
-//   a fresh per-lease CLAUDE_CONFIG_DIR, no channel (--strict-mcp-config, Telegram off), the coordinator's permission
-//   mode and settings (its allow list and, on the host runtime, its sandbox: exactly what a subagent had), and a
-//   plugin generated from the *current* config so role, prompt, model and tool changes apply to the next stage.
-//   The worker env carries MINIONS_WORKER_LEASE / MINIONS_WORKER_ROLE, which the hooks treat as "a worker".
-// - a process-harness role: `minions work run <leaseId> --json`, the existing runner (it submits by proxy).
-//
-// Both run under runner/supervise.ts: own process group, wall-clock limit, drain grace, stop when the lease ends.
+// It runs under runner/supervise.ts: own process group, wall-clock limit, drain grace, stop when the lease ends.
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, readdir, readFile, rm, stat } from 'node:fs/promises';
@@ -34,7 +32,7 @@ import { SESSION_ENV_ALLOW, SESSION_ENV_ALLOW_PREFIXES } from './sessions.js';
 /** Plugin dirs kept under <state>/run/dispatch/plugin (one per config the dispatcher has run workers with). */
 const KEEP_PLUGINS = 4;
 
-export interface WorkerCommand { argv: string[]; cwd: string; env: Record<string, string>; stdin: string; kind: 'claude' | 'run' }
+export interface WorkerCommand { argv: string[]; cwd: string; env: Record<string, string>; stdin: string }
 
 export interface WorkerLaunchDeps {
   paths: RuntimePaths;
@@ -48,7 +46,6 @@ export interface WorkerLaunchDeps {
   pluginDir?(cfg: MinionsConfig): Promise<string>;
   /** Default: `claude` on PATH. */
   claudeBin?: string;
-  minionsBin?: string;
 }
 
 /** The project's role prompt dir for shared installs (`.minions/` in the agents' clone), when present. */
@@ -108,17 +105,6 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   const env = deps.env ?? process.env;
   const { stage, claim, cfg } = i;
   if (!claim.worktree) throw new MinionsError('PRECONDITION', `Lease ${claim.leaseId} has no worktree.`);
-  if (stage.launch.kind === 'run') {
-    if (Object.keys(roleSecrets(deps.paths, claim.role)).length) {
-      throw new MinionsError('PRECONDITION', `${claim.role} runs on a process harness, which does not receive owner secrets yet.`, `Run the role on claude, or ask the owner to revoke its secrets (\`minions secrets revoke <NAME> --role ${claim.role}\`).`);
-    }
-    const bin = deps.minionsBin ?? await resolveOnPath('minions', env.PATH);
-    if (!bin) throw new MinionsError('PRECONDITION', '`minions` is not on PATH.');
-    // The runner builds its own isolated environment and submits by proxy.
-    const runEnv: Record<string, string> = {};
-    for (const [k, v] of Object.entries(env)) if (v !== undefined && !k.startsWith('TELEGRAM_')) runEnv[k] = v;
-    return { kind: 'run', argv: [bin, 'work', 'run', claim.leaseId, '--json'], cwd: deps.paths.repo, env: runEnv, stdin: '' };
-  }
   const onHost = deps.hostRuntime ?? runtimeMode(env) === 'host-runtime';
   const method = deps.method ?? runtimeAuthMethod(env);
   const mode = effectivePermissionMode(cfg, deps.permissionModes);
@@ -165,7 +151,7 @@ export async function buildWorkerCommand(i: LaunchInput, deps: WorkerLaunchDeps)
   // granted secret without a value refuses the launch. minions' own variables win over both.
   const secrets = roleSecrets(deps.paths, claim.role);
   return {
-    kind: 'claude', argv: [bin, ...args], cwd: claim.worktree,
+    argv: [bin, ...args], cwd: claim.worktree,
     env: { ...(cfg.env ?? {}), ...secrets, ...workerEnv(env, configDir, plan.cred, { leaseId: claim.leaseId, role: claim.role, tmp: deps.paths.tmp, ...(claim.scratchDir ? { scratchDir: claim.scratchDir } : {}) }) },
     stdin: workerPrompt(claim, i.correction),
   };
@@ -241,7 +227,7 @@ export function launchWorker(db: RuntimeDb, deps: WorkerLaunchDeps & { log?: (l:
       const log = summarizeWorkerLog(await readFile(logFile, 'utf8').catch(() => ''));
       const values = await knownSecretValues(deps.paths).catch(() => [] as string[]);
       return {
-        code: o.code, signal: o.signal, stopped: o.stopped, tokens: cmd.kind === 'claude' ? log.tokens : null, model: log.model,
+        code: o.code, signal: o.signal, stopped: o.stopped, tokens: log.tokens, model: log.model,
         sessionId: log.sessionId ?? i.correction?.resume ?? null, stderrTail: exitTail(o.stderrTail, log.tail, values), spawnError: o.spawnError,
       };
     });

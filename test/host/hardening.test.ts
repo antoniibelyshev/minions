@@ -387,11 +387,11 @@ describe('Keychain avoidance (H3)', () => {
     };
     return { runner, calls };
   }
-  const TOKEN = 'sk-proj-' + 'A'.repeat(40);
+  const TOKEN = 'sk-ant-oat01-' + 'A'.repeat(40);
 
   it('selectStore uses the file store while any project uses the host runtime', async () => {
     const { runner } = fakeSecurity(new Map());
-    const kind = Cred.CODEX_CREDENTIAL;
+    const kind = Cred.CLAUDE_HEADLESS_CREDENTIAL;
     expect((await Cred.selectStore({ kind, runner, platform: 'darwin', env: {} })).backend).toBe('keychain');
     await hostProject();
     expect((await Cred.selectStore({ kind, runner, platform: 'darwin', env: {} })).backend).toBe('file');
@@ -408,15 +408,15 @@ describe('Keychain avoidance (H3)', () => {
     const pj = JSON.parse(readFileSync(projectPaths(otherId).projectJson, 'utf8'));
     delete pj.runtime;
     writeFileSync(projectPaths(otherId).projectJson, JSON.stringify(pj, null, 2) + '\n');
-    await Cred.provisionCodexKey({ projectId: otherId, token: TOKEN, repoPath: other, runner, platform: 'darwin', env: {} });
-    expect((await Cred.loadCredentialRefs(otherId)).codex?.backend).toBe('keychain');
+    await Cred.provisionClaudeHeadlessToken({ projectId: otherId, token: TOKEN, repoPath: other, runner, platform: 'darwin', env: {} });
+    expect((await Cred.loadCredentialRefs(otherId)).claude?.backend).toBe('keychain');
     const { project } = await hostProject();
     const prep = await prepareHostRuntime(project, { target: { node: process.execPath, cli: '/x' }, runner });
-    expect(prep.movedToFileStore).toEqual([{ projectId: otherId, kind: 'codex' }]);
-    expect((await Cred.loadCredentialRefs(otherId)).codex?.backend).toBe('file');
+    expect(prep.movedToFileStore).toEqual([{ projectId: otherId, kind: 'claude' }]);
+    expect((await Cred.loadCredentialRefs(otherId)).claude?.backend).toBe('file');
     expect(items.size).toBe(0);
-    expect(await Cred.readCodexKey(otherId, runner)).toBe(TOKEN);
-    expect(lstatSync(new Cred.FileStore(Cred.CODEX_CREDENTIAL).path(otherId)).mode & 0o777).toBe(0o600);
+    expect(await Cred.readToken(otherId, Cred.CLAUDE_HEADLESS_CREDENTIAL, runner)).toBe(TOKEN);
+    expect(lstatSync(new Cred.FileStore(Cred.CLAUDE_HEADLESS_CREDENTIAL).path(otherId)).mode & 0o777).toBe(0o600);
     expect(projectPaths(otherId).dir).toBeTruthy();
   });
 });

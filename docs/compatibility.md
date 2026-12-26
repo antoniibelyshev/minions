@@ -46,8 +46,7 @@ worked only through the removed Docker runtime, as a preview with no live run re
   permission rules only, network outside the allowlist prompts rather than being blocked, and there
   are no CPU/memory/process limits. Engineer, tester and reviewer share one runtime: per-lease read
   fences and value masking hold only while the sandbox is on.
-- **Codex workers** cannot run: their `minions-sandbox` isolation helper was built only into the
-  removed Docker image ([guide: Other agents](guide.md#other-agents-openai-codex)).
+- **Workers run on Claude Code only.** The Codex choices were removed ([record](design/smaller-minions.md#removals-round-2)).
 - **Uncommitted, untracked and ignored files** of your checkout never reach the agents' worktrees; tracked files that
   hold secrets do.
 - **Downgrade**: an older build's strict config schema rejects keys added after it (for example

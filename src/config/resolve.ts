@@ -1,7 +1,7 @@
 import { MinionsError, invalidConfig, zodIssues, type ConfigIssue } from '../core/errors.js';
 import { CAPABILITIES, can, ruleEffects, stricter, strictness } from './capabilities.js';
 import { autoMergeConfigReasons } from './delivery.js';
-import { ENGINEER_ROLE, harnessConfigIssues, registeredRoleNames, roleConfigIssues, roleLimit } from './roles.js';
+import { ENGINEER_ROLE, registeredRoleNames, roleConfigIssues, roleLimit } from './roles.js';
 import { workflowConfigIssues } from './workflows.js';
 import { MinionsConfigSchema, CapabilityRuleSchema, type Capability, type CapabilityRule, type MinionsConfig } from './schema.js';
 
@@ -36,8 +36,6 @@ function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
   if (c.models.coordinator !== undefined && !c.models.allowed.includes(c.models.coordinator)) issues.push({ path: 'models.coordinator', message: `"${c.models.coordinator}" is not in models.allowed [${c.models.allowed.join(', ')}]` });
   // roles, role references in capability sub-rules, execution.maxByRole / maxEngineers (incl. <= maxActiveTasks).
   issues.push(...roleConfigIssues(c));
-  // harnesses blocks, roles.<r>.harness and the phase rules (docs/design/agent-runtimes.md D8, D9).
-  issues.push(...harnessConfigIssues(c));
   // workflows (D5 invariants 1-2, stage model hints) and roles.<r>.repairTo.
   issues.push(...workflowConfigIssues(c));
   return issues;
@@ -46,7 +44,8 @@ function crossFieldIssues(c: MinionsConfig): ConfigIssue[] {
 /**
  * Settings keys removed from the schema (docs/design/smaller-minions.md, "Removals (package 2)"): dotted paths that a
  * loaded config may still hold (written by an earlier minions or its setup). They are dropped before the strict parse,
- * so such a config still loads; nothing is renamed or remapped. A write of one is refused as an unknown key.
+ * so such a config still loads; nothing is renamed or remapped. A write of one is refused as an unknown key. A `*`
+ * segment stands for any one name.
  */
 export const REMOVED_KEYS: readonly string[] = [
   'permissionMode',
@@ -59,7 +58,9 @@ export const REMOVED_KEYS: readonly string[] = [
   // The whole section (Docker settings, docs/design/host-only-runtime.md F-3); a layer that holds it gets one warning.
   'container',
   'execution.oneActiveStagePerTask',
-  'harnesses.junie',
+  // Every worker runs on Claude Code (R2); `*` = any role, so the `codex-reviewer` that setup wrote is covered.
+  'harnesses',
+  'roles.*.harness',
   // Sessions are always on (task-152.1); the routine never restarts a claude to wake it (task-152.3).
   'coordinator.sessions.enabled',
   'routine.minWakeGapMinutes',
@@ -97,13 +98,17 @@ export const REMOVED_KEYS: readonly string[] = [
 ];
 
 /** Whether `key` (dotted) is a removed key or lies below one. */
-export const isRemovedKey = (key: string) => REMOVED_KEYS.some((k) => key === k || key.startsWith(k + '.'));
+export const isRemovedKey = (key: string) => {
+  const segs = key.split('.');
+  return REMOVED_KEYS.some((k) => k.split('.').every((s, i) => s === segs[i] || (s === '*' && segs[i] !== undefined)));
+};
 
 /**
  * Deletes the dotted path `segs` from `obj`. A key may hold dots itself (capability names such as `pr.merge`), so every
  * split of the path is tried: `capabilities.pr.merge` removes `capabilities["pr.merge"]` (and `capabilities.pr.merge`).
  */
 function dropPath(obj: Obj, segs: string[]): void {
+  if (segs[0] === '*') { for (const v of Object.values(obj)) if (isObj(v)) dropPath(v, segs.slice(1)); return; }
   for (let i = 1; i <= segs.length; i++) {
     const k = segs.slice(0, i).join('.');
     if (i === segs.length) delete obj[k];

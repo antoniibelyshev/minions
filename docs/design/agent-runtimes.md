@@ -2,6 +2,11 @@
 
 > **Docker removed (2026-11-29):** the container parts of this design are gone; see [autonomy.md, Removed designs](autonomy.md#removed-designs).
 
+> **Codex choices removed (2026-12-26, task-324.5):** every worker runs on Claude Code. The setup question, the
+> `harnesses.*` and `roles.<r>.harness` settings, `auth codex`, `work run`, `work probe` and the doctor checks are gone
+> ([smaller-minions.md](smaller-minions.md#removals-round-2), R2), so nothing below can be turned on. The rest of this
+> document only explains the unreachable runner code (`src/runtime/runner`, `src/runtime/sandbox`) until R1 removes it.
+
 Status: design (task-14.1). No harness integration code exists yet; implementation is split into the child tasks at
 the end. Parent: task-14 (non-Claude harnesses). Builds on task-9 (`minions work brief|submit`) and task-33 (role
 registry, contract variants, workflows; [roles-and-workflows.md](roles-and-workflows.md)).
@@ -480,8 +485,7 @@ phase 1.
 
   They use the same entry (host prompt or stdin, never argv), the same stores (Keychain, Secret Service, 0600 file),
   the same reference in `credentials.json`, the same copy into `secrets/` and the same removal on `minions down`.
-  Commands: `minions auth codex` and `minions auth junie` are subcommands of the existing advanced `auth` command,
-  and `minions setup` asks for them (D8).
+  The commands that stored them are gone; `minions auth remove codex` deletes a stored key.
 - In the container, only the runner reads the file (it runs outside L1). It passes the key to the harness via env:
   `CODEX_API_KEY` for `codex exec`, which Codex documents for exactly this use [C-noninteractive], [C-env];
   `JUNIE_API_KEY` for Junie [J-env]. The worker sandbox cannot read the secrets dir.
@@ -494,7 +498,7 @@ phase 1.
   domain (Claude workers, the coordinator, a `docker exec` shell), and the commands Codex itself spawns (same
   domain): `shell_environment_policy` keeps the key out of their own environment, not out of their reach. Only
   other process workers' domains are kept out (Landlock's ptrace scoping, D4). Accepted risk, the same class as the
-  secrets mount: use a dedicated OpenAI project key with a usage limit (`minions auth codex` says so), and rotate it
+  secrets mount: use a dedicated OpenAI project key with a usage limit, and rotate it
   if a worker may have leaked it. The runner masks the key, and every `redact()` shape, in the result it submits.
 - **Not in phase 1:** login-based auth.
   - Codex "Sign in with ChatGPT" keeps refreshable tokens in `$CODEX_HOME/auth.json` and has to refresh them in
@@ -677,76 +681,8 @@ member of it (shown live against the previous build: nice 0 → 7, IO class idle
 
 ### D8. Config shape, schema impact, CLI surface
 
-```jsonc
-"harnesses": {
-  "default": "claude",                    // harness for every worker role without its own; "claude" | "codex" | "junie"
-  "codex": {
-    "models": { "default": "gpt-6.1-sol", "allowed": ["gpt-6.1-sol"] },   // harness-native ids; owner-chosen
-    "effort": "high",                     // optional
-    "timeoutMinutes": 60                  // wall clock per attempt (D3.6)
-  },
-  "junie": {
-    "models": { "default": "sonnet", "allowed": ["sonnet", "opus", "gpt"] },   // Junie aliases [J-models]
-    "timeoutMinutes": 60
-  },
-  "network": { "tcpConnectPorts": [443] }   // optional; Landlock TCP connect allowlist for every process worker (D4)
-},
-"roles": {
-  "engineer": { "harness": "codex", "model": "gpt-6.1-sol" }   // optional per-role override (roles-and-workflows D9 override fields gain `harness`)
-}
-```
-
-- **Schema.** New optional top-level `harnesses` (strict). `roles.<r>.harness` is optional on built-ins and project
-  roles. `roles.<r>.model` and workflow stage `model` hints are validated against the **role's harness**:
-  `models.allowed` for `claude` (unchanged), `harnesses.<id>.models.allowed` otherwise. Cross-field checks go in
-  `validateConfig`:
-  - a referenced harness must have a `harnesses.<id>` block;
-  - phase rules (D9) restrict which contracts may use a process harness;
-  - `coordinator` can't be assigned a harness;
-  - `models.selection: "fixed"` means `harnesses.<id>.models.default` for that harness;
-  - `harnesses.network.tcpConnectPorts` holds ports 1 to 65535 and is never empty (443 is needed by the harness
-    itself).
-
-  Two mapping rules (they fit roles-and-workflows D3, D8 and D9; `harness` is a new D9 override field, and built-ins
-  change only by a host edit or a setup answer):
-  - **`engineer-deep` on a process harness** uses the same harness and the same model as `engineer`. It differs
-    only in effort, as it does for Claude: `engineerDeepEffort()` (`roles.engineer.deepEffort` >
-    `effortByRole.engineerDeep` > one level above the engineer's) is mapped onto the harness's effort scale. For
-    Codex that is `model_reasoning_effort`; for Junie it is `--effort low|medium|high`, clamped to `high`. When a
-    harness has no effort control (`capabilities().effort === false`), `-deep` runs like the base role, and
-    `work next` says so in its `launch` entry. The same applies to project roles with `deepVariant`.
-    `execution.maxByRole.engineer` counts both variants, whatever the harness.
-  - **Workflow stage `model` hints cannot name a harness.** The harness is per role. A hint is a model id validated
-    against the stage role's harness, so a Codex model hint on a Claude-harness role is a config error. A stage
-    that should run on another harness uses a project role with its own `harness`, for example `codex-reviewer`
-    (D9).
-
-  Existing configs validate unchanged, and without `harnesses` everything is `claude`. The JSON schema in `schema/`
-  is regenerated. The harness version pin is **not** project config. It is a build argument of the image (like
-  `CLAUDE_CODE_VERSION`), so it lives in `docker/Dockerfile` and the image fingerprint.
-- **Brief and `work next`.** The brief gets `harness`. `work next` entries get `harness` and `launch`:
-  `{"kind": "agent", "agentType", "agentModel"}` or `{"kind": "run", "command": "minions work run <leaseId> --json"}`
-  after claim. The orchestrate skill and `coordinator.md` say: process harness → claim, then run the command with
-  Bash `run_in_background`, then record when it exits. `suggestedModel` uses the role harness's tiers. There is no
-  tier ranking for non-Claude models, so the role or harness default is used.
-- **Policy.** A harness change is a config change on the host, the same as a role change. `.minions/**` is
-  sensitive, and the runtime only sees the host-resolved config. The coordinator can propose it through the
-  existing `config roles propose` flow (a proposal may set `harness` on a project role; changes to built-ins stay a
-  host edit or a setup answer).
-- **CLI surface** ([cli-surface.md](cli-surface.md)): no new top-level command.
-  - `minions setup` gets one question: "Which agent should do the work?" The answers are Claude Code
-    (recommended), OpenAI Codex CLI and JetBrains Junie, plus an "Other / later" choice. A non-Claude answer
-    asks for that harness's key (`auth codex|junie`) and writes `harnesses.default`.
-  - `minions settings` gets the `harnesses.default` and `roles.<r>.harness` items.
-  - The new subcommands are `auth codex|junie` (advanced) and `work run` (internal).
-  - The image is rebuilt with the harness installed only when a harness is configured, which `minions start`
-    detects through the fingerprint.
-
-**"Authorize one harness for the whole squad"** is the default setup flow: one question, one credential,
-`harnesses.default: <id>`. In phase 1 it applies only to the roles the chosen phase 1 option allows (D9). Setup says
-so plainly (option a: "engineers will use Codex, one at a time; testing, review and coordination stay on Claude
-Code until a later version") and still needs Claude credentials for the rest. Per-role mixing is a settings or
-config edit, not a setup question.
+Removed (task-324.5). The config schema has no harness key; an old config that still holds `harnesses` or
+`roles.<r>.harness` loads without them (`REMOVED_KEYS` in `src/config/resolve.ts`), and its roles run on Claude Code.
 
 ### D9. Phase plan
 
@@ -862,46 +798,6 @@ Explicitly, for every phase before 3:
 5. Anything for the owner goes into the WorkerResult `findings`, which the coordinator reads and relays. This is the
    same rule as for Claude workers.
 
-### Addendum: child task 1 implementation decisions (task-14.2)
-
-The owner chose phase 1 option (b). The config, registry and plumbing are in `src/config/harnesses.ts` (registry,
-phase rules, effort scales), `src/config/roles.ts` (`RoleDef.harness`, `harnessConfigIssues`, `harnessRoleEffort`)
-and `src/config/launch.ts` (the `launch` entry). Decisions made while building it:
-
-- **Phase rules are data selected by `CURRENT_PHASE`** (`1b` now; `1a` and `2` are defined). `1a` allows producer
-  roles (built-in and project) and keeps the project-gate allowance of `1b`, so a `codex-reviewer` pilot config stays
-  valid after the switch. Both phase 1 rules carry `processProducerCap: 1`; claim (inside the lease transaction) and
-  `work next` (`waitingOn: "harness-capacity"`) enforce it. Claim also refuses a role whose process harness the
-  phase does not allow, for a config that skipped `validateConfig`.
-- **`harnesses.default` applies only where the phase allows it.** Other roles stay on `claude` without an error, as
-  D8 describes for "authorize one harness for the whole squad". An explicit `roles.<r>.harness` that the phase does
-  not allow is a config error.
-- **Effort stays on the minions scale in config** (`roles.<r>.effort`, `harnesses.<id>.effort`) and is mapped at
-  launch. For a process role the precedence is `roles.<r>.effort` > `models.effortByRole.<r>` >
-  `harnesses.<id>.effort` > `models.effort`. `-deep` follows `engineerDeepEffort` / `deepVariantEffort` on that precedence. Codex `max`
-  clamps to `xhigh` and Junie clamps to `high`.
-- **The brief** gets `harness` for every role. For a process role, `model` is the stage hint, then the role model,
-  then `harnesses.<id>.models.default` (always the default with `selection: "fixed"`). `allowedModels` is that
-  harness's list and `effort` is the mapped base effort. Claude briefs are unchanged.
-- **`work next`** keeps `agentType` / `agentModel` and adds `harness` and `launch`. `launch.kind: "run"` carries
-  `command: "minions work run <leaseId> --json"` (a template: the coordinator substitutes the claimed lease),
-  `harness`, `model`, the mapped `effort` and `deep`. How `deep` reaches the runner is left to the runner task.
-- **Claude-side guards:** the plugin generator emits no agent file for a project role on a process harness. The
-  pre-agent hook denies `minions:<role>[-deep]` for any role on a process harness, so a Claude subagent cannot stand
-  in for it.
-- **Hardening (task-14.11, review follow-ups):**
-  - A gate role on a process harness must be read-only. Whether its own `harness` or `harnesses.default` put it
-    there, `validateConfig` refuses `worktree: "branch"`, `edits` other than `none` and `commits: true`
-    (`roles.<r>.worktree|edits|commits`). Config validation has no warning channel, so `work next` carries a
-    `warnings` list (absent when empty) naming every gate that `harnesses.default` moved onto a process harness.
-  - Each lease records the harness it was claimed on (`leases.harness`, schema 7). The phase 1 producer cap counts
-    active leases by that value, not by the current config. Leases from before schema 7 (NULL) count as `claude`.
-    A lease whose role is no longer configured counts as a producer, so the cap errs on the safe side.
-  - In `work next`, a process role without its `harnesses.<id>` block (a config that skipped validation) makes only
-    its own entry `stuck`, with the reason. The other entries are listed as usual.
-- **Not here:** the `fake` harness (registered with the runner, child task 3), the host-runtime refusal (the runner
-  enforces it), setup and settings items, and `harness` in role proposals (child task 6).
-
 ## Evaluation: OpenAI Codex CLI
 
 Sources accessed 2026-10-23. `developers.openai.com/codex/*` now redirects to `learn.chatgpt.com/docs/*`; the
@@ -937,51 +833,6 @@ child task 4 addendum below; U-C8 still needs the opt-in live run):
   cache)?
 - U-C9: Terms for unattended, multi-agent use under a ChatGPT plan. Not needed in phase 1 (API key only); not
   reviewed by counsel.
-
-## Evaluation: JetBrains Junie CLI
-
-Sources accessed 2026-10-23 (pages dated 22 October 2026). `www.jetbrains.com/help/junie/*` canonical URLs serve
-from `junie.jetbrains.com/docs/*`.
-
-| Topic | Finding | Source |
-| - | - | - |
-| CLI / headless | `junie` binary for Linux, macOS and Windows. Headless mode: `junie [--auth …] "<task>"`, also `--task` / `JUNIE_TASK`, piped input with `--input-format text|json`, output `--output-format text|json|json-stream`, `--json-output-file`. The headless page labels the CLI as EAP. | [J-cli], [J-headless], [J-params] |
-| Project trust | Interactive runs ask for trust. Non-interactive runs are **always trusted** and load the project's Junie config (MCP servers, agents, skills, guidelines) without asking. Hooks from the project `config.json` are ignored by default. `--config-default-locations false`, `--mcp-default-locations false`, etc. disable default sources. | [J-headless], [J-config], [J-params] |
-| Approval / tools | Approvals for terminal commands, edits outside the project and MCP tools; Action Allowlist `~/.junie/allowlist.json` (`fileEditing`, `executables`, `mcpTools`, `readOutsideProject`, `readSecretFile`; `allow` / `ask`); brave mode Off/Auto/On (`--brave` is interactive only); plan mode is read-only analysis. | [J-cli], [J-allowlist], [J-params] |
-| Sandbox | EAP sandbox mode (`--sandbox`): srt, bubblewrap, `socat`, ripgrep. It writes only to the project, its git dir, temp and tool caches; reads are unrestricted except `~/.ssh`; the network is unrestricted by default. Not hardened isolation, and hooks/MCP are not isolated. "Containers … may still require an administrator's help." | [J-cli], [J-eap] |
-| Hooks | EAP: `SessionStart`, `UserPromptSubmit`, `PreToolUse` (allow/ask/block/deny, exit 2 blocks), `Stop`, `StopFailure`, `SessionEnd`, `PermissionRequest`. Other non-zero exits let the tool proceed. | [J-hooks] |
-| Model / effort / limits | `--model` / `JUNIE_MODEL` (aliases such as `sonnet`, `opus`, `gpt`, `gemini-pro`; mapping set by JetBrains and may change), `--effort` (requires a model), `--provider` for BYOK, `--max-steps` per task. Junie also calls a helper model from the same provider for internal tasks. | [J-models], [J-params] |
-| Auth | JetBrains Account (browser login), Junie API key (`JUNIE_API_KEY`, usage-based, from junie.jetbrains.com/cli), BYOK provider keys (`JUNIE_OPENAI_API_KEY`, `JUNIE_ANTHROPIC_API_KEY`, …; `byok` in `config.json`), custom endpoints (LiteLLM etc.). Plaintext fallback `secure_credentials.json`. `JUNIE_HOME` overrides `~/.junie`. | [J-cli], [J-env], [J-byok], [J-config] |
-| Install / pin | `curl -fsSL https://junie.jetbrains.com/install.sh \| bash` (managed launcher in `~/.local/bin`, channels release/eap/nightly/experimental). `--use-version=<build>`, `--skip-update-check`, `auto-update: false`; "direct binary or JAR runs" exist. | [J-cli], [J-params], [J-config], [J-eap] |
-| Licensing / terms | Proprietary. The EAP is under the Junie EAP Terms of Service; GA is under the JetBrains AI Terms of Use. Inputs and selected project data are sent to JetBrains and its AI providers. | [J-eap], [J-terms] |
-
-**Junie unknowns:**
-
-- U-J1: A pinned, checksummed, non-interactive install artifact for a read-only image. The install script installs
-  a self-updating launcher into `~/.local/bin`, which is tmpfs in our container. Whether JetBrains publishes
-  versioned download URLs with checksums for the binary or JAR is not documented on the pages read. Phase 1 for
-  Junie depends on this.
-- U-J2: What headless mode does with an action that needs approval (`ask`): auto-deny, hang or proceed. It is not
-  documented. The planned mitigations are a per-lease allowlist with `defaultBehavior: "allow"` (L1 is the
-  boundary) and the runner timeout.
-- U-J3: Whether the task can come from stdin without `--input-format json` and a documented JSON shape. Otherwise
-  it goes through `JUNIE_TASK` env, which keeps it out of `ps`.
-- U-J4: The layout of `--output-format json` / `json-stream` and of `events.jsonl`, in particular token usage and
-  the final message.
-- U-J5: Exit codes, SIGTERM behaviour, and whether `--max-steps` ends with a distinguishable status.
-- U-J6: Whether headless needs a writable path outside `JUNIE_HOME` (e.g. the launcher's restart handoff in
-  `$TMPDIR` is fine; anything in `~/.local`?).
-- U-J7: Whether Junie headless (non-EAP) is GA. The headless page says EAP while the quickstart does not, and the
-  terms differ by channel. Unattended multi-agent use under a JetBrains subscription vs. a Junie API key is not
-  reviewed by counsel.
-- U-J8: Whether a Junie API key is scoped (per project, revocable) and how it is rotated.
-- U-J9: Behaviour under Landlock (JVM or native runtime paths, `/proc`, `strace` use). Sandbox monitoring is not
-  used.
-- U-J10: Whether the existing JetBrains Central preset (`src/host/auth.ts`, `jbcentral`) can serve Junie too. It is
-  not assumed.
-
-Because of U-J1 and U-J2, **Codex is the first adapter**. Junie follows in phase 1 once U-J1 is resolved; if it is
-not, Junie is deferred with a clear `status --check` message.
 
 ## General unknowns and risks
 
@@ -1281,55 +1132,6 @@ pin. The source fingerprint already covers the Dockerfile, so the change rebuild
 (shasum `82693f5ef4b08b724dc1370f1622bc752e5d1bf4`); native optional dependencies linux-x64
 `sha512-XLAoaWsGOT2khzl+P4FYDPTkzAr9W0VFXFaVkqlFdkM0soa1gH/4S0wSD57Ek3HHwkirAEGz2/Mwehseh+l5Mg==`, linux-arm64
 `sha512-LL5iTQjyDL4YRX44EWqhIfEQ5uGnmgxkQBJSxjZSeJ8L1Og83pdlzUJW/PRJ76oaVwOVgh6HXwuPEiBNEHU4lg==`.
-
-### Addendum: child task 6 implementation decisions (task-14.7)
-
-Setup, settings and coordinator guidance. Code: `src/host/harness-setup.ts` (the setup step), `src/host/settings.ts`
-(the Agents items), `processDispatchGuidance` / `processRunGuidance` in `src/plugin/generate.ts`. Tests:
-`test/host/setup-harness.test.ts`, `test/host/settings-harness.test.ts`, `test/plugin/process-harness-guidance.test.ts`.
-
-- **Setup question.** "Which agent should do the work?" with `claude/codex/junie/later`, asked after Telegram and
-  before the container (step id `harness`). It is not asked with `--yes`, with `--config`, or in the host runtime (which
-  refuses process harnesses). The answer defaults to the current `harnesses.default`. Junie has no adapter yet, so
-  that answer keeps Claude Code and says so. Before the answer, setup states what the choice covers in this phase,
-  and that Claude credentials are still needed.
-- **Codex in phase 1 (b) wires the pilot.** Choosing Codex stores the OpenAI key (hidden prompt, `provisionCodexKey`),
-  asks for the model (offered default: the existing `harnesses.codex.models.default`, else `gpt-6.1-sol`, the id of
-  the D8 example; it is only checked as a model id), and records `harnesses.default: "codex"`, `harnesses.codex.models`,
-  the `codex-reviewer` role (gate, `harness: codex`, inline prompt, read-only by the gate defaults) and its stage after
-  the last `reviewer` stage of the workflow the owner picks (default `default`; at the end when the workflow has no
-  reviewer). An existing `codex-reviewer` gate is kept as configured; a non-gate role of that name is refused. Picking
-  an unconfigured `default` writes the derived stages out, so `verification.testerRequired` / `reviewerRequired` no
-  longer reshape it; the step says so. Under phase `1a` or `2` only `harnesses.default` and the Codex block are
-  written (no pilot).
-- **Where it is written.** The host-only `config.local.json`, like every setup integration choice. The whole planned
-  layer is validated with the full config rules first; a refusal (for example another project gate with edits, which
-  `harnesses.default` would move onto Codex) records nothing. A key stored earlier in the same step stays stored and
-  the step names it. Other gates that `harnesses.default` moves are listed as a warning.
-- **Settings.** A new `Agents` group, placed last so the menu numbers of the existing items do not move:
-  `harnesses.default`, `secrets.codex` (provisioned / missing; the menu runs `minions auth codex`) and one
-  `roles.<role>.harness` item per worker role of the current config (built-ins and project roles). Role items are
-  resolved from the key pattern, not from the static list, because the roles come from the config; `planSetting`
-  refuses an unknown role and the coordinator. All are `restart` and host-owned (the classification of `roles` and
-  `harnesses`), apply `prompt` (the plugin and prompts change). A move onto a process harness counts as loosening. The
-  phase rule stays in `validateConfig`, so `roles.engineer.harness codex` fails with the phase message before any
-  write. There is no settings item for `harnesses.<id>.models`: setup writes it, and the validation error for a
-  missing block names it.
-- **Coordinator guidance is conditional.** The `launch.kind: "run"` text in `coordinator.md` (dispatch flow) and the
-  orchestrate skill (step 4, "Process-harness stages") is rendered only when a role resolves to a process harness, so
-  Claude-only prompts are unchanged. It says: claim, run `launch.command` with the lease through Bash
-  `run_in_background` from the repository, no Agent call and no notes, wait for the notification, record with
-  `--submitted` and **without `--usage`** (the runner's usage event has the same `lease:<id>` key, so a coordinator
-  figure would replace it), report violations to the owner, release on a gate refusal, and for an invalid result
-  release and claim again instead of a correction (there is no live worker). A run is stopped only through
-  `work release`.
-- **Install.** The Dockerfile is unchanged (owner approval pending, see the task-14.6 addendum). Setup, README and
-  `docs/cli.md` say the `codex` CLI must be installed in the runtime image; without it a run ends with a synthesized
-  `blocked` result. Superseded by task-14.15: the image now ships `@openai/codex@0.164.0` (`ARG CODEX_VERSION`,
-  `ENV MINIONS_CODEX_VERSION`), and setup, README and `docs/cli.md` say so; a missing or mismatched binary still ends
-  a run with a synthesized `blocked` result.
-- **Role proposals** already accept `harness` on a project role (task-14.2 plumbing; covered by
-  `test/runtime/harness-runtime.test.ts`); nothing changed there.
 
 ## Child tasks
 
