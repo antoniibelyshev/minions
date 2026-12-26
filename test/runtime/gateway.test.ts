@@ -3,18 +3,16 @@
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { Task, TaskStatus } from '../../src/backlog/types.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { hostHardeningFromEnv, isGatewayLaunch } from '../../src/runtime/coordinator.js';
-import { BUDGET_USAGE, DASHBOARD_USAGE, deliverDue, formatSessionsIndex, GATEWAY_COMMANDS, handoverSession, parseBudgetCommand, parseDashboardCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
+import { BUDGET_USAGE, deliverDue, formatSessionsIndex, GATEWAY_COMMANDS, handoverSession, parseBudgetCommand, routeInbound, sessionsIndex, setSessionTopic, writeSessionsIndex, type GatewayDeps } from '../../src/runtime/gateway.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { GENERAL_SESSION_NOTE, THREAD_SESSION_NOTE, withSessionKey } from '../../src/runtime/router-prompt.js';
 import { buildSessionCommand, TASK_SESSION_NOTE } from '../../src/runtime/sessions.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
-import { outboundChunks } from '../../packages/telegram-channel/src/index.js';
 import { defaults, writeProjectFacts } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -270,91 +268,6 @@ describe('gateway: /budget', () => {
     expect(sent[0]!.text).toBe(`unknown cap "week". ${BUDGET_USAGE}`);
     expect(await routeInbound(d, msg('/budget day 999', { poll_id: 'p9', message_id: '712', user_id: '42' }))).not.toEqual({ command: 'budget' });
     expect(readJournal(state)).toEqual([]);
-  });
-});
-
-describe('gateway: /dashboard', () => {
-  const task = (id: number, status: TaskStatus, title = `Title of ${id}`) => ({ id: `task-${id}`, title, status }) as Task;
-  /** A finished lease per task; a higher id ended later. */
-  const lease = (id: number) => db.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, config_revision, started_at, ended_at, status)
-    VALUES (?, ?, 'engineer', 1, 'dispatcher', 1, ?, ?, 'completed')`, `lease-${id}`, `task-${id}`, at(-200 + id).toISOString(), at(-190 + id).toISOString());
-  const ask = async (text: string, tasks: Task[] | null, deps: Partial<GatewayDeps> = {}) => {
-    const { d, sent } = gateway();
-    expect(await routeInbound({ ...d, tasks: async () => tasks, ...deps }, msg(text, { message_id: '800' }))).toEqual({ command: 'dashboard' });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ kind: 'text', replyTo: 800 });
-    return sent[0]!.text;
-  };
-  /** The lines inside the reply's only fenced block. */
-  const blockLines = (text: string) => {
-    const lines = text.split('\n');
-    expect([lines[0], lines.at(-1)]).toEqual(['```', '```']);
-    const inner = lines.slice(1, -1);
-    for (const l of inner) expect(l).toMatch(/^[\x20-\x5f\x61-\x7e]{0,40}$/); // printable ASCII, no backtick
-    return inner;
-  };
-  const shown = (lines: string[]) => lines.filter((l) => /^task-\d+ /.test(l)).map((l) => l.split(' ')[0]);
-
-  it('parses the bot suffix and the recent-task count, capped at 20', () => {
-    expect(parseDashboardCommand('/dashboard')).toEqual({ recent: 5 });
-    expect(parseDashboardCommand('/dashboard 3')).toEqual({ recent: 3 });
-    expect(parseDashboardCommand(' /dashboard@minions_bot ')).toEqual({ recent: 5 });
-    expect(parseDashboardCommand('/dashboard@minions_bot 500')).toEqual({ recent: 20 });
-    expect(parseDashboardCommand('/dashboard all')).toEqual({ recent: null });
-    expect(parseDashboardCommand('/dashboards')).toBeNull();
-    expect(parseDashboardCommand('show the /dashboard')).toBeNull();
-    expect(GATEWAY_COMMANDS.map((c) => c.command)).toContain('dashboard');
-  });
-
-  it('replies in the thread with one fenced ASCII block of at most 40 columns; N sets the finished tasks; no session is opened', async () => {
-    const tasks = [task(1, 'reviewing', 'Дашборд ▶ with ```fences``` and a title well past any column'), ...[2, 3, 4, 5, 6, 7, 8].map((i) => task(i, 'done'))];
-    for (const t of tasks) lease(Number(t.id.slice(5)));
-    expect(shown(blockLines(await ask('/dashboard', tasks)))).toEqual(['task-1', 'task-8', 'task-7', 'task-6', 'task-5', 'task-4']);
-    const two = await ask('/dashboard 2', tasks);
-    expect(shown(blockLines(two))).toEqual(['task-1', 'task-8', 'task-7']);
-    expect(two).not.toContain('(cut:');
-    expect(db.all('SELECT key FROM sessions')).toEqual([]);
-  });
-
-  it('drops the oldest finished tasks, never one in flight, until the block fits one message, and says how many', async () => {
-    const title = '&<>'.repeat(20); // longer once escaped for Telegram's HTML
-    const tasks = Array.from({ length: 28 }, (_, i) => task(i + 1, i < 8 ? 'reviewing' : 'done', title));
-    for (let i = 1; i <= 28; i++) lease(i);
-    const text = await ask('/dashboard 20', tasks);
-    const lines = blockLines(text);
-    const ids = shown(lines);
-    const kept = ids.length - 8;
-    expect(kept).toBeGreaterThan(0);
-    expect(kept).toBeLessThan(20);
-    expect(ids).toEqual([8, 7, 6, 5, 4, 3, 2, 1, ...Array.from({ length: kept }, (_, i) => 28 - i)].map((i) => `task-${i}`));
-    expect(lines.at(-1)).toBe(`(cut: ${20 - kept} recent tasks not shown)`);
-    expect(lines.join('\n')).toContain(`shown: ${8 + kept} tasks`);
-    const chunks = outboundChunks(text, null, true, true);
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]!.html!.length).toBeLessThanOrEqual(4096);
-  });
-
-  it('when the tasks in flight alone are too long, all of them stay and the sender splits the block', async () => {
-    const tasks = Array.from({ length: 50 }, (_, i) => task(i + 1, i < 45 ? 'reviewing' : 'done'));
-    for (let i = 1; i <= 50; i++) lease(i);
-    const text = await ask('/dashboard', tasks);
-    const lines = blockLines(text);
-    expect(shown(lines)).toHaveLength(45);
-    expect(lines.at(-1)).toBe('(cut: 5 recent tasks not shown)');
-    for (const c of outboundChunks(text, null, true, true)) expect(c.html!.length).toBeLessThanOrEqual(4096);
-  });
-
-  it('masks secret values, also one the column would cut, and credential shapes', async () => {
-    const secret = 'plain-owner-value-longer-than-one-column-of-the-block';
-    const text = await ask('/dashboard', [task(1, 'reviewing', `Use ${secret}`), task(2, 'reviewing', 'password: hunter2')], { secretValues: async () => [secret] });
-    expect(text).toContain('Use [REDACTED]');
-    expect(text).not.toContain('plain-owner');
-    expect(text).not.toContain('hunter2');
-  });
-
-  it('answers a bad count with the usage and an unreadable backlog with a note', async () => {
-    expect(await ask('/dashboard all', [])).toBe(DASHBOARD_USAGE);
-    expect(await ask('/dashboard', null)).toBe('The dashboard is unavailable: the backlog cannot be read.');
   });
 });
 

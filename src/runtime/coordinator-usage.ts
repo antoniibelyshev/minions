@@ -1,5 +1,4 @@
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { MinionsConfig } from '../config/schema.js';
 import type { RuntimeDb } from './db.js';
 import { hookScope, scopedMetaKey, type SessionScope, type SessionScopeKind } from './session-scope.js';
@@ -193,51 +192,6 @@ export function readIncrement(state: CoordinatorSessionState, limits: ReadLimits
   } catch {
     return { advanced: false, more: false, missing: true };
   } finally { if (fd !== undefined) try { closeSync(fd); } catch { /* ignore */ } }
-}
-
-// ---------------------------------------------------------------- first call per headless session
-
-export interface SessionFirstCall {
-  /** `general`, `task:<id>` or `thread:<id>`. */
-  key: string;
-  sessionId: string;
-  /** The transcript's first timestamp (ISO). */
-  startedAt: string;
-  model: string | null;
-  first: UsageComponents;
-  total: UsageComponents;
-  /** Main-session API calls. */
-  calls: number;
-}
-
-const list = (dir: string): string[] => { try { return readdirSync(dir); } catch { return []; } };
-
-/**
- * The first API call's tokens and the totals of the headless coordinator sessions (task-290.1), read from the
- * transcripts under `<state>/run/sessions/<key>/config/projects/`: the `limit` most recently written ones, newest start
- * first. A transcript that is unreadable or has no API call is left out.
- */
-export function sessionFirstCalls(state: string, limit: number): SessionFirstCall[] {
-  const root = join(state, 'run', 'sessions');
-  const files: { key: string; name: string; path: string; mtime: number }[] = [];
-  for (const key of list(root)) {
-    const projects = join(root, key, 'config', 'projects');
-    for (const p of list(projects)) for (const name of list(join(projects, p))) {
-      if (!name.endsWith('.jsonl')) continue;
-      const path = join(projects, p, name);
-      try { files.push({ key, name, path, mtime: statSync(path).mtimeMs }); } catch { /* gone */ }
-    }
-  }
-  const out: SessionFirstCall[] = [];
-  for (const f of files.sort((a, b) => b.mtime - a.mtime).slice(0, limit)) {
-    try {
-      const text = readFileSync(f.path, 'utf8');
-      const startedAt = /"timestamp":"([^"]+)"/.exec(text)?.[1];
-      const s = foldTranscriptLines(newSessionState(f.name.slice(0, -'.jsonl'.length), f.path, new Date(f.mtime)), text);
-      if (s.first) out.push({ key: f.key, sessionId: s.sessionId, startedAt: startedAt ?? s.firstAt, model: s.model, first: s.first, total: s.components, calls: s.turns });
-    } catch { /* unreadable */ }
-  }
-  return out.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
 }
 
 // ---------------------------------------------------------------- storage

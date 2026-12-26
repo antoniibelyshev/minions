@@ -126,7 +126,7 @@ The code is `src/runtime/read-block.ts`; the file tools stay under the read bloc
     ignore the answer), paths under a Read or Edit deny rule, and the prompt that replaces the auto mode classifier after
     repeated blocks. The sandbox still limits what they reach, but the workspace and the state dir are writable in it.
     Prompts for a new network host never reach the hook, and an answer has no effect on a Monitor command.
-  - `minions status --dashboard` shows the prompts per day, answered and waiting (target: 0 waiting).
+  - Each prompt is a `read-block-prompt` event in the runtime DB, `answered` true or false (target: none false).
 - **`minions hook pre-read`** (PreToolUse, Bash) denies a relative path read after `cd` with a hint. Reviewed in
   task-315 and **narrowed** to headless sessions and workers. There nobody can be asked, so Claude Code refuses the call
   anyway and the hint tells the model what to write instead. In the terminal session the prompt is now answered, so the

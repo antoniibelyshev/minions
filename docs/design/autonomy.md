@@ -1355,10 +1355,16 @@ decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 fr
   No message to the owner. `/observe` stays for free-text reports.
 - **No new state, setting or command.** The intake backlog's own tasks decide whether a cause is filed again.
 
-## Decision 35. Smaller minions, round 2: what the owner voted to remove (owner, 2026-12-26)
+## Decision 35. Smaller minions, round 2 (owner votes, 2026-12-26)
 
-Rows of [Inventory round 2](smaller-minions.md#inventory-round-2-2026-12); its removals table has the measured lines.
+Status: **being built, one task per row** of [Inventory round 2](smaller-minions.md#inventory-round-2-2026-12); the
+measured result of each removal is under [Removals (round 2)](smaller-minions.md#removals-round-2).
 
+- **R11, dashboard: remove (built, task-324.11).** The owner's vote: remove it, finding 0003 can measure another way. Gone:
+  `minions status --dashboard` with its options, and `/dashboard` in the chat (now an ordinary message to the coordinator).
+- **Kept:** the data it read, and `status --json` unchanged. Finding 0003 reads the session transcripts directly.
+- **Trade-off accepted:** no command shows the tokens and time per stage of each task; the leases, evidence and usage
+  events in the runtime DB still hold them.
 - **R18, the Claude key methods: removed (task-324.12).** The owner voted to remove `api-key`, `helper`, `jbcentral` and
   `auth refresh`: every project runs on the subscription login. The login and its headless token stay as they were.
 - **A project that still stores a key method is refused** by `minions start` and reported by `minions doctor`; both name
