@@ -60,7 +60,7 @@ describe('recordOutcomes: one row per terminal task', () => {
     expect(row(d, 'task-1')).toEqual({
       task_id: 'task-1', outcome: 'landed', recorded_at: iso(100), started_at: iso(0), ended_at: iso(90), wall_ms: 90 * 60_000,
       tokens: 400_000, attempts: 2, repair_cycles: 1, holds: 1, questions: 1, integration_retries: 1, model: 'opus',
-      data_json: JSON.stringify({ status: 'done', leases: 3 }),
+      data_json: JSON.stringify({ status: 'done', leases: 3, holdKinds: { invalid: 1 } }),
     });
   });
 
@@ -97,7 +97,7 @@ describe('recordOutcomes: one row per terminal task', () => {
     expect(row(d, 'task-7')).toMatchObject({ holds: 1 });
     const a = outcomeAggregate(d, iso(0));
     expect(a).toMatchObject({ holds: 1, interventionRate: 0.5 });
-    expect(outcomeLine(a)).toMatch(/, 1 hold$/);
+    expect(outcomeLine(a)).toMatch(/, 1 hold \(top: no-result 1\)$/);
   });
 
   it('is idempotent: later passes neither rewrite nor duplicate the row', () => {
@@ -135,11 +135,35 @@ describe('aggregates since the last retrospective', () => {
     expect(a).toEqual({
       since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
-      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, preReviewConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
+      repairs: 1, repairRate: 0.33, holds: 1, holdKinds: { invalid: 1 }, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, preReviewConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
     });
-    expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold (top: invalid 1)');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
     expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
+  });
+
+  it('breaks holds down by kind over the window; other kinds count as other, a record from before the kinds as none', () => {
+    const d = db();
+    const land = (id: string, min: number, kinds: string[]) => {
+      lease(d, id, 'engineer', 1, min - 5, min - 1);
+      for (const kind of kinds) d.addEvent('dispatch-decision', id, { kind }, iso(min - 1));
+      recordOutcomes(d, [{ id, status: 'done' }], at(min));
+    };
+    land('task-0', 10, ['replan']); // before the window
+    land('task-1', 60, ['needs-split', 'partial', 'claim-failed', 'job-finished']);
+    land('task-2', 70, ['partial', 'budget-cap', 'publication']);
+    land('task-3', 80, []);
+    land('task-old', 90, ['blocked', 'blocked']);
+    d.exec("UPDATE task_outcomes SET data_json = ? WHERE task_id = 'task-old'", JSON.stringify({ status: 'done', leases: 1 }));
+    const { recent, sinceRetro: a } = outcomesStatus(d, iso(50));
+    expect(Object.fromEntries(recent.map((r) => [r.taskId, r.holdKinds]))).toEqual({
+      'task-0': { replan: 1 }, 'task-1': { 'needs-split': 1, partial: 1, other: 1 }, 'task-2': { partial: 1, 'budget-cap': 1, other: 1 }, 'task-3': {}, 'task-old': {},
+    });
+    expect(a.holds).toBe(8);
+    expect(a.holdKinds).toEqual({ 'needs-split': 1, partial: 2, 'budget-cap': 1, other: 2 });
+    expect(outcomeLine(a)).toMatch(/, 8 holds \(top: partial 2\)$/); // a tie with other: the named kind
+    // An aggregate from an older runtime (status --all) or a window of old records only: the total alone.
+    for (const holdKinds of [undefined, {}]) expect(outcomeLine({ ...a, holdKinds })).toMatch(/, 8 holds$/);
   });
 
   it('conflict repairs: the tokens of the leases between a conflict and the next integration', () => {
@@ -221,7 +245,7 @@ describe('aggregates since the last retrospective', () => {
     const s = outcomesStatus(d, iso(50));
     expect(s.recent.map((r) => r.taskId)).toEqual(['task-5', 'task-2', 'task-1', 'task-0']);
     expect(s.sinceRetro.count).toBe(3);
-    expect(humanOutcomes(s)).toBe('task outcomes since the last retrospective: 2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
+    expect(humanOutcomes(s)).toBe('task outcomes since the last retrospective: 2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold (top: invalid 1)');
     expect(outcomesStatus(d, null).sinceRetro.count).toBe(4);
   });
 

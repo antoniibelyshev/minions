@@ -820,7 +820,7 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
 - **Table.** `task_outcomes` (schema 15): `task_id` PK, `outcome` (`landed` for done or delivered, `cancelled`,
   `blocked`), `recorded_at`, `started_at`, `ended_at`, `wall_ms`, `tokens`, `attempts`, `repair_cycles`, `holds`,
   `questions`, `integration_retries`, `model` (the engineer's, from its usage figures) and a small `data_json` (the
-  backlog status, the lease count). One row per task, written the first time a dispatcher pass sees the task terminal;
+  backlog status, the lease count, the holds by kind). One row per task, written the first time a dispatcher pass sees the task terminal;
   later passes never rewrite it (a blocked task that later lands stays recorded as blocked).
 - **Facts.** Tokens: the latest usage figure per lease (as the spend tally counts it), summed over the task's leases.
   Wall time: first lease start (else the first event) to the last activity on the task (lease end, event, integration
@@ -834,6 +834,10 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
   a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
+- **Hold kinds** (task-279). `holdKinds`, on each record and on the aggregate, splits `holds` by the hold's kind:
+  `needs-split`, `partial`, `invalid`, `replan`, `blocked`, `no-result`, `awaiting-human`, `budget-cap` and `other` (every
+  other kind); a kind without holds is left out. The human line names the top kind. Stored with the record, so records
+  from before have an empty map, and the kinds can add up to less than `holds`.
 - **Conflict counts** (task-264.3), also computed on read, so older tasks have them. `retryCauses` splits
   `integrationRetries`: `conflict`, and `approvalRequeue` (the same head queued again after the owner's merge approval);
   the rest are red, refused or transient runs. `reviewerConflicts` counts request-changes results with a finding that
