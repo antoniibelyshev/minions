@@ -1,6 +1,7 @@
 // The gateway's Telegram side when the project has a topic in the owner's group (docs/design/minions-server.md S2): the
 // minions server owns the bot, and the gateway speaks the Bot API to the server's socket for this project, without a token.
 import { request } from 'node:http';
+import type { Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import type { ChannelGroups, Fetch, TelegramAccessStatus } from '../../packages/telegram-channel/src/index.js';
@@ -34,6 +35,15 @@ export async function topicAccess(projectId: string): Promise<TelegramAccessStat
   } catch (e) { return { ...base, state: 'invalid', allowlisted: 0, detail: (e as Error).message }; }
 }
 
+/**
+ * For a request's 'socket' event; use it on every request to the hub. `req.end(body)` queues an empty write behind the
+ * body, which can go out only after the hub has read everything, answered and closed. Node's client has then dropped its
+ * own error handler, so the failed write would be an uncaught `write EPIPE`. The answer is in by then; an error during
+ * the request still reaches the request's own handler. Once per socket: the agent uses sockets again.
+ */
+export const ignoreLateError = (socket: Socket): void => { socket.off('error', ignore).on('error', ignore); };
+const ignore = () => undefined;
+
 /** A fetch whose requests go to the Unix socket `socketPath`, whatever host the URL names. */
 export const socketFetch = (socketPath: string): Fetch => async (url, init) => {
   const r = new Request(url, init);
@@ -41,7 +51,7 @@ export const socketFetch = (socketPath: string): Fetch => async (url, init) => {
   return new Promise<Response>((resolve, reject) => {
     request({ socketPath, path: new URL(r.url).pathname, method: r.method, headers: Object.fromEntries(r.headers), signal: r.signal },
       (res) => resolve(new Response(Readable.toWeb(res) as ReadableStream<Uint8Array>, { status: res.statusCode })))
-      .on('error', reject).end(body);
+      .on('socket', ignoreLateError).on('error', reject).end(body);
   });
 };
 

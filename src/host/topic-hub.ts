@@ -347,10 +347,10 @@ export class TopicHub {
     let answer: Answer;
     try {
       const file = /^\/file\/bot[^/]*\/(.+)$/.exec(req.url ?? '')?.[1];
-      if (file) return await this.download(projectId, file, res, end.signal);
+      if (file) { await readToEnd(req); return await this.download(projectId, file, res, end.signal); }
       answer = await this.call(projectId, /^\/bot[^/]*\/([A-Za-z]{1,40})$/.exec(req.url ?? '')?.[1], req, end);
     } catch (e) {
-      await finished(req.resume()).catch(() => undefined); // read to the end: a caller still sending would get a broken pipe, not the answer
+      await readToEnd(req);
       if (res.destroyed) return; // the caller left
       this.o.log(`topic hub: project ${projectId.slice(0, 8)}: request refused: ${this.clean((e as Error).message)}`);
       const [status, description] = e instanceof Refusal ? [e.status, e.message] : [500, 'the minions server could not handle the request'];
@@ -362,7 +362,7 @@ export class TopicHub {
   /** What a project may call. `end` aborts when the caller leaves. */
   private async call(projectId: string, method: string | undefined, req: IncomingMessage, end: AbortController): Promise<Answer> {
     switch (method) {
-      case 'getMe': return this.telegram(method, {});
+      case 'getMe': await readToEnd(req); return this.telegram(method, {});
       case 'getUpdates': return { status: 200, body: { ok: true, result: await this.updates(projectId, await readBody(req), end) } };
       case 'getFile': return this.getFile(projectId, (await readBody(req)).file_id);
     }
@@ -525,6 +525,12 @@ function replyOf(body: Fields): { message_id: number; allow_sending_without_repl
   const r = (body.reply_parameters == null ? { ...body, message_id: body.reply_to_message_id } : nested(body.reply_parameters)) as Fields | null | undefined;
   return { message_id: Number(r?.message_id), allow_sending_without_reply: String(r?.allow_sending_without_reply) === 'true' };
 }
+
+/**
+ * Drops the rest of a request; call before every answer that does not need the body. A caller that has the answer and is
+ * still sending when the hub closes gets a broken pipe, which Node's http client then throws as an uncaught `write EPIPE`.
+ */
+const readToEnd = (req: IncomingMessage) => finished(req.resume()).catch(() => undefined);
 
 async function readBody(req: IncomingMessage, max = BODY_MAX): Promise<Fields> {
   const chunks: Buffer[] = [];
