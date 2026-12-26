@@ -127,6 +127,8 @@ export interface UpgradeResult {
   continued?: boolean;
   /** After the files step: how the plugin the runtime loads compares with the installed package (null: not checked). */
   plugin?: { matches: boolean; detail: string } | null;
+  /** The files step: derived files that were kept because they were edited, or replaced although they did not match the manifest. */
+  warnings?: string[];
   /** Open upgrade requests (proposed or failed) this successful upgrade marked `applied` (absent: none, or not read). */
   requestsApplied?: string[];
   /**
@@ -529,6 +531,7 @@ export async function runUpgrade(opts: UpgradeOptions): Promise<UpgradeResult> {
     try {
       const warnings = await opts.refresh();
       for (const w of warnings) log(`warning: ${w}`);
+      if (warnings.length) result.warnings = warnings;
       // Report a plugin that still differs (files edited by the user are kept): the runtime loads it as is.
       let plugin = '';
       if (opts.checkPlugin) {
@@ -645,6 +648,7 @@ export function formatUpgrade(r: UpgradeResult): string {
     ...r.steps.map((s) => `  [${mark[s.status]}] ${s.id}: ${s.detail}`),
     ...(r.stopped ? [`Stopped before the runtime steps (nothing in the runtime changed): ${r.stopped.reason}.`, 'Run:', `  ${r.stopped.command}`, 'then:', `  ${r.stopped.rerun}`] : []),
     ...(r.continued ? ['The runtime steps ran on the newly installed CLI.'] : []),
+    ...(r.warnings ?? []).map((w) => `  ! ${w}`),
     ...(r.interrupted.length ? [`Interrupted leases (re-dispatched by the coordinator's recovery): ${r.interrupted.map(leaseLabel).join(', ')}`] : []),
     ...(r.requestsApplied?.length ? [`Upgrade request(s) marked applied: ${r.requestsApplied.join(', ')}`] : []),
   ].join('\n');
@@ -664,6 +668,8 @@ export interface FleetUpgradeProject {
   requestsApplied?: string[];
   /** The upgrade waited for the terminal coordinator's turn: how that ended. */
   turnWait?: string;
+  /** UpgradeResult.warnings. */
+  warnings?: string[];
 }
 export interface FleetUpgradeReport { ok: boolean; dryRun: boolean; projects: FleetUpgradeProject[] }
 export interface FleetUpgradeOps {
@@ -715,10 +721,11 @@ export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boo
       if (await ops.current(p)) { add({ outcome: 'already current', detail: 'the running runtime matches the installed minions; no open upgrade request' }); continue; }
       const r = await ops.upgrade(p);
       const failed = r.steps.filter((s) => s.status === 'failed').at(-1);
-      if (!r.ok) add({ outcome: 'failed', step: failed?.id ?? 'upgrade', detail: failed?.detail ?? 'the upgrade did not finish', steps: r.steps });
+      const warnings = r.warnings?.length ? { warnings: r.warnings } : {};
+      if (!r.ok) add({ ...warnings, outcome: 'failed', step: failed?.id ?? 'upgrade', detail: failed?.detail ?? 'the upgrade did not finish', steps: r.steps });
       else if (dryRun) add({ outcome: 'planned', detail: 'would be upgraded', steps: r.steps });
       else {
-        add({ outcome: 'upgraded', steps: r.steps, ...(r.requestsApplied?.length ? { requestsApplied: r.requestsApplied } : {}), ...(r.coordinator?.turnWait ? { turnWait: r.coordinator.turnWait } : {}),
+        add({ ...warnings, outcome: 'upgraded', steps: r.steps, ...(r.requestsApplied?.length ? { requestsApplied: r.requestsApplied } : {}), ...(r.coordinator?.turnWait ? { turnWait: r.coordinator.turnWait } : {}),
           detail: [r.interrupted.length ? `${r.interrupted.length} lease(s) interrupted (re-dispatched)` : '', r.requestsApplied?.length ? `request(s) ${r.requestsApplied.join(', ')} marked applied` : '', r.coordinator?.turnWait ?? ''].filter(Boolean).join('; ') || 'done' });
       }
     } catch (e) { add(thrownOutcome(e)); }
@@ -733,6 +740,7 @@ export function formatFleetUpgrade(r: FleetUpgradeReport): string {
   for (const p of r.projects) {
     const head = `${displayText(p.name)} (${p.projectId}): `;
     L.push(head + (p.outcome === 'failed' ? `failed at ${p.step}: ${p.detail}` : p.outcome === 'busy' ? `busy: ${p.detail}` : p.outcome === 'skipped' ? `skipped: ${p.detail}` : `${p.outcome} (${p.detail})`));
+    L.push(...(p.warnings ?? []).map((w) => `  ! ${w}`));
     if (r.dryRun && p.steps) L.push(...p.steps.map((s) => `  [${mark[s.status]}] ${s.id}: ${s.detail}`));
   }
   const n = (o: FleetOutcome) => r.projects.filter((p) => p.outcome === o).length;

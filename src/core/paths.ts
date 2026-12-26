@@ -69,6 +69,8 @@ export function projectPaths(projectId: string) {
     approvalPublicKey: join(dir, 'runtime', 'approval-public-key.pem'),
     pluginDir: join(dir, 'plugin'),
     exportsDir: join(dir, 'exports'),
+    /** Runtime copies minions replaced although they did not match the manifest (src/host/install.ts). */
+    backupsDir: join(dir, 'backups'),
     /** Host-only credential references (never mounted). */
     credentialsJson: join(dir, 'credentials.json'),
     /**

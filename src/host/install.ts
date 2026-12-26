@@ -2,7 +2,7 @@
 import { botLabel } from '../telegram/hub-client.js';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { can } from '../config/capabilities.js';
 import { toMode } from '../config/modes.js';
@@ -55,6 +55,22 @@ export const loadManifest = async (projectId: string): Promise<Manifest | undefi
 
 async function fileHash(path: string): Promise<string | undefined> {
   try { return sha256(await readFile(path)); } catch { return undefined; }
+}
+
+/**
+ * The runtime's copies of config the owner keeps elsewhere: goals.md, config.json (the merged config layers) and
+ * project.json (from the project record). They always follow their source: an edit belongs there, and a kept old
+ * copy would make the team plan from old goals or run with old permissions (task-333). A file under plugin/ is
+ * different: it has no other place for an edit, so an edited one is kept and reported.
+ */
+const runtimeCopies = (runtimeDir: string) => new Set(['config.json', 'project.json', GOALS_FILE].map((f) => join(runtimeDir, f)));
+
+/** Keeps the content of a runtime copy that is not what minions recorded; returns the backup's path. */
+async function backupCopy(projectId: string, path: string): Promise<string> {
+  const data = await readFile(path);
+  const file = join(projectPaths(projectId).backupsDir, `${basename(path)}.${sha256(data).slice(0, 12)}`);
+  await atomicWrite(file, data, { mode: 0o600 });
+  return file;
 }
 
 /** Undo journal steps in reverse; only touches files whose content is still what we wrote. */
@@ -332,6 +348,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
 
   const manifest = await loadManifest(projectId);
   const inManifest = new Map((manifest?.files ?? []).map((f) => [f.path, f.sha256]));
+  const copies = runtimeCopies(paths.runtimeDir);
   const writes: PlannedWrite[] = [];
   for (const d of desired) {
     const want = sha256(d.content);
@@ -341,7 +358,10 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     let note = d.note;
     if (cur === undefined) action = 'create';
     else if (cur === want) action = recorded === want ? 'unchanged' : 'adopt';
-    else if (recorded === undefined) {
+    else if (copies.has(d.path)) {
+      action = 'update';
+      if (recorded !== cur) note = 'differs from what minions recorded; replaced from its source, a backup is kept';
+    } else if (recorded === undefined) {
       const explicit = d.path === repoPaths(repoPath).configJson && sharedConfigDesired && (identity.replacesSharedId || opts.configFile || reconfigure);
       action = explicit ? 'update' : 'conflict';
       note = explicit ? 'explicitly requested (--new-identity/--config/reconfigure)' : 'exists and is not owned by minions; not overwritten';
@@ -363,7 +383,7 @@ async function prepare(opts: InitOptions): Promise<Prepared> {
     if (wanted.has(p) || p === sharedPath || rolePrompts.has(resolve(p))) continue;
     const cur = await fileHash(p);
     if (cur === undefined) continue;
-    writes.push(cur === h ? { path: p, action: 'remove', inRepo: isInside(p, repoPath) }
+    writes.push(cur === h || copies.has(p) ? { path: p, action: 'remove', inRepo: isInside(p, repoPath) }
       : { path: p, action: 'drift', inRepo: isInside(p, repoPath), note: 'no longer generated but edited; left in place' });
   }
 
@@ -418,12 +438,14 @@ async function apply(prep: Prepared): Promise<ApplyResult> {
   const result: ApplyResult = { written: [], removed: [], unchanged: 0, skipped: [] };
   const oldManifest = new Map((prep.manifest?.files ?? []).map((f) => [f.path, f.sha256]));
   const newManifest = new Map<string, string>();
+  const copies = runtimeCopies(paths.runtimeDir);
 
   try {
     await saveJournal();
     for (const w of plan.writes) {
       if (w.action === 'create' || w.action === 'update') {
         const data = content.get(w.path)!;
+        if (w.action === 'update' && copies.has(w.path) && oldManifest.get(w.path) !== await fileHash(w.path)) await backupCopy(plan.projectId, w.path);
         const backup = w.action === 'update' ? (await readFile(w.path)).toString('base64') : undefined;
         journal.steps.push({ kind: w.action, path: w.path, sha256: w.sha256, ...(backup !== undefined ? { backup } : {}) });
         await saveJournal();
@@ -432,6 +454,7 @@ async function apply(prep: Prepared): Promise<ApplyResult> {
         newManifest.set(w.path, w.sha256!);
       } else if (w.action === 'remove') {
         const prev = await readFile(w.path);
+        if (copies.has(w.path) && oldManifest.get(w.path) !== sha256(prev)) await backupCopy(plan.projectId, w.path);
         journal.steps.push({ kind: 'remove', path: w.path, sha256: sha256(prev), backup: prev.toString('base64') });
         await saveJournal();
         await rm(w.path, { force: true });
@@ -507,8 +530,9 @@ async function renderPlugin(pluginDir: string, effective: MinionsConfig, project
  * plugin directory the container mounts follows the installed package (task-46: before, only
  * `minions init` wrote the plugin, and an upgrade left it stale). Files are replaced one by one
  * (atomic rename inside the directory), never the directory itself, so the bind mount sees them.
- * Files edited by the user (hash ≠ manifest) are not replaced; a warning is returned. Plugin files
- * the package no longer generates are removed when unchanged since generation.
+ * Plugin files edited by the user (hash ≠ manifest) are not replaced; a warning is returned. The runtime copies
+ * (runtimeCopies) are always replaced, with a backup and a warning when they are not what minions recorded.
+ * Plugin files the package no longer generates are removed when unchanged since generation.
  */
 export async function refreshDerived(project: ProjectJson, effective: MinionsConfig): Promise<string[]> {
   const paths = projectPaths(project.projectId);
@@ -523,11 +547,14 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
     ...(goals ? [[goalsCopy, goals] as [string, Buffer]] : []),
     ...plugin,
   ];
+  const copies = runtimeCopies(paths.runtimeDir);
   let changed = false;
   // The owner removed the goals file: so does the runtime's copy.
-  if (!goals && await fileHash(goalsCopy) !== undefined) {
-    await rm(goalsCopy, { force: true });
+  const oldGoals = goals ? undefined : await fileHash(goalsCopy);
+  if (oldGoals !== undefined) {
     const i = manifest.files.findIndex((f) => f.path === goalsCopy);
+    if (manifest.files[i]?.sha256 !== oldGoals) warnings.push(`${goalsCopy} was not what minions recorded; removed, because your goals file is gone (backup: ${await backupCopy(project.projectId, goalsCopy)}).`);
+    await rm(goalsCopy, { force: true });
     if (i >= 0) manifest.files.splice(i, 1);
     changed = true;
   }
@@ -535,9 +562,16 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
     const want = sha256(data);
     const cur = await fileHash(path);
     const entry = manifest.files.find((f) => f.path === path);
-    if (cur === want) continue;
-    if (cur !== undefined && entry?.sha256 !== cur) { warnings.push(`${path} was edited since generation; using it as is.`); continue; }
-    await atomicWrite(path, data);
+    // Already right, but the manifest may not say so (a run that stopped before it wrote the manifest, or two runs at
+    // once): record it, or the next change of the source would take this file for an edited one.
+    if (cur === want && entry?.sha256 === want) continue;
+    if (cur !== want) {
+      if (cur !== undefined && entry?.sha256 !== cur) {
+        if (!copies.has(path)) { warnings.push(`${path} was edited since generation and is kept as it is; to get the generated version, delete it and run \`minions upgrade\`.`); continue; }
+        warnings.push(`${path} was not what minions recorded; replaced from its source (backup: ${await backupCopy(project.projectId, path)}).`);
+      }
+      await atomicWrite(path, data);
+    }
     if (entry) entry.sha256 = want; else manifest.files.push({ path, sha256: want, owner: 'minions' });
     changed = true;
   }
@@ -546,7 +580,7 @@ export async function refreshDerived(project: ProjectJson, effective: MinionsCon
   for (const entry of [...manifest.files]) {
     if (!isInside(entry.path, paths.pluginDir) || wanted.has(entry.path)) continue;
     const cur = await fileHash(entry.path);
-    if (cur !== undefined && cur !== entry.sha256) { warnings.push(`${entry.path} is no longer generated but was edited; left in place.`); continue; }
+    if (cur !== undefined && cur !== entry.sha256) { warnings.push(`${entry.path} is no longer generated but was edited; left in place. Delete it if you do not need it.`); continue; }
     if (cur !== undefined) await rm(entry.path, { force: true });
     manifest.files.splice(manifest.files.indexOf(entry), 1);
     changed = true;
@@ -571,6 +605,8 @@ export interface PluginCheck {
   missing: string[];
   /** Files on disk the installed package does not generate. */
   extra: string[];
+  /** Of `differs` and `extra`: edited since minions generated them, so a refresh keeps them. */
+  edited: string[];
   matches: boolean;
 }
 
@@ -586,7 +622,11 @@ export async function checkPlugin(project: ProjectJson, effective: MinionsConfig
   }
   const wanted = new Set(plugin.map(([p]) => p));
   const extra = (await exists(dir) ? await walkFiles(dir) : []).filter((p) => !wanted.has(p)).map((p) => relative(dir, p));
-  return { dir, files: plugin.length, differs, missing, extra, matches: !differs.length && !missing.length && !extra.length };
+  const recorded = new Map(((await loadManifest(project.projectId))?.files ?? []).map((f) => [f.path, f.sha256]));
+  const edited: string[] = [];
+  for (const p of differs) if (recorded.get(join(dir, p)) !== await fileHash(join(dir, p))) edited.push(p);
+  for (const p of extra) if (recorded.has(join(dir, p)) && recorded.get(join(dir, p)) !== await fileHash(join(dir, p))) edited.push(p);
+  return { dir, files: plugin.length, differs, missing, extra, edited, matches: !differs.length && !missing.length && !extra.length };
 }
 
 /** One line on how the plugin differs from what the installed package generates; null when it matches. */

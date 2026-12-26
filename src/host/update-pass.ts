@@ -57,6 +57,8 @@ const UPGRADE_TIMEOUT_MS = 60 * 60_000;
 const REPORT_RETRY_MS = 60_000;
 /** Commits the report names. */
 const COMMITS_SHOWN = 10;
+/** Kept or replaced derived files the report names per project. */
+const WARNINGS_SHOWN = 3;
 
 const UpdateSchema = z.object({
   /** The project that asked; `requestId`: its upgrade request (null: the owner's `/update`). */
@@ -554,7 +556,8 @@ class Updater {
     } catch (e) { return { unhealthy: errText(e), failed: '' }; }
     const names = (outcome: string) => r.projects.filter((p) => p.outcome === outcome).map((p) => p.name).join(', ');
     u.upgraded = [`Projects upgraded: ${names('upgraded') || 'none'}`, ...(['busy', 'skipped'] as const).filter(names).map((k) => `Not upgraded (${k === 'busy' ? 'busy: run `minions upgrade` there' : 'stopped'}): ${names(k)}`),
-      ...r.projects.filter((p) => p.turnWait).map((p) => `${p.name}: ${p.turnWait}`)].join('\n');
+      ...r.projects.filter((p) => p.turnWait).map((p) => `${p.name}: ${p.turnWait}`),
+      ...r.projects.flatMap((p) => { const w = p.warnings ?? []; return [...w.slice(0, WARNINGS_SHOWN), ...(w.length > WARNINGS_SHOWN ? [`... and ${w.length - WARNINGS_SHOWN} more file(s): run \`minions doctor\` there`] : [])].map((x) => `${p.name}: ${x}`); })].join('\n');
     await save(this.st);
     for (const w of u.watch) {
       const p = this.projects.find((x) => x.projectId === w.projectId);

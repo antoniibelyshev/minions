@@ -2,7 +2,7 @@
 // `refreshDerived` (used by `minions start` and the upgrade's files step) regenerates it from the
 // templates of the package that runs; `checkPlugin` / the doctor check report a plugin that differs.
 // Templates are switched with MINIONS_TEMPLATES to stand for an old and a new installed package.
-import { appendFileSync, cpSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
@@ -63,6 +63,7 @@ describe('plugin refresh from the installed package', () => {
     expect(before.matches).toBe(false);
     expect(before.differs).toEqual(expect.arrayContaining(['coordinator.md', join('agents', 'engineer.md'), join('agents', 'engineer-deep.md')]));
     expect(before.missing).toEqual([join('skills', 'added', 'SKILL.md')]);
+    expect(before.edited).toEqual([]); // stale, not edited
     expect(before.extra).toEqual([join('skills', 'maintain-context', 'SKILL.md')]);
     expect(pluginMismatch(before)).toMatch(/file\(s\) differ from the installed package .*coordinator\.md/);
     expect(pluginDoctorCheck(before)).toMatchObject({ name: 'plugin', status: 'warn', hint: expect.stringContaining('minions upgrade') });
@@ -94,13 +95,20 @@ describe('plugin refresh from the installed package', () => {
     writeFileSync(gone, 'my skill\n');
     process.env.MINIONS_TEMPLATES = newPkg;
     expect((await refreshDerived(project, config)).sort()).toEqual([
-      `${join(dir, 'coordinator.md')} was edited since generation; using it as is.`, `${gone} is no longer generated but was edited; left in place.`]);
+      `${join(dir, 'coordinator.md')} was edited since generation and is kept as it is; to get the generated version, delete it and run \`minions upgrade\`.`,
+      `${gone} is no longer generated but was edited; left in place. Delete it if you do not need it.`]);
     expect(readFileSync(join(dir, 'coordinator.md'), 'utf8')).toBe('my own coordinator\n');
     expect(readFileSync(gone, 'utf8')).toBe('my skill\n');
     expect(readFileSync(join(dir, 'agents', 'engineer.md'), 'utf8')).toContain(NEW_LINE);
     const c = await checkPlugin(project, config);
     expect(c).toMatchObject({ matches: false, differs: ['coordinator.md'], missing: [], extra: [join('skills', 'maintain-context', 'SKILL.md')] });
+    expect(c.edited).toEqual(['coordinator.md', join('skills', 'maintain-context', 'SKILL.md')]);
+    expect(pluginDoctorCheck(c, true).detail).toContain(`edited since generation, so minions keeps them: coordinator.md, ${join('skills', 'maintain-context', 'SKILL.md')}`);
     expect(pluginDoctorCheck(c, true).hint).toContain('minions down && minions start');
+    // The way out: delete the file, refresh.
+    rmSync(join(dir, 'coordinator.md'));
+    await refreshDerived(project, config);
+    expect(readFileSync(join(dir, 'coordinator.md'), 'utf8')).toContain(NEW_LINE);
   });
 
   it('refresh recreates a missing or partially written plugin dir; the check reports it without throwing', async () => {
@@ -146,5 +154,55 @@ describe('the goals file (docs/design/autonomy.md Decision 16)', () => {
     expect(existsSync(copy)).toBe(false);
     const manifest = JSON.parse(readFileSync(pp.manifestJson, 'utf8')) as { files: { path: string }[] };
     expect(manifest.files.map((f) => f.path)).not.toContain(copy);
+  });
+
+  // task-333: the copy, the manifest and the owner's file had three different hashes, and the old copy stayed for weeks.
+  it.each(['goals.md', 'config.json', 'project.json'])('replaces a runtime %s that is not what the manifest recorded, and keeps a backup', async (name) => {
+    const { project, config } = await initOld();
+    const pp = projectPaths(project.projectId);
+    const src = goalsSourcePath(project);
+    writeFileSync(src, '## Old goal\n');
+    await refreshDerived(project, config);
+    const copy = join(pp.runtimeDir, name);
+    const right = readFileSync(copy, 'utf8');
+    writeFileSync(copy, 'from nowhere\n');
+    const [warning, ...rest] = await refreshDerived(project, config);
+    expect(rest).toEqual([]);
+    expect(readFileSync(copy, 'utf8')).toBe(right);
+    expect(readFileSync(src, 'utf8')).toBe('## Old goal\n'); // the owner's file is never written
+    const [backup] = readdirSync(pp.backupsDir);
+    expect(readFileSync(join(pp.backupsDir, backup!), 'utf8')).toBe('from nowhere\n');
+    expect(warning).toBe(`${copy} was not what minions recorded; replaced from its source (backup: ${join(pp.backupsDir, backup!)}).`);
+    expect(await refreshDerived(project, config)).toEqual([]);
+  });
+
+  it('init replaces such a copy too, and a removed owner file removes it with a backup', async () => {
+    const { project, config } = await initOld();
+    const pp = projectPaths(project.projectId);
+    const src = goalsSourcePath(project);
+    const copy = join(pp.runtimeDir, 'goals.md');
+    writeFileSync(src, '## New goal\n');
+    writeFileSync(copy, '## Old goal\n');
+    await runInit({ path: project.repoPath, yes: true });
+    expect(readFileSync(copy, 'utf8')).toBe('## New goal\n');
+    expect(readdirSync(pp.backupsDir)).toHaveLength(1);
+    writeFileSync(copy, '## Other goal\n');
+    rmSync(src);
+    expect(await refreshDerived(project, config)).toEqual([expect.stringContaining('your goals file is gone (backup: ')]);
+    expect(existsSync(copy)).toBe(false);
+    expect(readdirSync(pp.backupsDir)).toHaveLength(2);
+  });
+
+  it('a right file with an old manifest entry is recorded, so the next change is not taken for an edit', async () => {
+    const { project, config, dir } = await initOld();
+    const { manifestJson } = projectPaths(project.projectId);
+    const old = readFileSync(manifestJson);
+    process.env.MINIONS_TEMPLATES = newPkg;
+    await refreshDerived(project, config);
+    writeFileSync(manifestJson, old); // the files were written, the manifest was not
+    expect(await refreshDerived(project, config)).toEqual([]);
+    process.env.MINIONS_TEMPLATES = oldPkg;
+    expect(await refreshDerived(project, config)).toEqual([]);
+    expect(readFileSync(join(dir, 'coordinator.md'), 'utf8')).not.toContain(NEW_LINE);
   });
 });
