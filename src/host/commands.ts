@@ -35,7 +35,6 @@ import { exportAdoptedGoals, goalsExportLines, type RuntimeExec } from './goals-
 import { registerAuthPublisher } from './publisher-cli.js';
 import { agentWritableDirs, hostUpgradeTarget } from './upgrade-host.js';
 import { HostRuntime, prepareHostRuntime, requireHostTools } from './runtime.js';
-import { registerMode } from './mode-cli.js';
 import { registerDefaults } from './defaults-cli.js';
 import { HOST_CHANNEL_NOTE, hostChannel } from './channel-cli.js';
 import { formatChannel } from '../telegram/channel.js';
@@ -630,7 +629,6 @@ export function register(program: Command): void {
 
   registerAuthPublisher(auth, { readSecret, readStdin: readStdinSecret, say });
 
-  registerMode(program);
   registerDefaults(program);
   registerSecrets(program);
 
