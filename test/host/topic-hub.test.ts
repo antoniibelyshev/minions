@@ -1,9 +1,9 @@
 // The topic hub, inbound (docs/design/minions-server.md S2): the host service's real poll loop against a fake Bot API
 // that keeps an update until a getUpdates call confirms it with a higher offset, as Telegram does.
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, request } from 'node:http';
+import { createServer, globalAgent, request } from 'node:http';
 import { dirname, join } from 'node:path';
-import { duplexPair } from 'node:stream';
+import { Duplex, duplexPair } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { publisherPaths } from '../../src/core/paths.js';
 import { loadDefaults, saveDefaults } from '../../src/host/auth.js';
@@ -12,6 +12,7 @@ import { callbackData, fileStateStore, runPublisher, type PublisherOps } from '.
 import { readHeartbeat } from '../../src/host/publisher-service.js';
 import { loadRegistry, saveRegistry } from '../../src/host/registry.js';
 import { HUB_UPDATES, Pacer, QUEUE_MAX, SENDS_PER_MINUTE, TopicHub, queueFile, socketFile, type TopicHubOptions } from '../../src/host/topic-hub.js';
+import { ignoreLateError, socketFetch } from '../../src/telegram/topic.js';
 import { BotApi, type TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 import { unixSocketsAllowed, withHome } from './fixtures.js';
 
@@ -337,7 +338,7 @@ const ask = (project: string, path: string, body: string | Fields = {}) => new P
     let raw = '';
     res.setEncoding('utf8').on('data', (c: string) => { raw += c; }).on('error', reject).on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(raw) as Fields, raw }));
   });
-  req.on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body));
+  req.on('socket', ignoreLateError).on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body));
 });
 const isSocket = (project: string) => existsSync(socketFile(project)) && statSync(socketFile(project)).isSocket();
 
@@ -354,6 +355,37 @@ it.each(['/bot/getMe', '/file/bot/photos/1.jpg', '/bot/setMyCommands'])('answers
     req.end();
   });
   expect(sent).toBe(true);
+});
+
+// The CI failure of task-318. `req.end(body)` queues an empty write behind the body; on a full socket buffer it goes out in
+// a later turn, so the hub can read everything, answer and close before it. Linux hands the client the answer first.
+it('a project whose last, empty write fails after the hub answered and closed does not crash', async () => {
+  const h = hub();
+  const [near, far] = duplexPair();
+  createServer((req, res) => void h['handle'](SHOP, req, res)).emit('connection', far);
+  let failTail!: () => void;
+  const socket = new Duplex({
+    read() { near.resume(); },
+    writev(chunks, done) {
+      failTail = () => done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+      near.write(Buffer.concat(chunks.map((c) => Buffer.from(c.chunk as Uint8Array))));
+    },
+  });
+  Object.assign(socket, { setTimeout: () => socket, setKeepAlive: () => socket, ref: () => socket, unref: () => socket }); // what the agent uses of a net.Socket
+  near.on('data', (d) => socket.push(d));
+  const unhandled = vi.fn(); // instead of the uncaught exception of an 'error' without a listener
+  const emit = socket.emit.bind(socket) as (event: string, ...a: unknown[]) => boolean;
+  socket.emit = ((event: string, ...a: unknown[]) => (event === 'error' && !socket.listenerCount('error') ? unhandled(a[0]) : emit(event, ...a)) as boolean) as typeof socket.emit;
+  const connect = vi.spyOn(globalAgent, 'createConnection').mockReturnValue(socket);
+  try {
+    const res = await socketFetch('unused')('http://hub/bot/setMyCommands', { method: 'POST', body: ' '.repeat(100_000) });
+    expect(await res.json()).toMatchObject({ error_code: 403 });
+    await settled();
+    const closed = new Promise((r) => { socket.once('close', r); }); // comes after 'error'
+    failTail();
+    await closed;
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally { connect.mockRestore(); }
 });
 
 describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
@@ -451,19 +483,9 @@ describe.skipIf(!(await unixSocketsAllowed()))('topic hub: the project sockets (
   });
 });
 
-/** The project's side of build 9: its own Bot API client, with a transport that goes to the socket. */
+/** The project's side of build 9: its own Bot API client, with the transport that goes to the socket. */
 const client = (project: string) => new BotApi({
-  token: 'none', errors: { auth: { message: 'auth', hint: '' }, conflict: { message: 'conflict', hint: '' } },
-  fetch: (async (url: string, init: RequestInit) => {
-    const r = new Request(url, init);
-    const body = Buffer.from(await r.arrayBuffer());
-    return new Promise<Response>((resolve, reject) => {
-      request({ socketPath: socketFile(project), path: new URL(url).pathname, method: r.method, headers: Object.fromEntries(r.headers) }, (res) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c)).on('error', reject).on('end', () => resolve(new Response(Buffer.concat(chunks), { status: res.statusCode! })));
-      }).on('error', reject).end(body);
-    });
-  }) as unknown as typeof globalThis.fetch,
+  token: 'none', errors: { auth: { message: 'auth', hint: '' }, conflict: { message: 'conflict', hint: '' } }, fetch: socketFetch(socketFile(project)),
 });
 
 describe.skipIf(!(await unixSocketsAllowed()))('topic hub: scoped sends and files (needs Unix sockets; skipped where the sandbox refuses them with EPERM)', () => {
