@@ -12,7 +12,7 @@ import { MinionsError } from '../../src/core/errors.js';
 import { RuntimeDb, SCHEMA_VERSION } from '../../src/runtime/db.js';
 import { runtimePaths, type RuntimePaths } from '../../src/runtime/paths.js';
 import {
-  buildSessionCommand, checkHookCommands, hookCommands, parseSessionKey, sessionConfigDir, sessionsSettings, taskSessionPromptNote,
+  buildSessionCommand, checkHookCommands, hookCommands, parseSessionKey, sessionConfigDir, sessionsSettings, TASK_SESSION_NOTE,
   type SessionCommandDeps,
 } from '../../src/runtime/sessions.js';
 import { GENERAL_SESSION_NOTE } from '../../src/runtime/router-prompt.js';
@@ -132,8 +132,8 @@ describe('buildSessionCommand', () => {
     expect(l.args.slice(0, 6)).toEqual(['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose']);
     expect(valueOf(l.args, '--plugin-dir')).toBe(paths.pluginDir);
     // A task session gets the coordinator prompt plus its task note (phase 7): only this task, the /minions:task skill, no channel.
-    expect(valueOf(l.args, '--append-system-prompt')).toBe('session prompt\n' + taskSessionPromptNote('task-57.8'));
-    expect(taskSessionPromptNote('task-57.8')).toMatch(/Follow `\/minions:task task-57\.8`.*no chat channel/s);
+    expect(valueOf(l.args, '--append-system-prompt')).toBe('session prompt\n' + TASK_SESSION_NOTE);
+    expect(TASK_SESSION_NOTE).toMatch(/Follow `\/minions:task <id>`.*no chat channel/s);
     expect(l.args).toContain('--strict-mcp-config');
     expect(l.args).toContain('--permission-mode');
     for (const f of ['--channels', '--dangerously-load-development-channels', '--dangerously-skip-permissions', '--mcp-config']) expect(l.args).not.toContain(f);
@@ -154,10 +154,10 @@ describe('buildSessionCommand', () => {
     for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'GH_TOKEN', 'MINIONS_ROLE', 'MINIONS_WORKER_LEASE', 'UNRELATED_SECRETISH']) expect(l.env[k], k).toBeUndefined();
     expect(Object.values(l.env).filter((v) => v.includes(TG) || v.includes(COORD_SECRET))).toEqual([]);
     expect(l.env).toMatchObject({
-      CLAUDE_CODE_OAUTH_TOKEN: OAUTH, CLAUDE_CONFIG_DIR: l.configDir, MINIONS_SESSION: 'task:task-57.8', DISABLE_AUTOUPDATER: '1',
+      CLAUDE_CODE_OAUTH_TOKEN: OAUTH, CLAUDE_CONFIG_DIR: l.configDir, MINIONS_SESSION: 'task:task-57.8', DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       ANTHROPIC_BASE_URL: 'http://proxy.local', PATH: env.PATH, HOME: '/home/node', LC_ALL: 'C.UTF-8', MINIONS_STATE_DIR: paths.state,
     });
-    expect(l.setEnv).toEqual(['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_OAUTH_TOKEN', 'MINIONS_SESSION']);
+    expect(l.setEnv).toEqual(['CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'MINIONS_SESSION']);
     // Neither the credential description nor the settings file holds the token.
     expect(l.credential).not.toContain(OAUTH);
     expect(readFileSync(join(l.configDir, 'settings.json'), 'utf8')).not.toContain(OAUTH);

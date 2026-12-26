@@ -3,22 +3,11 @@
 // the read-only codex-reviewer pilot after the Claude reviewer in one owner-chosen workflow. Temp MINIONS_HOME,
 // file credential store, fake container runtime; no Docker, no network.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeRuntime as setupRuntime, scripted, step } from './setup-fakes.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-// The host service is installed by every setup run (with or without a remote): never a real launchd / systemd unit here.
-vi.mock('../../src/host/publisher-service.js', async (orig) => ({ ...(await orig<typeof import('../../src/host/publisher-service.js')>()), installPublisherService: async () => ({ action: 'installed', kind: null, path: null, started: true, warnings: [] }) }));
-
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { runSetup, formatSetup } = await import('../../src/host/setup.js');
 const H = await import('../../src/host/harness-setup.js');
@@ -27,54 +16,15 @@ const { loadEffectiveConfig, loadProjectJson, projectConfigPath } = await import
 const { workerRole } = await import('../../src/config/roles.js');
 const { resolveWorkflow } = await import('../../src/config/workflows.js');
 const { projectPaths } = await import('../../src/core/paths.js');
-const { makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 const { defaults } = await import('../helpers.js');
-type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
 type SetupResult = import('../../src/host/setup.js').SetupResult;
 
 const OPENAI_KEY = 'sk-proj-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest();
 
-/** Scripted prompts: answers by question prefix; unmatched questions take the default. */
-function scripted(answers: Record<string, string> = {}, secrets: string[] = []) {
-  const asked: string[] = [];
-  const info: string[] = [];
-  return {
-    asked, info,
-    io: {
-      ask: async (q: string, def: string) => {
-        asked.push(q);
-        const key = Object.keys(answers).find((k) => q.startsWith(k));
-        return key ? answers[key]! : def;
-      },
-      info: (l: string) => { info.push(l); },
-      secret: async (prompt: string) => { asked.push(`secret:${prompt}`); return secrets.shift() ?? ''; },
-    },
-  };
-}
-
-function fakeRuntime(kind: 'docker' | 'host' = 'docker') {
-  const state = { running: false, imported: false };
-  const runtime: SetupRuntime = {
-    kind: async () => kind,
-    containerRunning: async () => state.running,
-    start: async () => { state.running = true; },
-    repoPresent: async () => state.imported,
-    importRepo: async () => { state.imported = true; return { bundle: '/tmp/b', commit: 'a'.repeat(40), baseBranch: 'main', warnings: [], container: { origin: null } } as never; },
-    launchCoordinator: async () => ({ action: 'started' }),
-    attachCommand: () => 'attach',
-  };
-  return runtime;
-}
-
-const step = (r: SetupResult, id: string) => r.steps.find((s) => s.id === id)!;
+const fakeRuntime = (kind: 'docker' | 'host' = 'docker') => setupRuntime(kind).runtime;
 const effective = async (r: SetupResult) => (await loadEffectiveConfig(await loadProjectJson(r.projectId))).config;
 const localOf = (r: SetupResult) => JSON.parse(readFileSync(projectPaths(r.projectId).configLocalJson, 'utf8')) as Record<string, any>;
 const AGENT_Q = 'Which agent should do the work?';

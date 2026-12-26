@@ -4,8 +4,7 @@
 //
 // - Rules, first match wins: (1) a reply to a message whose `tg_messages` row names a session; (2) an explicit session:
 //   `/s <key>`, a ref `#<message id>` found in `tg_messages`, or exactly one known task id in the text (several are
-//   `ambiguous`); (3) `Q<n> <answer>` matching exactly one open question of the latest delivered digest, or a bare
-//   number while exactly one question is open (several: `ambiguous`); (4) a new thread (threads on), else `general`.
+//   `ambiguous`); (3) a bare number while exactly one question is open (several: `ambiguous`); (4) a new thread (threads on), else `general`.
 // - An open question is a delivered outbox `question` item without `answered_at`, delivered in the last 7 days. Its
 //   session is the outbox item's `session` (set by `notify enqueue`, by default from MINIONS_SESSION); none is
 //   `general`.
@@ -14,7 +13,6 @@
 import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import type { RuntimeDb } from './db.js';
-import { DIGEST_QUESTIONS_META } from './digest.js';
 import { enqueueInbox, getSession, openSession, OWNER_INBOX_SOURCE } from './session-store.js';
 import { parseSessionKey, sessionConfigDir } from './sessions.js';
 import { taskKickoff } from './task-sessions.js';
@@ -42,9 +40,9 @@ export interface RouteResult {
   /** For `ambiguous`: the choices for the router's poll, the recommended first. */
   candidates: RouteCandidate[];
 }
-export interface OpenQuestion { key: string; session: string; taskId: string | null; n: number | null; deliveredAt: string }
+export interface OpenQuestion { key: string; session: string; taskId: string | null; deliveredAt: string }
 
-/** How long a delivered question stays answerable by a bare number or `Q<n>`. */
+/** How long a delivered question stays answerable by a bare number. */
 export const QUESTION_OPEN_DAYS = 7;
 /** Inbox source of routed owner messages (the supervisor delivers them also while starts are paused). */
 export const ROUTER_INBOX_SOURCE = OWNER_INBOX_SOURCE;
@@ -53,7 +51,6 @@ export const MAX_ROUTED_TEXT = 16_000;
 const TASK_MENTION = /\b(task-\d+(?:\.\d+)*)\b/gi;
 const EXPLICIT = /^\s*\/s\s+(\S+)\s*([\s\S]*)$/i;
 const REF = /(?:^|\s)#(\d{1,12})\b/;
-const Q_ANSWER = /^\s*Q(\d{1,3})\s+\S/i;
 const BARE_NUMBER = /^\s*(\d{1,3})\s*[.)]?\s*$/;
 
 /** `general`, `task:<id>` or a bare task id (`task-57`) as a session key; null when it is none. */
@@ -65,28 +62,27 @@ export function sessionKeyOf(raw: string): string | null {
 
 const sessionOrGeneral = (s: string | null | undefined): string => (s && sessionKeyOf(s)) || 'general';
 
+/**
+ * Added to a topic message's id in its thread key, so it never names a session of the old chat. Not 10^12: with
+ * telegram-hub the ids themselves are that much higher (HUB_ID_BASE).
+ */
+export const TOPIC_KEY_BASE = 2_000_000_000_000;
+export const threadKeyOf = (db: RuntimeDb, messageId: number): string => `thread:${db.telegramChat() === null ? messageId : messageId + TOPIC_KEY_BASE}`;
+
 /** Sessions recorded for a sent message id (`tg_messages`), distinct; [] when the message is unknown. */
 export function sessionsOfMessage(db: RuntimeDb, o: { messageId?: number; ref?: string }): string[] {
   const rows = o.messageId !== undefined
-    ? db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE message_id = ? ORDER BY id', o.messageId)
-    : db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE ref = ? OR message_id = ? ORDER BY id', o.ref ?? '', Number(o.ref ?? -1));
+    ? db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE message_id = ? AND chat_id IS ? ORDER BY id', o.messageId, db.telegramChat())
+    : db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE (ref = ? OR message_id = ?) AND chat_id IS ? ORDER BY id', o.ref ?? '', Number(o.ref ?? -1), db.telegramChat());
   return [...new Set(rows.map((r) => sessionOrGeneral(r.session)))];
 }
 
-/** Delivered, unanswered questions of the last QUESTION_OPEN_DAYS, oldest first, numbered from the latest delivered digest. */
+/** Delivered, unanswered questions of the last QUESTION_OPEN_DAYS, oldest first. */
 export function openQuestions(db: RuntimeDb, now: Date = new Date()): OpenQuestion[] {
   const since = new Date(now.getTime() - QUESTION_OPEN_DAYS * 24 * 3600_000).toISOString();
   const rows = db.all<{ dedup_key: string; session: string | null; task_id: string | null; delivered_at: string }>(
     "SELECT dedup_key, session, task_id, delivered_at FROM outbox WHERE kind = 'question' AND delivered_at IS NOT NULL AND answered_at IS NULL AND delivered_at >= ? ORDER BY delivered_at, rowid", since);
-  const digest = db.get<{ dedup_key: string }>("SELECT dedup_key FROM outbox WHERE kind = 'digest' AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1");
-  const numbers = new Map<string, number>();
-  if (digest) {
-    try {
-      const list = JSON.parse(db.getMeta(`${DIGEST_QUESTIONS_META}${digest.dedup_key}`) ?? '[]') as { n?: unknown; key?: unknown }[];
-      for (const q of Array.isArray(list) ? list : []) if (typeof q.key === 'string' && typeof q.n === 'number') numbers.set(q.key, q.n);
-    } catch { /* no numbers */ }
-  }
-  return rows.map((r) => ({ key: r.dedup_key, session: sessionOrGeneral(r.session), taskId: r.task_id, n: numbers.get(r.dedup_key) ?? null, deliveredAt: r.delivered_at }));
+  return rows.map((r) => ({ key: r.dedup_key, session: sessionOrGeneral(r.session), taskId: r.task_id, deliveredAt: r.delivered_at }));
 }
 
 const result = (target: string, rule: RouteRule, why: string, text: string, question: string | null = null): RouteResult =>
@@ -127,25 +123,17 @@ export function resolveRoute(db: RuntimeDb, input: RouteInput, o: { knownTasks?:
   if (mentioned.length === 1) return result(mentioned[0]!.key, 'task', `names ${mentioned[0]!.id}`, text);
   if (mentioned.length > 1) return ambiguous(`names several tasks (${mentioned.map((m) => m.id).join(', ')})`, text, mentioned.map((m) => ({ key: m.key, why: `names ${m.id}` })));
   // Rule 3: the answer to an open question.
-  const qa = Q_ANSWER.exec(text);
-  const bare = BARE_NUMBER.exec(text);
-  if (qa || bare) {
+  if (BARE_NUMBER.test(text)) {
     const open = openQuestions(db, o.now);
-    if (qa) {
-      const n = Number(qa[1]);
-      const match = open.filter((q) => q.n === n);
-      if (match.length === 1) return result(match[0]!.session, 'question', `answers Q${n} (${match[0]!.key})`, text, match[0]!.key);
-      // No digest numbered it (e.g. sent with --hold none): the only open question, when it has no number.
-      if (!match.length && open.length === 1 && open[0]!.n === null) return result(open[0]!.session, 'question', `Q${n} while one unnumbered question is open (${open[0]!.key})`, text, open[0]!.key);
-    } else if (open.length === 1) {
+    if (open.length === 1) {
       return result(open[0]!.session, 'question', `a bare number while one question is open (${open[0]!.key})`, text, open[0]!.key);
     } else if (open.length > 1) {
-      return ambiguous(`a bare number while ${open.length} questions are open`, text, open.map((q) => ({ key: q.session, why: `question ${q.n ? `Q${q.n} ` : ''}${q.key}`, question: q.key })));
+      return ambiguous(`a bare number while ${open.length} questions are open`, text, open.map((q) => ({ key: q.session, why: `question ${q.key}`, question: q.key })));
     }
   }
   // Rule 4: a new topic. With thread sessions (docs/design/autonomy.md Decision 6) it opens its own thread session.
   if (input.threads && input.messageId && Number.isSafeInteger(input.messageId) && input.messageId > 0) {
-    return result(`thread:${input.messageId}`, 'thread', `a top-level message: a new thread (${input.messageId})`, text);
+    return result(threadKeyOf(db, input.messageId), 'thread', `a top-level message: a new thread (${input.messageId})`, text);
   }
   return result('general', 'general', 'no reply, session, ref, task or open question matched: a new topic', text);
 }
@@ -168,7 +156,7 @@ export function withReplyContext(text: string, reply: ReplyContext | null | unde
  */
 export function threadReplyTarget(db: RuntimeDb, session: string | null): number | null {
   if (!session) return null;
-  return db.get<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE session = ? ORDER BY id DESC LIMIT 1', session)?.message_id ?? null;
+  return db.get<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE session = ? AND chat_id IS ? ORDER BY id DESC LIMIT 1', session, db.telegramChat())?.message_id ?? null;
 }
 
 export interface SendResult { key: string; inboxId: number; reopened: boolean; answered: string | null }
@@ -195,7 +183,7 @@ export function sendToSession(db: RuntimeDb, cfg: Pick<MinionsConfig, 'coordinat
     if (fresh && taskId !== null) enqueueInbox(db, key, OWNER_INBOX_SOURCE, taskKickoff(taskId, 'the owner wrote to this task; their message follows.'), { now });
     // The owner's message joins the session's thread: a reply to it routes back here (rule 1), and replies go under it.
     if (o.messageId && Number.isSafeInteger(o.messageId) && o.messageId > 0) {
-      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at) VALUES (?, NULL, NULL, ?, ?, ?)', o.messageId, `owner: ${text.slice(0, 112)}`, key, now.toISOString());
+      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at, chat_id) VALUES (?, NULL, NULL, ?, ?, ?, ?)', o.messageId, `owner: ${text.slice(0, 112)}`, key, now.toISOString(), db.telegramChat());
     }
     const inboxId = enqueueInbox(db, key, ROUTER_INBOX_SOURCE, withReplyContext(text, o.reply), { meta: { ...(o.meta as object ?? {}), ...(o.messageId ? { messageId: o.messageId } : {}) }, now });
     let answered: string | null = null;
@@ -218,8 +206,8 @@ export function recordSent(db: RuntimeDb, o: { messageId: number; keys: readonly
   db.transaction(() => {
     for (const key of o.keys) {
       const item = db.get<{ session: string | null; text: string }>('SELECT session, text FROM outbox WHERE dedup_key = ?', key);
-      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at) VALUES (?, ?, ?, ?, ?, ?)',
-        o.messageId, o.ref ?? null, key, item ? item.text.slice(0, 120) : null, item?.session ?? null, at);
+      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at, chat_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        o.messageId, o.ref ?? null, key, item ? item.text.slice(0, 120) : null, item?.session ?? null, at, db.telegramChat());
       n++;
     }
   });

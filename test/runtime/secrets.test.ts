@@ -54,13 +54,7 @@ describe('owner secrets', () => {
     expect(shortSecretWarning('X', 7)).toBeDefined();
   });
 
-  it('a granted secret without its value refuses the launch', async () => {
-    await setOwnerSecret(PID, 'DOCS_KEY', 'k', { roles: ['writer'] });
-    rmSync(join(pp().secretsDir, 'env', 'DOCS_KEY'));
-    expect(() => secretEnv(pp().secretsDir, manifest(), 'writer')).toThrow(/DOCS_KEY granted to writer has no stored value/);
-  });
-
-  it('refuses bad and reserved names, bad roles, empty values and grants of an unknown secret', async () => {
+  it('refuses bad and reserved names, bad roles, empty values, grants of an unknown secret and a launch without the granted value', async () => {
     await expect(setOwnerSecret(PID, 'npm-token', 'x')).rejects.toMatchObject({ code: 'PRECONDITION' });
     for (const n of ['ANTHROPIC_API_KEY', 'MINIONS_WORKER_LEASE', 'GIT_SSH_COMMAND', 'NODE_OPTIONS', 'BASH_ENV', 'PATH']) {
       await expect(setOwnerSecret(PID, n, 'x')).rejects.toThrow(/reserved/);
@@ -68,6 +62,9 @@ describe('owner secrets', () => {
     await expect(setOwnerSecret(PID, 'API_KEY', '\n')).rejects.toThrow(/empty/);
     await expect(setOwnerSecret(PID, 'API_KEY', 'x', { roles: ['Bad Role'] })).rejects.toThrow(/role name/);
     await expect(changeGrant(PID, 'NOPE', ['engineer'], 'grant')).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await setOwnerSecret(PID, 'DOCS_KEY', 'k', { roles: ['writer'] });
+    rmSync(join(pp().secretsDir, 'env', 'DOCS_KEY'));
+    expect(() => secretEnv(pp().secretsDir, manifest(), 'writer')).toThrow(/DOCS_KEY granted to writer has no stored value/);
   });
 
   it('agents cannot read the values: denied to the host sandbox and file tools, and to the container file tools', () => {

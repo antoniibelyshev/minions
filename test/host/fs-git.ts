@@ -42,6 +42,18 @@ function configGet(repo: string, name: string): string | null {
   return value;
 }
 
+/** Every `section.sub.key` of a repository's .git/config with its value. */
+function configEntries(repo: string): [string, string][] {
+  let section = '';
+  return readFileSync(join(repo, '.git', 'config'), 'utf8').split('\n').flatMap((raw): [string, string][] => {
+    const line = raw.trim();
+    const head = /^\[(\S+?)(?: "(.*)")?\]$/.exec(line);
+    if (head) section = head[2] === undefined ? head[1]! : `${head[1]}.${head[2]}`;
+    const kv = /^([A-Za-z0-9-]+)\s*=\s*(.*)$/.exec(line);
+    return kv ? [[`${section}.${kv[1]!.toLowerCase()}`, kv[2]!]] : [];
+  });
+}
+
 function readRef(repo: string, ref: string): string | null {
   const p = join(repo, '.git', ref);
   return existsSync(p) ? readFileSync(p, 'utf8').trim() : null;
@@ -55,12 +67,15 @@ export function fsGit(cwd: string, argv: string[]): Result | undefined {
   const args = [...argv];
   while (args[0] === '-c') args.splice(0, 2);
   if (args[0] === '--no-pager') args.shift();
-  const repo = top(cwd);
+  if (args[0] === '-C') return fsGit(args[1]!, args.slice(2));
+  const repo = existsSync(cwd) ? top(cwd) : null;
   if (!repo) return { code: 128, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories): .git\n' };
   const head = () => readFileSync(join(repo, '.git', 'HEAD'), 'utf8').trim();
   const q = args.join(' ');
+  if (q === 'rev-parse --git-dir') return ok(join(repo, '.git'));
   if (q === 'rev-parse --show-toplevel') return ok(repo);
   if (q === 'rev-parse --path-format=absolute --git-common-dir') return ok(join(repo, '.git'));
+  if (q === 'rev-parse --is-shallow-repository') return ok(String(existsSync(join(repo, '.git', 'shallow'))));
   if (q === 'rev-parse HEAD') {
     const h = head();
     const sha = h.startsWith('ref: ') ? readRef(repo, h.slice(5)) : h;
@@ -78,8 +93,15 @@ export function fsGit(cwd: string, argv: string[]): Result | undefined {
     const v = configGet(repo, args[2]!);
     return v === null ? no : ok(v);
   }
+  if (q === 'rev-parse --path-format=absolute --git-common-dir --is-bare-repository') return ok(`${join(repo, '.git')}\nfalse`);
+  if (q === 'worktree repair') return ok(''); // no worktrees
+  if (q === 'worktree list --porcelain') return ok(`worktree ${repo}\n`);
+  if (args[0] === 'config' && args[1] === '-z' && args[2] === '--get-regexp' && args.length === 4) {
+    const hits = configEntries(repo).filter(([k]) => new RegExp(args[3]!).test(k));
+    return hits.length ? { code: 0, stdout: hits.map(([k, v]) => `${k}\n${v}\0`).join(''), stderr: '' } : no;
+  }
   if (args[0] === 'rev-parse' && args[1] === '--verify' && args[2] === '--quiet' && args.length === 4 && args[3]!.startsWith('refs/')) {
-    const sha = readRef(repo, args[3]!);
+    const sha = readRef(repo, args[3]!.replace(/\^\{commit\}$/, ''));
     return sha ? ok(sha) : no;
   }
   if (q === 'remote get-url --push origin' || q === 'remote get-url origin') {

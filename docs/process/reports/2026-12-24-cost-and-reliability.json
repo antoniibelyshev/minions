@@ -1,0 +1,372 @@
+{
+ "project": "minions",
+ "since": "2026-10-29T18:36:25.142Z",
+ "until": "2026-12-24T21:21:10.768Z",
+ "usdLabel": "estimate at API prices",
+ "cost": {
+  "landed": 136,
+  "workers": {
+   "dispatcher": {
+    "tokens": {
+     "n": 116,
+     "median": 2231207.5,
+     "mean": 3586063.8017241377,
+     "p90": 7703322
+    },
+    "usd": {
+     "n": 116,
+     "median": 11.0958075,
+     "mean": 17.759166525862064,
+     "p90": 38.51661
+    }
+   },
+   "notification": {
+    "tokens": {
+     "n": 20,
+     "median": 244213,
+     "mean": 302017.75,
+     "p90": 615994
+    },
+    "usd": {
+     "n": 20,
+     "median": 1.221065,
+     "mean": 1.51008875,
+     "p90": 3.0799699999999994
+    }
+   },
+   "mixed": 0,
+   "unmeasured": 0,
+   "understated": 4
+  },
+  "taskSessions": {
+   "tokens": {
+    "n": 113,
+    "median": 235508,
+    "mean": 385222.01769911504,
+    "p90": 817082
+   },
+   "usd": {
+    "n": 4,
+    "median": 0.13749135,
+    "mean": 0.17425155,
+    "p90": 0.3256977
+   }
+  }
+ },
+ "shared": {
+  "since": "2026-10-29T18:38:24.448Z",
+  "until": "2026-12-24T21:21:10.768Z",
+  "landed": 136,
+  "tokens": 63237993,
+  "perLandedTask": 464985.2426470588,
+  "usdPerLandedTask": null,
+  "unpricedTokens": 39484116,
+  "perRole": {
+   "coordinator": 23421317,
+   "thread": 18321049,
+   "general": 20877114,
+   "interactive": 618513
+  }
+ },
+ "success": {
+  "started": 139,
+  "landed": {
+   "count": 136,
+   "n": 139,
+   "share": 0.9784172661870504
+  },
+  "cancelled": {
+   "count": 1,
+   "n": 139,
+   "share": 0.007194244604316547
+  },
+  "blocked": {
+   "count": 0,
+   "n": 139,
+   "share": 0
+  },
+  "open": {
+   "count": 2,
+   "n": 139,
+   "share": 0.014388489208633094
+  },
+  "firstReviewApproved": {
+   "count": 108,
+   "n": 134,
+   "share": 0.8059701492537313
+  },
+  "landedWithoutRepair": {
+   "count": 81,
+   "n": 136,
+   "share": 0.5955882352941176
+  },
+  "repairCycles": {
+   "n": 136,
+   "median": 0,
+   "mean": 0.6617647058823529,
+   "p90": 2
+  },
+  "interventions": {
+   "n": 139,
+   "median": 1,
+   "mean": 1.2589928057553956,
+   "p90": 3
+  },
+  "holds": 159,
+  "questions": 16,
+  "regressions": {
+   "count": 0,
+   "n": 136,
+   "share": 0
+  }
+ },
+ "reconstructed": 2,
+ "unpricedModels": [
+  "claude-fable-5-1"
+ ],
+ "redesign": {
+  "from": "2026-11-14T09:50:22.000Z",
+  "to": "2026-11-16T23:13:59.000Z",
+  "before": {
+   "cost": {
+    "landed": 13,
+    "workers": {
+     "dispatcher": {
+      "tokens": {
+       "n": 0,
+       "median": null,
+       "mean": null,
+       "p90": null
+      },
+      "usd": {
+       "n": 0,
+       "median": null,
+       "mean": null,
+       "p90": null
+      }
+     },
+     "notification": {
+      "tokens": {
+       "n": 13,
+       "median": 223181,
+       "mean": 248483,
+       "p90": 362464
+      },
+      "usd": {
+       "n": 13,
+       "median": 1.115905,
+       "mean": 1.2424149999999998,
+       "p90": 1.81232
+      }
+     },
+     "mixed": 0,
+     "unmeasured": 0,
+     "understated": 2
+    },
+    "taskSessions": {
+     "tokens": {
+      "n": 0,
+      "median": null,
+      "mean": null,
+      "p90": null
+     },
+     "usd": {
+      "n": 0,
+      "median": null,
+      "mean": null,
+      "p90": null
+     }
+    }
+   },
+   "shared": {
+    "since": "2026-10-29T18:38:24.448Z",
+    "until": "2026-11-14T09:50:22.000Z",
+    "landed": 20,
+    "tokens": 23421317,
+    "perLandedTask": 1171065.85,
+    "usdPerLandedTask": 1.3194755875,
+    "unpricedTokens": 0,
+    "perRole": {
+     "coordinator": 23421317
+    }
+   },
+   "success": {
+    "started": 14,
+    "landed": {
+     "count": 13,
+     "n": 14,
+     "share": 0.9285714285714286
+    },
+    "cancelled": {
+     "count": 1,
+     "n": 14,
+     "share": 0.07142857142857142
+    },
+    "blocked": {
+     "count": 0,
+     "n": 14,
+     "share": 0
+    },
+    "open": {
+     "count": 0,
+     "n": 14,
+     "share": 0
+    },
+    "firstReviewApproved": {
+     "count": 12,
+     "n": 14,
+     "share": 0.8571428571428571
+    },
+    "landedWithoutRepair": {
+     "count": 4,
+     "n": 13,
+     "share": 0.3076923076923077
+    },
+    "repairCycles": {
+     "n": 13,
+     "median": 1,
+     "mean": 1,
+     "p90": 2
+    },
+    "interventions": {
+     "n": 14,
+     "median": 0,
+     "mean": 0,
+     "p90": 0
+    },
+    "holds": 0,
+    "questions": 0,
+    "regressions": {
+     "count": 0,
+     "n": 13,
+     "share": 0
+    }
+   }
+  },
+  "after": {
+   "cost": {
+    "landed": 74,
+    "workers": {
+     "dispatcher": {
+      "tokens": {
+       "n": 74,
+       "median": 2608492.5,
+       "mean": 4026331.972972973,
+       "p90": 10437940
+      },
+      "usd": {
+       "n": 74,
+       "median": 13.0424625,
+       "mean": 19.90025943243243,
+       "p90": 52.1897
+      }
+     },
+     "notification": {
+      "tokens": {
+       "n": 0,
+       "median": null,
+       "mean": null,
+       "p90": null
+      },
+      "usd": {
+       "n": 0,
+       "median": null,
+       "mean": null,
+       "p90": null
+      }
+     },
+     "mixed": 0,
+     "unmeasured": 0,
+     "understated": 0
+    },
+    "taskSessions": {
+     "tokens": {
+      "n": 74,
+      "median": 241030,
+      "mean": 395743.5135135135,
+      "p90": 822153
+     },
+     "usd": {
+      "n": 0,
+      "median": null,
+      "mean": null,
+      "p90": null
+     }
+    }
+   },
+   "shared": {
+    "since": "2026-11-16T23:13:59.000Z",
+    "until": "2026-12-24T21:21:10.768Z",
+    "landed": 88,
+    "tokens": 29868324,
+    "perLandedTask": 339412.7727272727,
+    "usdPerLandedTask": null,
+    "unpricedTokens": 29868324,
+    "perRole": {
+     "coordinator": 0,
+     "thread": 11880858,
+     "general": 17368953,
+     "interactive": 618513
+    }
+   },
+   "success": {
+    "started": 74,
+    "landed": {
+     "count": 74,
+     "n": 74,
+     "share": 1
+    },
+    "cancelled": {
+     "count": 0,
+     "n": 74,
+     "share": 0
+    },
+    "blocked": {
+     "count": 0,
+     "n": 74,
+     "share": 0
+    },
+    "open": {
+     "count": 0,
+     "n": 74,
+     "share": 0
+    },
+    "firstReviewApproved": {
+     "count": 56,
+     "n": 74,
+     "share": 0.7567567567567568
+    },
+    "landedWithoutRepair": {
+     "count": 42,
+     "n": 74,
+     "share": 0.5675675675675675
+    },
+    "repairCycles": {
+     "n": 74,
+     "median": 0,
+     "mean": 0.6756756756756757,
+     "p90": 2
+    },
+    "interventions": {
+     "n": 74,
+     "median": 1,
+     "mean": 1.4864864864864864,
+     "p90": 3
+    },
+    "holds": 107,
+    "questions": 3,
+    "regressions": {
+     "count": 0,
+     "n": 74,
+     "share": 0
+    }
+   }
+  },
+  "notComparable": 25,
+  "between": 24,
+  "limits": [
+   "worker tokens: no kind of figure (dispatcher total, task-notification total) covers enough tasks on both sides, and the two kinds do not compare"
+  ]
+ },
+ "otherProjects": null
+}

@@ -8,7 +8,7 @@ import { MinionsError } from '../core/errors.js';
 import { loadCredentialRefs, projectsUsingBot, type CredentialsJson } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
-import { HostRuntime, runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
 import { hostChannel } from './channel-cli.js';
 
 export interface BotGuardDeps {
@@ -90,13 +90,17 @@ export async function assertBotFree(project: ProjectJson, config: Pick<MinionsCo
 }
 
 /**
- * Whether `projectId`'s own coordinator session is running: the `coordinator` session on the project's dedicated tmux
- * server. `project` saves reading project.json. A Docker project (never started by this version) or none: false.
+ * The state of `projectId`'s own coordinator session: the `coordinator` session on the project's dedicated tmux
+ * server. `project` saves reading project.json. A Docker project (never started by this version) or none: stopped.
  */
-export async function ownCoordinatorRunning(projectId: string, runner?: Runner, project?: ProjectJson): Promise<boolean> {
+export async function ownRunState(projectId: string, runner?: Runner, project?: ProjectJson): Promise<RunState> {
   const p = project ?? await loadProjectJson(projectId).catch(() => null);
-  return !!p && runtimeOf(p) === 'host' ? new HostRuntime(p, runner).isRunning() : false;
+  return !!p && runtimeOf(p) === 'host' ? new HostRuntime(p, runner).runState() : { state: 'stopped' };
 }
+
+/** Whether `projectId`'s own coordinator session is known to run (ownRunState). */
+export const ownCoordinatorRunning = async (projectId: string, runner?: Runner, project?: ProjectJson): Promise<boolean> =>
+  (await ownRunState(projectId, runner, project)).state === 'running';
 
 export type StartBotCheck = { action: 'launch' } | { action: 'attach-existing'; warning: string };
 

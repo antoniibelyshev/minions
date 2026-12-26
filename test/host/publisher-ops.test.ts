@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const h = vi.hoisted(() => ({ files: new Map<string, { repoPath: string }>(), loads: [] as string[] }));
+const h = vi.hoisted(() => ({ files: new Map<string, { repoPath: string; runtime?: 'host' }>(), loads: [] as string[] }));
 vi.mock('../../src/host/registry.js', async (orig) => ({
   ...(await orig<typeof import('../../src/host/registry.js')>()),
   loadRegistry: async () => ({ version: 1, projects: Object.fromEntries([...h.files.keys()].map((id) => [id, { gitCommonDir: '/g', repoPath: '/r', visibility: 'shared' }])) }),

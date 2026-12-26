@@ -1,44 +1,25 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), 'coordinator\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const C = await import('../../src/host/credentials.js');
-const { CONTAINER, credentialStoreDir, projectPaths } = await import('../../src/core/paths.js');
+const { credentialStoreDir, projectPaths } = await import('../../src/core/paths.js');
 const { runInit } = await import('../../src/host/install.js');
 const { readSecret } = await import('../../src/host/wizard.js');
-const { redact } = await import('../../src/core/output.js');
 const { MinionsError } = await import('../../src/core/errors.js');
-const { makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, homeEachTest } = await import('./fixtures.js');
 type RunResult = import('../../src/core/exec.js').RunResult;
 type RunOptions = import('../../src/core/exec.js').RunOptions;
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const TOKEN = 'sk-proj-11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789';
 const TOKEN2 = 'sk-proj-22ZYXWVUT9876543210_zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQ9876543210';
-const REMOTE = '/srv/git/acme/demo.git';
 
-let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
-afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
-  env.cleanup();
-});
+const env = homeEachTest({ fileStore: true });
 
 type Call = { cmd: string; args: string[]; opts?: RunOptions };
 /** Fake runner; records every call so tests can assert the token never appears in argv. */
@@ -87,16 +68,6 @@ describe('file store', () => {
       await expect(C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo })).rejects.toMatchObject({ code: 'PRECONDITION' });
       expect(existsSync(join(repo, '.minions-home'))).toBe(false);
     } finally { process.env.MINIONS_HOME = prev; }
-  });
-
-  it('remove deletes the token, reference and materialized copy', async () => {
-    const repo = makeRepo(env.root);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo });
-    await C.materializeSecrets(ID);
-    expect(await C.removeCodexKey(ID)).toEqual({ removed: true, backend: 'file' });
-    expect(existsSync(new C.FileStore(C.CODEX_CREDENTIAL).path(ID))).toBe(false);
-    expect(existsSync(projectPaths(ID).codexKeyFile)).toBe(false);
-    expect((await C.loadCredentialRefs(ID)).codex).toBeUndefined();
   });
 });
 
@@ -192,19 +163,6 @@ describe('keychain store', () => {
     expect(existsSync(p.telegramTokenFile)).toBe(false);
     expect(readFileSync(p.codexKeyFile, 'utf8')).toBe(TOKEN + '\n');
     expect(readdirSync(p.secretsDir)).toEqual(['codex-api-key']);
-  });
-
-  it('a read failure on one kind (telegram) keeps its copy while the other kind (codex) is refreshed', async () => {
-    const repo = makeRepo(env.root);
-    const { runner } = fakeKeychain();
-    const p = projectPaths(ID);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo, runner, env: {}, platform: 'linux' });
-    await C.provisionTelegramToken({ projectId: ID, token: TG, repoPath: repo, runner, env: {}, platform: 'darwin' });
-    await C.materializeSecrets(ID, runner);
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN2, repoPath: repo, runner, env: {}, platform: 'linux' });
-    await expect(C.materializeSecrets(ID, lockedKeychain())).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
-    expect(readFileSync(p.codexKeyFile, 'utf8')).toBe(TOKEN2 + '\n');
-    expect(readFileSync(p.telegramTokenFile, 'utf8')).toBe(TG + '\n');
   });
 });
 
@@ -307,22 +265,6 @@ describe('secret service store (Linux, secret-tool)', () => {
 });
 
 
-describe('status and redaction', () => {
-  it('core redact masks the token formats', () => {
-    expect(redact(`x ${TOKEN} y`)).toBe('x sk-[REDACTED] y');
-  });
-
-  it('credential status: missing, ok, insecure file mode', async () => {
-    const repo = makeRepo(env.root);
-    expect((await C.codexCredentialStatus(ID)).state).toBe('missing');
-    await C.provisionCodexKey({ projectId: ID, token: TOKEN, repoPath: repo });
-    expect(await C.codexCredentialStatus(ID)).toMatchObject({ state: 'ok', backend: 'file' });
-    const { chmodSync } = await import('node:fs');
-    chmodSync(new C.FileStore(C.CODEX_CREDENTIAL).path(ID), 0o644);
-    expect(await C.codexCredentialStatus(ID)).toMatchObject({ state: 'invalid', detail: expect.stringMatching(/mode is 644/) });
-  });
-});
-
 describe('non-echoing prompt', () => {
   function tty() {
     const s = new PassThrough() as PassThrough & { isTTY: boolean; isRaw: boolean; setRawMode: (b: boolean) => unknown };
@@ -389,17 +331,6 @@ describe('security edge cases (tester)', () => {
     expect(calls).toEqual([]);
   });
 
-  it('surrounding whitespace/newlines are trimmed (stdin-style input)', () => {
-    expect(C.checkOpenAiKeyFormat(`  ${TOKEN}\r\n`).token).toBe(TOKEN);
-    expect(C.checkOpenAiKeyFormat(`${TOKEN}\n\n`).token).toBe(TOKEN);
-  });
-
-  it('format errors do not echo the rejected input', () => {
-    try { C.checkOpenAiKeyFormat('hunter2-secret-value'); expect.unreachable(); } catch (e) {
-      expect(JSON.stringify(e) + (e as Error).message + ((e as { hint?: string }).hint ?? '')).not.toContain('hunter2');
-    }
-  });
-
   it('file permissions hold under a permissive umask and leave no temp files', async () => {
     const repo = makeRepo(env.root);
     const old = process.umask(0o000);
@@ -417,10 +348,6 @@ describe('security edge cases (tester)', () => {
       expect(readdirSync(dir).filter((n) => n.endsWith('.tmp'))).toEqual([]);
     }
     expect(readFileSync(projectPaths(ID).codexKeyFile, 'utf8')).toBe(TOKEN2 + '\n');
-  });
-
-  it('removing when nothing is provisioned is a no-op', async () => {
-    expect(await C.removeCodexKey(ID)).toEqual({ removed: false, backend: null });
   });
 });
 

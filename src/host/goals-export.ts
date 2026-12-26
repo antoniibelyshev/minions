@@ -1,6 +1,6 @@
 // Adopted goals into the owner's goals file (docs/design/autonomy.md Decision 20, "Reaching the owner's goals.md").
 //
-// - At `minions pull` and `minions start` the host asks the runtime for the adopted records
+// - At `minions start` the host asks the runtime for the adopted records
 //   (`minions backlog goals adopted --json`) and writes each one without `exportedAt` into the owner's goals source
 //   (goalsSourcePath): a `## <title>` block appended at the end, or, for a `replaces` record, written in place of the
 //   replaced goal's block. Everything else in the file stays byte for byte (line endings, trailing newline).
@@ -9,7 +9,7 @@
 //   exported through the runtime (`--mark-exported`), so a goal the owner later deletes is never added back. The
 //   order keeps the goal visible to the runtime throughout: adopted record, then the copied file.
 // - Never committed: the owner sees the change in `git status`. A failure leaves the records unmarked (a warning);
-//   the next pull or start retries.
+//   the next start retries.
 import { readFile, stat } from 'node:fs/promises';
 import type { RunResult } from '../core/exec.js';
 import { atomicWrite } from '../core/fsutil.js';
@@ -106,7 +106,7 @@ export async function exportAdoptedGoals(path: string, exec: RuntimeExec, afterW
     const d = parseEnvelope<{ adopted?: AdoptedGoal[] }>(await exec(['minions', 'backlog', 'goals', 'adopted', '--json']), 'backlog goals adopted');
     records = (Array.isArray(d.adopted) ? d.adopted : []).filter((a) => a && typeof a.id === 'string' && !a.exportedAt);
   } catch (e) {
-    out.warnings.push(`goals.md: could not read the goals adopted from Telegram (${describe(e)}); the next pull or start retries.`);
+    out.warnings.push(`goals.md: could not read the goals adopted from Telegram (${describe(e)}); the next start retries.`);
     return out;
   }
   if (!records.length) return out;
@@ -120,7 +120,7 @@ export async function exportAdoptedGoals(path: string, exec: RuntimeExec, afterW
       await afterWrite();
     }
   } catch (e) {
-    out.warnings.push(`goals.md: could not write ${path} (${describe(e)}); the goals adopted from Telegram stay unexported and the next pull or start retries.`);
+    out.warnings.push(`goals.md: could not write ${path} (${describe(e)}); the goals adopted from Telegram stay unexported and the next start retries.`);
     return out;
   }
   out.added = r.added.map((a) => ({ id: a.id, title: a.title, pollId: a.vote.pollId, ...(a.replaces ? { replaces: a.replaces } : {}) }));
@@ -129,7 +129,7 @@ export async function exportAdoptedGoals(path: string, exec: RuntimeExec, afterW
     const m = parseEnvelope<{ marked?: string[] }>(await exec(['minions', 'backlog', 'goals', 'adopted', '--mark-exported', ...ids, '--json']), 'backlog goals adopted --mark-exported');
     out.marked = Array.isArray(m.marked) ? m.marked : [];
   } catch (e) {
-    out.warnings.push(`goals.md: written, but the runtime did not record the export (${describe(e)}); the next pull or start retries without adding the goals twice.`);
+    out.warnings.push(`goals.md: written, but the runtime did not record the export (${describe(e)}); the next start retries without adding the goals twice.`);
   }
   return out;
 }

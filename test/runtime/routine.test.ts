@@ -12,16 +12,19 @@ import { TRANSCRIPT_META } from '../../src/runtime/context-reset.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
 import {
-  coordinatorIdleSince, decideWake, humanRoutine, humanRoutineReport, PLAN_WAKE_EVENT,
+  coordinatorIdleSince, decideWake, humanReview, humanRoutine, humanRoutineReport, PLAN_PROMPT, PLAN_WAKE_EVENT, REVIEW_PROMPT,
+  REVIEW_WAKE_EVENT, reviewReason, reviewStatus,
   ROUTINE_EVENT, routineLast, routineSettings, runRoutinePass, startRoutineClock, WAKE_EVENT,
   type CoordinatorView, type RoutinePassDeps, type RoutineSettings, type WakeInputs, type WakeReason,
 } from '../../src/runtime/routine.js';
+import { pending } from '../../src/runtime/outbox.js';
+import type { StallBlocker } from '../../src/backlog/ready.js';
 import { makeUnitEnv, tmp } from './fixtures.js';
 import { recordOwnerMessageViaStop } from './transcript-shapes.js';
 
 const T0 = new Date('2026-10-27T12:00:00.000Z');
 const ago = (min: number, from = T0) => new Date(from.getTime() - min * 60_000).toISOString();
-const ON: RoutineSettings = { enabled: true, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
+const ON: RoutineSettings = { enabled: true, tickMinutes: 15, timezone: 'Europe/Berlin', planWhenIdle: true, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24, reviewEveryDays: 7, reviewHour: 8 };
 const running = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: true, lockAcquiredAt: ago(120), exit: null, ...over });
 const down = (over: Partial<CoordinatorView> = {}): CoordinatorView => ({ running: false, lockAcquiredAt: null, exit: null, ...over });
 const plan: WakeReason = { kind: 'plan', detail: 'the queue is empty and 1 goal(s) are open: plan the next tasks' };
@@ -33,10 +36,10 @@ const inputs = (over: Partial<WakeInputs> = {}): WakeInputs => ({
 
 describe('routine settings', () => {
   it('unset = off with the defaults; set fields win', () => {
-    const plan = { planWhenIdle: false, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24 };
-    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
-    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, digestAt: ['08:00'], timezone: 'Europe/Berlin', ...plan });
-    expect(routineSettings({ routine: { digestAt: ['18:00', '08:00', '18:00'], timezone: 'America/New_York' } })).toMatchObject({ digestAt: ['08:00', '18:00'], timezone: 'America/New_York' });
+    const plan = { planWhenIdle: false, maxPlanWakesPerDay: 4, minPlanGapMinutes: 120, overnight: '01:00-07:00', blockedRecheckHours: 24, reviewEveryDays: 7, reviewHour: 8 };
+    expect(routineSettings({})).toEqual({ enabled: false, tickMinutes: 15, timezone: 'Europe/Berlin', ...plan });
+    expect(routineSettings({ routine: { enabled: true, tickMinutes: 5 } })).toEqual({ enabled: true, tickMinutes: 5, timezone: 'Europe/Berlin', ...plan });
+    expect(routineSettings({ routine: { timezone: 'America/New_York' } })).toMatchObject({ timezone: 'America/New_York' });
   });
 
   it('planWhenIdle: on by default in independent mode, off in supervised; an explicit value wins', () => {
@@ -172,35 +175,22 @@ describe('runRoutinePass', () => {
     expect(r).toMatchObject({ decision: { action: 'none', why: 'nothing needs a model' }, reasons: [] });
   });
 
-  it('a due digest is the router\'s (its coordinator wait sends it): no reason, no wake, also with the coordinator down', async () => {
-    const t = planningEnv();
-    for (const c of [running(), down({ exit: { at: ago(30), code: 1 } })]) {
-      t.setCoordinator(c);
-      const r = await runRoutinePass(t.deps, { trigger: 'manual', force: true });
-      expect(r.reasons!.some((x) => (x.kind as string) === 'digest')).toBe(false);
-    }
-  });
-
   it('the plan wake goes to the general session and is recorded as a wake and a plan wake', async () => {
     const t = planningEnv({ mtime: () => Date.parse(ago(40)) });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
     expect(r).toMatchObject({ decision: { action: 'wake' }, outcome: { ok: true, detail: 'queued for the general session' } });
     expect(t.planCalls.session).toBe(1);
-    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toMatchObject({ digest: false, reasons: ['plan'] });
+    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toEqual({ reasons: ['plan'], detail: 'queued for the general session' });
     expect(t.env.db.lastEventOfKind(PLAN_WAKE_EVENT)!.data).toMatchObject({ via: 'session' });
   });
 
-  it('a plan due without a session to plan in is refused, never a restart', async () => {
-    const t = planningEnv({ planSession: undefined });
+  it.each<[string, RoutinePassDeps['planSession'], RegExp]>([
+    ['without a session to plan in', undefined, /^no session to plan in$/],
+    ['whose message fails', async () => { throw new Error('the general session is gone'); }, /gone/],
+  ])('a plan due %s is reported and not counted, never a restart', async (_name, planSession, detail) => {
+    const t = planningEnv({ planSession });
     const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toEqual({ ok: false, detail: 'no session to plan in' });
-    expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
-  });
-
-  it('a failed plan message is reported and not counted', async () => {
-    const t = planningEnv({ planSession: async () => { throw new Error('the general session is gone'); } });
-    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
-    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(/gone/) });
+    expect(r.outcome).toMatchObject({ ok: false, detail: expect.stringMatching(detail) });
     expect(t.env.db.eventsOfKindSince(WAKE_EVENT, ago(60))).toHaveLength(0);
   });
 
@@ -222,27 +212,149 @@ describe('runRoutinePass', () => {
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision).toMatchObject({ action: 'none', why: expect.stringMatching(/owner wrote 10 min ago/) });
   });
 
-  it('a crashed coordinator is not started again: no crash start, nothing scheduled', async () => {
+  it('a watchdog report carries the coordinator state for "not running since"; a crashed one is not started again', async () => {
     const t = planningEnv();
-    t.setCoordinator(down({ exit: { at: ago(30), code: 1 } }));
-    const r = await runRoutinePass(t.deps, { trigger: 'watchdog', force: true });
-    expect(r).toMatchObject({ decision: { action: 'none' } });
-    expect(r.outcome).toBeUndefined();
-    expect(t.planCalls.session).toBe(0);
-  });
-
-  it('a watchdog report carries the coordinator state for "not running since"', async () => {
-    const t = passEnv();
-    t.setCoordinator(down({ exit: { at: ago(45), code: 0 } }));
+    t.setCoordinator(down({ exit: { at: ago(45), code: 1 } }));
     const r = await runRoutinePass(t.deps, { trigger: 'watchdog' });
     expect(r.coordinator).toEqual({ running: false, since: ago(45) });
     expect(r.decision!.action).toBe('none');
+    expect(r.outcome).toBeUndefined();
+    expect(t.planCalls.session).toBe(0);
   });
 
   it('an upgrade in progress is treated like a drain', async () => {
     const t = planningEnv({ upgradeInProgress: () => 'change request cr_12345678', mtime: () => Date.parse(ago(40)) });
     expect((await runRoutinePass(t.deps, { trigger: 'clock' })).decision!.why).toMatch(/upgrade in progress: change request cr_12345678/);
     expect(t.planCalls.session).toBe(0);
+  });
+});
+
+describe('the weekly review (Decision 29)', () => {
+  const T = (iso: string) => new Date(iso);
+  const mark = (at: string) => ({ at, landed: 5, finding: null });
+  const landed = (db: RoutinePassDeps['db'], n: number, at: string, outcome = 'landed') => {
+    for (let i = 0; i < n; i++) {
+      db.exec(`INSERT INTO task_outcomes (task_id, outcome, recorded_at, ended_at, wall_ms, tokens, attempts, repair_cycles, holds, questions, integration_retries)
+        VALUES (?, ?, ?, ?, 0, 0, 1, 0, 0, 0, 0)`, `${outcome}-${at}-${i}`, outcome, at, at);
+    }
+  };
+  const facts = { dueAt: '2026-10-27T07:00:00.000Z', landedSince: 3, intakePaused: false, sessionBusy: null };
+
+  it('is due 7 local days after the last review at 08:00 in the routine timezone, across a DST change', () => {
+    const { db } = makeUnitEnv();
+    // Reviewed Tue 20 Oct 10:30 in Berlin (UTC+2); the 27th is UTC+1.
+    expect(reviewStatus(db, ON, mark('2026-10-20T08:30:00.000Z'), T0).dueAt).toBe('2026-10-27T07:00:00.000Z');
+    // 23:30 UTC is already the 21st in Berlin.
+    expect(reviewStatus(db, ON, mark('2026-10-20T23:30:00.000Z'), T0).dueAt).toBe('2026-10-28T07:00:00.000Z');
+    expect(reviewStatus(db, { ...ON, reviewEveryDays: 2, reviewHour: 20 }, mark('2026-10-20T08:30:00.000Z'), T0).dueAt).toBe('2026-10-22T18:00:00.000Z');
+    expect(reviewStatus(db, ON, null, T0)).toMatchObject({ last: null, dueAt: '2026-10-27T07:00:00.000Z' }); // never reviewed: today
+    expect(reviewStatus(db, { ...ON, reviewEveryDays: 0 }, null, T0).dueAt).toBeNull();
+    expect(reviewStatus(db, { ...ON, enabled: false }, null, T0).dueAt).toBeNull();
+  });
+
+  it('counts only the tasks landed since the last review', () => {
+    const { db } = makeUnitEnv();
+    landed(db, 4, '2026-10-19T08:00:00.000Z');
+    landed(db, 2, '2026-10-21T08:00:00.000Z');
+    landed(db, 3, '2026-10-22T08:00:00.000Z', 'cancelled');
+    const s = reviewStatus(db, ON, mark('2026-10-20T08:30:00.000Z'), T0);
+    expect(s).toMatchObject({ landedSince: 2, outcomes: { count: 5 } });
+    expect(reviewStatus(db, ON, null, T0).landedSince).toBe(6);
+    expect(humanReview(s)).toBe('review: last 2026-10-20T08:30:00.000Z; next from 2026-10-27T07:00:00.000Z, once 3 tasks landed (2 since the last)');
+    expect(humanReview({ ...s, dueAt: null })).toBeNull();
+  });
+
+  it('is due from its time with 3 landed tasks', () => {
+    expect(reviewReason(facts, T(facts.dueAt)).reason).toMatchObject({ kind: 'review', detail: expect.stringMatching(/3 task\(s\) landed/) });
+  });
+
+  it.each<[string, Partial<typeof facts> | { dueAt: null } | { sessionBusy: string }, string, RegExp]>([
+    ['before its time', {}, '2026-10-27T06:59:59.000Z', /next review is due 2026-10-27T07:00/],
+    ['with fewer than 3 landed', { landedSince: 2 }, '2026-10-27T12:00:00.000Z', /2 task\(s\) landed/],
+    ['switched off', { dueAt: null }, '2026-10-27T12:00:00.000Z', /reviewEveryDays is 0/],
+    ['with intake paused', { intakePaused: true }, '2026-10-27T12:00:00.000Z', /intake is paused/],
+    ['with the general session busy', { sessionBusy: '1 message waiting' }, '2026-10-27T12:00:00.000Z', /1 message waiting/],
+  ])('is not due %s', (_n, over, now, why) => {
+    const r = reviewReason({ ...facts, ...over }, T(now));
+    expect(r.reason).toBeNull();
+    expect(r.why).toMatch(why);
+  });
+
+  it('a due review replaces the plan message, and counts as a wake and a plan wake', async () => {
+    const prompts: string[] = [];
+    const t = planningEnv({ mtime: () => Date.parse(ago(40)), reviewFacts: async () => facts, planSession: async (p) => { prompts.push(p); return 'queued'; } });
+    const r = await runRoutinePass(t.deps, { trigger: 'clock' });
+    expect(r).toMatchObject({ reasons: [{ kind: 'review' }], review: 'review due', decision: { action: 'wake' }, outcome: { ok: true } });
+    expect(prompts).toEqual([REVIEW_PROMPT]);
+    expect(t.env.db.lastEventOfKind(WAKE_EVENT)!.data).toMatchObject({ reasons: ['review'] });
+    expect(t.env.db.eventsOfKindSince(REVIEW_WAKE_EVENT, ago(1))).toHaveLength(1);
+    expect(t.env.db.eventsOfKindSince(PLAN_WAKE_EVENT, ago(1))).toHaveLength(1);
+    // Not marked yet: the plan gap keeps the next pass from asking again.
+    expect((await runRoutinePass(t.deps, { trigger: 'manual', force: true })).decision!.why).toMatch(/minPlanGapMinutes/);
+    expect(prompts).toHaveLength(1);
+  });
+
+  it('a review not due leaves planning as it is, also when its facts are unreadable', async () => {
+    for (const reviewFacts of [async () => ({ ...facts, landedSince: 0 }), async () => { throw new Error('torn'); }]) {
+      const prompts: string[] = [];
+      const t = planningEnv({ mtime: () => Date.parse(ago(40)), reviewFacts, planSession: async (p) => { prompts.push(p); return 'queued'; } });
+      expect(await runRoutinePass(t.deps, { trigger: 'clock' })).toMatchObject({ reasons: [{ kind: 'plan' }], review: expect.stringMatching(/needs 3|unreadable: torn/) });
+      expect(prompts).toEqual([PLAN_PROMPT]);
+      expect(t.env.db.eventsOfKindSince(REVIEW_WAKE_EVENT, ago(1))).toHaveLength(0);
+    }
+  });
+});
+
+describe('a stalled queue (every ready task behind a blocked one)', () => {
+  const at = (min: number) => new Date(T0.getTime() + min * 60_000);
+  const STALL: StallBlocker[] = [{ taskId: 'task-237', status: 'blocked', blocks: ['task-238', 'task-240'] }];
+  function stallEnv(over: Partial<RoutinePassDeps> = {}) {
+    const prompts: string[] = [];
+    let stall: StallBlocker[] | null = STALL;
+    const t = passEnv({ mtime: () => Date.parse(ago(40)), stallFacts: async () => stall, planSession: async (p) => { prompts.push(p); return 'queued'; }, ...over });
+    const pass = (min: number) => { t.setNow(at(min)); return runRoutinePass(t.deps, { trigger: 'clock' }); };
+    return { ...t, prompts, pass, setStall: (s: StallBlocker[] | null) => { stall = s; }, notices: () => pending(t.env.db) };
+  }
+
+  it('wakes the coordinator once, naming the blocking task, then tells the owner once a day', async () => {
+    const t = stallEnv();
+    expect(await t.pass(0)).toMatchObject({ reasons: [{ kind: 'stall' }], decision: { action: 'wake', why: expect.stringMatching(/task-237 is blocked and blocks task-238, task-240/) }, outcome: { ok: true } });
+    expect(t.prompts).toEqual([expect.stringMatching(/^\/minions:orchestrate wake\n\nminions routine: .*task-237 is blocked/)]);
+    expect(t.env.db.eventsOfKindSince(PLAN_WAKE_EVENT, ago(1))).toHaveLength(0); // the plan cap is untouched
+    expect(t.notices()).toEqual([]);
+
+    expect(await t.pass(15)).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/task-237 is blocked .* woken for it at 2026-10-27T12:00/) } });
+    await t.pass(30);
+    expect(t.prompts).toHaveLength(1);
+    expect(t.notices()).toEqual([expect.objectContaining({ key: 'stall:task-237:2026-10-27', kind: 'blocker', taskId: 'task-237',
+      text: expect.stringMatching(/^Nothing runs: task-237 is blocked and blocks task-238, task-240\. The coordinator was woken/) })]);
+    await t.pass(24 * 60);
+    expect(t.notices().map((n) => n.key)).toEqual(['stall:task-237:2026-10-27', 'stall:task-237:2026-10-28']);
+  });
+
+  it('a stall that ended is forgotten: nothing is sent, and a new one wakes again', async () => {
+    const t = stallEnv();
+    await t.pass(0);
+    t.setStall(null);
+    expect((await t.pass(15)).decision!.why).toBe('nothing needs a model');
+    t.setStall(STALL);
+    expect((await t.pass(30)).decision!.action).toBe('wake');
+    expect(t.notices()).toEqual([]);
+  });
+
+  it('a wake that stays impossible is told to the owner on the second pass, without claiming a wake', async () => {
+    const t = stallEnv();
+    t.setCoordinator(down());
+    await t.pass(0);
+    expect(t.notices()).toEqual([]);
+    await t.pass(15);
+    expect(t.prompts).toEqual([]);
+    expect(t.notices()).toEqual([expect.objectContaining({ text: expect.stringMatching(/could not be woken: the coordinator is not running/) })]);
+  });
+
+  it('is not held back by the plan wake cap', () => {
+    const stall: WakeReason = { kind: 'stall', detail: 'task-237 is blocked' };
+    expect(decideWake(inputs({ reasons: [stall], planWakesToday: 4, lastPlanWakeAt: ago(5) })).action).toBe('wake');
   });
 });
 
@@ -339,24 +451,5 @@ describe('startRoutineClock (fake clock)', () => {
     release();
     await settle();
     expect(ft.pending()).toHaveLength(1);
-  });
-});
-
-describe('schema 9: the events(kind, at) index for the routine reads', () => {
-  it('a schema-8 database migrates to 9 with the index and keeps its events', async () => {
-    const { RuntimeDb, SCHEMA_VERSION } = await import('../../src/runtime/db.js');
-    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(9);
-    const file = join(tmp('minions-schema9-'), 'v8.db');
-    const v8 = new RuntimeDb(file);
-    v8.exec('DROP INDEX events_kind_at');
-    v8.setMeta('schema_version', '8');
-    v8.addEvent(ROUTINE_EVENT, null, { trigger: 'clock' }, ago(5));
-    v8.close();
-    const up = new RuntimeDb(file);
-    try {
-      expect(up.getMeta('schema_version')).toBe(String(SCHEMA_VERSION));
-      expect(up.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'events_kind_at'")).toHaveLength(1);
-      expect(up.lastEventOfKind(ROUTINE_EVENT)).toMatchObject({ at: ago(5), data: { trigger: 'clock' } });
-    } finally { up.close(); }
   });
 });

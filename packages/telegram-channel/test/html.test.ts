@@ -16,19 +16,21 @@ function assertValidHtml(html: string): void {
 }
 
 describe('toTelegramHtml', () => {
-  it.each([
-    ['**bold** text', '<b>bold</b> text'],
-    ['a __bold__ word', 'a <b>bold</b> word'],
-    ['~~gone~~', '<s>gone</s>'],
-    ['run `npm test` now', 'run <code>npm test</code> now'],
-    ['# Title', '<b>Title</b>'],
-    ['### Sub **title** ##', '<b>Sub title</b>'],
-    ['- one\n* two\n  - nested', '• one\n• two\n  • nested'],
-    ['**bold `code` inside**', '<b>bold <code>code</code> inside</b>'],
-    ['~~**both**~~', '<s><b>both</b></s>'],
-  ])('converts %j', (input, out) => {
-    expect(toTelegramHtml(input)).toBe(out);
-    assertValidHtml(out);
+  it('converts each inline and line marker', () => {
+    for (const [input, out] of [
+      ['**bold** text', '<b>bold</b> text'],
+      ['a __bold__ word', 'a <b>bold</b> word'],
+      ['~~gone~~', '<s>gone</s>'],
+      ['run `npm test` now', 'run <code>npm test</code> now'],
+      ['# Title', '<b>Title</b>'],
+      ['### Sub **title** ##', '<b>Sub title</b>'],
+      ['- one\n* two\n  - nested', '• one\n• two\n  • nested'],
+      ['**bold `code` inside**', '<b>bold <code>code</code> inside</b>'],
+      ['~~**both**~~', '<s><b>both</b></s>'],
+    ] as const) {
+      expect(toTelegramHtml(input)).toBe(out);
+      assertValidHtml(out);
+    }
   });
 
   it('fenced blocks become <pre> (language ignored), contents escaped but verbatim', () => {
@@ -65,9 +67,9 @@ describe('toTelegramHtml', () => {
     expect(toTelegramHtml('x\n```\ncode <1>')).toBe('x\n<pre>code &lt;1&gt;</pre>');
   });
 
-  it('the digest renders unchanged apart from bullets, inline code and bold', () => {
-    const digest = 'Digest 25 Nov 09:00 (UTC)\n\nWaiting for you:\n- task-1 **Fix** a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second <none>\n\nAnswer by number, e.g. `Q1 1`; for Other: `Q1 <n> <your answer>`.\n\nref: #digest';
-    expect(toTelegramHtml(digest)).toBe('Digest 25 Nov 09:00 (UTC)\n\nWaiting for you:\n• task-1 <b>Fix</b> a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second &lt;none&gt;\n\nAnswer by number, e.g. <code>Q1 1</code>; for Other: <code>Q1 &lt;n&gt; &lt;your answer&gt;</code>.\n\nref: #digest');
+  it('a plain report renders unchanged apart from bullets, inline code and bold', () => {
+    const report = 'Report 25 Nov 09:00 (UTC)\n\nWaiting for you:\n- task-1 **Fix** a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second <none>\n\nAnswer by number, e.g. `Q1 1`; for Other: `Q1 <n> <your answer>`.\n\nref: #report';
+    expect(toTelegramHtml(report)).toBe('Report 25 Nov 09:00 (UTC)\n\nWaiting for you:\n• task-1 <b>Fix</b> a_b: needs your answer (Q1)\n\nQuestions:\nQ1 (task-1) Which one?\n  1. first\n  2. second &lt;none&gt;\n\nAnswer by number, e.g. <code>Q1 1</code>; for Other: <code>Q1 &lt;n&gt; &lt;your answer&gt;</code>.\n\nref: #report');
   });
 
   it('endsInFence tracks an open block across text', () => {

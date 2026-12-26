@@ -7,34 +7,21 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import type { RunResult } from '../../src/core/exec.js';
 import {
-  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, NOTICES_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
+  buildCoordinatorCommand, coordinatorWrapper, GATEWAY_RESPAWN_MAX_MS, GATEWAY_RESPAWN_MS, gatewayWindowArgs, READY_HOOK_COMMAND, NOTICES_HOOK_COMMAND, TURN_END_HOOK_COMMAND, TURN_START_HOOK_COMMAND, runCoordinator, TELEGRAM_TOKEN_ENV, TERMINAL_SESSION, TMUX_SESSION, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { contextResetCheck, noteTranscript } from '../../src/runtime/context-reset.js';
 import { openDb, RuntimeDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { parseScope } from '../../src/runtime/session-scope.js';
 import { LAUNCH_ENV, MINIONS_TELEGRAM_TOOL_PREFIX, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/index.js';
+import { saveRegistry } from '../../src/host/registry.js';
+import { withHome } from '../host/fixtures.js';
 import { defaults } from '../helpers.js';
+import { hostLayout } from './launch-fixtures.js';
 import { tmp } from './fixtures.js';
 
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 const saved = { ...process.env };
 afterEach(() => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); });
-
-function hostLayout(token: string | null) {
-  const root = tmp('minions-terminal-');
-  const project = join(root, 'projects', 'p1');
-  const env = {
-    MINIONS_RUNTIME: 'host', MINIONS_HOME: root, MINIONS_PROJECT_DIR: project,
-    MINIONS_WORKSPACE: join(project, 'host', 'workspace'), MINIONS_STATE_DIR: join(project, 'host', 'state'), MINIONS_SECRETS_DIR: join(project, 'host', 'secrets'),
-  };
-  for (const d of [env.MINIONS_WORKSPACE, env.MINIONS_STATE_DIR, env.MINIONS_SECRETS_DIR, join(project, 'host', 'bin'), join(root, 'plugin')]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  if (token !== null) writeFileSync(join(env.MINIONS_SECRETS_DIR, 'telegram-bot-token'), token + '\n', { mode: 0o600 });
-  for (const k of Object.keys(process.env)) if (k.startsWith('MINIONS_') || k === 'TELEGRAM_STATE_DIR' || k === 'CLAUDE_CONFIG_DIR') delete process.env[k];
-  Object.assign(process.env, env);
-  return { ...runtimePaths(process.env), pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md') };
-}
 
 type Call = { cmd: string; args: string[]; env: NodeJS.ProcessEnv; stdio: unknown; detached?: boolean; killed: NodeJS.Signals[] };
 /** Fake spawn: the claude child exits 0 on the next turn; the gateway stays until it is killed. */
@@ -88,6 +75,13 @@ function tmuxRunner() {
   return { calls, runner };
 }
 
+const group = (command: string) => ({ hooks: [expect.objectContaining({ type: 'command', command })] });
+const readBlockHooks = {
+  PermissionRequest: [{ matcher: 'Bash', hooks: [expect.objectContaining({ command: expect.stringContaining('minions hook permission-request --sandbox ') })] }],
+};
+/** The terminal session's hooks with and without Telegram. */
+const sessionHooks = { SessionStart: [group(READY_HOOK_COMMAND)], Stop: [group(TURN_END_HOOK_COMMAND)], Notification: [{ matcher: 'idle_prompt', ...group(TURN_END_HOOK_COMMAND) }] };
+
 describe('the terminal session launch', () => {
   it('without Telegram: one claude scoped as session:terminal, no gateway, the notices hook, no Telegram tools', async () => {
     const paths = hostLayout(null);
@@ -105,7 +99,12 @@ describe('the terminal session launch', () => {
     expect(args.join(' ')).not.toContain('--channels');
     expect(argAfter(args, '--append-system-prompt')).toContain(`## The terminal session (${TERMINAL_SESSION})`);
     const s = settingsOf(args);
-    expect(s.hooks).toEqual({ UserPromptSubmit: [{ hooks: [expect.objectContaining({ type: 'command', command: NOTICES_HOOK_COMMAND })] }] });
+    expect(s.hooks).toEqual({
+      ...readBlockHooks,
+      UserPromptSubmit: [group(TURN_START_HOOK_COMMAND), group(NOTICES_HOOK_COMMAND)], ...sessionHooks,
+    });
+    // Fail open: a broken hook never blocks the owner's prompt.
+    for (const c of [TURN_START_HOOK_COMMAND, TURN_END_HOOK_COMMAND]) expect(c).toMatch(/minions hook turn-.*\|\| exit 0$/);
     expect(NOTICES_HOOK_COMMAND).toContain('minions hook prompt');
     expect(s.permissions.allow.some((r) => r.startsWith(MINIONS_TELEGRAM_TOOL_PREFIX))).toBe(false);
     expect(t.calls).toEqual([]); // no gateway window
@@ -122,7 +121,9 @@ describe('the terminal session launch', () => {
     expect(code).toBe(0);
     expect(calls.map((c) => c.args[0] === 'telegram' ? 'gateway' : c.cmd)).toEqual(['gateway', 'claude']);
     const [gw, claude] = calls as [Call, Call];
+    expect(gw.cmd).toBe(paths.minionsShim);
     expect(gw.args).toEqual(['telegram', 'gateway']);
+    expect(JSON.parse(readFileSync(paths.coordinatorLaunch, 'utf8'))).toMatchObject({ launchId: 'launch-t' });
     expect(gw.detached).toBe(true);
     expect(gw.stdio).toEqual(['ignore', expect.any(Number), expect.any(Number)]);
     expect(gw.env).toMatchObject({ [LAUNCH_ENV]: 'launch-t', [TOKEN_FILE_ENV]: paths.telegramTokenFile, TELEGRAM_STATE_DIR: paths.telegramStateDir });
@@ -133,8 +134,24 @@ describe('the terminal session launch', () => {
     expect(claude.env).toMatchObject({ MINIONS_SESSION: TERMINAL_SESSION });
     for (const k of [TELEGRAM_TOKEN_ENV, LAUNCH_ENV, TOKEN_FILE_ENV, 'TELEGRAM_STATE_DIR']) expect(claude.env).not.toHaveProperty(k);
     expect(claude.args.join(' ')).not.toContain('--channels');
-    expect(settingsOf(claude.args).hooks).toBeUndefined(); // the gateway sends the notifications
+    // The gateway sends the notifications: no notices hook.
+    expect(settingsOf(claude.args).hooks).toEqual({ ...readBlockHooks, UserPromptSubmit: [group(TURN_START_HOOK_COMMAND)], ...sessionHooks });
     expect(t.calls).toEqual([gatewayWindowArgs(paths, join(paths.logs, 'telegram-gateway.out'), process.pid)]);
+  });
+
+  it('with a topic: the gateway starts without a token, its file or its variable', async () => {
+    const home = withHome();
+    try {
+      const paths = hostLayout(null);
+      const cfg = cfgFor('auto');
+      await saveRegistry({ version: 1, projects: { [cfg.projectId]: { gitCommonDir: '/r/.git', repoPath: '/r', visibility: 'private', topicId: 11 } } });
+      const { calls, spawn } = fakeSpawn();
+      await runCoordinator(cfg, { paths, spawn, permissionModes: modes, env: {}, log: () => undefined, ...version, runner: tmuxRunner().runner });
+      expect(calls.map((c) => c.args[0] === 'telegram' ? 'gateway' : c.cmd)).toEqual(['gateway', 'claude']);
+      expect(calls[0]!.env[TOKEN_FILE_ENV]).toBeUndefined();
+      // `status` reads the poller state only of a launch with Telegram.
+      expect(JSON.parse(readFileSync(paths.coordinatorLaunch, 'utf8'))).toMatchObject({ telegram: { enabled: true, reason: expect.stringMatching(/the project has a topic/) } });
+    } finally { home.cleanup(); }
   });
 
   it('the gateway window is a new window of the coordinator tmux session that ends with the wrapper', () => {

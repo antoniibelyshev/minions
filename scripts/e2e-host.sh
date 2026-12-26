@@ -11,6 +11,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/minions-e2e-host.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
+# A minions worker or coordinator session carries its live install's host-runtime markers; start without them.
+unset ${!MINIONS_@} CLAUDE_CONFIG_DIR CLAUDECODE
 # A space in the data root exercises quoting in shims, apiKeyHelper and the git credential helper.
 export MINIONS_HOME="$WORK/home dir"
 PREFIX="$WORK/prefix"
@@ -104,7 +106,8 @@ expect_eq "$(git status --porcelain)" "$before" "private init leaves git status 
 
 step "doctor (host mode)"
 doc="$("$M" doctor --json || true)"  # doctor exits 1 on blocking FAIL; the checks are asserted below
-expect_eq "$(json 'd.data.checks.find(c=>c.name==="runtime").status' <<<"$doc")" warn "doctor: runtime is a warn-level check"
+# `runtime` is reported only to refuse a project of the removed Docker runtime.
+expect_eq "$(json 'd.data.checks.some(c=>c.name==="runtime")' <<<"$doc")" false "doctor: the host runtime is not refused"
 for t in tmux claude backlog git; do expect_eq "$(json "d.data.checks.find(c=>c.name===\"host.$t\").status" <<<"$doc")" ok "doctor: host.$t"; done
 expect_eq "$(json 'd.data.checks.some(c=>c.name.startsWith("docker."))' <<<"$doc")" false "doctor does not check Docker"
 # The demo is a Node project with local integration and no verification.setupCommands, so setup warns (task-136).
@@ -112,16 +115,13 @@ expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").status' <<<"$doc")" w
 expect_eq "$(json 'd.data.checks.find(c=>c.name==="setup").detail.includes("verification.setupCommands is empty")' <<<"$doc")" true "doctor: setup gap is the missing verification.setupCommands"
 expect_eq "$(json '!d.data.checks.find(c=>c.name==="setup").detail.includes("no verification commands")' <<<"$doc")" true "doctor: setup detail does not claim missing verification commands"
 
-step "start --no-attach: warning, separate workspace clone, state"
-start_err="$WORK/start.err"
-st="$("$M" start --no-attach --json 2>"$start_err")"
+step "start --no-attach: a worktree of the repository, state"
+st="$("$M" start --no-attach --json)"
 expect_eq "$(json 'd.data.runtime' <<<"$st")" host "start uses the host runtime"
-grep -q 'WARNING: host runtime' "$start_err" || fail "start must print the warning"
-ok "start prints the warning"
 W="$P/host/workspace/repo"
 SHIM="$P/host/bin/minions"
-expect_eq "$(git -C "$W" rev-parse HEAD)" "$(git rev-parse HEAD)" "workspace clone at the base commit"
-[ ! -e "$W/.env" ] && ok "ignored .env not imported" || fail ".env was imported"
+expect_eq "$(git -C "$W" rev-parse HEAD)" "$(git rev-parse HEAD)" "workspace worktree at the base commit"
+[ ! -e "$W/.env" ] && ok "ignored .env not in the worktree" || fail ".env is in the worktree"
 expect_eq "$(stat -f '%Lp' "$P/host")" 700 "host runtime dir is 0700"
 [ -f "$P/host/state/minions.db" ] && ok "runtime DB in host state" || fail "no runtime DB"
 expect_eq "$(git status --porcelain)" "$before" "user checkout untouched"
@@ -175,6 +175,7 @@ ok "only the dedicated tmux server was used"
 
 step "upgrade on the host runtime (task-7): dry run, drain, shim regeneration, coordinator restart, refusals"
 ntmux() { grep -c "new-session" "$WORK/fake/tmux.log" || true; }
+"$M" start --no-attach --json >/dev/null 2>&1  # `down` put the project to sleep, with starts paused
 "$SHIM" coordinator sync --start-detached --json >/dev/null
 shim_before="$(cat "$SHIM")"
 dry="$("$M" upgrade --dry-run --json)"
@@ -210,21 +211,11 @@ set +e; node "$WORK/linked-cli/node_modules/minions/dist/cli.js" upgrade --now -
 expect_eq "$rc" 11 "upgrade through a link into the workspace is refused"
 expect_eq "$(cat "$SHIM")" "$shim_now" "refused upgrade left the shim"
 rm -rf "$EVIL" "$WORK/linked-cli"
-# The runtime records an upgrade request; the owner applies it: pull, fast-forward, upgrade, marked applied.
-WH="$(cd "$W" && git -c user.name=a -c user.email=a@b -c commit.gpgsign=false commit -q --allow-empty -m "merged in the runtime" && git rev-parse HEAD)"
-RID="$("$SHIM" upgrade --from-container --reason "self-update" --json | json 'd.data.request.id')"
-"$M" pull --no-ff-main --json >/dev/null
-"$M" upgrade --from-container --json >/dev/null 2>&1
-expect_eq "$(git -C "$A" rev-parse main)" "$WH" "upgrade --from-container fast-forwarded main from the host workspace"
-"$SHIM" settings requests mark "$RID" --status applied --json >/dev/null
+# The runtime records an upgrade request; the owner's upgrade applies it and marks it applied.
+RID="$("$SHIM" settings requests add upgrade --reason "self-update" --json | json 'd.data.request.id')"
+"$M" upgrade --json >/dev/null 2>&1
 expect_eq "$("$SHIM" settings requests --all --json | json "d.data.requests.find(r=>r.id==='$RID').status")" applied "upgrade request marked applied"
 "$M" down --json >/dev/null
-
-step "pull into refs/remotes/minions/* (\`export\` now only writes state backups)"
-heads_before="$(git for-each-ref refs/heads)"
-"$M" pull --no-ff-main --json >/dev/null
-expect_eq "$(git rev-parse "refs/remotes/minions/$BRANCH")" "$H" "host repo has refs/remotes/minions/$BRANCH"
-expect_eq "$(git for-each-ref refs/heads)" "$heads_before" "local branches untouched"
 
 step "Claude key helper in host mode (fake key script; apiKeyHelper reads the 0600 file)"
 printf '#!/bin/sh\necho fake-e2e-host-key-0001\n' > "$WORK/bin/fake-key"; chmod +x "$WORK/bin/fake-key"

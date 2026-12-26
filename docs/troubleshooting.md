@@ -4,7 +4,7 @@ Common failures and the exact commands that fix them. Run every command on the h
 project checkout, unless a step says otherwise. Two commands are always the first step:
 
 ```sh
-minions status            # queue, workers (leases), pause/drain state, channel, restart-required
+minions status            # queue, workers (leases), pause/drain state, channel
 minions doctor            # host health checks; --json for details
 ```
 
@@ -13,8 +13,8 @@ Everything below works from the terminal without Claude. See [cli.md](cli.md) fo
 ## Before risky steps: back up the runtime state
 
 The backlog, notes, worker briefs and results, and the runtime database (leases, events, approvals,
-publications, outbox, pause controls) live in the project's `state` volume (host runtime:
-`<project>/host/state`). Back them up before an upgrade or any manual repair:
+publications, outbox, pause controls) live in the project's runtime state dir
+(`<project>/host/state`). Back them up before an upgrade or any manual repair:
 
 ```sh
 minions export --state                       # writes <project>/exports/state-<time>.tar.gz
@@ -25,12 +25,12 @@ minions export --state --dry-run             # what is included and excluded
 The archive is a tarball with a `manifest.json` (format version, creation time, minions version, DB
 schema version, every file's size and sha256) and a consistent snapshot of the runtime database
 (`VACUUM INTO`, safe while the runtime is running). It never contains secrets: tokens, the Claude key
-and the Claude login are not in the state volume, and as a safeguard symlinks, hard-linked files,
+and the Claude login are not in the state dir, and as a safeguard symlinks, hard-linked files,
 secret-like names (`.env`, `*.pem`, ...) and files that contain a mounted token are skipped and
 listed in the manifest. `import/`, `exports/`, `logs/`, caches and the workspace (clone and
-worktrees; use `minions pull` for branches) are not included.
+worktrees) are not included.
 
-Restore into a running runtime (for example a fresh project volume after `minions start --no-attach`):
+Restore into a running runtime (for example a fresh project after `minions start --no-attach`):
 
 ```sh
 minions import --state ~/backups/proj.tar.gz --dry-run   # validate the archive only
@@ -56,36 +56,50 @@ coordinator can start). Then run `minions settings restart`: it restarts the coo
 recovery prompt (`/minions:recover`), which re-dispatches the released tasks. The replaced state is
 moved to `<state>/pre-restore/<time>/` inside the runtime; the newest three copies are kept, older ones
 are removed. The archive copies in the runtime import and export dirs are removed after use.
-Open upgrade requests in the backup were made for the runtime that wrote it (for example a container
-recreate for new apt packages): restored into the other runtime (Docker to host, or back) they are
-marked `rejected` as obsolete; from an older backup that does not record its runtime they are marked
+Open upgrade requests in the backup were made for the runtime that wrote it: from a backup of the
+removed Docker runtime they are marked `rejected` as obsolete; from an older backup that does not record its runtime they are marked
 `expired`. Check with `minions settings requests --all`.
 
-## Docker is not running
+## The runtime does not start
 
-Symptoms: `minions start` fails with `DOCKER_UNAVAILABLE` or "Cannot connect to the Docker daemon";
-`minions doctor` fails its Docker check.
+Symptoms: `minions start` fails, or `minions doctor` fails a host tool or runtime check.
 
 ```sh
-open -a Docker            # macOS Docker Desktop (or: colima start / sudo systemctl start docker)
-minions doctor            # the Docker check must pass
-minions start             # recreates the container if needed (volumes are kept) and attaches
+minions doctor            # names the missing tool (tmux, claude, backlog, git) or the failing runtime check
+minions start             # restarts the runtime's tmux server and attaches
 ```
 
-Your work is not lost: the clone, worktrees, backlog, runtime database and Claude login are in named
-volumes that survive container and Docker restarts. Never run `docker compose down -v` or
-`minions uninstall --delete-data` to "fix" a start: they delete those volumes.
+Your work is not lost: the clone, worktrees, backlog and runtime database live under
+`<project>/host/{workspace,state}` and survive `minions down` and restarts. Never run
+`minions uninstall --delete-data` to "fix" a start: it deletes them. A project created for the removed
+Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
+([design/host-only-runtime.md](design/host-only-runtime.md#migration-of-a-docker-project)).
+
+## A team does not stay up
+
+The host service keeps the coordinator of every awake project running, also after a reboot. When the
+coordinator is gone, the service runs `minions start --no-attach` after 1, 5 and 15 minutes. After the third failure it sends one message in General ("shop does not stay up: ...") with the last error,
+and stops trying. Fix the cause (`minions doctor` in that repository), then run `minions start` there; a reboot or an
+update of minions also makes the service try again. `minions down` marks a project asleep, so it is never started for you.
+A project without Telegram is not started for you either (the log says so once): run `minions start` in a terminal there.
+A team that stays "falling asleep" still has a worker, a job or an integration running: `minions status` in its repository
+lists them, and `minions down --now` there stops the team without waiting.
+When the service's PATH has no `tmux`, it cannot tell whether a team runs: `status` in General and one message per team
+say that the running check could not run, and nothing is started. The service gets the PATH of the shell that ran
+`minions setup`: run it again from a shell where `tmux`, `claude`, `git` and `node` are on PATH. From a shell without
+one of them, `minions setup` keeps the existing service file and warns.
+The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
 
 ## Claude authorization expired
 
 Symptoms: the coordinator or workers report authentication errors, `minions start` exits with
 `AUTH_REQUIRED`, `minions doctor` fails its Claude auth check.
 
-- `login` method (default): attach and log in again inside the coordinator session.
+- `login` method (default): the runtime uses your Claude Code login on this Mac. Log in again on the
+  host (`claude`, then `/login`), then restart the coordinator.
 
   ```sh
-  minions start             # attaches to the coordinator
-  # then type /login in the coordinator session
+  minions settings restart  # or: minions down && minions start
   ```
 
 - `api-key` / `helper` / `jbcentral`: re-read the key source on the host.
@@ -114,6 +128,48 @@ anything, and reads its handoff (`minions coordinator handoff --read` inside the
 reason is recorded in `<state>/coordinator-exit.json`; restarts done for context resets log to
 `<state>/logs/context-reset.log`. If `minions start` says another coordinator holds the project lock,
 attach to it with `minions start` instead of launching a second one.
+
+## The coordinator waits at a Claude Code startup prompt
+
+Symptoms: `minions status` shows `coordinator: NOT READY`, `minions doctor` fails `coordinator.ready`, you got one
+message with an attach command, or `minions upgrade` fails its `coordinator` step. Telegram may still answer, because
+its messages go to other sessions.
+
+Claude Code asks before it starts a session (trust this folder, an added directory, bypass permissions mode, login)
+and preselects "No, exit". Before the launch, minions marks the folders it created itself (workspace, clone, state) as
+trusted, and passes on `skipDangerousModePermissionPrompt` when you set it in your Claude Code user settings, for a
+project in bypass permissions mode. Every other prompt, also trust in your own repository, is your decision. Attach with the command shown
+(`tmux -L minions-<id> attach -t coordinator`, or `minions start`), read each prompt and answer it; there can be
+several in a row. The status clears when the session starts. After a failed upgrade, answer the prompts first.
+
+Login and trusted folders are kept per `CLAUDE_CONFIG_DIR`. A restart or upgrade keeps the directory the running
+coordinator was started with. To change it, run `minions down`, then `minions start` with the new one; the start and
+`minions status` then warn that Claude Code may ask again. `minions start` records the directory, so the minions server
+starts the team with it too ([Host defaults](guide.md#host-defaults)); `minions doctor` shows it in `claude.auth`.
+
+### Check the detection by hand
+
+This uses only throwaway state: its own `MINIONS_HOME`, config directory and project, and so its own tmux socket. Run
+it in a new terminal, and do not log in or enter a token in it.
+
+```sh
+T="$(mktemp -d)"; echo "$T"
+export MINIONS_HOME="$T/minions" CLAUDE_CONFIG_DIR="$T/claude" MINIONS_CREDENTIAL_STORE=file
+mkdir -p "$T/project" "$T/claude" && cd "$T/project"
+git init -q -b main && git config user.name test && git config user.email test@example.com
+git commit -q --allow-empty -m init
+minions init --private --mode independent --yes
+minions start                   # Claude Code stops at its first prompt; do not answer, detach with Ctrl-b d
+sleep 90
+minions status                  # coordinator: NOT READY ... tmux -L minions-<id> attach -t coordinator
+minions doctor                  # [FAIL] coordinator.ready
+minions upgrade                 # [FAIL] coordinator: restarted, but ...
+minions down                    # stops only this project's tmux server and helpers
+cd / && rm -rf "$T" && exit     # the exported variables end with this terminal
+```
+
+The new config directory has no login, so the first prompt is Claude Code's own setup, which is enough for this check.
+The throwaway project has no bot, so its alert stays queued and is not sent.
 
 ## Orphaned supervisor or dispatcher after a state restore
 
@@ -154,7 +210,7 @@ moves, or a restart is refused because "worker leases are active".
 ```sh
 minions status                        # the active leases and their tasks
 minions work cancel <taskId>          # release that task's active worker leases (no result)
-minions work cancel --all --reason "stuck after Docker restart"
+minions work cancel --all --reason "stuck after a restart"
 minions resume --starts               # if starts were left paused (status shows paused or draining)
 ```
 
@@ -162,6 +218,28 @@ Cancelling keeps worktrees and branches; a late submit from the cancelled worker
 task is marked `blocked` ("owner cancelled" note) so the coordinator does not re-dispatch it. Set it
 back to `ready` (`minions backlog update` or Backlog.md) to have it picked up again. If an upgrade drain is waiting on the lease,
 `minions upgrade --now` releases the remaining workers instead (reported as interrupted).
+
+## Nothing starts: usage limit
+
+Symptoms: `minions status` shows `usage limit, resumes at HH:MM (<time zone>)`, and you got one message about it.
+
+The Claude plan's limit stopped a worker or a coordinator session. You don't need to do anything: the stopped stages and
+decisions run again at that time, also after a restart. If you raised the limit in the meantime (more usage, another
+plan), continue at once:
+
+```sh
+minions resume --starts
+```
+
+To see the whole sequence without a real limit, run this in a checkout of the minions repository (after `npm ci`):
+
+```sh
+npm run demo:usage-limit
+```
+
+It runs the dispatcher and the session supervisor against a fake `claude` in a temp dir with a simulated clock, and prints
+each step: a worker and a decision session hit the limit, both helpers restart, the clock passes the reset, and both tasks
+finish. It never reads or starts live sessions.
 
 ## Telegram: pairing, no replies, or "another process is polling this bot"
 
@@ -175,28 +253,27 @@ minions doctor                # telegram, telegram.credential, telegram.bot, tel
   `/telegram:access pair <code>`, then `/telegram:access policy allowlist`. Pair only yourself.
 - **Telegram is off ("terminal only").** Store the bot token with `minions auth telegram` and make sure
   the channel is `auto` or `telegram` (`minions channel set auto`), then `minions down && minions start`.
-  The host runtime has no Telegram.
+- **With telegram-hub** (`minions auth telegram --hub`). Pairing and polling are the hub's: check it with
+  `telegram-hub status`. "The telegram-hub service cannot be reached": start it (`telegram-hub service install`).
+  "Connect the project again": its key is no longer valid, run `minions auth telegram --hub` and restart.
 - **"another process is polling this bot" (409 Conflict) or the poller check fails.** Each bot can be
-  polled by one coordinator only. Use one bot per project, stop the other project's coordinator, or run
+  polled by one coordinator only. Use one bot per project (or telegram-hub for all of them), stop the other project's coordinator, or run
   this project in terminal mode (`minions channel set terminal`). If the poller is not the coordinator's
-  own (for example after someone started an extra `claude` inside the container), restart it:
+  own (for example after someone started an extra `claude` with the coordinator's config dir), restart it:
   `minions settings restart` (or `minions down && minions start`). Never start an interactive `claude`
-  in the container: it takes over the bot.
+  with the coordinator's `CLAUDE_CONFIG_DIR`: it takes over the bot.
 
 ## Token problems (Telegram)
 
-Symptoms: `minions status` lists "credential mounts changed or missing" under restart-required, the bot
-does not start.
+Symptoms: `minions doctor` reports the Telegram credential missing or invalid, the bot does not start.
 
 ```sh
 minions auth telegram                   # store a new bot token (BotFather /token or /revoke)
-minions upgrade                         # mount the new token copies and restart the coordinator
-                                        # (host runtime: minions down && minions start)
+minions down && minions start           # restart the coordinator with the new token
 ```
 
-Tokens are stored only on
-the host (Keychain or a 0600 file) and copied into the runtime's read-only secrets mount at start and
-on `minions upgrade`; they never enter the state volume or a state backup.
+Tokens are stored only on the host (a 0600 file) and copied into the runtime's secrets dir at start and
+on `minions upgrade`; they never enter the state dir or a state backup.
 
 ## Publishing: no question in Telegram, or a refused or failed publish
 
@@ -208,11 +285,13 @@ minions settings requests --all # the coordinator's publish requests and the pub
 ```
 
 - **No question arrives.** `publish` names what is missing: no git remote (publishing is unavailable; add `origin` and rerun `minions setup`), no publisher token (`minions auth publisher`), or no owner id (`minions defaults set telegram.owner <id>`; until then the publisher accepts no one). Send `/start` to the publisher bot once from your account: a bot cannot message you before that. `publish.service` not running: rerun `minions auth publisher` (it reinstalls and restarts the service). Its log is `<MINIONS_HOME>/publisher/publisher.log` on macOS and `journalctl --user -u minions-publisher` on Linux. The runtime must be running for its requests to be read (`minions start --no-attach`).
+- **`/here` gets no answer.** Another group is bound (`minions defaults show`; `minions defaults unset telegram.group` releases it), you sent it outside General, or your messages are anonymous (turn off "Remain anonymous" in your administrator rights). The publisher log names each dropped update once a group is bound.
 - **"another process polls the publisher bot" (409).** Only one process may poll a bot: another minions home, another Mac, or a coordinator wrongly given this token. `minions auth publisher` refuses a coordinator bot, and `minions auth telegram` refuses the publisher bot, but a bot reused elsewhere cannot be detected. Stop the other poller or create a new bot.
-- **"not asking ... the outgoing range has N finding(s)".** The scan found a secret-like file, a secret-shaped added line or a file of 5 MiB or more in the commits to publish. Nothing was pushed and the request is `rejected`. The finding names the path and the kind, never the value. The fix belongs in a task (remove the file from history before it is ever published, or keep large assets out of the repository); if you are sure it is a false positive, publish by hand: `minions pull`, then `git push origin <base>`.
-- **"origin/<base> moved ... not a fast-forward".** Someone pushed to the remote since the agents last integrated. Merge the remote into the team's base: `minions pull` (your base to the agents'), `git pull --no-rebase origin <base>` (merge the remote's commits on top), `minions import` (the team's base fast-forwards to your merge); then send `/publish <project>` or let the coordinator propose again. The publisher never merges, rebases or forces.
+- **"not asking ... the outgoing range has N finding(s)".** The scan found a secret-like file, a secret-shaped added line or a file of 5 MiB or more in the commits to publish. Nothing was pushed and the request is `rejected`. The finding names the path and the kind, never the value. The fix belongs in a task (remove the file from history before it is ever published, or keep large assets out of the repository); if you are sure it is a false positive, publish by hand: `git merge --ff-only minions/<base>`, then `git push origin <base>`.
+- **"origin/<base> moved ... not a fast-forward".** Someone pushed to the remote since the agents last integrated. Merge the remote into your base: `git merge --ff-only minions/<base>` (your base to the agents'), `git pull --no-rebase origin <base>` (merge the remote's commits on top); the team continues from your base. Then send `/publish <project>` or let the coordinator propose again. The publisher never merges, rebases or forces.
 - **The push failed: authentication.** `publish.auth` shows what the service sees. SSH remotes need an ssh-agent with your key in the service's session (launchd agents on macOS get the session's agent; a systemd user unit usually has none), or a repo-scoped deploy key with write access: `minions settings set publish.deployKey /absolute/path`. HTTPS remotes need a credential helper that answers without a prompt. The request is `failed`; the coordinator reports it and can propose again once it is fixed.
-- **Pull-request mode: "`gh pr create` failed".** Install the GitHub CLI and run `gh auth login` on the host. The branch `minions/publish-<sha>` is already pushed, so you can also open the pull request by hand.
+- **Pull-request mode: "nothing was pushed: `gh pr list` failed".** minions first looks for its open pull request and pushes nothing when it cannot. Install the GitHub CLI and run `gh auth login` on the host, then publish again.
+- **Pull-request mode: "`gh pr create` failed".** Check `gh auth status` on the host. The branch `minions/publish-<sha>` is already pushed, so you can also open the pull request by hand.
 - **The question disappeared or a button says "expired".** A newer request superseded it (the coordinator proposed a later commit), or it was older than seven days. Nothing was pushed; answer the newer question, or send `/publish <project>`.
 
 ## A failed or interrupted upgrade
@@ -225,10 +304,10 @@ minions resume --starts         # if starts stayed paused after an aborted upgra
 minions resume --drain          # clear a drain request left behind
 ```
 
-The upgrade never removes volumes or re-clones the workspace. A failure before the container is
-recreated leaves the old container running and resumes starts. If the CLI itself must be rebuilt, the
-upgrade prints the exact command (or rerun with `--rebuild-cli` in a minions checkout you reviewed).
-Host runtime: `minions upgrade` regenerates the shims instead of recreating a container, and stops the detached
+The upgrade never removes the runtime workspace or state and never re-clones the repository. A failure
+before the coordinator restart resumes starts. If the CLI itself must be rebuilt, the upgrade prints the
+exact command (or rerun with `--rebuild-cli` in a minions checkout you reviewed). `minions upgrade`
+regenerates the plugin and the shims, and stops the detached
 session supervisor and dispatcher before the coordinator restart, so they come back on the new build; there is no
 need to kill them by hand. Its `helpers` step names a helper that did not exit, with the exact `ps` and `kill`
 commands; `helpers-check` says whether they are back (else the coordinator's watch starts them within a minute;
@@ -236,30 +315,35 @@ check with `minions status`). If the state
 is damaged after an upgrade, restore the backup you took before it (`minions import --state <file>`),
 then `minions settings restart`.
 
+## Landings wait: the sandbox profile cannot be applied
+
+A project's verification commands run under `/usr/bin/sandbox-exec`; when that
+fails, the task's verify step ends as blocked, landings wait, and `minions doctor` shows `verification.sandbox` as
+failed with the reason. Run `doctor` from a normal terminal (a sandboxed one cannot apply a second profile). A
+repository with a separate git directory (`git init --separate-git-dir`) is refused. Queued landings continue by
+themselves within a minute once the check passes; a blocked task has to be set back.
+
 ## The verification gate fails under load
 
 The coordinator verifies each merge on the merged tree (`git merge --no-ff
---no-commit`, then the verification commands) while engineers and testers run their own suites in the
-same container. Two kinds of failure come from that load, not from the change:
+--no-commit`, then the verification commands) while engineers and testers run their own suites on the
+same machine. Two kinds of failure come from that load, not from the change:
 
 - **Timeouts.** A test that passes alone fails on its time limit. Raise the test runner's default
   timeout moderately and make tests that assert wall-clock bounds deterministic (inject the clock or
   the budget, wait on events instead of fixed sleeps). Do not add blanket retries: they hide real
   failures.
-- **The process limit.** The container's `pids_limit` (`container.pidsLimit`, default 512) counts
-  threads, not just processes. When it is reached the suite crashes rather than fails: `failed to
-  create new OS thread ... errno=11`, `spawn ... EAGAIN`, `cannot fork()`, a test runner `EPIPE`.
-  Check with `cat /sys/fs/cgroup/pids.current /sys/fs/cgroup/pids.max` inside the container. Bound the
-  suite's own concurrency so that the gate and two worker suites fit together, or raise the limit on
-  the host with `minions settings set container.pidsLimit <n>` (applied when the container is
-  recreated).
+- **Thread and process pressure.** Several suites at once can exhaust threads or file descriptors on
+  your Mac: `failed to create new OS thread ... errno=11`, `spawn ... EAGAIN`, `cannot fork()`, a test
+  runner `EPIPE`. The runtime has no process limit of its own. Bound the suite's own concurrency so
+  that the gate and two worker suites fit together, or lower `execution.maxActiveTasks`.
 
-This repository's own `vitest.config.ts` does both: a 20 s default test timeout, at most 4 test
+This repository's own `vitest.config.ts` does both: a 20 s default test timeout, at most 2 test
 workers (`MINIONS_TEST_MAX_WORKERS` overrides it), and fewer threads per spawned process
 (`--v8-pool-size=1` in `NODE_OPTIONS`, `UV_THREADPOOL_SIZE=2`, and `BUN_JSC_useConcurrentJIT=0` for the
-Bun-built `backlog` CLI). One full `npm test` peaks near 120 threads that way, down from about 190 with
-vitest's per-core default, so three suites fit next to the coordinator and its workers.
-`npm test` runs two vitest projects: `npm run test:unit` (no subprocesses; any spawn fails the run) and
+Bun-built `backlog` CLI). With 4 workers one full `npm test` peaked near 120 threads that way, down from
+about 190 with vitest's per-core default, so three suites fit next to the coordinator and its workers.
+`npm test` runs two tiers: `npm run test:unit` (no subprocesses; any spawn fails the run) and
 `npm run test:integration` (the files listed in `test/tiers.ts`, which run git, the CLI, `backlog`, and
 other children). Workers follow one testing rule: engineers run the typecheck and the unit tier (targeted
 files while iterating), reviewers run no tests, task testers run targeted checks, and only the local
@@ -269,17 +353,37 @@ failing check, a skipped verification command, or no passing test run.
 
 The integration tier is kept small (task-137): on 2026-11-14 it was 61 files (the publisher's push tests against a bare remote, test/host/publish-git.test.ts, joined it), 736 tests and 147 s of summed
 test time, down from 162 files, 3246 tests and 736 s on 2026-10-30. What stays there runs real processes
-end to end: the Docker image and container, the built CLI and its git-URL install, the real Backlog.md CLI,
+end to end: the built CLI and its git-URL install, the real Backlog.md CLI,
 host setup, upgrade and the host runtime's processes, the coordinator lock and permission mode, the
 worker runner and the local integration gate over real git, the sandbox and harness runners, coordinator
-sessions and the supervisor, the hook shell entry points, the Telegram channel launch, and the dev
-self-update script. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
+sessions and the supervisor, the hook shell entry points, and the Telegram channel launch. `test/tiers.test.ts` caps the list at 65 entries: write a new test as a unit test on
 the in-memory git fakes (`test/host/fs-git.ts`, `test/runtime/fake-git.ts`) unless it needs a real process.
+
+The unit tier runs in worker threads, without the fsync of atomic writes (`test/setup/no-flush.ts`); a file that calls
+`process.umask()` or `process.chdir()` goes into `PROCESS_STATE_TESTS` in `test/tiers.ts`, which runs on forks.
+`test/tiers.test.ts` caps the unit tier at 35,000 lines of test files. Measurements and past prunes, the latest
+on 2026-12-25 (task-308, task-309): [docs/qa/2026-12-unit-tier.md](qa/2026-12-unit-tier.md#later-prunes-2026-12-25-task-308-and-task-309).
+
+**In the sandbox.** Both tiers pass in a worker's sandbox and under the gate's profile. `/tmp` is closed in both, so tests
+write only below `os.tmpdir()`; a test of Unix sockets uses `withHome(true)`, because a longer path does not fit. Skipped there:
+the topic hub's socket tests (a worker cannot open sockets; the gate runs them), and in both the coordinator's startup prompts
+in tmux and the tests that apply a Seatbelt profile themselves (profiles do not nest). After a change to the sandbox rules, the
+gate's profile or the coordinator's start, run these from a normal terminal on a Mac: `npx vitest run --project integration
+test/runtime/lease-isolation.test.ts test/runtime/gate-sandbox.test.ts test/runtime/coordinator-ready-tmux.test.ts`.
+
+A test file that reports 11-15 min and "Test timed out in 20000ms" on a Mac usually means the machine slept during the
+run: compare the time with `pmset -g log | grep 'Entering Sleep'`. The suite blocks idle sleep while it runs
+(`test/setup/keep-awake.ts`), but not a closed lid, or a run that starts in a short background wake (`DarkWake` in the log).
+
+**When a new test is worth adding.** Add one when it would catch a failure no existing test catches: a new behaviour,
+a fixed bug, or a refusal of a security gate. Otherwise extend the existing test of that behaviour. In a table keep one
+case per rule or branch, and loop over the cases inside one test (name the input in the assertion message). Do not
+assert prompt or message prose unless code or a safety rule depends on it. Inject the clock instead of waiting; a unit
+test that takes over 0.5 s on an idle machine needs a reason. Over the size budget, merge or delete tests first.
 
 ## Still stuck
 
 - `minions doctor --json` and `minions status --json` give the full picture for a bug report
   (they never print tokens).
-- Inside the runtime, the hook log is `<state>/logs/hooks.log` (Docker: `/state/logs/hooks.log`; host
-  runtime: `<project>/host/logs/hooks.log`).
-- The Docker attach command is printed by `minions start --no-attach` (`docker compose -p <name> -f <file> exec app minions coordinator`).
+- The hook log is `<project>/host/logs/hooks.log`.
+- The attach command is printed by `minions start --no-attach` (`tmux -L minions-<id> attach -t coordinator`).

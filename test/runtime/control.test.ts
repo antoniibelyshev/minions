@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -27,6 +27,18 @@ describe('control overlay', () => {
     expect(resolveWorkflow(cfg, null)!.stages.map((s) => s.role)).toEqual(['engineer', 'reviewer']);
     const [entry] = readJournal(state);
     expect(entry).toMatchObject({ revision: 1, op: 'set', keys: ['workflows.default'], reason: 'drop the tester', before: {} });
+    // The same change again creates no revision; show lists the effective value of every overlay key.
+    expect(await controlSet(deps(), 'workflows.default', ['engineer', 'reviewer'], 'again')).toMatchObject({ revision: 1, keys: [] });
+    expect(readJournal(state)).toHaveLength(1);
+    await controlSet(deps(), 'execution.maxActiveTasks', 4, 'x');
+    expect(controlShow(deps())).toMatchObject({ revision: 2, overlay: { execution: { maxActiveTasks: 4 } }, effective: { 'execution.maxActiveTasks': 4 } });
+  });
+
+  it('verification.preReview is settable and not host-owned; an unknown mode is refused', async () => {
+    const c = await controlSet(deps(), 'verification.preReview', 'trust-engineer', 'experiment H2');
+    expect(c.keys).toEqual([{ key: 'verification.preReview', appliesOn: 'next-command', hostOwned: false }]);
+    expect(withControl(defaults(), state).verification.preReview).toBe('trust-engineer');
+    await expect(controlSet(deps(), 'verification.preReview', 'never', 'x')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
   it('defines a role and the workflow that uses it in one apply', async () => {
@@ -108,18 +120,6 @@ describe('control overlay', () => {
     expect((await controlUndo(deps(), 'undo the last')).op).toBe('undo');
   });
 
-  it('a no-op change creates no revision', async () => {
-    await controlSet(deps(), 'execution.maxActiveTasks', 3, 'a');
-    const again = await controlSet(deps(), 'execution.maxActiveTasks', 3, 'a');
-    expect(again).toMatchObject({ revision: 1, keys: [] });
-    expect(readJournal(state)).toHaveLength(1);
-  });
-
-  it('show lists the effective value of every overlay key', async () => {
-    await controlSet(deps(), 'execution.maxActiveTasks', 4, 'x');
-    expect(controlShow(deps())).toMatchObject({ revision: 1, overlay: { execution: { maxActiveTasks: 4 } }, effective: { 'execution.maxActiveTasks': 4 } });
-  });
-
   it('a malformed overlay is an error, never silently ignored', () => {
     mkdirSync(dirname(overlayPath(state)), { recursive: true });
     writeFileSync(overlayPath(state), '{not json');
@@ -128,12 +128,6 @@ describe('control overlay', () => {
     let err: MinionsError | undefined;
     try { readOverlay(state); } catch (e) { err = e as MinionsError; }
     expect(err?.code).toBe('INVALID_CONFIG');
-  });
-
-  it('keeps the overlay and journal private', async () => {
-    await controlSet(deps(), 'execution.maxActiveTasks', 2, 'x');
-    expect(JSON.parse(readFileSync(overlayPath(state), 'utf8')).revision).toBe(1);
-    expect(readFileSync(journalPath(state), 'utf8').trim().split('\n')).toHaveLength(1);
   });
 });
 

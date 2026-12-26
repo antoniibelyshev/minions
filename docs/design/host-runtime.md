@@ -1,5 +1,7 @@
 # First-class host runtime (Telegram, auto mode, self-update): design
 
+> **Docker removed (2026-11-29):** the container parts of this design are gone; see [autonomy.md, Removed designs](autonomy.md#removed-designs).
+
 Status: **proposed** (task-103, design only, against main @ 072a1b4, 2026-10-29). Nothing here is built. The owner
 approves before any build task starts.
 
@@ -11,7 +13,7 @@ Related: [bootstrap.md, Host runtime](autonomy.md#removed-designs) (today's deci
 [coordinator-self-update.md](coordinator-self-update.md), [telegram-channel.md](telegram-channel.md) (task-67),
 [host-manager.md](autonomy.md#removed-designs), [coordinator-sessions.md](coordinator-sessions.md),
 [cli-surface.md](cli-surface.md), [local-auto-integration.md](local-auto-integration.md) (task-82),
-guide [Running without Docker](../guide.md#running-without-docker).
+guide [The runtime](../guide.md#the-runtime).
 
 **Supersedes.** This design supersedes one sentence in
 [coordinator-self-update.md, Relation to the dropped host-runtime "dev mode"](coordinator-self-update.md#relation-to-the-dropped-host-runtime-dev-mode):
@@ -50,7 +52,7 @@ What exists:
 | - | - | - |
 | Selection | `src/host/runtime-kind.ts`, `src/host/runtime-cli.ts` | `runtime` lives in `project.json` / `defaults.json` only, so a repository cannot pick it. `runtime set host` prints a warning, asks for a typed confirmation, and refuses while the old runtime runs. |
 | Environment | `src/host/runtime.ts` (`hostRuntimeEnv`, `minionsShim`, `PASS_ENV`, `DROP_ENV`) | Builds an allowlisted env. The `host/bin/minions` shim pins `MINIONS_RUNTIME=host` and the paths, and execs the **globally installed** CLI. |
-| Layout | `src/core/paths.ts` (`hostRuntimePaths`) | `<MINIONS_HOME>/projects/<id>/host/{workspace,state,bin,logs,transfer}`, all 0700. The clone is seeded from a bundle. |
+| Layout | `src/core/paths.ts` (`hostRuntimePaths`) | `<MINIONS_HOME>/projects/<id>/host/{workspace,state,bin,logs,transfer}`, all 0700. `workspace/repo` is a worktree of the owner's repository ([minions-server.md S3](minions-server.md#s3-agents-work-from-the-owners-checkout)). |
 | Lifecycle | `src/host/commands.ts` (`ensureHost`, `startHost`), `HostRuntime` | The coordinator runs in `tmux -L minions-<id8>`. `down` kills that server. |
 | Hardening | `src/runtime/coordinator.ts` (`hostSettings`, `HOST_CLAUDE_FLAGS`, `hostPromptNote`) | Claude sandbox (Seatbelt) for Bash, `allowUnsandboxedCommands: false`, `denyRead` on the data root and secret dirs, Edit/Read denies, a git subcommand allowlist, `--setting-sources= --strict-mcp-config`. |
 | Git outside the sandbox | `src/runtime/git-hardening.ts` | Neutralizes the clone's config for git calls minions itself makes. |
@@ -86,7 +88,7 @@ What is missing (the gaps this design closes):
    sessions, and the Edit deny on `~/.claude/**` blocks the coordinator's auto-memory writes.
 7. **Unpinned tools.** Claude Code, Backlog.md and gh are the owner's global installs and may auto-update.
 8. **Never run live.** `e2e-host.sh` uses a fake `claude` and a fake `tmux`
-   ([compatibility.md](../compatibility.md#host-runtime-no-docker)). Linux hosts were never reviewed.
+   ([compatibility.md](../compatibility.md#linux)). Linux hosts were never reviewed.
 9. **The integration gate's sandbox depends on who starts it.** Every path that spawns `minions work integrate`
    (`startIntegratorDetached` in `src/runtime/integrator.ts`) today:
    - `Scheduler.kickIntegrator` (`src/runtime/scheduler.ts`), called from `Scheduler.record` (`work record`, also
@@ -339,8 +341,9 @@ Nothing else restarts. The tmux server, the workspace and the state stay. `resta
 the installed CLI fingerprint differs from the snapshot the shim runs (`upgrade` required), or the launch fingerprint
 differs (`coordinatorLaunch`, exists). `--sync-only` already works.
 
-**Self-update (dev project).** The same script and trigger (`minions upgrade --from-container --reason …` in the
-runtime; the root `CLAUDE.md` section needs no change). In host mode:
+**Self-update (dev project).** *Retired (task-211): the owner's `/update` replaces it
+([guide](../guide.md#update-from-telegram)). The rest of this paragraph and its list are history.* The same script and trigger (`minions settings requests add upgrade --sync --reason …`
+in the runtime, since task-144.6). In host mode:
 
 - **Refusals:** it also accepts runtime `host`. It still requires a packed install, `local` delivery, a minions
   checkout and a clean base branch.

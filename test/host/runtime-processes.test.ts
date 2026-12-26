@@ -1,8 +1,7 @@
 // Host runtime end to end (task-137.2.6): the shim and delegation run the real CLI, doctor and uninstall act on a
 // real repository's .git/worktrees and workspace, and upgrade runs its host path. The rest of the host runtime
 // is covered in the unit tier by test/host/runtime.test.ts.
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
@@ -32,7 +31,6 @@ const {
 } = await import('../../src/host/runtime.js');
 const { delegateToRuntime } = await import('../../src/host/delegate.js');
 const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');
-const { runDoctor } = await import('../../src/host/doctor.js');
 const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
 const { git, makeRepo, withHome } = await import('./fixtures.js');
@@ -81,25 +79,6 @@ describe('host runtime processes', () => {
     const { runtime: _, ...docker } = project;
     writeFileSync(projectPaths(id).projectJson, JSON.stringify(docker));
     await expect(delegateToRuntime(['status'], { json: true, cwd: repo })).rejects.toMatchObject({ code: 'INCOMPATIBLE_RUNTIME' });
-  });
-
-  it('doctor in host mode reports .git/worktrees: missing is created outside the sandbox, then ok (task-3)', async () => {
-    const { repo, id } = await hostProject();
-    const wsRepo = hostRuntimePaths(id).repo;
-    mkdirSync(wsRepo, { recursive: true });
-    git(wsRepo, 'init', '-q');
-    expect(existsSync(join(wsRepo, '.git', 'worktrees'))).toBe(false);
-    const runner = async () => no;
-    const by = async (n: string) => (await runDoctor({ cwd: repo, runner })).checks.find((c) => c.name === n);
-    expect(await by('workspace.worktrees')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/was missing .*created it/) });
-    expect(existsSync(join(wsRepo, '.git', 'worktrees'))).toBe(true);
-    expect(await by('workspace.worktrees')).toMatchObject({ status: 'ok', detail: expect.stringMatching(/\.git\/worktrees exists/) });
-    // A planted symlink is reported, never followed or replaced.
-    const elsewhere = join(env.root, 'elsewhere');
-    mkdirSync(elsewhere);
-    execFileSync('rm', ['-rf', join(wsRepo, '.git', 'worktrees')]);
-    symlinkSync(elsewhere, join(wsRepo, '.git', 'worktrees'));
-    expect(await by('workspace.worktrees')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/symlink or not a directory/) });
   });
 
   it('uninstall --delete-data removes the host workspace; without it the data is kept', async () => {

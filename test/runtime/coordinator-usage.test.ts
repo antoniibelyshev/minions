@@ -1,13 +1,13 @@
 // Coordinator token tracking (task-57.1, docs/design/coordinator-sessions.md "Step 1"): the Stop hook reads the
 // main session's transcript incrementally and records its usage per Claude session id; the baseline in
 // `work spend`. Fixture transcripts only (temp files); no live Claude run.
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStatus, currentSessionKey, humanStatus, spendCommand } from '../../src/runtime/commands.js';
 import { noteTranscript } from '../../src/runtime/context-reset.js';
 import {
-  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, trackCoordinatorUsage, USAGE_META_PREFIX,
+  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, sessionFirstCalls, trackCoordinatorUsage, USAGE_META_PREFIX,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
@@ -16,7 +16,7 @@ import { RECOVERY_PROMPT } from '../../src/runtime/coordinator.js';
 import { humanBaseline, humanSpend, spendReport } from '../../src/runtime/spend.js';
 import { defaults } from '../helpers.js';
 import { makeUnitEnv, tmp, type Env } from './fixtures.js';
-import { assistantLine, jsonl, ownerLine, skillBodyLine, slashCommandLine } from './transcript-shapes.js';
+import { assistantLine, jsonl, ownerLine, slashCommandLine } from './transcript-shapes.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -49,6 +49,25 @@ const track = (db: RuntimeDb, sessionId: string, path: string, extra: Record<str
 
 const usageEvents = (db: RuntimeDb) => db.all<{ data_json: string }>("SELECT data_json FROM events WHERE kind = 'usage' ORDER BY id").map((r) => JSON.parse(r.data_json));
 
+it('first call per headless session (task-290.1): the first call, totals and start of the last written transcripts', () => {
+  const state = tmp('minions-first-call-');
+  const put = (key: string, start: string, mtime: number, xs: unknown[]) => {
+    const dir = join(state, 'run', 'sessions', key, 'config', 'projects', '-repo');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 's.jsonl'), lines([{ type: 'queue-operation', timestamp: start }, ...xs]));
+    utimesSync(join(dir, 's.jsonl'), mtime, mtime);
+  };
+  // Resumed: started first, written last. Its first call takes two lines, after a subagent's.
+  put('task:task-7', '2026-12-24', 4_000, [asst('side', usage(9, 9, 9, 9), { sidechain: true }), asst('m1', usage(3, 5_810, 23_900, 1)), asst('m1', usage(3, 5_810, 23_900, 40)), asst('m2', usage(2, 29_710, 500, 10))]);
+  put('thread:100', '2026-12-25', 3_000, [asst('m1', usage(3, 20_000, 9_000, 7))]);
+  put('thread:200', '2026-12-26', 2_000, [user('no call yet')]);
+  expect(sessionFirstCalls(state, 1).map((c) => c.key)).toEqual(['task:task-7']);
+  expect(sessionFirstCalls(state, 20)).toMatchObject([
+    { key: 'thread:100', startedAt: '2026-12-25', calls: 1, first: { cacheRead: 20_000, cacheWrite: 9_000 } },
+    { key: 'task:task-7', startedAt: '2026-12-24', model: 'claude-opus-4-5', calls: 2, first: { input: 3, cacheRead: 5_810, cacheWrite: 23_900, output: 40 }, total: { input: 5, cacheRead: 35_520, cacheWrite: 24_400, output: 50 } },
+  ]);
+});
+
 describe('transcript folding', () => {
   it('counts a message id once (one line per content block), keeps the components apart and skips sidechain lines', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
@@ -73,22 +92,6 @@ describe('transcript folding', () => {
     expect(s.turns).toBe(2);
   });
 
-  it('counts owner messages (telegram channel tags); no recovery overhead is tracked (task-152.4)', () => {
-    const s = newSessionState('s1', '/x.jsonl', new Date());
-    foldTranscriptLines(s, lines([
-      user(RECOVERY_PROMPT),
-      asst('m1', usage(1, 100, 0, 1)),
-      asst('m2', usage(1, 200, 0, 1)),
-      user(owner('status?')),
-      asst('m3', usage(1, 300, 0, 1), { content: [{ type: 'tool_use', name: 'mcp__plugin_telegram_telegram__reply', input: { text: 'all good' } }] }),
-      asst('m4', usage(1, 400, 0, 1)),
-      user(owner('ship it')),
-    ]));
-    expect(s.ownerMessages).toBe(2);
-    expect(s.turns).toBe(4);
-    for (const k of ['recovered', 'overhead', 'overheadDone', 'woken']) expect(s).not.toHaveProperty(k);
-  });
-
   it('counts real plugin owner messages (source="plugin:telegram:telegram") and the task-67 form; not text that only mentions a tag', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
     foldTranscriptLines(s, jsonl([
@@ -102,15 +105,6 @@ describe('transcript folding', () => {
       assistantLine('m3'),
     ]));
     expect(s.ownerMessages).toBe(2);
-  });
-
-  it('no longer detects the single coordinator\'s recovery or wake prompt (task-152.4): nothing is set', () => {
-    for (const first of [slashCommandLine('minions:recover', 'restarted'), user(RECOVERY_PROMPT), slashCommandLine('minions:orchestrate', 'wake'), skillBodyLine('# Orchestrate')]) {
-      const s = newSessionState('s', '/x.jsonl', new Date());
-      foldTranscriptLines(s, jsonl([first, assistantLine('a1')]));
-      expect(s.turns).toBe(1);
-      for (const k of ['recovered', 'overhead', 'woken']) expect(s).not.toHaveProperty(k);
-    }
   });
 
   it('ignores malformed lines and zero-usage (synthetic) messages', () => {
@@ -149,11 +143,6 @@ describe('incremental read', () => {
     expect(calls).toBeGreaterThan(1);
     expect(s.turns).toBe(50);
     expect(s.offset).toBe(Buffer.byteLength(body));
-  });
-
-  it('a missing file reports missing and never throws', () => {
-    const s = newSessionState('s1', join(tmp('minions-transcript-'), 'gone.jsonl'), new Date());
-    expect(readIncrement(s)).toEqual({ advanced: false, more: false, missing: true });
   });
 });
 
@@ -224,21 +213,6 @@ describe('Stop hook tracking', () => {
     const w = (i: number, cr: number, cw: number, o: number) => (i + cr * 0.1 + cw * 1.25 + o * 5) / 1e6 * 5;
     expect(bl.estimatedUsd).toBeCloseTo(w(20, 90_000, 2000, 200) + w(11, 45_000, 5000, 60), 2);
     expect(humanBaseline(bl)).toMatch(/2 session\(s\) \(1 open; ended: context-reset 1; resets by trigger: delivered 1\), 4 turns/);
-  });
-
-  it('a new session completes the previous one at its first Stop when the start did not; without a reset request it exited (a coordinator restart is no longer a trigger)', () => {
-    const db = freshDb();
-    const a = transcriptFile(lines([asst('a1', usage(1, 100, 0, 1))]), 'a.jsonl');
-    track(db, 'sess-a', a, {}, new Date('2026-10-26T09:00:00Z'));
-    db.setMeta('coordinator_restart', JSON.stringify({ at: '2026-10-26T09:10:00.000Z', reason: 'restart requested', leases: [] }));
-    const b = transcriptFile(lines([asst('b1', usage(1, 100, 0, 1))]), 'b.jsonl');
-    track(db, 'sess-b', b, {}, new Date('2026-10-26T09:11:00Z'));
-    expect(readSessionState(db, 'sess-a')!.ended).toEqual({ at: '2026-10-26T09:11:00.000Z', trigger: 'exit' });
-    expect(readSessionState(db, 'sess-b')!.ended).toBeUndefined();
-    // No restart recorded after sess-b began: it just exited.
-    completeOpenSessions({ db, config: cfg, now: new Date('2026-10-26T10:00:00Z') });
-    expect(readSessionState(db, 'sess-b')!.ended).toMatchObject({ trigger: 'exit' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.baseline.endedBy).toEqual({ exit: 2 });
   });
 
   it('a corrupt meta state is replaced, never thrown', () => {

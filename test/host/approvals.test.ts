@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { generateApprovalKeyPair, signApproval, verifyApproval, verifyAnyApproval } from '../../src/core/approval.js';
-import { CONTAINER, credentialStoreDir, projectPaths } from '../../src/core/paths.js';
+import { credentialStoreDir, projectPaths } from '../../src/core/paths.js';
 import { approvalPublicKeyFile, approvalSigningKeyFile, approveOnHost, ensureApprovalKey, issueApproval, removeApprovalKeys } from '../../src/host/approvals.js';
 import { hostSettings } from '../../src/runtime/coordinator.js';
 import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';
@@ -70,22 +70,13 @@ describe('host-held approval key', () => {
     expect(existsSync(keyFile) || existsSync(approvalPublicKeyFile(ID))).toBe(false);
   });
 
-
   it('the verifier key sits next to MINIONS_CONFIG; without it the path is a literal one under /opt/minions, never env-derived', () => {
     expect(CONTAINER_APPROVAL_PUBLIC_KEY).toBe('/opt/minions/config/approval-public-key.pem');
     expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '/p/runtime/config.json' })).toBe('/p/runtime/approval-public-key.pem');
-    for (const env of [{}, { MINIONS_CONTAINER_ROOT: '/tmp/evil' }, { MINIONS_RUNTIME: 'host', MINIONS_CONTAINER_ROOT: '/tmp/evil' }]) {
+    for (const env of [{}, { MINIONS_CONTAINER_ROOT: '/tmp/evil' }, { MINIONS_RUNTIME: 'host' }, { MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '' }, { MINIONS_RUNTIME: 'host', MINIONS_CONTAINER_ROOT: '/tmp/evil' }]) {
       expect(approvalPublicKeyPath(env), JSON.stringify(env)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
       expect(runtimePaths(env).approvalPublicKey, JSON.stringify(env)).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
     }
-  });
-
-  it('host runtime with MINIONS_CONFIG unset fails closed: the absent container key, never an agent-chosen file', () => {
-    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host' })).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
-    expect(approvalPublicKeyPath({ MINIONS_RUNTIME: 'host', MINIONS_CONFIG: '' })).toBe(CONTAINER_APPROVAL_PUBLIC_KEY);
-    const pair = generateApprovalKeyPair();
-    const t = signApproval(pair.privateKeyPem, { taskId: 'task-1', head: HEAD }).token;
-    expect(verifyApproval(t, null, { taskId: 'task-1', head: HEAD })).toMatchObject({ ok: false, reason: expect.stringMatching(/no approval public key/) });
   });
 
   it('host runtime with MINIONS_CONFIG unset: the fail-closed reason names the key path it tried and the unset MINIONS_CONFIG, not a missing first approval', () => {

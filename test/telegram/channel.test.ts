@@ -1,8 +1,7 @@
 // communication.channel resolution (src/telegram/channel.ts): the matrix of configured value × token ×
 // runtime, the channel server check fallback, and the coordinator launch decision built on it.
 import { describe, expect, it } from 'vitest';
-import type { ChannelSetting, MinionsConfig } from '../../src/config/schema.js';
-import type { RunResult } from '../../src/core/exec.js';
+import type { ChannelSetting } from '../../src/config/schema.js';
 import { decideTelegram, runtimeChannelFacts } from '../../src/runtime/coordinator.js';
 import { resolveChannel, type ChannelFacts } from '../../src/telegram/channel.js';
 import { hostChannelServerProbe } from '../../packages/telegram-channel/src/channel/launch.js';
@@ -12,20 +11,18 @@ const available = () => hostChannelServerProbe({ claudeVersion: '2.1.308 (Claude
 const noBun = () => hostChannelServerProbe({ claudeVersion: '2.0.1 (Claude Code)', token: 'ok', command: true });
 const TOKEN = '123456789:AAHfakefakefakefakefakefakefake_-0123';
 
+const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
+const cfg = (channel: ChannelSetting) => { const c = defaults(); c.communication.channel = channel; return c; };
+
 describe('resolution matrix: channel × token stored × runtime', () => {
+  // The runtime only changes the answer for auto without a token.
   const cases: [ChannelSetting, ChannelFacts['token'], ChannelFacts['runtime'], 'terminal' | 'telegram', boolean, RegExp][] = [
     ['terminal', 'ok', 'docker', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'missing', 'docker', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'ok', 'host', 'terminal', false, /^communication.channel is terminal$/],
-    ['terminal', 'missing', 'host', 'terminal', false, /^communication.channel is terminal$/],
     ['auto', 'ok', 'docker', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
     ['auto', 'missing', 'docker', 'terminal', false, /^auto: no Telegram bot token is stored.*minions auth telegram/],
-    ['auto', 'ok', 'host', 'telegram', true, /^auto: Telegram bot token stored and the minions channel server is available$/],
     ['auto', 'missing', 'host', 'terminal', false, /^auto: the host runtime runs the coordinator in the terminal \(no Telegram bot token is stored\)$/],
     ['telegram', 'ok', 'docker', 'telegram', true, /minions channel server is available/],
     ['telegram', 'missing', 'docker', 'terminal', true, /not provisioned; run `minions auth telegram`/],
-    ['telegram', 'ok', 'host', 'telegram', true, /minions channel server is available/],
-    ['telegram', 'missing', 'host', 'terminal', true, /not provisioned; run `minions auth telegram`/],
   ];
   for (const [channel, token, runtime, effective, wants, reason] of cases) {
     it(`${channel} / token ${token} / ${runtime} -> ${effective}`, () => {
@@ -61,13 +58,6 @@ describe('resolution matrix: channel × token stored × runtime', () => {
 });
 
 describe('coordinator launch decision uses the same resolution', () => {
-  const cfg = (channel: ChannelSetting) => {
-    const c = defaults();
-    c.communication.channel = channel;
-    return c;
-  };
-  const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
-
   it('mode default: independent auto, supervised terminal', () => {
     expect(defaults().communication.channel).toBe('auto');
     expect(defaults('supervised').communication.channel).toBe('terminal');
@@ -86,8 +76,6 @@ describe('coordinator launch decision uses the same resolution', () => {
 });
 
 describe('host runtime: the minions channel server decides, with a precise fallback reason', () => {
-  const cfg = (channel: ChannelSetting) => { const c = defaults(); c.communication.channel = channel; return c; };
-  const tok = { state: 'ok' as const, token: TOKEN, botId: '123456789' };
   const probe = (claudeVersion: string | null, command = true) => hostChannelServerProbe({ claudeVersion, token: 'ok', command });
 
   it('enables the minions server (not the plugin) when Claude Code is new enough and the shim exists', () => {

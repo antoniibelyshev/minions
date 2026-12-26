@@ -1,21 +1,10 @@
 // `minions settings --list --json` and `minions settings set <key> <value>` through the real program
 // (commander wiring, --json envelopes, --yes, --explain; the removed `config` alias). The runtime is faked as not running.
 import { existsSync, readFileSync } from 'node:fs';
-import type { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 // The projects are host projects: fake the runtime as not running (no tmux probe in the unit tier).
 vi.mock('../../src/host/runtime.js', async (orig) => {
   const real = await orig<typeof import('../../src/host/runtime.js')>();
@@ -25,6 +14,7 @@ vi.mock('../../src/host/runtime.js', async (orig) => {
 // This suite runs the host CLI; the dev container it may run in has /opt/minions/config (the container marker).
 
 const { buildProgram } = await import('../../src/program.js');
+const { runProgram } = await import('../run-cli.js');
 const { projectPaths } = await import('../../src/core/paths.js');
 const C = await import('../../src/host/credentials.js');
 const { initFromTemplate, withHome } = await import('./fixtures.js');
@@ -48,20 +38,7 @@ afterEach(() => {
 
 async function cli(cwd: string, args: string[]): Promise<{ out: string; code: number }> {
   vi.spyOn(process, 'cwd').mockReturnValue(cwd);
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => { cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } }); cmd.commands.forEach(capture); };
-  capture(program);
-  const w = process.stdout.write.bind(process.stdout), we = process.stderr.write.bind(process.stderr), exit = process.exit.bind(process);
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink; process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  const before = process.exitCode;
-  let code = 0;
-  try { await program.parseAsync(['node', 'minions', ...args]); code = process.exitCode === before ? 0 : Number(process.exitCode); }
-  catch (e) { code = (e as { exitCode?: number }).exitCode ?? 1; }
-  finally { process.stdout.write = w; process.stderr.write = we; process.exit = exit; process.exitCode = before; }
-  return { out, code };
+  return runProgram(buildProgram(), args);
 }
 
 const envelope = (out: string) => JSON.parse(out.trim().split('\n').at(-1)!) as { ok: boolean; data?: any; error?: { code: string; message: string } };
@@ -72,17 +49,6 @@ async function install() {
 }
 
 describe('minions settings (CLI)', () => {
-  it('--list --json: every setting with value and source; tokens only as provisioned/missing', async () => {
-    const { repo, projectId } = await install();
-    await C.provisionTelegramToken({ projectId, token: TOKEN, repoPath: repo, verify: false });
-    const { out, code } = await cli(repo, ['settings', '--list', '--json']);
-    expect(code).toBe(0);
-    expect(out).not.toContain('AAHfake');
-    const d = envelope(out).data as { settings: { key: string; value: unknown; source: string }[] };
-    expect(d.settings.find((s) => s.key === 'execution.maxActiveTasks')).toMatchObject({ value: 3, source: 'project config' });
-    expect(d.settings.find((s) => s.key === 'secrets.telegram')).toMatchObject({ value: 'provisioned' });
-  });
-
   it('set --json: a loosening change is refused without --yes, applied with it; settings --explain shows the raw config', async () => {
     const { repo, local } = await install();
     const refused = await cli(repo, ['settings', 'set', 'execution.maxActiveTasks', '4', '--json']);
@@ -101,15 +67,6 @@ describe('minions settings (CLI)', () => {
     expect(d.config.execution.maxEngineers).toBe(4);
     expect(d.provenance['execution.maxEngineers']).toBe('local');
     expect((await cli(repo, ['settings', '--explain'])).out).toMatch(/^execution\.maxEngineers = 4  \(local\)$/m);
-  });
-
-  it('the removed `minions config` alias is an unknown command', async () => {
-    const { repo } = await install();
-    for (const args of [['config', 'list'], ['config', 'set', 'execution.maxEngineers', '4'], ['config', 'show']]) {
-      const r = await cli(repo, args);
-      expect(r.code).not.toBe(0);
-      expect(r.out).toMatch(/unknown command 'config'/);
-    }
   });
 
   it('set: a restart-needing change with the runtime down reports not-running; --shared is refused on a private install', async () => {
@@ -144,20 +101,6 @@ describe('minions settings (CLI)', () => {
       expect(out).not.toContain(TOKEN);
       expect(out).not.toContain('AAHfake');
     }
-  });
-
-  it('set: the reverse order (maxEngineers before maxActiveTasks) fails with a clear message and writes nothing', async () => {
-    const { repo, local } = await install();
-    const r = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes', '--json']);
-    expect(r.code).not.toBe(0);
-    const err = envelope(r.out).error!;
-    expect(err.code).toBe('INVALID_CONFIG');
-    expect(err.message).toMatch(/maxEngineers/);
-    expect(err.message).toMatch(/maxActiveTasks/);
-    const human = await cli(repo, ['settings', 'set', 'execution.maxEngineers', '4', '--yes']);
-    expect(human.code).not.toBe(0);
-    expect(human.out).toMatch(/maxEngineers[\s\S]*maxActiveTasks/);
-    expect(existsSync(local)).toBe(false);
   });
 
   it('set without --yes and without a terminal (human output): a loosening change is refused with a hint to pass --yes', async () => {

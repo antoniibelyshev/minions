@@ -93,11 +93,11 @@ describe('attachment downloads', () => {
   it('targets the largest photo and a document; voice, audio, video and stickers are not downloaded', () => {
     expect(downloadTarget(photo(), 0)).toEqual({ kind: 'photo', fileId: 'big', fileSize: 900, name: 'photo', fileName: '10-photo.jpg' });
     expect(downloadTarget(doc('report.pdf'), 0)).toEqual({ kind: 'document', fileId: 'D', fileSize: 50, name: 'report.pdf', fileName: '10-report.pdf' });
-    for (const m of [{ voice: { file_id: 'v' } }, { audio: { file_id: 'a' } }, { video: { file_id: 'v' } }, { sticker: { file_id: 's', emoji: '👍' } }]) {
+    for (const [m, content] of [[{ voice: { file_id: 'v' } }, '(voice message)'], [{ audio: { file_id: 'a' } }, '(audio)'], [{ video: { file_id: 'v' } }, '(video)'],
+      [{ sticker: { file_id: 's' } }, '(sticker)'], [{ sticker: { file_id: 's', emoji: '👍' } }, '(sticker 👍)']] as const) {
       expect(downloadTarget({ ...dm(''), text: undefined, ...m }, 0)).toBeNull();
+      expect(toNotification({ ...dm(''), text: undefined, ...m }, opts)?.content).toBe(content);
     }
-    expect(toNotification({ ...dm(''), text: undefined, voice: { file_id: 'v' } }, opts)?.content).toBe('(voice message)');
-    expect(toNotification({ ...dm(''), text: undefined, sticker: { file_id: 's', emoji: '👍' } }, opts)?.content).toBe('(sticker 👍)');
   });
 
   it('sanitises file names: no path separators, no traversal, no leading dot, bounded', () => {
@@ -228,5 +228,33 @@ describe('commandReply', () => {
     const pairing = parseAccess({ dmPolicy: 'pairing', allowFrom: [String(OWNER)], groups: {}, pending: {} });
     expect(commandReply('help', pairing, dm('/help', { from: 7 }), NOW, extra)).not.toContain('/sessions');
     expect(commandReply('help', allow, dm('/help', { from: 7 }), NOW, extra)).toBeNull();
+  });
+});
+
+describe('groups: one owner in one topic', () => {
+  const groups = { chatId: -100, threadId: 7, ownerId: OWNER };
+  const topic = (over: Partial<TelegramMessage> = {}): TelegramMessage => ({ ...dm('hi'), chat: { id: -100, type: 'supergroup' }, is_topic_message: true, message_thread_id: 7, ...over });
+  const pass = (m: TelegramMessage, g: typeof groups | { chatId: number; threadId: null; ownerId: number } = groups) => gate(parseAccess(null), m, NOW, () => 'x', g).action;
+
+  it('delivers only the owner\'s own messages of that topic; nobody is asked to pair', () => {
+    expect(pass(topic())).toBe('deliver');
+    for (const over of [
+      { chat: { id: -200, type: 'supergroup' } }, { message_thread_id: 8 }, { is_topic_message: undefined }, { from: { id: 777 } }, { from: { id: OWNER, is_bot: true } },
+      { sender_chat: { id: -100 } }, { forward_origin: { type: 'user' } },
+    ]) expect(pass(topic(over)), JSON.stringify(over)).toBe('drop');
+    expect(pass(dm('hi'))).toBe('drop');
+  });
+
+  it('General is a message without a topic, also with thread id 1 or a plain reply\'s thread id', () => {
+    const general = { ...groups, threadId: null };
+    for (const over of [{ is_topic_message: undefined, message_thread_id: undefined }, { message_thread_id: 1 }, { is_topic_message: undefined }]) expect(pass(topic(over), general)).toBe('deliver');
+    expect(pass(topic(), general)).toBe('drop');
+  });
+
+  it('the implicit reply to the topic\'s root message is not a reply; an explicit one is', () => {
+    const reply = (r: TelegramMessage) => toNotification(topic({ reply_to_message: r }), { botId: BOT, messages: new MessageMap() })!.meta.reply_to_message_id;
+    expect(reply({ message_id: 7 })).toBeUndefined();
+    expect(reply({ message_id: 9, forum_topic_created: { name: 'shop' } })).toBeUndefined();
+    expect(reply({ message_id: 9, text: 'x' })).toBe('9');
   });
 });

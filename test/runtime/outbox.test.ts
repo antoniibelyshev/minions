@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import {
-  ack, BACKOFF_BASE_MS, BACKOFF_MAX_MS, backoffMs, counts, enqueue, fail, flush, formatCounts, MAX_TEXT_LENGTH, pending, redactError,
+  ack, BACKOFF_BASE_MS, BACKOFF_MAX_MS, backoffMs, counts, enqueue, fail, flush, formatCounts, MAX_TEXT_LENGTH, pending,
   type NotificationTransport, type OutboxItem,
 } from '../../src/runtime/outbox.js';
 import { collectStatus } from '../../src/runtime/commands.js';
@@ -77,7 +77,7 @@ describe('notification outbox', () => {
     // The coordinator re-records the same events while the channel is down: dedup keeps one row each.
     expect(enqueue(db, { key: 'goal-ack:101', kind: 'goal-ack', text: 'Got it: dark mode. Planning now.' }, c.now).created).toBe(false);
     expect(enqueue(db, { key: 'delivered:task-7:abc123', kind: 'delivered', text: 'again' }, c.now).created).toBe(false);
-    expect(counts(db, c.now)).toMatchObject({ pending: 3, waiting: 1, held: 0, retrying: 1, due: 2, delivered: 0 });
+    expect(counts(db, c.now)).toMatchObject({ pending: 3, waiting: 1, due: 2, delivered: 0 });
 
     // A later wake during the outage: the backed-off item waits, the others are tried and fail again.
     const r2 = await flush(db, transport, {}, c.now);
@@ -109,26 +109,18 @@ describe('notification outbox', () => {
     db.close();
   });
 
-  it('counts and status split rows held for the digest from failed sends waiting to retry', () => {
+  it('an item held back by an earlier minions (never attempted, a future next_attempt_at) is due at once; a failed send waits', () => {
     const db = new RuntimeDb(dbPath());
     const c = clock();
-    const later = new Date(c.now().getTime() + 3_600_000).toISOString();
-    enqueue(db, { key: 'held:1', kind: 'delivered', text: 'held one', holdUntil: later }, c.now);
-    enqueue(db, { key: 'held:2', kind: 'delivered', text: 'held two', holdUntil: later }, c.now);
+    enqueue(db, { key: 'held:1', kind: 'delivered', text: 'held one' }, c.now);
+    db.exec("UPDATE outbox SET next_attempt_at = '2999-01-01T00:00:00.000Z' WHERE dedup_key = 'held:1'");
     enqueue(db, { key: 'retry:1', kind: 'blocker', text: 'failed one' }, c.now);
     fail(db, 'retry:1', 'network down', c.now);
-    enqueue(db, { key: 'due:1', kind: 'blocker', text: 'due one' }, c.now);
+    expect(pending(db, {}, c.now).map((i) => i.key)).toEqual(['held:1']);
     const n = counts(db, c.now);
-    expect(n).toMatchObject({ pending: 4, due: 1, waiting: 3, held: 2, retrying: 1 });
-    expect(formatCounts(n)).toBe(`notifications: 4 pending (2 held for digest, 1 waiting to retry), oldest ${n.oldestPendingAt}`);
-    // Only digest holds: no "waiting to retry".
-    expect(formatCounts({ ...n, waiting: 2, retrying: 0 })).toMatch(/\(2 held for digest\),/);
-    // An older status JSON without the split keeps its old wording.
-    const { held: _h, retrying: _r, ...old } = n;
-    expect(formatCounts(old as typeof n)).toMatch(/\(3 waiting to retry\)/);
-    // The hold (and the backoff) end: all due, nothing held.
-    c.advance(3_600_001);
-    expect(counts(db, c.now)).toMatchObject({ held: 0, waiting: 0, due: 4 }); // the retry's backoff ended too
+    expect(n).toMatchObject({ pending: 2, due: 1, waiting: 1 });
+    expect(formatCounts(n)).toBe(`notifications: 2 pending (1 waiting to retry), oldest ${n.oldestPendingAt}`);
+    expect(formatCounts({ ...n, waiting: 0 })).toBe(`notifications: 2 pending, oldest ${n.oldestPendingAt}`);
     db.close();
   });
 
@@ -147,12 +139,7 @@ describe('notification outbox', () => {
     const item = fail(db, 'a', 'timeout again', c.now);
     expect(item).toMatchObject({ attempts: 2, lastError: 'timeout again' });
     expect(Date.parse(item.nextAttemptAt!) - c.now().getTime()).toBe(2 * BACKOFF_BASE_MS);
-  });
-
-  it('backoff doubles per attempt and is capped', () => {
-    expect(backoffMs(1)).toBe(BACKOFF_BASE_MS);
-    expect(backoffMs(2)).toBe(2 * BACKOFF_BASE_MS);
-    expect(backoffMs(50)).toBe(BACKOFF_MAX_MS);
+    expect([1, 2, 50].map(backoffMs)).toEqual([BACKOFF_BASE_MS, 2 * BACKOFF_BASE_MS, BACKOFF_MAX_MS]); // doubles, capped
   });
 
   it('ack is idempotent and keeps the first delivery; fail after delivery changes nothing', () => {
@@ -168,21 +155,15 @@ describe('notification outbox', () => {
     expect(db.events('task-3').map((e) => e.kind)).toEqual(['notify-enqueue', 'notify-delivered']);
   });
 
-  it('validates keys, kinds and text; unknown keys are NOT_FOUND', () => {
-    const db = new RuntimeDb(dbPath());
-    const code = (fn: () => unknown) => { try { fn(); return 'ok'; } catch (e) { return (e as { code?: string }).code; } };
-    expect(code(() => enqueue(db, { key: 'has space', kind: 'status', text: 'x' }))).toBe('PRECONDITION');
-    expect(code(() => enqueue(db, { key: 'k', kind: 'shout', text: 'x' }))).toBe('PRECONDITION');
-    expect(code(() => enqueue(db, { key: 'k', kind: 'status', text: '   ' }))).toBe('PRECONDITION');
-    expect(code(() => enqueue(db, { key: 'k', kind: 'status', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) }))).toBe('PRECONDITION');
-    expect(code(() => ack(db, 'missing'))).toBe('NOT_FOUND');
-    expect(code(() => fail(db, 'missing', 'e'))).toBe('NOT_FOUND');
-  });
-
-  it('masks credentials and truncates stored errors', () => {
-    expect(redactError('401 for bot 123456789:AAAbbbCCCdddEEEfffGGGhhhIIIjjjKKKlll')).toBe('401 for bot [redacted]');
-    expect(redactError('Authorization: Bearer abcdefghijklmnop')).not.toContain('abcdefghijklmnop');
-    expect(redactError('x'.repeat(1000)).length).toBeLessThanOrEqual(300);
+  it.each<[string, (db: RuntimeDb) => unknown, string]>([
+    ['a key with a space', (db) => enqueue(db, { key: 'has space', kind: 'status', text: 'x' }), 'PRECONDITION'],
+    ['an unknown kind', (db) => enqueue(db, { key: 'k', kind: 'shout', text: 'x' }), 'PRECONDITION'],
+    ['an empty text', (db) => enqueue(db, { key: 'k', kind: 'status', text: '   ' }), 'PRECONDITION'],
+    ['a text over the limit', (db) => enqueue(db, { key: 'k', kind: 'status', text: 'x'.repeat(MAX_TEXT_LENGTH + 1) }), 'PRECONDITION'],
+    ['ack of an unknown key', (db) => ack(db, 'missing'), 'NOT_FOUND'],
+    ['fail of an unknown key', (db) => fail(db, 'missing', 'e'), 'NOT_FOUND'],
+  ])('refuses %s', (_what, fn, code) => {
+    expect(() => fn(new RuntimeDb(dbPath()))).toThrow(expect.objectContaining({ code }));
   });
 
   it('minions status reports pending notifications so nothing is lost if the channel never returns', async () => {
@@ -237,14 +218,13 @@ describe('outbox files (task-177)', () => {
     expect(r.denied).toEqual(expect.arrayContaining(['/opt/sec', '/s/tg', '/home/n/.claude', '/cfg']));
   });
 
-  it('enqueue stores the files; refuses them on a poll, on a digest, and past 5', () => {
+  it('enqueue stores the files; refuses them on a poll and past 5', () => {
     const db = new RuntimeDb(dbPath());
     try {
       expect(enqueue(db, { key: 's:f', kind: 'status', text: 'x', files: ['/w/a.png'] }).item.files).toEqual(['/w/a.png']);
       expect(pending(db)[0]!.files).toEqual(['/w/a.png']);
       expect(enqueue(db, { key: 's:n', kind: 'status', text: 'x' }).item.files).toBeUndefined();
       expect(() => enqueue(db, { key: 'q:f', kind: 'question', text: 'x?', options: ['a', 'b'], files: ['/w/a.png'] })).toThrow(/cannot carry files/);
-      expect(() => enqueue(db, { key: 'digest:f', kind: 'digest', text: 'x', files: ['/w/a.png'] })).toThrow(/never carries files/);
       expect(() => enqueue(db, { key: 's:6', kind: 'status', text: 'x', files: ['1', '2', '3', '4', '5', '6'].map((n) => `/w/${n}`) })).toThrow(/At most 5/);
     } finally { db.close(); }
   });

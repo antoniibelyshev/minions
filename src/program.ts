@@ -9,7 +9,7 @@ import { applySurface } from './surface.js';
 /** Builds the root program with every command registered and the user-facing surface applied. */
 export function buildProgram(): Command {
   const program = new Command('minions')
-    .description('Run a containerized Claude Code agent team on your project')
+    .description('Run a Claude Code agent team on your project')
     .version(VERSION, '-v, --version')
     .option('--json', 'machine-readable output: {"ok":true,"data":...} or {"ok":false,"error":...}')
     .showHelpAfterError();

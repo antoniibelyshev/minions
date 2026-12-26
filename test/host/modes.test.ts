@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
 const { projectPaths } = await import('../../src/core/paths.js');
@@ -12,12 +12,11 @@ const { runModeSet } = await import('../../src/host/mode-cli.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { loadDefaults } = await import('../../src/host/auth.js');
 const { runInit } = await import('../../src/host/install.js');
+const { runtimeProjectFacts } = await import('../../src/runtime/change-requests.js');
 const { seedOwnerAccess } = await import('../../packages/telegram-channel/src/index.js');
-const { initFromTemplate, makeRepo, withHome } = await import('./fixtures.js');
+const { initFromTemplate, makeRepo, homeEachTest } = await import('./fixtures.js');
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
@@ -85,6 +84,12 @@ describe('minions defaults', () => {
     const project = await loadProjectJson(r.plan.projectId);
     expect(project).toMatchObject({ gitIdentity: { name: 'Minion Bot', email: 'bot@example.com' }, telegramOwner: '42' });
     expect(readJson(join(projectPaths(project.projectId).runtimeDir, 'project.json')).telegramOwner).toBe('42');
+  });
+
+  it('init writes `layout: "checkout"`, and the runtime reads it', async () => {
+    const { projectId } = (await runInit({ mode: 'independent', path: makeRepo(env.root), yes: true, visibility: 'private' })).plan;
+    expect((await loadProjectJson(projectId)).layout).toBe('checkout');
+    expect(runtimeProjectFacts(join(projectPaths(projectId).runtimeDir, 'config.json')).checkout).toBe(true);
   });
 });
 

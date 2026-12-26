@@ -34,32 +34,40 @@ describe('resolveConfig', () => {
     expect(resolveConfig({ stateDir: '/s', toolPrefix: 'mcp__plugin_tg_telegram__' }).toolPrefix).toBe('mcp__plugin_tg_telegram__');
   });
 
-  it('turns off the ref footer and the lock, and keeps a reserved groups value', () => {
-    expect(resolveConfig({ stateDir: '/s', refFooter: false, pollerPolicy: 'none', groups: { forum: 1 } })).toMatchObject({ refFooter: false, pollerPolicy: 'none', groups: { forum: 1 } });
+  it('turns off the ref footer and the lock, and takes a group with or without a topic', () => {
+    const groups = { chatId: -100, threadId: 7, ownerId: 42 };
+    expect(resolveConfig({ stateDir: '/s', refFooter: false, pollerPolicy: 'none', groups })).toMatchObject({ refFooter: false, pollerPolicy: 'none', groups });
+    expect(resolveConfig({ stateDir: '/s', groups: { ...groups, threadId: null } }).groups?.threadId).toBeNull();
   });
 
-  it.each([
-    [{ pollerPolicy: 'newest-wins' }, /pollerPolicy: must be one of lock, none/],
-    [{ access: { policy: 'open' } }, /access\.policy: must be one of pairing, allowlist, disabled/],
-    [{ token: { file: '/t', env: 'X' } }, /option token: must be/],
-    [{ token: '123456789:AAH-the-token-itself' }, /option token: must be/],
-    [{ token: { env: 'not a name' } }, /token\.env/],
-    [{ token: { file: 'relative/token' } }, /token\.file: must be an absolute path/],
-    [{ stateDir: 'relative' }, /stateDir: must be an absolute path/],
-    [{ serverName: 'has space' }, /serverName/],
-    [{ refFooter: 'yes' }, /refFooter: must be true or false/],
-    [{ messageSplit: 'no' }, /messageSplit: must be true or false/],
-    [{ formatting: 'markdown' }, /formatting: must be one of html, plain/],
-    [{ pollSeconds: 90 }, /pollSeconds/],
-    [{ botCommands: [{ command: 'Help!', description: 'x' }] }, /botCommands\[0\]\.command/],
-    [{ hints: { token: '' } }, /hints\.token/],
-    [{ inbox: { maxBytes: 21 * 1024 * 1024 } }, /inbox\.maxBytes/],
-    [{ inbox: { dir: 'inbox' } }, /inbox\.dir: must be an absolute path/],
-  ])('rejects %j with INVALID_CONFIG naming the option', (bad, msg) => {
-    let err: unknown;
-    try { resolveConfig({ stateDir: '/s', ...(bad as object) }, {}); } catch (e) { err = e; }
-    expect(err).toBeInstanceOf(ChannelError);
-    expect(err).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringMatching(msg) });
-    expect((err as Error).message).not.toContain('AAH-the-token-itself');
+  it('rejects a bad value with INVALID_CONFIG naming the option', () => {
+    for (const [bad, msg] of [
+      [{ pollerPolicy: 'newest-wins' }, /pollerPolicy: must be one of lock, none/],
+      [{ access: { policy: 'open' } }, /access\.policy: must be one of pairing, allowlist, disabled/],
+      [{ token: { file: '/t', env: 'X' } }, /option token: must be/],
+      [{ token: '123456789:AAH-the-token-itself' }, /option token: must be/],
+      [{ token: { env: 'not a name' } }, /token\.env/],
+      [{ token: { file: 'relative/token' } }, /token\.file: must be an absolute path/],
+      [{ stateDir: 'relative' }, /stateDir: must be an absolute path/],
+      [{ serverName: 'has space' }, /serverName/],
+      [{ refFooter: 'yes' }, /refFooter: must be true or false/],
+      [{ messageSplit: 'no' }, /messageSplit: must be true or false/],
+      [{ formatting: 'markdown' }, /formatting: must be one of html, plain/],
+      [{ pollSeconds: 90 }, /pollSeconds/],
+      [{ botCommands: [{ command: 'Help!', description: 'x' }] }, /botCommands\[0\]\.command/],
+      [{ hints: { token: '' } }, /hints\.token/],
+      [{ inbox: { maxBytes: 21 * 1024 * 1024 } }, /inbox\.maxBytes/],
+      [{ groups: true }, /groups: must be/],
+      [{ groups: { chatId: '-100', threadId: 7, ownerId: 42 } }, /groups\.chatId/],
+      [{ groups: { chatId: -100, threadId: 1, ownerId: 42 } }, /groups\.threadId/],
+      [{ groups: { chatId: -100, threadId: 7 } }, /groups\.ownerId/],
+      [{ inbox: { dir: 'inbox' } }, /inbox\.dir: must be an absolute path/],
+    ] as const) {
+      let err: unknown;
+      try { resolveConfig({ stateDir: '/s', ...(bad as object) }, {}); } catch (e) { err = e; }
+      expect(err, String(msg)).toBeInstanceOf(ChannelError);
+      expect(err).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringMatching(msg) });
+      expect((err as Error).message).not.toContain('AAH-the-token-itself');
+    }
   });
 });

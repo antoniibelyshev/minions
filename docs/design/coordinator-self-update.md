@@ -1,8 +1,16 @@
 # Coordinator self-update from main (dev installs): design
 
-Status: **approved (owner, 2026-10-29, TG 465)** (task-99 design against main @ c64b721, 2026-10-29). Phases 1 to 3
+Status: **superseded by the host service update pass (task-210, task-211, 2026-12-23).** `scripts/dev/self-update.mjs`,
+its tests and the `CLAUDE.md` trigger are removed; the host service applies upgrade requests instead. See
+[autonomy.md, Decision 25](autonomy.md#decision-25-update-from-telegram-the-host-service-applies-upgrade-requests-owner-request-2026-12-23)
+and the [guide, Update from Telegram](../guide.md#update-from-telegram). The rest of this document is history.
+
+Former status: **approved (owner, 2026-10-29, TG 465)** (task-99 design against main @ c64b721, 2026-10-29). Phases 1 to 3
 are built (`scripts/dev/self-update.mjs`; phase 3 in task-99.3), and phase 4 is the coordinator instruction in the repo's `CLAUDE.md` (task-99.4); the live check of phase 3 is open. The
 build phases are in [Phases](#phases), and the former open questions are now [Decisions](#decisions).
+
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
 
 Owner decisions so far:
 
@@ -18,8 +26,8 @@ Related: [host-manager.md](autonomy.md#removed-designs) (change requests, journa
 
 - A **host-side dev script**, `scripts/dev/self-update.mjs`, lives in the minions repo and is never shipped. The owner
   starts it once on the host. Stopping it is the kill switch.
-- **Trigger:** the coordinator's existing `minions upgrade --from-container --reason …` request. There is no new
-  command.
+- **Trigger:** the coordinator's upgrade request, `minions settings requests add upgrade --sync --reason …` (before
+  task-144.6: `minions upgrade --from-container --reason …` in the runtime). There is no new command.
 - **Apply:** the script waits until no worker is active, then syncs host main from the container and runs the gate
   (`npm run typecheck`, `npm test`) on the host for that exact commit. Then it runs `minions upgrade --rebuild-cli`,
   which rebuilds the CLI and image and restarts the coordinator with `--recover`. All of these steps already exist.
@@ -95,10 +103,12 @@ instance runs at a time, held by the lock `<MINIONS_HOME>/dev-self-update/lock`.
 ### Trigger
 
 Every 30 s the script reads `minions --json settings requests` and takes the oldest open `upgrade` request whose
-`fromContainer` is `true` or the base branch. It ignores every other kind and leaves it to the manager or the
-terminal. Taking a request means marking it `confirmed` with `settings requests mark`, run through the script's own docker exec.
-If the runtime is not running, the script waits and polls again. The manager only offers
-`proposed` and `failed` requests, so it stops offering this one. The coordinator itself decides when to ask, for
+sync branch (payload `sync`; rows recorded before task-144.6 name it `fromContainer`) is `true` or the base branch.
+Open means `proposed`, or `confirmed` by the owner's approval (detail starting "approved by the owner": the
+publisher bot's Approve, or `settings requests apply <id>` in the host terminal; neither upgrades anything itself). It ignores every other kind and leaves it to the manager or the
+terminal. Taking a request means marking it `confirmed` with `settings requests mark` and the script's own detail, run through the script's own docker exec.
+If the runtime is not running, the script waits and polls again. The publisher only asks about `proposed` requests,
+and `minions upgrade` on the host leaves a request with the script's detail alone, so neither touches this one. The coordinator itself decides when to ask, for
 example after a merge to main. For this project only, it does that through a line in the minions repo's own
 instructions (see phase 4), not in the shipped coordinator template.
 

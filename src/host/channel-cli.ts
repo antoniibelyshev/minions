@@ -14,7 +14,7 @@ import { editProjectConfig } from './config-write.js';
 import { loadCredentialRefs, type CredentialsJson } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
-import { projectForPath } from './registry.js';
+import { projectForPath, topicIdOf } from './registry.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
 
 export const RESTART_HINT = 'communication.channel is restart-required: run `minions down && minions start` to apply it.';
@@ -25,9 +25,9 @@ export const RESTART_HINT = 'communication.channel is restart-required: run `min
 export const HOST_CHANNEL_NOTE = 'Telegram in the host runtime uses the minions channel server: Claude Code asks to confirm "Loading development channels" at every coordinator start (attach and choose "I am using this for local development"). Pair with `minions telegram access pair <code>` in a terminal on the host, then `minions telegram access policy allowlist`.';
 const TOKEN_HINT = `No Telegram bot token is stored for this project: create a bot with BotFather (${BOTFATHER_URL}, /newbot), then run \`minions auth telegram\`.`;
 
-/** Whether a Telegram bot token reference is stored for the project (no secret store access, no network). */
+/** Whether the project can use Telegram: it has a topic, or a stored bot token reference (no secret store access, no network). */
 export async function telegramTokenStored(projectId: string): Promise<boolean> {
-  return !!(await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
+  return await topicIdOf(projectId) !== undefined || !!(await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }))).telegram;
 }
 
 /** Host-side channel facts: stored token reference and runtime. The plugin probe is left to the launch. */

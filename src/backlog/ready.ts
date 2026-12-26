@@ -45,6 +45,47 @@ export function notReadyReason(task: Task, ctx: ReadyContext): ExclusionReason |
   return null;
 }
 
+/** Dependency statuses that never resolve by themselves: a decision has to release, replace or drop the dependency. */
+const HALTED_STATUSES: ReadonlySet<Task['status']> = new Set(['blocked', 'cancelled']);
+
+/**
+ * The blocked or cancelled tasks `task` waits for, and whether every unmet dependency waits on one (`only`). A `ready`
+ * dependency that itself waits on a blocked task is followed to that task: the whole chain stands still.
+ */
+export function dependencyBlock(task: Task, ctx: Pick<ReadyContext, 'lookup' | 'completed'>, path: string[] = []): { blockers: string[]; only: boolean } {
+  const blockers = new Set<string>();
+  let only = true;
+  for (const dep of task.dependencies) {
+    const d = ctx.lookup(dep);
+    if (d && (ctx.completed ?? COMPLETED_STATUSES).has(d.status)) continue;
+    if (d && HALTED_STATUSES.has(d.status)) { blockers.add(d.id); continue; }
+    const up = d?.status === 'ready' && !path.includes(d.id) ? dependencyBlock(d, ctx, [...path, task.id]) : null;
+    for (const id of up?.blockers ?? []) blockers.add(id);
+    if (!up?.blockers.length || !up.only) only = false;
+  }
+  return { blockers: [...blockers], only };
+}
+
+/** A blocked or cancelled task and the ready tasks that wait for it. */
+export interface StallBlocker { taskId: string; status: Task['status']; blocks: string[] }
+
+/** The blocking tasks when every startable ready task waits only on blocked or cancelled ones, else null. */
+export function dependencyStall(tasks: Task[], ctx: ReadyContext): StallBlocker[] | null {
+  const by = new Map<string, StallBlocker>();
+  for (const t of tasks) {
+    const reason = notReadyReason(t, ctx);
+    if (reason !== null && reason !== 'dependency') continue;
+    const { blockers, only } = dependencyBlock(t, ctx);
+    if (!blockers.length || !only) return null;
+    for (const id of blockers) {
+      const b = by.get(id) ?? { taskId: id, status: ctx.lookup(id)!.status, blocks: [] };
+      b.blocks.push(t.id);
+      by.set(id, b);
+    }
+  }
+  return by.size ? [...by.values()].sort((a, b) => compareIds(a.taskId, b.taskId)) : null;
+}
+
 /**
  * Scope check. Tasks carry no path list in v0.1, so `allowedPaths` is not evaluated here;
  * path policy is enforced by the capability rules at edit time.

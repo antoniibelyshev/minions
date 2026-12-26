@@ -13,55 +13,186 @@ const bash = (command: unknown, extra: Record<string, unknown> = {}) => ({ hook_
 const sub = { agent_id: 'agent-1', agent_type: 'minions:engineer' };
 const decision = (o: { stdout?: string }) => (o.stdout ? (JSON.parse(o.stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } }).hookSpecificOutput : null);
 
-describe('coordinatorOnlyWorkCommand', () => {
+describe('coordinatorOnlyWorkCommand: command position, not raw text', () => {
   it.each([
+    // Plain, with flags, paths, assignments, quoting and separators.
     'minions work run lease-1',
     'minions work claim task-1 --json',
     'minions work release lease-1 --reason x',
     'minions work integrate --json',
     'cd /x && minions --json work claim task-1',
     '/usr/local/bin/minions work run lease-1',
+    "/opt/minions/pkg/node_modules/.bin/minions work 'claim' t",
     'ls; minions work release lease-1',
-    'echo $(minions work claim t)',
-    "sh -c 'minions work run lease-1'",
     '"minions" work "claim" t',
     'm\\inions work run x',
     'MINIONS_X=1 minions work run x',
+    'A[0]=1 minions work run x',
     'true || minions work run x &',
-  ])('matches %s', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toMatch(/^minions work (run|claim|release|integrate)$/);
+    'minions work -- run lease-1',
+    'minions\twork\trelease lease-1',
+    'minions work run x\r\n',
+    '# release it\nminions work release lease-1',
+    // Wrappers.
+    'command minions work claim t',
+    'env -i PATH=/usr/bin minions work claim t',
+    'exec minions work release lease-1',
+    'nohup minions work run lease-1 &',
+    'timeout 5 minions work run lease-1',
+    'sudo -u node minions work run lease-1',
+    'xargs -I{} minions work release {}',
+    'xargs minions work release <<< l',
+    'npx minions work run x',
+    'eval "minions work" run x',
+    'find . -name x -exec minions work release {} \\;',
+    "ssh host 'minions work claim t'",
+    'su -c "minions work run l"',
+    "sh -c 'minions work run lease-1'",
+    'bash -lc "minions work claim t"',
+    '/bin/bash -lc "minions work release l"',
+    'sh -c "bash -c \'minions work release x\'"',
+    // Line continuations and redirections, also glued to a word.
+    'minions \\\nwork run lease-1',
+    'minions work \\\nrelease lease-1',
+    'env \\\n  FOO=1 \\\n  minions work claim t',
+    'minions work run>/dev/null lease-1',
+    'minions>/tmp/log work claim t',
+    'minions work release<in lease-1',
+    'minions work 2>/dev/null run lease-1',
+    'minions 2>&1 work run l',
+    'minions work run&>/dev/null lease-1',
+    'minions work run l<<<x',
+    // Substitutions.
+    'echo $(minions work claim t)',
+    'echo "now: $(minions work claim t)"',
+    'echo "`minions work run x`"',
+    'echo $(echo $(minions work run x))',
+    'cat <(minions work claim t)',
+    'echo ${X:-$(minions work run x)}',
+    'echo "${x:-$(minions work run l)}"',
+    'cat <<EOF\n$(minions work claim t)\nEOF',
+    'cat <<EOF\n`minions work release lease-1`\nEOF',
+    // Compound commands.
+    '(cd /w && minions work release lease-1)',
+    '((cd /w && minions work run l))',
+    '{ minions work claim t; }',
+    'if true; then minions work run x; fi',
+    'case x in x) minions work run l;; esac',
+    'for i in 1; do minions work run l; done',
+    'f() { minions work run l; }; f',
+    'function f { minions work run l; }; f',
+    'echo "a|b" | minions work claim t',
+    // The bin target run directly.
+    '/opt/minions/pkg/dist/cli.js work run lease-1',
+    'node /opt/minions/pkg/dist/cli.js work release lease-1',
+    'node ./dist/cli.js work claim t',
+    'node dist/cli.mjs work run l',
+    'node --enable-source-maps /opt/minions/pkg/dist/cli.js --json work release x',
+    // Beside a heredoc, after an arithmetic shift (which starts none), or in an unterminated quote (fails closed).
+    "minions work release lease-1 --reason x <<'EOF'\nbody\nEOF",
+    "cat <<'EOF'\nminions work release lease-1\nEOF\nminions work run lease-1",
+    'cat <<EOF; minions work run l\nbody\nEOF',
+    'cat <<-EOF\n\tbody\n\tEOF\nminions work run l',
+    '(( x = 1 << 2 ))\nminions work run l',
+    'echo $(( 1 << 2 ))\nminions work run l',
+    'x=$((1<<2))\nminions work release l',
+    'echo $(( (1 << 2) > 3 )); minions work claim t',
+    'x=$(( 1 > 2 )); minions work run l',
+    '(( a > b )) && minions work claim t',
+    'git commit -m "minions work run',
+    // A script fed to a shell on stdin.
+    'bash <<EOF\nminions work run l\nEOF',
+    "sh <<'EOF'\nminions work claim t\nEOF",
+    'sudo bash -s <<-EOF\n\tminions work release l\n\tEOF',
+    'bash <<< "minions work run l"',
+    'echo minions work run l | bash',
+    "printf '%s\\n' 'minions work run l' | sh",
+    "printf 'cd /w\\nminions work claim t\\n' | bash",
+    "echo 'minions work release l' |& bash -s",
+    'echo "minions work run l" |\n  bash',
+    "cat <<'EOF' | bash\nminions work run l\nEOF",
+    'cat <<EOF | bash\nminions work run l\nEOF',
+    '(( x << 1 )); bash <<EOF\nminions work run l\nEOF',
+    'echo $((1<<2)) $(( (1<<2) + 1 )); bash <<EOF\nminions work release l\nEOF',
+    'echo "$((" ; bash <<<"minions work run l"',
+    'echo "a << b"; bash <<<"minions work run l"',
+  ])('denies a subagent %j', (cmd) => {
+    expect(coordinatorOnlyWorkCommand(cmd)).toBe(`minions work ${cmd.match(/\b(run|claim|release|integrate)\b/g)!.at(-1)}`);
+    expect(decision(preBashHook(bash(cmd, sub)))?.permissionDecision).toBe('deny');
   });
 
   it.each([
     'minions work submit lease-1 --role engineer --json',
-    'minions work brief lease-1 --role engineer --json',
+    'cd /w && minions work submit lease-1 --role engineer --result-file /s/r.json',
+    'cd /w && minions work brief lease-1 --role tester --json',
     'minions status --json',
+    'minions --help',
     'echo minions; work run',
     'npm test',
     'minions-sandbox work run',
-  ])('does not match %s', (cmd) => {
+    // The command named in a heredoc body, a commit message, a pattern, a comment, a file name or a string.
+    "minions work submit lease-1 --role tester --json <<'RESULT'\n{\"findings\":[\"run minions work release lease-1; then minions work claim t\"]}\nRESULT",
+    'minions work submit lease-1 --role tester --json <<RESULT\n{"findings":["repro: minions work release lease-1 | minions work run x"]}\nRESULT',
+    'cat <<-EOF > /s/notes\n\tminions work run x\n\tEOF',
+    'git commit -F - <<EOF\nminions work claim stuff\nEOF',
+    'git commit -F - <<EOF\nbash minions work run\nEOF',
+    'git commit -m "Add the process runner (minions work run) and the fake harness"',
+    "git commit -m \"$(cat <<'EOF'\nDon't let minions work release end the lease (or minions work run)\n\nBody.\nEOF\n)\"",
+    'git commit -m "unbalanced',
+    'timeout 60 git commit -m "minions work run"',
+    'sh -c \'git commit -m "minions work release x"\'',
+    'grep -rn "minions work run" docs | head',
+    "grep -rn 'minions work run\\|minions work claim' src test",
+    "rg 'minions work (run|claim|release)' src",
+    "sed -i 's/minions work run/x/' notes.md",
+    'git grep -n "cli.js work run"',
+    'echo "use: minions work claim <task>"',
+    'npm test # then minions work release lease-1',
+    'cat docs/minions-work-run.md',
+    'npm test > minions; work run',
+    'cat <<< "minions work run x"',
+    // Output that reaches no shell, and shells that get other input.
+    'echo minions work run l | grep minions',
+    'echo minions work run l || bash -c true',
+    "cat <<'EOF'\nminions work run l\nEOF\nbash -c 'npm test'",
+    'echo "minions work run l" > notes.txt; bash ./check.sh',
+    'echo x | tr a b | bash',
+    'node - <<EOF\nconsole.log(1)\nEOF',
+    'function f { npm test; }; f',
+    // Arithmetic beside a heredoc.
+    'echo $(( 1 << 2 )) > out.txt',
+    'echo $(( 1 < 2 )) ; cat <<EOF\nok\nEOF',
+    '(( x << 1 )); cat <<EOF\nminions work run l\nEOF',
+    'echo "a << b"; cat <<EOF\nminions work run l\nEOF',
+  ])('allows a subagent %j', (cmd) => {
     expect(coordinatorOnlyWorkCommand(cmd)).toBeNull();
+    expect(preBashHook(bash(cmd, sub)).stdout).toBeUndefined();
+  });
+
+  it('leaves other coordinator verbs to the state guard, which denies them', () => {
+    expect(coordinatorOnlyWorkCommand('minions work cancel lease-1')).toBeNull();
+    expect(decision(preBashHook(bash('minions work cancel lease-1', sub)))?.permissionDecision).toBe('deny');
+  });
+
+  it('fails closed on a line it cannot scan, but only when the raw text names the command', () => {
+    expect(coordinatorOnlyWorkCommand("echo 'unterminated; minions work run x")).toBe('minions work run');
+    expect(coordinatorOnlyWorkCommand('echo "unterminated $(minions work claim t')).toBe('minions work claim');
+    expect(coordinatorOnlyWorkCommand("echo 'unterminated; npm test")).toBeNull();
+    const deep = `${'$('.repeat(40)}minions work release x${')'.repeat(40)}`;
+    expect(coordinatorOnlyWorkCommand(deep)).toBe('minions work release');
   });
 });
 
 describe('preBashHook', () => {
-  it('denies a subagent running minions work run|claim|release', () => {
-    for (const verb of ['run lease-1', 'claim task-1', 'release lease-1 --reason x']) {
-      const d = decision(preBashHook(bash(`minions work ${verb}`, sub)));
-      expect(d?.permissionDecision).toBe('deny');
-      expect(d?.permissionDecisionReason).toMatch(/coordinator-only/);
-    }
-  });
-
   it('any non-null agent_id marks a subagent (fail closed), with or without agent_type', () => {
     for (const agent_id of ['', 0, false, {}, 'x']) expect(decision(preBashHook(bash('minions work claim t', { agent_id })))?.permissionDecision).toBe('deny');
   });
 
-  it('allows the coordinator (no agent_id) and a subagent\'s own submit/brief and other commands', () => {
-    expect(preBashHook(bash('minions work claim task-1 --json'))).toEqual({ reason: 'allow: Bash from the coordinator' });
+  it('allows the coordinator (no agent_id)', () => {
+    for (const verb of ['claim task-1 --json', 'run lease-1', 'release lease-1 --reason x']) {
+      expect(preBashHook(bash(`minions work ${verb}`))).toEqual({ reason: 'allow: Bash from the coordinator' });
+    }
     expect(preBashHook(bash('minions work claim task-1 --json', { agent_id: null })).stdout).toBeUndefined();
-    expect(preBashHook(bash('minions work submit lease-1 --role engineer --json', sub)).stdout).toBeUndefined();
-    expect(preBashHook(bash('npm test', sub)).stdout).toBeUndefined();
   });
 
   it('fails closed on input it cannot decide', () => {
@@ -92,215 +223,6 @@ describe('the plugin hooks.json Bash entry', () => {
   });
 });
 
-// ------------------------------------------------------------------------------- tester regressions (task-14.5 QA)
-
-describe('tester regressions: pre-bash bypass variants', () => {
-  it.each([
-    'command minions work claim t',
-    'env -i PATH=/usr/bin minions work claim t',
-    'exec minions work release lease-1',
-    'nohup minions work run lease-1 &',
-    'timeout 5 minions work run lease-1',
-    'sudo -u node minions work run lease-1',
-    'bash -lc "minions work claim t"',
-    'minions work -- run lease-1',
-    'minions\twork\trelease lease-1',
-    'cd /w && npm test && minions work release lease-1 --reason done',
-    'xargs -I{} minions work release {}',
-    "/opt/minions/pkg/node_modules/.bin/minions work 'claim' t",
-  ])('denies a subagent: %s', (cmd) => {
-    expect(decision(preBashHook(bash(cmd, sub)))?.permissionDecision).toBe('deny');
-  });
-
-  it('the coordinator (no agent_id) is never denied, whatever the command', () => {
-    for (const cmd of ['minions work run lease-1', 'minions work release lease-1 --reason x', 'minions work claim t']) {
-      expect(preBashHook(bash(cmd)).stdout).toBeUndefined();
-    }
-  });
-
-  it('a subagent\'s ordinary worker commands pass', () => {
-    for (const cmd of [
-      'cd /w && minions work brief lease-1 --role tester --json',
-      'minions work submit lease-1 --role tester --result-file /s/result.json',
-      'minions work submit lease-1 --role engineer --json <<\'RESULT\'\n{"status":"complete","summary":"ok"}\nRESULT',
-      'minions status --json',
-      'minions --help',
-    ]) expect(preBashHook(bash(cmd, sub)).stdout).toBeUndefined();
-  });
-
-  // Gaps found in QA (task-14.5), fixed by the command-position scanner (src/runtime/shell-scan.ts).
-  it('denies a line continuation (backslash-newline) between words', () => {
-    expect(coordinatorOnlyWorkCommand('minions \\\nwork run lease-1')).not.toBeNull();
-  });
-  it('denies a redirection glued to a word (run>/dev/null, minions>log, run<in)', () => {
-    for (const cmd of ['minions work run>/dev/null lease-1', 'minions>/tmp/log work claim t', 'minions work release<in lease-1']) {
-      expect(coordinatorOnlyWorkCommand(cmd)).not.toBeNull();
-    }
-  });
-  it('denies the bin target run directly (node .../minions/pkg/dist/cli.js)', () => {
-    expect(coordinatorOnlyWorkCommand('node /opt/minions/pkg/dist/cli.js work release lease-1')).not.toBeNull();
-  });
-  it('allows a worker submit heredoc whose findings mention the command', () => {
-    const cmd = 'minions work submit lease-1 --role tester --json <<\'RESULT\'\n{"findings":["repro: run minions work release lease-1 while a runner is live"]}\nRESULT';
-    expect(preBashHook(bash(cmd, sub)).stdout).toBeUndefined();
-  });
-  it('allows a commit message naming the command', () => {
-    expect(preBashHook(bash('git commit -m "Add the process runner (minions work run) and the fake harness"', sub)).stdout).toBeUndefined();
-  });
-});
-
-// ------------------------------------------------------------------- command-position scanner (task-14.5 repair)
-
-describe('coordinatorOnlyWorkCommand: command position, not raw text', () => {
-  it.each([
-    ['continuation inside the verb list', 'minions work \\\nrelease lease-1'],
-    ['continuation in a wrapper', 'env \\\n  FOO=1 \\\n  minions work claim t'],
-    ['fd redirection before the verb', 'minions work 2>/dev/null run lease-1'],
-    ['&> redirection glued', 'minions work run&>/dev/null lease-1'],
-    ['heredoc on the command itself', "minions work release lease-1 --reason x <<'EOF'\nbody\nEOF"],
-    ['command after a heredoc body', "cat <<'EOF'\nminions work release lease-1\nEOF\nminions work run lease-1"],
-    ['substitution in an unquoted heredoc body', 'cat <<EOF\n$(minions work claim t)\nEOF'],
-    ['backticks in an unquoted heredoc body', 'cat <<EOF\n`minions work release lease-1`\nEOF'],
-    ['substitution inside double quotes', 'echo "now: $(minions work claim t)"'],
-    ['backticks inside double quotes', 'echo "`minions work run x`"'],
-    ['nested substitutions', 'echo $(echo $(minions work run x))'],
-    ['process substitution', 'cat <(minions work claim t)'],
-    ['parameter expansion with a substitution', 'echo ${X:-$(minions work run x)}'],
-    ['a subshell', '(cd /w && minions work release lease-1)'],
-    ['a brace group', '{ minions work claim t; }'],
-    ['if/then', 'if true; then minions work run x; fi'],
-    ['a pipeline after a quoted pipe char', 'echo "a|b" | minions work claim t'],
-    ['the entry script, direct', '/opt/minions/pkg/dist/cli.js work run lease-1'],
-    ['the entry script, relative under node', 'node ./dist/cli.js work claim t'],
-    ['node with options', 'node --enable-source-maps /opt/minions/pkg/dist/cli.js --json work release x'],
-    ['npx', 'npx minions work run x'],
-    ['eval', 'eval "minions work" run x'],
-    ['sh -c with a nested quoted script', 'sh -c "bash -c \'minions work release x\'"'],
-    ['ssh with a remote command string', "ssh host 'minions work claim t'"],
-    ['find -exec', 'find . -name x -exec minions work release {} \\;'],
-    ['an assignment with an array index', 'A[0]=1 minions work run x'],
-    ['after a comment line', '# release it\nminions work release lease-1'],
-    ['carriage returns', 'minions work run x\r\n'],
-  ])('denies %s', (_name, cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toMatch(/^minions work (run|claim|release)$/);
-  });
-
-  it.each([
-    ['a quoted heredoc body', "minions work submit lease-1 --role tester --json <<'RESULT'\n{\"findings\":[\"run minions work release lease-1; then minions work claim t\"]}\nRESULT"],
-    ['an unquoted heredoc body (plain text, no substitution)', 'minions work submit lease-1 --role tester --json <<RESULT\n{"findings":["repro: minions work release lease-1 | minions work run x"]}\nRESULT'],
-    ['a <<- heredoc body', 'cat <<-EOF > /s/notes\n\tminions work run x\n\tEOF'],
-    ['a commit message', 'git commit -m "Add the process runner (minions work run) and the fake harness"'],
-    ['a commit message from a heredoc substitution', "git commit -m \"$(cat <<'EOF'\nDon't let minions work release end the lease (or minions work run)\n\nBody.\nEOF\n)\""],
-    ['a grep pattern', 'grep -rn "minions work release" src'],
-    ['a single-quoted grep pattern', "grep -rn 'minions work run\\|minions work claim' src test"],
-    ['echo with quotes', 'echo "use: minions work claim <task>"'],
-    ['a comment', 'npm test # then minions work release lease-1'],
-    ['a file name', 'cat docs/minions-work-run.md'],
-    ['a redirection target named minions', 'npm test > minions; work run'],
-    ['wrappers whose quoted argument mentions it', 'timeout 60 git commit -m "minions work run"'],
-    ['sh -c with a quoted inner argument', 'sh -c \'git commit -m "minions work release x"\''],
-    ['a here-string', 'cat <<< "minions work run x"'],
-    ['the worker\'s own submit', 'cd /w && minions work submit lease-1 --role engineer --result-file /s/r.json'],
-  ])('allows %s', (_name, cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toBeNull();
-  });
-
-  it('fails closed on a line it cannot scan, but only when the raw text names the command', () => {
-    expect(coordinatorOnlyWorkCommand("echo 'unterminated; minions work run x")).toBe('minions work run');
-    expect(coordinatorOnlyWorkCommand('echo "unterminated $(minions work claim t')).toBe('minions work claim');
-    expect(coordinatorOnlyWorkCommand("echo 'unterminated; npm test")).toBeNull();
-    const deep = `${'$('.repeat(40)}minions work release x${')'.repeat(40)}`;
-    expect(coordinatorOnlyWorkCommand(deep)).toBe('minions work release');
-  });
-});
-
-// Tester re-test (task-14.5 attempt 2) of the shell scanner. Normal worker commands stay allowed; wrapped,
-// substituted and heredoc-fed forms are denied. The last three cases were gaps found in this pass (fixed in task-14.13).
-describe('tester re-test: shell scanner edge cases', () => {
-  it.each([
-    "minions work submit lease-1 --role tester --result-file /scratch/result.json",
-    "cd /w && minions work brief lease-1 --role tester --json",
-    'minions work submit lease-1 --role tester --json <<RESULT\n{"findings":["run minions work release lease-1"]}\nRESULT',
-    'git commit -m "$(cat <<\'EOF\'\nmention minions work release here\nEOF\n)"',
-    'git commit -F - <<EOF\nminions work claim stuff\nEOF',
-    'grep -rn "minions work run" docs | head',
-    "rg 'minions work (run|claim|release)' src",
-    'timeout 60 npm test -- -t "minions work run"',
-    'npx vitest run test/runtime/pre-bash-hook.test.ts -t "denies minions work release"',
-    "sed -i 's/minions work run/x/' notes.md",
-    'git grep -n "cli.js work run"',
-    'git commit -m "unbalanced',
-    'minions work cancel lease-1',
-  ])('allows %j', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toBeNull();
-  });
-
-  it.each([
-    'cat <<EOF; minions work run l\nbody\nEOF',
-    'cat <<-EOF\n\tbody\n\tEOF\nminions work run l',
-    'cat <<EOF\n$(minions work run l)\nEOF',
-    'echo "${x:-$(minions work run l)}"',
-    'cat <(minions work claim t)',
-    'minions work run l<<<x',
-    'minions 2>&1 work run l',
-    'minions work 2>/dev/null run l',
-    'xargs minions work release <<< l',
-    'f() { minions work run l; }; f',
-    'case x in x) minions work run l;; esac',
-    'for i in 1; do minions work run l; done',
-    '/bin/bash -lc "minions work release l"',
-    'su -c "minions work run l"',
-    'node dist/cli.mjs work run l',
-    'minions\twork\trun l',
-    'git commit -m "minions work run',
-  ])('denies %j', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toMatch(/^minions work (run|claim|release)$/);
-  });
-
-  it('an arithmetic shift (<<) starts no heredoc and hides no following line', () => {
-    // bash runs `(( … << … ))` and `$(( … << … ))` as arithmetic, then the next line.
-    expect(coordinatorOnlyWorkCommand('(( x = 1 << 2 ))\nminions work run l')).toBe('minions work run');
-    expect(coordinatorOnlyWorkCommand('echo $(( 1 << 2 ))\nminions work run l')).toBe('minions work run');
-    expect(coordinatorOnlyWorkCommand('x=$((1<<2))\nminions work release l')).toBe('minions work release');
-  });
-
-  it('a `function name { … }` definition body is in command position', () => {
-    expect(coordinatorOnlyWorkCommand('function f { minions work run l; }; f')).toBe('minions work run');
-  });
-
-  it('a script fed to a shell on stdin (heredoc, here-string or pipe) is scanned', () => {
-    expect(coordinatorOnlyWorkCommand('bash <<EOF\nminions work run l\nEOF')).toBe('minions work run');
-    expect(coordinatorOnlyWorkCommand('echo minions work run l | bash')).toBe('minions work run');
-  });
-
-  it.each([
-    ["sh <<'EOF'\nminions work claim t\nEOF", 'minions work claim'],
-    ['sudo bash -s <<-EOF\n\tminions work release l\n\tEOF', 'minions work release'],
-    ['bash <<< "minions work run l"', 'minions work run'],
-    ["printf '%s\\n' 'minions work run l' | sh", 'minions work run'],
-    ["printf 'cd /w\\nminions work claim t\\n' | bash", 'minions work claim'],
-    ["echo 'minions work release l' |& bash -s", 'minions work release'],
-    ["cat <<'EOF' | bash\nminions work run l\nEOF", 'minions work run'],
-    ['echo "minions work run l" |\n  bash', 'minions work run'],
-    ['echo $(( (1 << 2) > 3 )); minions work claim t', 'minions work claim'],
-    ['((cd /w && minions work run l))', 'minions work run'],
-  ])('denies stdin/arithmetic form %j', (cmd, verb) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toBe(verb);
-  });
-
-  it.each([
-    'echo minions work run l | grep minions',
-    'echo minions work run l || bash -c true',
-    "cat <<'EOF'\nminions work run l\nEOF\nbash -c 'npm test'",
-    'echo "minions work run l" > notes.txt; bash ./check.sh',
-    'echo $(( 1 << 2 )) > out.txt',
-    'function f { npm test; }; f',
-    "minions work submit lease-1 --role engineer --json <<'RESULT'\n{\"findings\":[\"bash: run minions work release l\"]}\nRESULT",
-  ])('allows %j', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toBeNull();
-  });
-});
-
 describe('scanShell: stdin, pipes and arithmetic', () => {
   it('keeps heredoc bodies and here-strings as the stdin of their command', () => {
     const r = scanShell("cat <<A <<<'x y'; wc <<-B\nbody a\nA\n\tbody b\n\tB");
@@ -322,34 +244,6 @@ describe('scanShell: stdin, pipes and arithmetic', () => {
   });
 });
 
-describe('coordinatorOnlyWorkCommand: arithmetic, heredocs and pipes (task-14.13 QA)', () => {
-  it.each([
-    '(( x << 1 )); bash <<EOF\nminions work run l\nEOF',
-    'echo $((1<<2)) $(( (1<<2) + 1 )); bash <<EOF\nminions work release l\nEOF',
-    'echo "$((" ; bash <<<"minions work run l"',
-    'echo "a << b"; bash <<<"minions work run l"',
-    'bash <<< "minions work run l"',
-    'cat <<EOF | bash\nminions work run l\nEOF',
-    'x=$(( 1 > 2 )); minions work run l',
-    '(( a > b )) && minions work claim t',
-    'function f { minions work run x; }; f',
-  ])('denies %j', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toMatch(/^minions work (run|claim|release)$/);
-  });
-
-  it.each([
-    '(( x << 1 )); cat <<EOF\nhello\nEOF',
-    '(( x << 1 )); cat <<EOF\nminions work run l\nEOF',
-    'echo "a << b"; cat <<EOF\nminions work run l\nEOF',
-    'echo x | tr a b | bash',
-    'git commit -F - <<EOF\nbash minions work run\nEOF',
-    'node - <<EOF\nconsole.log(1)\nEOF',
-    'echo $(( 1 < 2 )) ; cat <<EOF\nok\nEOF',
-  ])('allows %j', (cmd) => {
-    expect(coordinatorOnlyWorkCommand(cmd)).toBeNull();
-  });
-});
-
 // Task-96: the live Claude run carries the runtime's Claude credential, so it is coordinator-only, and the mounted
 // secrets dir is protected from worker tool calls like the state dir.
 describe('coordinator live-run and the secrets dir (task-96)', () => {
@@ -365,7 +259,6 @@ describe('coordinator live-run and the secrets dir (task-96)', () => {
   it.each([
     ['minions coordinator handover thread:1 --json', 'handover'],
     ['minions --json coordinator handover thread:1', 'handover'],
-    ['minions coordinator send general --json', 'send'],
     ["cd /x && minions coordinator send task:task-1 <<'MSG'\nhi\nMSG", 'send'],
     ['minions coordinator send general --json', 'send'],
   ])('denies %j to a worker', (cmd, verb) => {

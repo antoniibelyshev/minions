@@ -8,27 +8,34 @@ import { isMinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { VERSION } from '../core/version.js';
-import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
+import { DEFAULT_REFRESH_MINUTES, authOf, describeSource, expandHome, isKeyAuth, maskValue, recordedClaudeDir, resolveOnPath, secretStatus, type ClaudeAuth } from './auth.js';
 import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
 import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
+import { configDirChanged, waitingText, withConfigDir, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
 import { mergeOverlay, projectOverlayText } from './control-overlay.js';
 import type { EffectiveConfig } from '../config/resolve.js';
 import { checkPlugin, pluginMismatch, type PluginCheck } from './install.js';
+import { remoteUrlProblem } from './discovery.js';
 import { projectForPath } from './registry.js';
+import { ownerRepoProblem } from './transfer.js';
 import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
-import { publishingChecks, type PublishCheck } from './publisher-cli.js';
+import { serviceHost, serviceState, type ServiceHost } from './publisher-service.js';
+import { publishingChecks, serverChecks, type PublishCheck } from './publisher-cli.js';
 import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
 import { harnessView } from '../runtime/sandbox/probe.js';
+import { hostHardeningFromEnv } from '../runtime/coordinator.js';
+import { gateRefusal, seatbeltGate } from '../runtime/gate-sandbox.js';
+import { runtimePaths } from '../runtime/paths.js';
 import { ISOLATION_FIX, isolationStatus } from '../runtime/isolation.js';
 import { HANG_GUARD_TIMEOUT_TEST, hangGuarded } from '../runtime/hook-guard.js';
-import { HostRuntime, ensureHostWorktreesDir, hostTools, hostWorktreesDirState, prepareHostRuntime, runtimeOf, type WorktreesDirState } from './runtime.js';
+import { HostRuntime, hostTools, prepareHostRuntime, runtimeOf } from './runtime.js';
 import type { ProjectJson } from './project.js';
 import { projectPaths } from '../core/paths.js';
 import { access } from 'node:fs/promises';
@@ -82,7 +89,7 @@ export function autoMergeReadiness(
   if (why.length) return { ready: false, enabled, reasons: why, detail: `local integration enabled but not usable: ${why.join('; ')}` };
   const ask = config.capabilities && config.sensitivePaths ? can({ capabilities: config.capabilities, sensitivePaths: config.sensitivePaths }, 'base.merge') === 'ask' : false;
   const cmds = config.verification?.commands ?? [];
-  return { ready: true, enabled, reasons: [], detail: `local integration ready: the runtime merges each approved head, runs the verification (${cmds.join(', ')}) on the merged tree and lands it on the base when it passes${ask ? '; base.merge "ask": each landing needs \`minions work approve <taskId> --head <sha>\` on the host' : '; sensitive paths need \`minions work approve <taskId> --head <sha>\` on the host'}` };
+  return { ready: true, enabled, reasons: [], detail: `local integration ready: the runtime merges each approved head, runs the verification (${cmds.join(', ')}) on the merged tree and lands it on the base when it passes${ask ? '; base.merge "ask": each landing needs your approval in Telegram (publisher bot) or \`minions work approve <taskId> --head <sha>\` on the host' : '; sensitive paths need your approval in Telegram (publisher bot) or \`minions work approve <taskId> --head <sha>\` on the host'}` };
 }
 
 /** merge.readiness: local integration off, ready, or enabled-but-not-usable with reasons. Nothing is ever pushed. */
@@ -105,7 +112,7 @@ export function telegramCredentialCheck(s: TelegramCredentialStatus, channel: Mi
       : channel === 'auto'
         ? { name, status: 'ok', detail: 'missing: not needed (host runtime: communication.channel auto runs the coordinator in the terminal)' }
         : { name, status: 'ok', detail: 'missing: not needed (communication.channel is terminal)' };
-    default: return { name, status: 'warn', detail: `invalid: ${s.detail}`, hint: 'Store the token again with `minions auth telegram`.' };
+    default: return { name, status: 'warn', detail: `invalid: ${s.detail}`, hint: s.hint ?? 'Store the token again with `minions auth telegram`.' };
   }
 }
 
@@ -173,13 +180,13 @@ export function setupGapsCheck(config: Pick<MinionsConfig, 'verification' | 'com
 }
 
 /** Overall Telegram readiness from the channel resolution. Never 'fail': terminal is the baseline. */
-export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state']): Check {
+export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | undefined, token: TelegramCredentialStatus['state'], hint = 'Run `minions auth telegram`.'): Check {
   const name = 'telegram';
   if (res.configured === 'terminal') return { name, status: 'ok', detail: 'terminal mode (Telegram not selected)' };
   if (!res.wantsTelegram) return { name, status: 'ok', detail: `auto: terminal mode (${res.reason})` };
   switch (res.cause) {
     case 'no-token': case 'invalid-token':
-      return { name, status: 'warn', detail: `${token === 'missing' ? 'missing' : 'invalid'}: bot token ${token}; the coordinator runs terminal-only`, hint: 'Run `minions auth telegram`.' };
+      return { name, status: 'warn', detail: `${token === 'missing' ? 'missing' : 'invalid'}: bot token ${token}; the coordinator runs terminal-only`, hint };
     case 'unchecked': return { name, status: 'warn', detail: `unknown: bot token stored; the minions channel server was not checked (host runtime not prepared)`, hint: 'Run `minions start`, then rerun doctor.' };
     case 'plugin-unavailable': case 'probe-not-run':
       return { name, status: 'unavailable', detail: `unavailable: ${tgPlugin?.detail ?? res.reason}; the coordinator runs terminal-only`, ...(tgPlugin?.hint ? { hint: tgPlugin.hint } : {}) };
@@ -188,20 +195,23 @@ export function telegramReadiness(res: ChannelResolution, tgPlugin: Check | unde
 }
 
 /**
- * workspace.worktrees (task-3): the coordinator sandbox cannot create <repo>/.git/worktrees, so `minions work claim`
- * fails without it. A missing directory is created here, outside the sandbox, and reported.
+ * The `login` method: whether the Claude config dir that a team started by the minions server gets has a login
+ * (`claude auth status` in the runtime's environment; the login itself is never read), and whether the running server
+ * starts the team with it. The server's own environment has no CLAUDE_CONFIG_DIR, so this shell's one does not count.
  */
-export async function worktreesDirCheck(repo: string, add: Add): Promise<WorktreesDirState> {
-  const dir = `${repo}/.git/worktrees`;
-  const before = await hostWorktreesDirState(repo);
-  const after = before === 'missing' ? await ensureHostWorktreesDir(repo).catch((): WorktreesDirState => 'missing') : before;
-  const start = 'Run `minions start --no-attach` (it creates the directory outside the sandbox).';
-  if (after === 'no-repo') add('workspace.worktrees', 'warn', 'skipped: the host workspace has no repository yet', start);
-  else if (after === 'invalid') add('workspace.worktrees', 'fail', `${dir} (or .git) is a symlink or not a directory; worker worktrees cannot be created`, `Remove it, then ${start[0]!.toLowerCase()}${start.slice(1)}`);
-  else if (after === 'missing') add('workspace.worktrees', 'fail', `${dir} is missing and could not be created; \`minions work claim\` fails in the sandbox`, `Create it on the host: mkdir '${dir}'`);
-  else if (before === 'missing') add('workspace.worktrees', 'warn', `${dir} was missing (sandboxed \`git worktree add\` cannot create it); created it`);
-  else add('workspace.worktrees', 'ok', `${dir} exists; worker worktrees can be created from the sandbox`);
-  return after;
+export async function claudeLoginChecks(project: ProjectJson, runner: Runner, add: Add, server: ServiceHost = serviceHost({ runner })): Promise<void> {
+  const dir = recordedClaudeDir(project);
+  const where = dir ? `${dir} (${project.claudeConfigDir ? 'recorded for this project' : 'host-wide default'})` : 'the default ~/.claude (no Claude config dir is recorded)';
+  const r = await runner('claude', ['auth', 'status'], { allowFailure: true, timeoutMs: 60_000, env: withConfigDir(new HostRuntime(project).env(), dir) });
+  const record = 'run `minions start` here from the shell whose CLAUDE_CONFIG_DIR has your login (it records the dir)';
+  add('claude.auth', r.code === 0 ? 'ok' : dir ? 'fail' : 'warn', `Claude Code is ${r.code === 0 ? '' : 'not '}logged in with ${where}`,
+    r.code === 0 ? undefined : `Run \`${dir ? `CLAUDE_CONFIG_DIR='${dir}' ` : ''}claude\` and /login once, or ${record}, or choose a key method with \`minions auth set\`.`);
+  const name = 'claude.auth.server';
+  const running = (await serviceState(server)).active === 'running';
+  const starts = running ? `the running minions server starts this team with ${where}` : `the minions server is not running; it would start this team with ${where}`;
+  const shellDir = server.env.CLAUDE_CONFIG_DIR;
+  if (!dir && shellDir) add(name, 'warn', `${starts}, not with this shell's CLAUDE_CONFIG_DIR ${shellDir}`, `${record[0]!.toUpperCase()}${record.slice(1)}.`);
+  else add(name, running ? 'ok' : 'unavailable', starts);
 }
 
 /** Host runtime: coordinator session, Claude auth on the host, launch probe, Telegram plugin (via the runtime shim). */
@@ -217,11 +227,7 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   if (isKeyAuth(auth)) {
     const readable = await access(projectPaths(project.projectId).apiKeyFile, constants.R_OK).then(() => true, () => false);
     add('claude.auth', readable ? 'ok' : 'fail', readable ? 'key file readable; Claude Code uses apiKeyHelper' : 'key file not provisioned', readable ? undefined : 'Run `minions auth refresh`.');
-  } else {
-    const r = await runner('claude', ['auth', 'status'], { allowFailure: true, timeoutMs: 60_000 });
-    add('claude.auth', r.code === 0 ? 'ok' : 'warn', r.code === 0 ? 'Claude Code on the host is logged in (your own login is used)' : 'Claude Code on the host is not logged in',
-      r.code === 0 ? undefined : 'Run `claude` and /login once, or choose a key method with `minions auth set`.');
-  }
+  } else await claudeLoginChecks(project, runner, add);
   if (baseUrl) {
     const ok = await fetch(baseUrl, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(8000) }).then((res) => `HTTP ${res.status}`, () => null);
     add('claude.baseUrl', ok ? 'ok' : 'fail', ok ? `${maskValue(baseUrl)} reachable from the host (${ok})` : `${maskValue(baseUrl)} not reachable from the host`,
@@ -233,7 +239,15 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   add('hooks.hangGuard', guard.code === 0 ? 'ok' : 'fail',
     guard.code === 0 ? `hook hang guard works (${via === 'timeout' ? 'coreutils timeout' : 'perl watchdog'})` : `hook hang guard failed (exit ${guard.code}): neither coreutils timeout nor perl works, so every worker hook blocks`,
     guard.code === 0 ? undefined : 'Install perl or coreutils (`brew install coreutils` provides gtimeout; link it as `timeout` on PATH).');
-  await worktreesDirCheck(host.paths.repo, add);
+  const bad = await ownerRepoProblem(project);
+  const guarded = /^(\/Volumes\/|.*\/(Desktop|Documents|Downloads|Library\/Mobile Documents)\/)/.test(project.repoPath);
+  add('repository', bad ? 'fail' : guarded ? 'warn' : 'ok', bad?.message ?? (guarded ? `${project.repoPath}: macOS privacy rules can block the host service there` : `${project.repoPath} is usable`),
+    bad?.hint ?? (guarded ? 'Move the repository to another folder, then run `minions init --attach` there.' : undefined));
+  const env = host.env();
+  const g = await seatbeltGate({ hardening: () => hostHardeningFromEnv(env, runtimePaths(env)), exec: runner })({ repo: project.repoPath, dir: join(host.paths.workspace, 'integration'), runDir: join(host.paths.state, 'run', 'integration') });
+  const no = 'problem' in g ? gateRefusal(g.problem) : null;
+  add('verification.sandbox', no ? 'fail' : 'ok', no ? `${no}; nothing is verified or landed` : 'verification commands run under a Seatbelt profile',
+    no ? 'It needs macOS with /usr/bin/sandbox-exec and a usable repository; run doctor from a normal terminal, not from a sandboxed one.' : undefined);
   // Supervisor/dispatcher processes of this project that are not the lock holders (e.g. after a state restore).
   // ps in UTC and the C locale, as the locks record start times (process-facts.ts parsePsLine); local time would
   // make every live holder look like an orphan.
@@ -246,9 +260,27 @@ async function hostRuntimeChecks(project: ProjectJson, auth: ClaudeAuth, baseUrl
   await prepareHostRuntime(project).catch(() => undefined);
   const ex = (args: string[]) => host.exec(args, { allowFailure: true, timeoutMs: 60_000 });
   const probe = await ex(['minions', 'coordinator', '--probe', '--json']);
-  if (wantsIntegration) checks.push(...integrationDoctorChecks(await ex(['minions', 'status', '--json'])));
+  if (wantsIntegration) {
+    const status = await ex(['minions', 'status', '--json']);
+    checks.push(...coordinatorReadyChecks(status), ...integrationDoctorChecks(status));
+  }
   add('claude.capabilities', probe.code === 0 ? 'ok' : 'fail', probe.code === 0 ? 'Claude Code supports the coordinator launch flags; launch command resolves; sandbox settings applied' : `coordinator probe failed (exit ${probe.code}): ${short(probe.stderr || probe.stdout)}`);
   return telegramRuntimeChecks(ex, wantsTelegram, checks, { host: true });
+}
+
+/** `coordinator.ready` from the runtime's `minions status --json`; nothing when it is not running or an older build. */
+export function coordinatorReadyChecks(r: { code: number; stdout: string }): Check[] {
+  if (r.code !== 0) return [];
+  try {
+    const c = (JSON.parse(r.stdout) as { data?: { coordinatorReady?: CoordinatorReady } }).data?.coordinatorReady;
+    if (!c) return [];
+    const name = 'coordinator.ready';
+    return [
+      c.state === 'waiting' ? { name, status: 'fail', detail: waitingText(c), hint: `Attach with \`${c.attach}\` and answer the prompt.` }
+        : { name, status: 'ok', detail: c.state === 'ready' ? 'the Claude Code session started' : `starting since ${c.since}` },
+      ...(c.configDirChange ? [{ name: 'coordinator.configDir', status: 'warn' as const, detail: configDirChanged(c.configDirChange) }] : []),
+    ];
+  } catch { return []; }
 }
 
 /**
@@ -307,7 +339,7 @@ export async function runDoctor(opts: {
   add('node', nodeVersionOk(process.version) ? 'ok' : 'fail', `host Node ${process.version} (requires >= 22.13)`,
     nodeVersionOk(process.version) ? undefined : 'Install Node 22.13 or newer.');
 
-  // A project of the removed Docker runtime is refused (host-only-runtime.md H3); its read-only checks still run.
+  // A project set up for Docker is refused (host-only-runtime.md H3); its read-only checks still run.
   const pre = await projectForPath(opts.cwd).then((r) => loadProjectJson(r.projectId)).catch(() => null);
   const hostMode = !!pre && runtimeOf(pre) === 'host';
   if (pre && !hostMode) add('runtime', 'fail', DOCKER_RUNTIME_REFUSED, dockerMigrationHint(pre.projectId));
@@ -324,6 +356,9 @@ export async function runDoctor(opts: {
     projectId = ref.projectId;
     const project = pre ?? await loadProjectJson(ref.projectId);
     add('project', 'ok', `${project.projectId} (${project.visibility}, ${project.mode}) at ${project.repoPath}`);
+    // Agents can read the git config.
+    const remote = await remoteUrlProblem(ref.repoPath);
+    if (remote) add('remote.credentials', 'fail', remote.message, remote.hint);
     const auth = authOf(project);
     await hostAuthChecks(project.projectId, auth, add);
     // Publishing (docs/design/autonomy.md Decision 17): never a FAIL; work stays local without it.
@@ -376,7 +411,7 @@ export async function runDoctor(opts: {
       const probe = tgPlugin ? { available: tgPlugin.status === 'ok', summary: tgPlugin.detail, items: [] } : undefined;
       const res = resolveChannel(channel, { ...facts, probe });
       add('communication.channel', 'ok', `configured ${res.configured}, effective ${res.effective}${res.cause === 'unchecked' ? ' (predicted)' : ''}: ${res.reason}`);
-      checks.push(telegramReadiness(res, tgPlugin, tgCred.state));
+      checks.push(telegramReadiness(res, tgPlugin, tgCred.state, tgCred.hint));
     }
     if (config) {
       const nodeProject = await stat(join(ref.repoPath, 'package.json')).then((x) => x.isFile(), () => false);
@@ -384,7 +419,7 @@ export async function runDoctor(opts: {
       checks.push(isolationCheck(config));
     }
   } catch (e) {
-    add('project', 'warn', isMinionsError(e) ? e.message : String(e), 'Run `minions init` in this repository.');
+    add('project', 'warn', isMinionsError(e) ? e.message : String(e), 'Run `minions setup` in this repository.');
   }
 
   add('merge.readiness', ...mergeReadiness(effective));
@@ -405,7 +440,7 @@ export function applyDoctorExit(r: Pick<DoctorReport, 'healthy'>): void {
   if (!r.healthy) process.exitCode = 1;
 }
 
-// `minions doctor --all` (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
+// `minions doctor` outside a repository (docs/design/multi-project.md Part 1): the per-project doctor run for every registered project,
 // one after another (each may exec into its runtime). Host-wide checks are printed once; a throw is that project's FAIL.
 export interface FleetDoctorProject { projectId: string; name: string; checks: Check[] }
 export interface FleetDoctorReport { healthy: boolean; host: Check[]; projects: FleetDoctorProject[] }
@@ -414,9 +449,13 @@ export interface FleetDoctorOps {
   exists(path: string): Promise<boolean>;
   currentProjectId(): Promise<string | null>;
   doctor(p: StatusAllProject): Promise<DoctorReport>;
+  /** The host checks when no project gave any. */
+  host(): Promise<DoctorReport>;
+  /** The minions server's checks: once, whatever the projects are. */
+  server(): Promise<Check[]>;
 }
 
-const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features';
+const isHostCheck = (n: string) => n === 'node' || n === 'package' || n === 'features' || n.startsWith('host.');
 
 export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
   return {
@@ -424,6 +463,8 @@ export function realFleetDoctorOps(cwd: string): FleetDoctorOps {
     exists: (path) => stat(path).then(() => true, () => false),
     currentProjectId: () => projectForPath(cwd).then((r) => r.projectId, () => null),
     doctor: (p) => runDoctor({ cwd: p.repoPath }),
+    host: () => runDoctor({ cwd }),
+    server: () => serverChecks(),
   };
 }
 
@@ -442,6 +483,8 @@ export async function runFleetDoctor(ops: FleetDoctorOps): Promise<FleetDoctorRe
       projects.push({ ...base, checks: r.checks.filter((c) => !isHostCheck(c.name)) });
     } catch (e) { failed('doctor', `doctor failed: ${short(e instanceof Error ? e.message : String(e))}`); }
   }
+  if (!host.length) host.push(...(await ops.host()).checks.filter((c) => isHostCheck(c.name)));
+  host.push(...await ops.server());
   const all = [...host, ...projects.flatMap((p) => p.checks)];
   return { healthy: !all.some((c) => c.status === 'fail'), host, projects };
 }

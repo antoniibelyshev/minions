@@ -217,8 +217,8 @@ came with branch or pull-request delivery becomes `disabled`.
 The coordinator talks to the owner through the minions Telegram channel and owns the configuration through the control
 layer, so the host manager bot (with its assistant, service and tokens), config change requests, the config history,
 role proposals (`minions config roles`), the setup assistant (`minions setup assist`) and the interactive settings menu
-are gone. Merge approvals are signed in the host terminal (`minions work approve`). One request kind stays: `upgrade`
-(`minions upgrade --reason` in the runtime, `settings requests` and the hidden `settings requests mark`), which the
+are gone. Merge approvals are signed in the host terminal (`minions work approve`; since Decision 27 also from Telegram). One request kind stays: `upgrade`
+(`settings requests add upgrade` in the runtime since task-144.6, `settings requests` and the hidden `settings requests mark`), which the
 self-update script reads and marks. `settings set` and `settings restart` are host-only; a `coordinator-restart` key
 applies at the coordinator's next context reset. Old databases keep their `change_requests` and `role_proposals`
 tables; rows of the removed kinds are never listed. A manager service installed earlier (launchd agent or systemd
@@ -278,6 +278,10 @@ them.
   failing command and output tail as the engineer's finding. Timeout, exit 127 or a setup failure: blocked with a setup
   hint, as in the integrator. Green: `verify` evidence with the head's tree. Checked at the gate rather than at the
   producer's record, so a restart, a legacy task or a re-review can never skip it.
+- **`verification.preReview`** (`always` by default; `trust-engineer` for experiment H2, Decision 29). `trust-engineer`
+  skips the step when the engineer's latest result is for that head and reports every command passed. The skip is a
+  `verify-skipped` event (reason `trusted-engineer`) and `skipped` evidence, never `pass`, so the integrator still
+  verifies the merged tree.
 - **The integrator does not repeat it** when the merged tree is the verified tree (the base did not move); otherwise it
   verifies the merged tree as before.
 - **Slow tier: `verification.periodic`** (`commands`, `everyHours`, default 24), run by the dispatcher (it has the
@@ -309,7 +313,8 @@ them.
   own tmux session on the runtime's server, not a window of `coordinator`: windows of one tmux session share the
   current window across attached clients, so two terminals would switch each other. `session:<name>` is a scope with
   no DB row, so it claims nothing and leaves notifications and topics to the primary coordinator.
-- **`minions pull` replaces `minions export`** (kept as `pull --no-ff-main`). Task refs come from the runtime (latest
+- **`minions pull` replaces `minions export`** (removed by server build 21, Decision 26: the agents work in the owner's
+  repository; it was kept as `pull --no-ff-main`). Task refs come from the runtime (latest
   lease branch, backlog status delivered or done) because a branch slug does not encode the task id reliably. The base
   only moves by `merge --ff-only` in a checkout that has it checked out and no tracked changes; everything else is
   reported, since moving a branch the user is not on, or a dirty tree, is the user's call. Untracked files (a shared
@@ -431,7 +436,7 @@ Decision 8 made minions local only: approved work lands on the local base and th
 the owner approves it with one tap in Telegram. The agents still never push and never hold a push credential: a
 trusted host process does the push, out of every agent's reach.
 
-- **The coordinator proposes, never pushes.** `minions settings requests publish --summary <text> [--task <id>]...
+- **The coordinator proposes, never pushes.** `minions settings requests add publish --summary <text> [--task <id>]...
   [--sha <sha>]` in the runtime records a `publish` change request, a second kind next to `upgrade` (Decision 9): the
   base branch, one exact full SHA (default: the base head; a given SHA must be on the base), the summary (stored as
   the request's reason) and the task ids. A newer request expires the open one, as for upgrades. It is refused without
@@ -472,7 +477,10 @@ trusted host process does the push, out of every agent's reach.
   on the base with no tracked changes is fast-forwarded (src/host/pull.ts rules; untracked files never block).
 - **Pull-request mode.** `publish.mode: direct | pull-request` (default direct). pull-request pushes
   `minions/publish-<sha12>` and runs `gh pr create --base <base>` in the owner's checkout with the owner's `gh`
-  login; the base and the checkout are left alone. `publish.*` (with `publish.deployKey`) is owner-only: `control`
+  login; the base and the checkout are left alone. An open publish pull request for the same base whose head is an
+  ancestor of the approved commit is updated instead (plain push to its branch, new title and body), so one stays
+  open. Others that are still open are never closed or changed, only named to the owner. If `gh pr list` fails,
+  nothing is pushed. `publish.*` (with `publish.deployKey`) is owner-only: `control`
   refuses it (Decision 13's list), and the host reads it from the project and local config, never from the overlay.
   The mode shown in the question is the mode used, even if the setting changes before the press.
 - **Credentials.** The owner's own by default: the credential helper for HTTPS, the ssh-agent for SSH. A launchd agent
@@ -484,8 +492,9 @@ trusted host process does the push, out of every agent's reach.
 - **Setup and surface.** `minions setup` gains a `publish` step (with a remote: keep an installed publisher's service
   current, or offer it: the owner's Telegram id when defaults lack it, the token, the service; without a remote:
   skipped as unavailable). No new top-level command: requests already live under `settings requests` (the same
-  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests publish` records one in
-  the runtime and, on the host, publishes `<id>` after a terminal confirmation (the same checks; no flag skips the
+  lifecycle and the same host-to-runtime path as upgrade requests), so `settings requests add publish` records one in
+  the runtime and, on the host, `settings requests apply <id>` publishes it after a terminal confirmation (task-144.6
+  merged both kinds into these two verbs and the publisher's one poll) (the same checks; no flag skips the
   question); the token is `auth publisher`, next to the other host-held tokens; the service process is the hidden
   `settings requests serve`. Doctor adds `publish`, `publish.service`, `publish.auth` and `publish.last`, never a
   failure.
@@ -820,10 +829,19 @@ the digest can say how work went (src/runtime/outcomes.ts, following the idle-in
 - **Cheap pass.** The dispatcher gets the backlog's terminal tasks (deps.terminalTasks) and one query picks those without
   a row that have at least one lease or event; a task done before the runtime saw it (an imported backlog) is skipped.
 - **Read side.** Aggregates are computed on read over rows recorded since a time: count by outcome, median and max of
-  tokens and wall time, repair cycles and repair rate (share of tasks with one), holds, questions and the intervention
-  rate (share with a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
+  tokens and wall time, repair cycles and repair rate (share of tasks with one), conflict repairs (count, median and max
+  tokens; [merge stage](local-auto-integration.md#merge-stage)), holds, questions and the intervention rate (share with
+  a hold or a question). `minions status --json` has `outcomes { recent: <last 10>, sinceRetro }` and
   one human line; `backlog goals --json` has `retro.outcomes` since `retro.last.at`; the digest gets a "Task outcomes"
   line over the window since the previous digest when at least one task landed.
+- **Conflict counts** (task-264.3), also computed on read, so older tasks have them. `retryCauses` splits
+  `integrationRetries`: `conflict`, and `approvalRequeue` (the same head queued again after the owner's merge approval);
+  the rest are red, refused or transient runs. `reviewerConflicts` counts request-changes results with a finding that
+  reports a merge conflict with the base; these never become a retry. The rule reads the text and is narrow, because a
+  wrong hit is worse than a miss: a conflict marker, or one sentence that says the branch conflicts with `main` or the
+  base, or that merging it conflicts; not when the sentence says there is none or it was resolved. `preReviewConflicts`
+  counts the conflicts found by the [check before the review](local-auto-integration.md#merge-stage) (`conflict-check` evidence). The experiment metrics (Decision 29) are
+  `integration_retries` and `conflicts` (`retryCauses.conflict` plus `reviewerConflicts`), both per landed task.
 - **Host view.** `minions status --all` on the host (src/host/status-all.ts) asks each registered project's runtime for
   its `minions status --json`, one after another (never opening another project's DB, never starting a runtime), and
   shows the `sinceRetro` line, tokens today and total, queue and workers per project plus totals; unreachable is a row.
@@ -973,8 +991,258 @@ submit, at record, in the worker tail and in outbound Telegram text. The measure
 project runs with `coordinator.sandbox false`, so `status` and `doctor` show isolation as off. Three packages of
 at most about 400 lines (a fourth for the broker option, not chosen).
 
+## Decision 24. No owner digest: every notification goes out at once (owner request, 2026-12-23)
+
+Status: **built (task-208).**
+
+- **Reason.** The owner: "the current digests are not useful; if we need some digests in the future, we'll add them".
+  It also serves the goal "A smaller minions". Nothing is kept behind a flag.
+- **Removed:** src/runtime/digest.ts, the outbox kind `digest`, `notify digest`, `notify enqueue --hold` and the
+  per-kind default holds, the routine's hold-back step, the digest block of `minions status`, `routine.digestAt`
+  (dropped when a config loads) and the numbered `Q<n> <answer>` route. Where an earlier decision mentions the digest,
+  that part is history.
+- **Now:** every item is due as soon as it is recorded and the gateway sends it on its next round, oldest first. A
+  question with options is a native poll (src/runtime/polls.ts), the compute poll of Decision 18.2 included; a vote, a
+  reply or a bare number (one open question) answers it.
+- **Upgrade without a migration.** `next_attempt_at` counts only after a failed send, so an item that an earlier
+  version held back is due at once.
+
+## Decision 25. "update" from Telegram: the host service applies upgrade requests (owner request, 2026-12-23)
+
+Status: **built (task-210); amended by [Decision 31](#decision-31-update-in-a-projects-chat-owner-request-2026-12-24):** the
+owner's trigger is `/update`, which may build the agents' landed commits. This decision still holds for upgrade requests.
+Code: src/host/update-pass.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **No model on the host** (Decision 9 stands). The coordinator only records the existing `upgrade` request; the host
+  service applies it with fixed commands. A request is a claim: it carries no command, path or branch that is used, and
+  the service never applies `--sync` requests (`--from-container` before task-144.6), because they would build the
+  agents' commits unreviewed. They stay open, approved or not, for the owner's `minions upgrade --from-container`; the
+  `upgrade --all` the service runs syncs nothing, so it does not mark them `applied` either. *Task-235 removed `--sync`
+  and `--from-container`: an old request that carries the payload is expired when the requests are listed.*
+- **The publisher's poll does not gate the update** (task-144.6). The publisher asks about an open upgrade request with
+  the same Approve / Not now poll as a publish request, but "update" already is the owner's word: the service applies
+  the request at the first idle moment, answered or not. While it waits, Not now cancels it. Approve marks it
+  `confirmed`, and the pass takes owner-approved requests too.
+- **Progress in a host-owned file** (`<MINIONS_HOME>/service/update.json`), not in the request row: agents can write
+  the row, and the progress names the tarball a rollback installs.
+- **The running service drives the whole pass**, with the new CLI as child processes, and restarts itself afterwards
+  (exit 75). A new CLI that cannot start is so still rolled back. A service stopped in the middle continues from the
+  recorded phase; one stopped during the install rolls back.
+- **No test gate before the switch** (the owner wants a quick loop): the build must succeed, and the rollback covers a
+  broken runtime.
+- **Packed installs build from source**, as `install.sh` does: no release tarball is published.
+- **A linked checkout is rolled back in `dist/` only.** Its link and the owner's sources (also `templates/`) stay.
+
+## Decision 26. The minions server (owner, 2026-12-23, design)
+
+Status: **design only (task-209), nothing built.** The owner settled seven points in polls;
+[minions-server.md](minions-server.md) records them verbatim and designs within them. Goal: "One minions server for all
+my projects".
+
+- **One host service, no model.** The publisher service becomes the server: it keeps every awake team running, creates
+  projects, routes chat and still publishes. It runs a fixed command table, so Decision 9 stands.
+- **One bot, one forum group.** General takes the fleet commands and publish taps, and each project has a topic. Only
+  the server polls. A project reaches Telegram through its own Unix socket, limited to its topic, and never holds the
+  token (Decision 17). Only `telegram.owner` is heard. This replaces one bot per project and the open design in
+  [telegram-threads.md](telegram-threads.md).
+- **Agents work from the owner's repository.** Their worktrees live under the minions home. Work lands on the local ref
+  `minions/main` first; the owner's `main` follows by strict fast-forward when that is safe. A hand-made commit on `main`
+  is the next task's base. If the owner rewrites `main` below work it already had, landings halt; `--adopt-base` moves
+  `minions/main` to the accepted `main`, so the removed commits do not return. `minions pull` and
+  `upgrade --from-container` go.
+- **The only write to an owner checkout** is that fast-forward of a clean, checked-out `main`. Owner hooks never run for
+  agents, the working tree is denied to them, and verification commands get the Seatbelt profile that host-runtime.md
+  D11 designed but nobody built. Agents can read all committed history, which the owner confirms at migration.
+- **`sleep` and `wake`** park and resume a team, with no locking. The fleet forms of `status`, `doctor`, `upgrade`, `start`
+  and `down` are the same commands outside a repo; there is no new top-level command.
+- **`update` in General** records the same `upgrade` request that task-210's update pass applies (refresh the CLI from its
+  install source, upgrade every awake project, roll back if unhealthy). There is no second mechanism. Sleeping projects
+  do not block it and move to the new CLI on wake.
+- **Order.** 34 tasks of at most about 400 changed lines: mailmind and chess-bot migrate first, minions last, and the old
+  path works until then. About +1,615 and -1,485 non-test lines under `src/`, net about +130.
+- **Effect on Decision 21.** Its built parts are reused, its shared budget stays unbuilt, and its host-bot view is
+  replaced by the topics.
+
+## Decision 27. Merge approvals from Telegram (owner request, 2026-12-23)
+
+Status: **built (task-212).** Code: src/host/approval-pass.ts and `PublisherCore` in src/host/publisher.ts.
+
+- **What.** The host service asks in the publisher bot about each integration that waits for a merge approval, once per
+  (task, head): [Approve merge] [Not now]. The tap signs the approval on the host, records it with `work approve
+  --signature` and runs `work publish`. A question whose head no longer waits loses its buttons. If the same head waits
+  again without an answer, it is asked again.
+- **Why.** The owner does not want to open a terminal for each sensitive-path change. The publisher bot already gives an
+  approval that agents cannot forge (Decision 17): same token, owner check, nonce and state file.
+- **What stays host-only.** The signing key and the signing; the token format, its lifetime and the runtime's
+  verification are unchanged. The runtime's report is a claim: the token covers the task and full head in the host's own
+  record, and the title and reason are only shown.
+- **A crash during a press** is never retried: the next pass tells the owner that the approval may not be recorded.
+- **`minions work approve` on the host stays** as the fallback: no publisher bot, or a declined, expired or failed
+  question.
+
+## Decision 28. Worktrees of finished tasks are removed automatically (owner request, 2026-12-23)
+
+Status: **built (task-121).** Code: src/runtime/worktree-cleanup.ts, run by the dispatcher.
+
+- **What.** After each pass the dispatcher starts one background step that checks at most one directory of `worktrees/`
+  or `review/`: first those whose task status changed (a landing), then never-checked leftovers, then kept ones last
+  checked 6 hours ago. No step runs during a drain or while an exclusive job waits for or uses the machine.
+- **Removed only when** a lease names it and git has it registered as minions created it, no lease, job or run uses it,
+  its task is done, delivered, cancelled or blocked, nothing is uncommitted or untracked, and its HEAD is in the base
+  branch or in a head recorded as landed (a landed integration; `merge` evidence of an old squash-merged pull request).
+  `git worktree remove` runs without `--force`. Branches stay, so a reopened task gets a new worktree.
+- **Kept** worktrees are in the meta row `worktree_cleanup` with size and reason, shown by `minions status`. Each
+  removal is a `worktree-removed` event and a dispatcher log line.
+- **Left out.** Removing only `node_modules` from kept worktrees.
+
+## Decision 29. Metrics-driven process experiments (owner, 2026-12-23)
+
+Status: **point 1 and the finding procedure of point 2 (task-252), the reliability guard of point 4 (task-255), the
+test-maturity rule of point 5 (task-256, src/runtime/maturity.ts), the experiment framework of point 6 (task-253,
+src/runtime/experiments.ts) and point 7 (task-254, [multi-project.md](multi-project.md) part 6) are built, the rest is
+design (task-251).** Goal: `metrics-driven-process-experiments`, which replaces "Observations from real use". The owner confirmed the nine points below after 13 questions. They build on the outcome
+records of Decision 19: measure how the team works, change one thing at a time, keep what the numbers support.
+
+1. **Weekly review in the coordinator.** One coordinator pass a week, no engineer.
+   - `routine.reviewEveryDays` (default 7, 0 = off). The routine pass adds a `review` wake reason that many calendar
+     days after the last review, from `routine.reviewHour` (default 8) in `routine.timezone` (the first review: from
+     that hour on any day), only when 3 or more tasks landed since. The count is this project's until the fleet
+     snapshot (point 7) adds the device's.
+   - Built without a fixed weekday (the design said Monday 08:00): the cadence counts from the last review, so a review
+     that a busy team delays moves the following ones with it.
+   - The gates are those of a plan wake, and the review ends with the plan step: it replaces a plan message in the same
+     pass and counts for the plan cap and gap (events `routine-wake`, `routine-plan-wake`, `routine-review-wake`).
+     Intake must be open, since the review files tasks.
+   - The runtime queues `/minions:orchestrate review` to the general session, as `PLAN_PROMPT` in
+     src/runtime/routine.ts does for planning.
+   - `minions backlog goals record review` writes the mark that ends the review (`review` in
+     `<state>/goals.json`); the next one counts from it. `backlog goals --json` has `review` with the outcomes since.
+2. **One finding file per week**, `docs/process/findings/NNNN-YYYY-MM-DD.md`, with a section per project on this device.
+   - Each section has the numbers (landed, median tokens, median wall time, repair rate, holds, integration retries,
+     regressions), what changed since last week, what is worth measuring next, and 1-3 hypotheses with a threshold.
+   - The review files a `small` docs task with the content, and that task lands the file. Template:
+     [findings/README.md](../process/findings/README.md).
+3. **Owner contact: nothing weekly.** The owner gets one Telegram message when an experiment lands a process change
+   (with the numbers before and after) or when a finding needs a decision. Findings are readable on request.
+4. **Reliability guard (PROVISIONAL).** Cost and time may fall only while reliability does not. Three measures:
+   - the share of landed tasks without a repair cycle (from the outcome records);
+   - failures of the periodic tier (`verify:periodic` tasks);
+   - bugs found after landing: the fix task carries `regression-of: <taskId>`, and the regression is counted on the
+     outcome record of the task that caused it.
+   - Built (task-255): `backlog create|update --regression-of <taskId>` writes `regressionOf` in the task's meta block.
+     `regressions` and `regressionRate` are counted from the backlog on each read and not stored, because the outcome
+     rows are written once (Decision 19) and a fix can be filed weeks later. `periodicFailures` counts the
+     `verify:periodic` tasks created in the window.
+
+   PROVISIONAL: the owner wants to revisit the regression link after four reviews. It is one meta field and one derived
+   count, with no table, so it is easy to remove.
+5. **Test-maturity rule.** How much testing a component needs follows its churn: the landed tasks that touched it in the
+   last 30 days. A component is a top-level `src/<dir>` or a `packages/<name>`.
+   - **Active** (3 or more tasks): tests for user-visible or risky behaviour only, and the reviewer asks for no more.
+   - **Stable** (fewer): full coverage is expected. When a component turns stable, the review files a tests task.
+   - The engineer and reviewer briefs show the rule. The owner's lists of component names in the project config,
+     `testing.maturity.active` and `testing.maturity.stable`, win over churn.
+   - Built (task-256): `minions backlog maturity` reads the merges of `agent/*` branches on the base. Files directly in
+     `src/` are the component `src root`. A component that did not exist when the window started is active whatever its
+     count. The window and the threshold are `testing.maturity.windowDays` and `testing.maturity.activeTasks`.
+6. **Experiments change config-level knobs only:** role models, effort, verification commands, workflows,
+   and `verification.preReview` (task-275, for H2).
+   - Applied with `minions control` and time-boxed to about 10 landed tasks. A missed threshold is rolled back
+     automatically with `control undo`, and the result is kept as an experiment record (Decision 16) either way.
+   - `control undo` restores the whole overlay from before a revision (see Known limits), so the framework must not
+     revert unrelated later changes.
+   - Built (task-253): `control set|unset|apply --experiment`. The rollback restores only the experiment's own keys
+     instead of the snapshot, and no other change may touch those keys while it runs. The allow list decides the keys:
+     `roles.*.model`, `roles.*.effort` and `workflows.*` are allowed although `roles` and `workflows` are host-owned. The
+     baseline is stored at the start, and a result without data for its metric counts as missed.
+   - Never policy, capabilities, sensitive paths or budgets. Code changes to minions itself are normal tasks, not
+     experiments.
+7. **Cross-project.** Experiments also reach the other projects registered on this host (chess-bot, email-helper, ...).
+   - **Out:** a new change-request kind, the reverse of `observation` (src/runtime/change-requests.ts,
+     `fileObservation` in src/host/publisher.ts). The host service files the experiment task into the target project's
+     backlog.
+   - **There:** the target coordinator applies it within its own policy, without polling the owner. The result comes
+     back here as an observation.
+   - **Who:** only a project that landed 5 or more tasks since the last review.
+   - **In:** the host service writes a redacted snapshot of the fleet's outcomes into this runtime's config dir (where
+     `goals.md` is copied) and refreshes it on each service pass. The review reads the other projects' numbers there.
+8. **First hypotheses.**
+   - **H1:** the reviewer on `sonnet` for `small` / `risk:low` tasks: fewer tokens, same approval rate.
+   - **H2:** skip the pre-review verify run when the engineer reported the fast tier green: shorter wall time. The
+     merged tree is verified anyway.
+   - **H3:** split earlier, at 2 repair cycles or 3M tokens. Starts after the first finding.
+9. **Rejected alternatives.**
+   - A `job` script instead of the coordinator: it cannot form hypotheses.
+   - Findings kept only in the state dir: not reviewable, not versioned.
+   - A weekly owner message: the owner asked for none.
+   - This project changing other projects' config directly: it breaks per-project policy.
+
+**Implementation tasks**
+
+1. Review wake and procedure (points 1 to 3)
+2. Process-experiment framework (points 3 and 6)
+3. Cross-project snapshot and filing (point 7)
+4. Regression link (point 4)
+5. Test maturity (point 5)
+6. H1: reviewer on `sonnet` for small, low-risk tasks (point 8)
+7. H2: skip the pre-review verify run on a green engineer report (point 8)
+
+## Decision 30. A usage limit pauses work and resumes by itself (owner request, 2026-12-24)
+
+Status: **built (task-260, src/runtime/usage-limit.ts).** On 2026-12-23 the Claude plan's limit ended two workers and the
+two sessions that were to decide about them. The limit reset 6 minutes later, but nothing tried again overnight.
+
+- **Recognised by the whole final message.** The CLI ends a limited turn with one line, "You've hit your 5-hour limit ·
+  resets 6pm (Europe/Oslo)", as an error result or a normal message. Only a turn whose final message is exactly that line
+  counts; text that quotes it does not. The dispatcher reads it from the worker's output log, also for a worker that ended
+  while no dispatcher ran. The session supervisor reads it from the session's stream.
+- **One pause for the whole runtime** (meta `usage_limit`): the limit belongs to the account. While it is in force no
+  stage is claimed, no session starts and no message is delivered. It ends when its time passes, so a restart changes
+  nothing. `minions resume` ends it early.
+- **Resume time:** the stated reset plus one minute. When it cannot be read, or has just passed (a late notice), the wait is
+  15, 30, then 60 minutes at most. A worker log found late (no dispatcher ran) is read against the time it was last
+  written: when that wait is already over, the stage runs again at once, without a pause or a message.
+- **What is retried:** a stopped worker's lease is released without a hold, and the next claim keeps the attempt number. It
+  is no repair cycle. It still counts as a claim for an owner budget set in attempts. A session's unanswered messages go
+  back to its inbox, and its exit is no crash. Claude may answer several messages in one turn; they count as
+  answered once the session has been silent for 10 seconds after a turn. A limit before that can deliver them twice.
+- **Shown** as `usage limit, resumes at HH:MM (zone)` in `minions status`: the zone the notice names; for a wait without a
+  stated reset, the episode's zone, else `routine.timezone`. The owner gets one message per pause; a retry that hits
+  the limit again at once without a new reset time sends none. Each stop is an event `usage-limit`.
+- **A limit on one model pauses everything**, also roles on other models: simpler, and the work waits at most until that
+  reset.
+- **Not covered:** the interactive terminal session, and roles on a process harness (Codex has its own limits).
+
+## Decision 31. `/update` in a project's chat (owner request, 2026-12-24)
+
+Status: **built (task-269).** Amends Decision 25. Code: src/host/update-launch.ts (the start), src/host/update-pass.ts (the
+steps), src/runtime/gateway.ts; for the owner: [guide](../guide.md#update-from-telegram).
+
+- **Why.** Decision 25 needs the publisher bot and its service. Without them "update" only left a request pending.
+- **The gateway starts it.** `/update` from the paired owner starts a detached host process (`settings requests
+  run-update`), which survives the upgrade that stops the gateway. No request row, file or outbox item starts it, because
+  agents can write those. A poll vote is never a command. As with every host command, an agent that runs outside the
+  sandbox (`coordinator.sandbox false`) acts as the owner's user and is not stopped by this.
+- **The agents' landed commits are built without a separate review** (this reverses that point of Decision 25 for
+  `/update` only): the owner's own `/update` is the approval, the same as `minions pull` and `npm run build` by hand.
+- **One fast-forward.** For a linked checkout the updater fetches the upstream, exports the agents' refs, and moves the
+  base branch once, to the commit that contains both. When there is none, nothing has moved yet and nothing is built.
+- **No idle wait.** `upgrade --all` drains each project. The wait of Decision 25 stays for requests.
+- **One implementation.** Backup, build, upgrade, health check, rollback and report are Decision 25's. `runOwnerUpdate()`
+  takes a project and the project list, so the minions server can call it.
+- **One at a time.** `<MINIONS_HOME>/service/update.lock` is held as an exclusive SQLite transaction by `/update` and by the
+  service's pass. The system ends it with its process, so a dead updater or a reused pid never blocks the next one.
+- **Recovery.** The next `/update` (or the service) continues from the phase in `service/update.json`. When the installed CLI
+  does not start, the updater runs from the kept previous CLI. Agents' file tools are denied `service/`, because
+  `update.json` names the tarball a rollback installs.
+- **A host environment.** The updater gets an allowlist of the gateway's variables: no runtime variables, and no tool cache,
+  temp dir or PATH entry inside the minions home, which agents can write in part. It has no ssh-agent.
+- **Plain "update"** gets a one-line answer to send `/update`: the coordinator is a model and must not start it. Upgrade
+  requests stay for the publisher's poll and the server's General topic (task-226).
+
 ## Reversed decisions
 
+- Decision 11 (the routine with a 09:00 digest) and every other mention of the owner digest: removed by Decision 24.
 - telegram-decisions.md D2 (tap buttons instead of native polls): native polls are built at the owner's request.
 - roles-and-workflows.md D2 (roles only via owner-applied proposals) and host-manager.md Decision 4 (container
   requests need owner confirmation): the control layer applies coordinator changes directly.
@@ -1004,9 +1272,19 @@ what replaced them:
 - `bootstrap.md`: GitHub delivery, CI gates and the original bootstrap plan, removed by Decision 8 (its init profiles
   were replaced by Decision 11).
 - `unattended-delivery.md`: PR and CI sync, GitHub intake and `work advance`, removed by Decisions 8 and 10 (the
-  routine pass and the digest it designed are still built; see src/runtime/routine.ts and digest.ts).
+  routine pass it designed is still built, see src/runtime/routine.ts; its digest was removed by Decision 24).
 - `telegram-decisions.md`: the patched-fork Telegram plan, superseded by [telegram-channel.md](telegram-channel.md)
   (its D2 "buttons over polls" was reversed by Decision 5).
+
+Container parts of documents that stay (the Docker runtime was removed by package F1,
+[host-only-runtime.md](host-only-runtime.md), owner approval 2026-11-16; the documents keep the rest of their text):
+
+- [host-runtime.md](host-runtime.md): everything that compares the host runtime with Docker or switches between them
+  (`minions runtime set`, the Docker-to-host migration D8, the container Telegram and self-update paths). The host
+  runtime it designs is the only runtime now; the migration steps for an old Docker project are in host-only-runtime.md.
+- [agent-runtimes.md](agent-runtimes.md): the container side of process harnesses, above all `minions-sandbox`
+  (Landlock and seccomp, built into the image) and the image pins of the Codex CLI. `docker/` was deleted with F-4, so
+  process harnesses cannot run until a host isolation for them is designed.
 
 ## Known limits (review of the build, 2026-10-31)
 
@@ -1024,3 +1302,35 @@ what replaced them:
   response lists every key it changes.
 - **`ci` marker**: landing already waits for CI where minions knows CI (PR required checks; the local integration
   gate's verification commands), so the marker documents the flow and selects nothing extra yet.
+
+## Decision 32. Startup prompts the owner already answered (owner request, 2026-12-25)
+
+Status: **built (src/runtime/startup-prompts.ts).** Every restart and upgrade left the terminal coordinator at a prompt:
+Claude Code asks about each `--add-dir` folder it does not trust, for that session only, and about bypass permissions
+mode, because the launch loads no user settings (`--setting-sources=`).
+
+- **Folders minions created are trusted.** Before claude starts, the wrapper sets `hasTrustDialogAccepted` for the
+  workspace, the state dir and the agents' clone in the `.claude.json` of the config dir in use, under Claude Code's lock.
+- **The owner's repository is not.** In the checkout layout the working directory is a worktree of it, and trust would
+  cover the whole repository. Claude Code asks once there, and that answer lasts.
+- **The bypass warning** is skipped only when the project is in `bypassPermissions` and the owner accepted it for good in
+  their own user settings (`skipDangerousModePermissionPrompt: true`). minions never sets that itself.
+- **A failure changes nothing:** without a readable `.claude.json`, or when its lock stays taken, Claude Code asks as before.
+  A lock older than 30 s was left by a killed process and is removed once.
+
+## Decision 33. The minions server on telegram-hub (owner request, 2026-12-25)
+
+Status: **built (src/host/server-hub.ts).** Amends Decision 17, which gave the publisher a bot of its own. The owner already
+runs telegram-hub, with one bot for every project, and wants no second bot and no group.
+
+- **What still protects a push.** Decision 17's separate bot kept its token from the agents. On the hub three things do that:
+  the server has its own key, in the same host-only store; the sandbox denies `~/.telegram-hub` and that store; and the hub
+  delivers a tap only to the project that sent the button. The nonce, the stored commit and the second check before the
+  push are unchanged.
+- **Who the owner is.** The hub accepts one paired Telegram account, so `telegram.owner` is not needed.
+- **What is weaker.** An agent outside the sandbox (`coordinator.sandbox false`) could read the server's key and reword a
+  question, though not press its button. Such an agent already acts as the owner's user (Decision 31).
+- **Opt-in.** A bot of its own and a bound group work as before.
+- **Projects with a topic in the group move along (task-283).** The gateway prefers `topicId`, which nothing serves once the
+  server is on the hub. So `minions auth publisher --hub` first gives each such project a hub key and clears its `topicId`,
+  and does not switch when one fails (a project whose folder is missing is skipped with a warning); storing a hub key for a project always clears it. `minions doctor` reports a leftover.

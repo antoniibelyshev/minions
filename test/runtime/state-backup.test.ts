@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { openDb, SCHEMA_VERSION, type RuntimeDb } from '../../src/runtime/db.js';
@@ -12,7 +12,6 @@ import {
 import { projectPaths } from '../../src/core/paths.js';
 import { APPROVAL_SIGNING_KEY_NAME } from '../../src/host/approvals.js';
 import { TELEGRAM_CREDENTIAL } from '../../src/host/credentials.js';
-import { basename } from 'node:path';
 import { tmp } from './fixtures.js';
 
 const SECRET = 'ghp_TESTSECRETVALUE0123456789';
@@ -87,11 +86,19 @@ function rows(file: string) {
 
 const freshTarget = () => { const root = tmp('minions-state-dst-'); const p = paths(root); openDb(p.db).close(); return { root, p }; };
 
-async function backup(): Promise<{ src: ReturnType<typeof seed>; file: string }> {
+async function backup(edit: (d: RuntimeDb) => void = () => undefined): Promise<{ src: ReturnType<typeof seed>; file: string }> {
   const src = seed();
+  edit(src.db);
   const file = join(tmp('minions-state-out-'), 'state.tar.gz');
   await createStateBackup(src.p, file);
   return { src, file };
+}
+
+/** A backup of a seeded state (`edit` its DB first) and a fresh target to restore it into. */
+async function ready(edit: (d: RuntimeDb) => void = () => undefined): Promise<{ file: string; dst: ReturnType<typeof freshTarget> }> {
+  const { src, file } = await backup(edit);
+  src.db.close();
+  return { file, dst: freshTarget() };
 }
 
 describe('state backup', () => {
@@ -166,8 +173,7 @@ describe('state backup', () => {
 
 describe('state restore guards', () => {
   it('refuses while a worker lease is active, and restores with force', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     const d = openDb(dst.p.db); insertLease(d, 'live', 'active'); d.close();
     put(join(dst.p.notes, 'current.md'), 'current\n');
     await expect(restoreStateBackup(dst.p, file, { alive: () => false })).rejects.toMatchObject({ code: 'CONFLICT' });
@@ -182,18 +188,15 @@ describe('state restore guards', () => {
   });
 
   it('refuses while a live coordinator holds the lock; a dead holder does not block', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     const d = openDb(dst.p.db); d.setMeta('coordinator_lock', JSON.stringify({ pid: 4242, session: 's', acquiredAt: 'x' })); d.close();
     await expect(restoreStateBackup(dst.p, file, { alive: (pid) => pid === 4242 })).rejects.toMatchObject({ code: 'CONFLICT', details: { coordinatorPid: 4242 } });
-    await expect(restoreStateBackup(dst.p, file, { alive: () => false })).resolves.toMatchObject({ forced: false });
+    await expect(restoreStateBackup(dst.p, file, { alive: () => false })).resolves.toMatchObject({ forced: false, preservedLockPid: null });
+    expect(rows(dst.p.db).lock).toBeNull();
   });
 
   it('refuses while a live session supervisor or dispatcher holds its lock (they would keep the replaced DB)', async () => {
-    const { src, file } = await backup();
-    // The backup's own helper rows name processes of the source runtime: never carried in.
-    src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     const d = openDb(dst.p.db);
     d.setMeta('supervisor_lock', JSON.stringify({ pid: 5001, start: 's1', bootId: null, at: 'a' }));
     d.setMeta('dispatcher_lock', JSON.stringify({ pid: 5002, start: 's2', bootId: null, at: 'b' }));
@@ -210,8 +213,7 @@ describe('state restore guards', () => {
   });
 
   it('with --force stops the live supervisor and dispatcher by identity before the swap; one still running keeps its lock row', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     const sup = { pid: 5001, start: 's1', bootId: null, at: 'a' };
     const disp = { pid: 5002, start: 's2', bootId: null, at: 'b' };
     const d = openDb(dst.p.db);
@@ -251,13 +253,10 @@ describe('state restore guards', () => {
   });
 
   it('open upgrade requests of a backup from another runtime are rejected as obsolete; same runtime: kept', async () => {
-    const src = seed();
-    src.db.addChangeRequest({ id: 'cr_000000a1', kind: 'upgrade', payload: { fromContainer: true }, reason: 'container.aptPackages: recreate' });
-    const file = join(tmp('minions-state-out-'), 'state.tar.gz');
-    await createStateBackup(src.p, file);
-    src.db.close();
+    const { file, dst: same } = await ready((d) => {
+      d.addChangeRequest({ id: 'cr_000000a1', kind: 'upgrade', payload: { fromContainer: true }, reason: 'container.aptPackages: recreate' });
+    });
     expect(parseStateBackup(readFileSync(file)).manifest.runtime).toBe('docker'); // tests run outside the host runtime
-    const same = freshTarget();
     const r1 = await restoreStateBackup(same.p, file, { alive: () => false, runtime: 'docker' });
     expect(r1.closedRequests).toBeUndefined();
     const host = freshTarget();
@@ -372,21 +371,21 @@ describe('state backup: minions secret file names (task-20.1)', () => {
     const src = seed();
     const names = ['notes/telegram-bot-token', 'briefs/sub/github-token', 'results/anthropic-api-key', 'backlog/approval-signing-key'];
     for (const n of names) put(join(src.p.state, n), 'not-a-mounted-value\n');
-    put(join(src.p.notes, 'github-token-rotation.md'), 'a note about rotating the token\n'); // a similar name is still archived
+    const similar = ['notes/github-token-rotation.md', 'notes/github-token.md', 'notes/my-github-token', 'notes/telegram-bot-token-notes.txt']; // still archived
+    for (const n of similar) put(join(src.p.state, n), 'a note about rotating the token\n');
     const file = join(tmp('minions-state-out-'), 'state.tar.gz');
     const r = await createStateBackup(src.p, file);
     src.db.close();
     for (const n of names) expect(r.skipped).toContainEqual({ path: n, reason: 'secret-like name' });
     const paths = readTar(gunzipSync(readFileSync(file))).map((e) => e.path);
     for (const n of names) expect(paths).not.toContain(n);
-    expect(paths).toContain('notes/github-token-rotation.md');
+    expect(paths).toEqual(expect.arrayContaining(similar));
   });
 });
 
 describe('state restore: coordinator lock, restored leases, pre-restore pruning (task-20.1)', () => {
   it('a forced restore over a live coordinator carries its lock row into the restored DB', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     const lock = { pid: 4242, session: 'coordinator', acquiredAt: '2026-10-23T10:00:00.000Z' };
     const d = openDb(dst.p.db); d.setMeta('coordinator_lock', JSON.stringify(lock)); d.close();
     const alive = (pid: number) => pid === 4242;
@@ -403,22 +402,8 @@ describe('state restore: coordinator lock, restored leases, pre-restore pruning 
     } finally { after.close(); }
   });
 
-  it('a dead holder\'s lock row is not carried over', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
-    const d = openDb(dst.p.db); d.setMeta('coordinator_lock', JSON.stringify({ pid: 4242, session: 'coordinator', acquiredAt: 'x' })); d.close();
-    const r = await restoreStateBackup(dst.p, file, { alive: () => false });
-    expect(r.preservedLockPid).toBeNull();
-    expect(rows(dst.p.db).lock).toBeNull();
-  });
-
   it('reports the backup\'s active leases; releaseRestoredLeases ends them (DB fallback without a scheduler)', async () => {
-    const src = seed();
-    insertLease(src.db, 'a1', 'active', 'task-a');
-    insertLease(src.db, 'a2', 'active', 'task-b');
-    const file = join(tmp('minions-state-out-'), 'state.tar.gz');
-    await createStateBackup(src.p, file); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready((d) => { for (const x of ['a', 'b']) insertLease(d, `a${x === 'a' ? 1 : 2}`, 'active', `task-${x}`); });
     const r = await restoreStateBackup(dst.p, file, { alive: () => false });
     expect(r.restoredActiveLeases.sort()).toEqual(['a1', 'a2']);
     expect(r.warnings.join('\n')).toMatch(/2 lease\(s\) marked active/);
@@ -440,13 +425,7 @@ describe('state restore: coordinator lock, restored leases, pre-restore pruning 
   });
 
   it('a lease whose release fails while it may have an unfinished process run stays active (task-14.5)', async () => {
-    const src = seed();
-    insertLease(src.db, 'b1', 'active', 'task-a');
-    insertLease(src.db, 'b2', 'active', 'task-b');
-    insertLease(src.db, 'b3', 'active', 'task-c');
-    const file = join(tmp('minions-state-out-'), 'state.tar.gz');
-    await createStateBackup(src.p, file); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready((d) => { ['a', 'b', 'c'].forEach((x, i) => insertLease(d, `b${i + 1}`, 'active', `task-${x}`)); });
     await restoreStateBackup(dst.p, file, { alive: () => false });
     const d = openDb(dst.p.db);
     try {
@@ -467,8 +446,7 @@ describe('state restore: coordinator lock, restored leases, pre-restore pruning 
   });
 
   it(`keeps only the newest ${PRE_RESTORE_KEEP} pre-restore copies and drops empty stamp dirs`, async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     mkdirSync(join(dst.p.state, 'pre-restore', '2020-01-01T00-00-00-000Z'), { recursive: true }); // empty leftover
     const prev: string[] = [];
     for (let i = 0; i < PRE_RESTORE_KEEP + 2; i++) {
@@ -481,8 +459,7 @@ describe('state restore: coordinator lock, restored leases, pre-restore pruning 
   });
 
   it('never prunes the copy the current restore made, even when the clock is behind existing stamps', async () => {
-    const { src, file } = await backup(); src.db.close();
-    const dst = freshTarget();
+    const { file, dst } = await ready();
     for (let i = 0; i < PRE_RESTORE_KEEP + 1; i++) {
       const d = join(dst.p.state, 'pre-restore', `2099-01-0${i + 1}T00-00-00-000Z`);
       mkdirSync(d, { recursive: true });

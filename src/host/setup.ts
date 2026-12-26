@@ -3,23 +3,27 @@
 //
 // Order: init (mode first; Claude auth and git identity only when defaults.json does not answer them) -> Telegram (token + pairing guidance) -> host service (installed with or without a git remote; publishing through its bot, docs/design/autonomy.md Decision 17) -> agents (which harness does
 // the work; src/host/harness-setup.ts) -> runtime start
-// (container, or the host runtime), repository import, coordinator launch -> attach/pair instructions.
+// (container, or the host runtime; with the agents' repository), coordinator launch -> attach/pair instructions.
 //
 // - Reuses runInit (wizard, plan, apply), the credential provisioning of `auth telegram`, and (through
-//   SetupRuntime) the start/import code of `minions start`.
+//   SetupRuntime) the start code of `minions start`.
 // - Integration choices that differ from the project configuration (communication.channel, harnesses) go
 //   into the host-only config.local.json, never into shared repo files. The mode decides local integration.
 // - Secrets are read only through the non-echoing terminal prompt or from stdin (never argv), and never
 //   appear in the result, the notes, or any prompt text.
+import { basename } from 'node:path';
+import { BotApi } from '../../packages/telegram-channel/src/index.js';
+import { botLabel } from '../telegram/hub-client.js';
 import { rm } from 'node:fs/promises';
 import type { MinionsConfig, Mode } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
-import { readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { projectPaths } from '../core/paths.js';
+import { exists, readJsonIfExists, writeJson } from '../core/fsutil.js';
+import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import {
-  backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, provisionTelegramToken, telegramBotGuidance, type CredentialsJson, type Fetch,
+  backendLabel, provisionCodexKey, loadCredentialRefs, loadPublisherCredentialRef, provisionTelegramToken, publisherOnHub, readPublisherToken, telegramBotGuidance, type CredentialsJson, type Fetch,
 } from './credentials.js';
-import type { Runner } from '../core/exec.js';
+import { run, type Runner } from '../core/exec.js';
+import { HOST_GIT } from './discovery.js';
 import { harnessStep } from './harness-setup.js';
 import { loadDefaults } from './auth.js';
 import { runDefaultsSet } from './defaults-cli.js';
@@ -27,9 +31,10 @@ import { enablePublishing, publisherBotGuidance, type EnablePublishingResult } f
 import { installPublisherService, serviceHost, type ServiceResult } from './publisher-service.js';
 import { formatPlan, runInit, type InitResult } from './install.js';
 import { loadEffectiveConfig, loadProjectJson } from './project.js';
-import { findByCommonDir, gitCommonDir, loadRegistry, repoRoot } from './registry.js';
+import { createTopic } from './new-project.js';
+import { remoteUrlProblem } from './discovery.js';
+import { findByCommonDir, gitCommonDir, loadRegistry, repoRoot, setAutostart, topicIdOf } from './registry.js';
 import type { RuntimeKind } from './runtime.js';
-import type { ImportResult } from './transfer.js';
 import type { WizardIO } from './wizard.js';
 
 /**
@@ -40,10 +45,8 @@ export interface SetupRuntime {
   /** Which runtime the project uses (default docker). */
   kind?(projectId: string): Promise<RuntimeKind>;
   containerRunning(projectId: string): Promise<boolean>;
-  /** Builds the image if needed, materializes secrets, starts the container (idempotent compose up). */
+  /** Prepares the runtime, with the agents' worktree of the repository (idempotent). */
   start(projectId: string): Promise<void>;
-  repoPresent(projectId: string): Promise<boolean>;
-  importRepo(projectId: string): Promise<ImportResult>;
   /** Installs the Telegram plugin when selected and starts the coordinator session detached. */
   launchCoordinator(projectId: string): Promise<{ action?: string; reason?: string } | null>;
   /** Human command that attaches a terminal to the coordinator. */
@@ -70,6 +73,8 @@ export interface SetupOptions {
   io?: WizardIO;
   /** Tokens read from stdin by the CLI (never from argv). */
   tokens?: { telegram?: string };
+  /** --hub-project: the team's name on telegram-hub (new-project.ts connectTeam). */
+  hubProject?: string;
   runtime: SetupRuntime;
   runner?: Runner;
   fetch?: Fetch;
@@ -87,10 +92,10 @@ const realPublisher = (o: Pick<SetupOptions, 'runner' | 'fetch'>): SetupPublishe
   ensureService: () => installPublisherService(serviceHost()),
 });
 
-/** `publish` is the host service step (docs/design/multi-project.md "The host service"); the id is kept for --json readers. */
-export type StepId = 'init' | 'telegram' | 'publish' | 'harness' | 'container' | 'import' | 'coordinator';
+/** `publish` is the host service step (docs/design/multi-project.md "The host service") and `container` the host runtime step; the ids are kept for --json readers. */
+export type StepId = 'init' | 'telegram' | 'publish' | 'harness' | 'container' | 'coordinator';
 /** How a step is named in the summary (the id stays in --json). */
-export const STEP_LABELS: Partial<Record<StepId, string>> = { publish: 'host service' };
+export const STEP_LABELS: Partial<Record<StepId, string>> = { publish: 'host service', container: 'host runtime' };
 export type StepStatus = 'done' | 'kept' | 'changed' | 'skipped' | 'failed' | 'deferred' | 'planned';
 export interface SetupStep { id: StepId; status: StepStatus; detail: string; later?: string; lines?: string[] }
 
@@ -163,7 +168,7 @@ export function setupCommands(repoPath: string) {
     setup, inRepo,
     later: {
       telegram: `Run ${setup} again (or ${inRepo('minions auth telegram')}) to connect a Telegram bot.`,
-      container: `Run ${setup} again or ${inRepo('minions start')} to start the container and attach the coordinator.`,
+      container: `Run ${setup} again or ${inRepo('minions start')} to start the host runtime and attach the coordinator.`,
     },
   };
 }
@@ -174,6 +179,16 @@ async function registeredProject(path: string): Promise<string | null> {
     const found = findByCommonDir(await loadRegistry(), await gitCommonDir(await repoRoot(path)));
     return found?.[0] ?? null;
   } catch { return null; }
+}
+
+/**
+ * Why the start would refuse this repository (ownerRepoProblem), or null, before anything is written. A rerun on a
+ * repository the runtime already holds goes on.
+ */
+async function shallowReason(path: string, priorId: string | null, runner: Runner = run): Promise<string | null> {
+  if (priorId && await exists(hostRuntimePaths(priorId).repo)) return null;
+  const r = await runner('git', [...HOST_GIT, 'rev-parse', '--is-shallow-repository'], { cwd: path, allowFailure: true, timeoutMs: 60_000 });
+  return r.code === 0 && r.stdout.trim() === 'true' ? `${path}: this clone is shallow; run \`git fetch --unshallow\` and retry.` : null;
 }
 
 export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
@@ -193,13 +208,24 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const step = (s: SetupStep) => { steps.push(s); return s; };
 
   // ---------------------------------------------------------------- 1. project (init wizard)
+  const root = await repoRoot(opts.path).catch(() => null); // null: init creates the repository or refuses the path
+  const remote = root && await remoteUrlProblem(root);
+  if (remote) throw new MinionsError('PRECONDITION', `Not set up: ${remote.message}.`, remote.hint);
   const priorId = await registeredProject(opts.path);
+  const shallow = await shallowReason(opts.path, priorId, opts.runner);
+  if (shallow && !opts.dryRun) throw new MinionsError('PRECONDITION', shallow, 'The agents need the full history of the base branch; nothing was written.');
   let reconfigure = false;
   if (priorId && interactive && !opts.configFile) {
     say(`minions is already set up for this repository (project ${priorId}).`);
     reconfigure = (await choose(io!, 'Project configuration: keep it or change it?', 'keep', ['keep', 'change'] as const)) === 'change';
   }
   if (interactive) say('\n== Project ==');
+  // With a bound group, or a server on telegram-hub, a project is one of the minions server's (new-project.ts): it gets a topic.
+  const onHub = await publisherOnHub();
+  if (opts.hubProject !== undefined && !onHub) {
+    throw new MinionsError('PRECONDITION', '--hub-project: the minions server is not on telegram-hub, so setup does not register the project there.', 'Omit it, and connect the project afterwards with `minions auth telegram --hub --hub-project <name>`.');
+  }
+  const group = onHub || !!(await loadDefaults()).telegram?.group;
   const init = await runInit({
     path: opts.path, mode: opts.mode, visibility: opts.visibility, yes: !interactive, dryRun: opts.dryRun,
     configFile: opts.configFile, attach: opts.attach, newIdentity: opts.newIdentity,
@@ -217,7 +243,12 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const refs = await loadCredentialRefs(projectId).catch((): CredentialsJson => ({ version: 1 }));
   const localPath = projectPaths(projectId).configLocalJson;
 
-  if (opts.dryRun) return dryRunResult(init, steps, refs, priorId !== null, localPath);
+  if (opts.dryRun) {
+    const conflicts = init.plan.writes.filter((w) => w.action === 'conflict').map((w) => w.path);
+    const stops = [...(shallow ? [shallow] : []),
+      ...(conflicts.length ? [`files not owned by minions are in the way: ${conflicts.join(', ')}. Move or delete them.`] : [])];
+    return dryRunResult(init, steps, refs, priorId !== null, localPath, group && !priorId, stops);
+  }
   const unused = (name: string) => `; the token piped with --${name}-token-stdin was not used (nothing was stored)`;
 
   const project = await loadProjectJson(projectId);
@@ -242,9 +273,33 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
   const hostRuntime = (await opts.runtime.kind?.(projectId)) === 'host';
   // auto already means Telegram once a bot token is stored: storing one keeps auto.
   const telegramChannel = channel === 'auto' ? 'auto' : 'telegram';
-  if (hostRuntime) {
-    step({ id: 'telegram', status: 'skipped', detail: `the host runtime has no Telegram (no user plugins or MCP servers); the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
-      later: `Telegram needs the Docker runtime: ${cmds.inRepo('minions runtime set docker')}.` });
+  const had = onHub ? !!tg?.botId.startsWith('hub:') : await topicIdOf(projectId) !== undefined;
+  if (group && (had || !opts.configFile || channel !== 'terminal')) { // a config file that selects the terminal is followed
+    try {
+      const cred = await readPublisherToken();
+      if (!cred) throw new MinionsError('PRECONDITION', 'The bot of the group has no stored token.', 'Run `minions auth publisher`.');
+      const errors = { auth: { message: 'Telegram rejected the token of the group\'s bot.', hint: 'Store it again with `minions auth publisher`.' }, conflict: { message: 'Another process polls the bot.', hint: 'Try again.' } };
+      const folder = basename(project.repoPath);
+      const api = onHub ? null : new BotApi({ token: cred.token, fetch: opts.fetch, errors });
+      // The hub project at the repository's path may be an app's: the owner is asked for the team's own name.
+      const topic = async (): Promise<string> => {
+        for (let hubProject = opts.hubProject, i = 1; ; i++) {
+          try { return await createTopic(api, projectId, folder, hubProject); } catch (e) {
+            if (!onHub || !interactive || !(e instanceof MinionsError && e.code === 'CONFLICT') || i >= TOKEN_TRIES) throw e;
+            say(`  ${e.message}`);
+            hubProject = (await io!.ask('Name of the team\'s own telegram-hub project', `${folder}-minions`)).trim();
+          }
+        }
+      };
+      const link = await topic();
+      if (!had) channel = telegramChannel;
+      step({ id: 'telegram', status: had ? 'kept' : 'done', detail: `the project's topic: ${link}${opts.tokens?.telegram ? unused('telegram') : ''}` });
+    } catch (e) {
+      step({ id: 'telegram', status: 'failed', detail: `no Telegram topic: ${errFix(e, 'could not create it')}`, later: `Run ${cmds.setup} again.` });
+    }
+  } else if (hostRuntime) {
+    step({ id: 'telegram', status: 'skipped', detail: `setup asks for no bot token; without a stored one the coordinator runs in the terminal${opts.tokens?.telegram ? unused('telegram') : ''}`,
+      later: `Set up Telegram with ${cmds.inRepo('minions auth telegram')} (a bot of its own) or ${cmds.inRepo('minions auth telegram --hub')} (this machine's telegram-hub).` });
   } else {
     if (interactive) say('  Optional: talk to the coordinator from your phone through a Telegram bot of your own; without it you use the terminal.');
     type TgAction = 'keep' | 'change' | 'disable' | 'setup' | 'reuse' | 'skip';
@@ -257,7 +312,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
       action = await yesNo(io!, 'Telegram is selected but no bot token is stored. Set up Telegram now?', false) ? 'setup' : 'skip';
     } else if (opts.configFile) action = 'skip'; // the config file selects the channel (terminal)
     else if (await yesNo(io!, 'Set up Telegram (talk to the coordinator through your own bot)?', false)) {
-      action = tg && await yesNo(io!, `A bot token is already stored (bot ${tg.botId}). Use it?`, true) ? 'reuse' : 'setup';
+      action = tg && await yesNo(io!, `A bot token is already stored (${botLabel(tg.botId)}). Use it?`, true) ? 'reuse' : 'setup';
     } else action = 'skip';
 
     if (action === 'setup' || action === 'change') {
@@ -282,19 +337,19 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
         const r = await provision();
         channel = telegramChannel;
         step({ id: 'telegram', status: action === 'change' ? 'changed' : 'done',
-          detail: `bot ${r.botId} stored in ${backendLabel(r.backend)}; communication.channel ${channel}`,
+          detail: `${botLabel(r.botId)} stored in ${backendLabel(r.backend)}; communication.channel ${channel}`,
           ...(r.warnings.length ? { lines: r.warnings.map((w) => `warning: ${w}`) } : {}) });
       } catch (e) {
         step({ id: 'telegram', status: 'failed', detail: `${errFix(e, 'could not store the token')}; nothing was stored, the coordinator stays terminal-only`, later: LATER.telegram });
       }
     } else if (action === 'reuse') {
       channel = telegramChannel;
-      step({ id: 'telegram', status: 'changed', detail: `using the stored bot ${tg!.botId}; communication.channel ${channel}` });
+      step({ id: 'telegram', status: 'changed', detail: `using the stored ${botLabel(tg!.botId)}; communication.channel ${channel}` });
     } else if (action === 'disable') {
       channel = 'terminal';
       step({ id: 'telegram', status: 'changed', detail: `communication.channel terminal; the bot token is kept (remove it with ${cmds.inRepo('minions auth telegram --remove')})`, later: LATER.telegram });
     } else if (action === 'keep') {
-      step({ id: 'telegram', status: 'kept', detail: `bot ${tg!.botId}; communication.channel ${channel}` });
+      step({ id: 'telegram', status: 'kept', detail: `${botLabel(tg!.botId)}; communication.channel ${channel}` });
     } else {
       step({ id: 'telegram', status: 'skipped', detail: channel === 'telegram' ? 'no bot token stored; the coordinator runs terminal-only' : 'terminal only', later: LATER.telegram });
     }
@@ -332,42 +387,34 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     await runInit({ path: opts.path, yes: true, skipIntegrations: true, runner: opts.runner, fetch: opts.fetch });
   }
 
-  // ---------------------------------------------------------------- 6. container, import, coordinator
+  // ---------------------------------------------------------------- 6. container, coordinator
   if (interactive) {
     say(hostRuntime ? '\n== Host runtime ==' : '\n== Container ==');
     say(hostRuntime
-      ? '  The agents run on this Mac as your user, in their own clone of the repository; the coordinator is the Claude session you talk to.'
+      ? '  The agents run on this Mac as your user, in their own worktrees of the repository; the coordinator is the Claude session you talk to.'
       : '  The agents run in a Docker container on a copy of the repository\'s committed history; the coordinator is the Claude session you talk to.');
   }
   let ready = false;
   const start = !interactive || await yesNo(io!, hostRuntime
-    ? 'Prepare the host runtime, clone the repository into its workspace, and set up the coordinator now?'
-    : 'Build and start the container, import the repository, and launch the coordinator now?', true);
+    ? 'Prepare the host runtime and set up the coordinator now?'
+    : 'Build and start the container and launch the coordinator now?', true);
   if (!start) {
-    step({ id: 'container', status: 'skipped', detail: 'container not started', later: LATER.container });
+    step({ id: 'container', status: 'skipped', detail: 'host runtime not started', later: LATER.container });
   } else {
     try {
       const wasRunning = await opts.runtime.containerRunning(projectId);
-      say(hostRuntime ? '  Preparing the host runtime (no Docker; agents run as your macOS user)…' : '  Starting the container (the first run builds the runtime image; this can take a few minutes)…');
+      say(hostRuntime ? '  Preparing the host runtime (agents run as your macOS user)…' : '  Starting the container (the first run builds the runtime image; this can take a few minutes)…');
       await opts.runtime.start(projectId);
       step({ id: 'container', status: wasRunning ? 'kept' : 'done', detail: wasRunning ? 'already running; reused' : 'started' });
-
-      if (await opts.runtime.repoPresent(projectId)) {
-        const again = interactive && await yesNo(io!, `The repository is already imported. Import ${project.baseBranch} again (committed history only)?`, false);
-        if (again) step(importStep(await opts.runtime.importRepo(projectId), 'changed'));
-        else step({ id: 'import', status: 'kept', detail: `repository already imported; run ${cmds.inRepo('minions import')} to refresh it` });
-      } else {
-        say(`  Importing committed history of ${project.baseBranch} into the ${hostRuntime ? 'host runtime workspace' : 'container'}…`);
-        step(importStep(await opts.runtime.importRepo(projectId), 'done'));
-      }
 
       const c = await opts.runtime.launchCoordinator(projectId);
       step(c ? { id: 'coordinator', status: c.action === 'started' ? 'done' : 'kept', detail: `coordinator ${c.action ?? 'running'}${c.reason ? ` (${c.reason})` : ''}` }
         : { id: 'coordinator', status: 'failed', detail: 'coordinator sync failed (see the warning above)', later: `Run ${cmds.inRepo('minions start')} to launch and attach it.` });
       ready = !!c;
+      if (c && group && (onHub ? !!(await loadCredentialRefs(projectId)).telegram : await topicIdOf(projectId) !== undefined)) await setAutostart(projectId, true); // the server keeps it running
     } catch (e) {
-      const at: StepId = !steps.some((s) => s.id === 'container') ? 'container' : !steps.some((s) => s.id === 'import') ? 'import' : 'coordinator';
-      step({ id: at, status: 'failed', detail: errFix(e, 'container step failed'), later: LATER.container });
+      const at: StepId = !steps.some((s) => s.id === 'container') ? 'container' : 'coordinator';
+      step({ id: at, status: 'failed', detail: errFix(e, 'host runtime step failed'), later: LATER.container });
     }
   }
 
@@ -379,7 +426,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     attach, attachStart: `cd ${shellQuote(init.plan.repoPath)} && minions start`, pairing: telegramOn ? PAIRING_STEPS : [],
     nextSteps: [
       ready ? `Attach to the coordinator: ${cmds.inRepo('minions start')} (or the command below); detach with Ctrl-b d, it keeps running.`
-        : `Run ${cmds.inRepo('minions start')} to start the container and attach the coordinator.`,
+        : `Run ${cmds.inRepo('minions start')} to start the host runtime and attach the coordinator.`,
       ...(!login ? [] : hostRuntime ? ['The host runtime uses your existing Claude Code login on this Mac.']
         : ['First time only: log in to Claude inside the coordinator session with /login (your host login is not reused).']),
       ...(telegramOn ? PAIRING_STEPS : []),
@@ -405,13 +452,13 @@ async function publishStep(o: { interactive: boolean; io?: WizardIO; remoteUrl: 
       return { id: 'publish', status: 'failed', detail: `the host service could not be installed: ${errMsg(e, 'service install failed')}; ${what}`, later: `Rerun ${o.inRepo('minions setup')}, or run \`minions settings requests serve\` under a supervisor of your own.` };
     }
   };
-  if (!o.remoteUrl) return ensure(`no git remote (origin): publishing is unavailable; approved work stays local (fetch it with ${o.inRepo('minions pull')})`, undefined, 'Add a remote (`git remote add origin <url>`) and rerun setup.');
+  if (!o.remoteUrl) return ensure('no git remote (origin): publishing is unavailable; approved work stays local', undefined, 'Add a remote (`git remote add origin <url>`) and rerun setup.');
   if (ref) return ensure(`publisher bot ${ref.botId}; approved publishes go to ${o.remoteUrl}`, 'kept');
   if (!o.interactive) return ensure(`publishing not set up: approved work is not pushed to ${o.remoteUrl}`);
   const io = o.io!;
   io.info('  Optional: approved work is pushed to your git remote only after you tap OK in Telegram (a separate publisher bot asks).');
   if (!await yesNo(io, `Publish approved work to ${o.remoteUrl} after your OK in Telegram (a separate publisher bot asks you; nothing is pushed without a tap)?`, true)) {
-    return ensure(`publishing not set up; push by hand with ${o.inRepo('minions pull && git push')}`);
+    return ensure('publishing not set up; push by hand with `git push`');
   }
   try {
     const defaults = await loadDefaults();
@@ -430,26 +477,28 @@ async function publishStep(o: { interactive: boolean; io?: WizardIO; remoteUrl: 
   }
 }
 
-function importStep(r: ImportResult, status: StepStatus): SetupStep {
-  return { id: 'import', status, detail: `${r.baseBranch} @ ${r.commit.slice(0, 12)}`, ...(r.warnings.length ? { lines: r.warnings.map((w) => `warning: ${w}`) } : {}) };
-}
-
-function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string): SetupResult {
+function dryRunResult(init: InitResult, steps: SetupStep[], refs: CredentialsJson, rerun: boolean, localPath: string, topic: boolean, stops: string[]): SetupResult {
+  if (stops.length) { // the real run ends here, before anything is written: no later step is planned
+    return {
+      dryRun: true, projectId: init.plan.projectId, rerun, init, steps: [{ id: 'init', status: 'planned', detail: 'setup would stop here; nothing would be written', lines: stops }],
+      localConfig: { path: localPath, changed: [] }, ready: false, attach: null, pairing: [],
+      nextSteps: [`Setup would stop: ${stops.join(' ')}`, 'Fix this first, then rerun with --dry-run to check again.'],
+    };
+  }
   const would = (id: StepId, detail: string) => steps.push({ id, status: 'planned', detail });
   // The host runtime (as the real run, runSetup): no Telegram step, no Codex question, no container; the coordinator runs in the terminal.
   if (init.plan.runtime === 'host') {
-    steps.push({ id: 'telegram', status: 'skipped', detail: 'the host runtime has no Telegram; the coordinator runs in the terminal' });
+    if (topic) would('telegram', 'would create the project\'s Telegram topic');
+    else steps.push({ id: 'telegram', status: 'skipped', detail: 'setup asks for no bot token; without a stored one the coordinator runs in the terminal' });
     would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
     would('harness', 'would keep every worker on Claude Code (the host runtime has no process harnesses)');
-    would('container', 'would prepare the host runtime (no Docker; agents run as your macOS user)');
-    would('import', 'would clone committed history of the base branch into the host runtime workspace unless already there');
+    would('container', 'would prepare the host runtime (agents run as your macOS user, in worktrees of this repository)');
     would('coordinator', 'would set up the coordinator; it starts in the terminal when you attach with `minions start`');
   } else {
-    would('telegram', refs.telegram ? `bot ${refs.telegram.botId} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
+    would('telegram', refs.telegram ? `${botLabel(refs.telegram.botId)} stored: would offer keep/change/disable` : 'would ask "Set up Telegram?" (default no); bot token entered without echo');
     would('publish', 'would install or keep the host service current (also without a git remote; publishing stays off until a publisher bot is stored), and with a git remote offer Telegram-approved publishing');
     would('harness', 'would ask "Which agent should do the work?" (default Claude Code; OpenAI Codex: OpenAI API key without echo, model, and in this version the read-only codex-reviewer stage after the Claude reviewer)');
     would('container', 'would build the image if needed and start the container (idempotent)');
-    would('import', 'would import committed history of the base branch unless already imported');
     would('coordinator', 'would launch the coordinator detached and print how to attach and pair');
   }
   return {

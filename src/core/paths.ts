@@ -84,15 +84,14 @@ export function projectPaths(projectId: string) {
     /** Non-secret record of the last key refresh (time, redacted error). */
     authStateJson: join(dir, 'auth-state.json'),
     logsDir: join(dir, 'logs'),
-    /** Host runtime (no Docker) only: the agents' own clone, state, and PATH shims. */
+    /** Host runtime (no Docker) only: the agents' workspace, state, and PATH shims. */
     hostDir: join(dir, 'host'),
   };
 }
 
 /**
  * Host runtime layout (`runtime: "host"` in project.json). The agents never work in the user's
- * checkout: they get a separate clone under <project>/host/workspace, seeded from a Git bundle of the
- * base branch exactly like the container workspace.
+ * checkout: they get worktrees of its repository under <project>/host/workspace.
  */
 export function hostRuntimePaths(projectId: string) {
   const root = join(projectDir(projectId), 'host');
@@ -104,8 +103,8 @@ export function hostRuntimePaths(projectId: string) {
     /** Tool caches (npm, XDG, corepack, pip, ...) of the agents: inside the state dir, never ~/.npm or ~/.cache. */
     cache: join(root, 'state', 'cache'),
     /**
-     * Bundle transfer dirs owned by the host CLI (not agent-writable: the sandbox may write only the
-     * workspace and state): bundles are never copied through a path an agent could swap for a symlink.
+     * State backup transfer dirs owned by the host CLI (not agent-writable: the sandbox may write only the
+     * workspace and state): backups are never copied through a path an agent could swap for a symlink.
      */
     transfer: join(root, 'transfer'),
     import: join(root, 'transfer', 'import'),
@@ -115,6 +114,8 @@ export function hostRuntimePaths(projectId: string) {
     /** PATH shim: `minions` (pins the runtime environment). */
     bin: join(root, 'bin'),
     minionsShim: join(root, 'bin', 'minions'),
+    /** Checkout project: core.hooksPath of the agents' git; empty and read-only, so the owner's hooks never run. */
+    gitHooks: join(root, 'git-hooks'),
     /**
      * Dedicated tmux server socket name (`tmux -L`), so the user's own tmux server is never touched.
      * tmux keeps it in its private per-user directory (/tmp/tmux-<uid>, 0700, ownership-checked);

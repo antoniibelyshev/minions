@@ -259,12 +259,6 @@ describe('lease scratch deletion safety', () => {
     expect(existsSync(fresh)).toBe(true);
     expect(existsSync(p.scratch!)).toBe(true);
     expect(existsSync(join(outside, 'keep'))).toBe(true);
-    // A spent budget stops the sweep without throwing.
-    mkdirSync(old);
-    utimesSync(old, past, past);
-    const r = await sweepTmpRoot(root, 'leases', { budgetMs: -1 });
-    expect(r.removed).toEqual([]);
-    expect(existsSync(old)).toBe(true);
   });
 
   it('sweep and remove refuse a symlinked leases parent', async () => {

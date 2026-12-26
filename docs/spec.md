@@ -1,5 +1,7 @@
 > **Naming note (19 October 2026):** The product, npm package, and CLI executable are named **minions** (originally drafted as "Agent Squad" / `agent-squad`). Read `agent-squad`, `AgentSquad`, and `.agent-squad/` below as `minions`, `Minions`, and `.minions/`. Namespaced prefixes such as `squad-*` skills/workers and `squad:*` labels are to be renamed consistently at implementation time.
 >
+> **Runtime note (29 November 2026):** The Docker execution boundary of this specification was superseded by the owner's decision to keep only the host runtime ([design/host-only-runtime.md](design/host-only-runtime.md), approved 2026-11-16). Sections 1, 2, 3 and 3A and the "Host runtime boundary" acceptance scenarios below are restated for it. Where other sections still mention the container, its image, mounts, named volumes, Compose or companion containers, read them as the host runtime: the agents' own worktrees and state under `<MINIONS_HOME>/projects/<id>/host/`, the Claude Code sandbox, and host-side configuration the agents cannot write. The [guide](guide.md#the-runtime) and [Security model](guide.md#security-model) describe the result.
+>
 > The GitHub label list in section 8 was garbled in the source text (it lost the label suffixes); the lifecycle label set must be defined during implementation, e.g. one `squad:<state>` label per active lifecycle state plus `squad:ready`.
 
 # Agent Squad — Version 1 implementation specification
@@ -28,25 +30,24 @@ This specification is intended as the implementation brief for a coding agent. I
 
 ## Version 1 boundaries
 
-Support macOS on Apple Silicon and Intel with a user-installed Docker Desktop and Docker Compose v2, containerized Linux development environments, Git repositories, Claude Code as the agent runtime, GitHub PR delivery, and terminal or Telegram communication.
+Support macOS on Apple Silicon and Intel with user-installed tmux, Claude Code, Backlog.md and Git, Git repositories, Claude Code as the agent runtime, GitHub PR delivery, and terminal or Telegram communication.
 
 External work tickets may be linked by URL and manually imported as execution tasks. GitHub-filtered intake is supported. Native Jira, Linear, and other enterprise tracker connectors are extension points, not version 1 requirements.
 
 Deployment automation is disabled by default and outside version 1. Existing deployment instructions may be recorded, but no deploy adapter is required.
 
-All model-controlled execution runs inside a per-project Docker container while the laptop is awake. A thin trusted macOS CLI manages installation, container lifecycle, narrowly scoped credential provisioning, and explicit import/export. Automatic reboot recovery, cloud hosting, a dashboard, separate containers per worker, and experimental Claude Code agent teams are outside version 1. Container isolation protects the host boundary; workers within one project container share its filesystem and permissions.
+All model-controlled execution runs in a per-project host runtime while the laptop is awake: the agents' own worktrees of the repository and their own state, in a dedicated tmux server, with the Claude Code sandbox around their shell commands. The trusted macOS CLI manages installation, the runtime lifecycle, narrowly scoped credential provisioning, and explicit import/export. Automatic reboot recovery, cloud hosting, a dashboard, and experimental Claude Code agent teams are outside version 1. The agents run as the user: the sandbox and permission deny rules fence them, not a separate machine, and workers within one project share its runtime.
 
 A private/local delivery mode must work without GitHub write credentials. Automatic merging is a conditional capability, not a prerequisite for using the package.
 
 # 2 Implementation foundation
 
-Use TypeScript, Node.js 22 or later, npm-compatible distribution, Docker Compose v2, and a CLI executable named agent-squad. The initial package name is agent-squad; registry-name availability does not block implementation. A local npm tarball is a supported install artifact.
+Use TypeScript, Node.js 22 or later, npm-compatible distribution, and a CLI executable named agent-squad. The initial package name is agent-squad; registry-name availability does not block implementation. A local npm tarball is a supported install artifact.
 
 Use a small command parser, a schema-validation library, standard subprocess APIs, and minimal dependencies. Package and lock dependencies normally. Do not install project dependencies globally or change shell startup files during initialization.
 
 Distribute:
 
-- A multi-architecture runtime Dockerfile, Compose template, and a documented project-image extension mechanism.
 - Claude Code plugin templates with namespaced skills and worker definitions.
 - A CLI for installation, configuration, backlog operations, policy checks, GitHub operations, and recovery.
 - JSON Schema for configuration.
@@ -59,13 +60,13 @@ Runtime integrations must be capability-tested against the installed tools. Pin 
 
 # 3 Runtime architecture
 
-The main Claude Code session runs inside the project container and is the coordinator. It loads a project-specific Agent Squad plugin and appended coordinator instructions, while retaining normal Claude Code behavior and existing project instructions.
+The main Claude Code session runs in the project's host runtime and is the coordinator. It loads a project-specific Agent Squad plugin and appended coordinator instructions, while retaining normal Claude Code behavior and existing project instructions.
 
 The coordinator uses native custom subagents for engineer, tester, and reviewer work. All workers report to the coordinator. Workers do not contact the user or delegate additional workers.
 
 The CLI provides deterministic operations: listing ready tasks, validating transitions, claiming work, recording results, checking policy, locating worktrees, posting reviews, and requesting merges. The model decides priorities, task splits, implementation strategy, and when to escalate.
 
-Use normal Claude Code session/plugin mechanisms inside Docker. The host launcher attaches a terminal to the containerized coordinator and uses a container-internal tmux session for persistent attachment. It must not automate terminal keystrokes or scrape a terminal UI as a protocol.
+Use normal Claude Code session/plugin mechanisms. The launcher attaches a terminal to the coordinator, which runs in a dedicated tmux server per project for persistent attachment. It must not automate terminal keystrokes or scrape a terminal UI as a protocol.
 
 Generated skills instruct the coordinator to use the CLI's machine-readable interface for durable operations. A skill is not a scheduler: ready work continues through coordinator turns and worker-completion events. The coordinator may idle when the queue is exhausted, paused, blocked, or awaiting input.
 
@@ -75,71 +76,37 @@ Version 1 synchronizes external intake on startup and explicit sync requests. Ba
 
 Terminal mode must remain usable if Telegram setup or its preview feature is unavailable.
 
-# 3A Docker execution boundary
+# 3A Host execution boundary
 
-Docker execution is mandatory. The installer must not offer a host-execution fallback when Docker is unavailable.
+Every project runs in the host runtime. A project created for the removed Docker runtime is refused with the migration steps; nothing falls back silently or converts automatically.
 
 ## Topology
 
-Use one runtime container per project. It contains the coordinator, native subagents, Git worktrees, backlog adapter operations, project dependency installation, development servers, and test/browser processes. A native subagent is a process/context inside this container, not a separate Docker container.
+One runtime per project: the coordinator, native subagents, Git worktrees, backlog adapter operations, project dependency installation, development servers, and test processes. It lives under `<MINIONS_HOME>/projects/<id>/host/` (0700): a workspace with Git worktrees of the user's repository, and a state dir with the runtime database, private backlog and notes. A generated `minions` shim pins the runtime paths and an allowlisted environment.
 
-A trusted host CLI owns Docker lifecycle and configuration. Agents never receive access to the Docker daemon, its socket, a remote Docker endpoint, an SSH agent, the host home directory, host Claude configuration, or general host command execution.
+## Sandbox baseline
 
-Do not implement Docker-in-Docker. Projects requiring additional services can use explicitly configured companion containers on a project network, provisioned by the host CLI. Agents cannot create arbitrary containers or replace the Compose configuration at runtime.
-
-## Container baseline
-
-- Run the coordinator and workers as an unprivileged non-root user.
-- No privileged mode, host networking, host PID namespace, host devices, or Docker socket mounts.
-- Drop Linux capabilities; enable no-new-privileges and retain the runtime's default seccomp protection.
-- Read-only root filesystem with explicit writable project/state/cache volumes and a temporary /tmp.
-- Default limits: 4 CPUs, 6144 MiB RAM, and 512 processes per project. Report host capacity and let the user adjust these through host configuration.
-- No automatically exposed ports. Approved application previews bind only to 127.0.0.1 on macOS.
-- Mount generated plugin/policy artifacts read-only when possible. User-approved container/image changes take effect on controlled recreation.
-- Pin base image and tool versions in the package release. Provide both arm64 and amd64 builds.
-- Do not install arbitrary dependencies as root at runtime. Add system packages through a reviewed image build; install application dependencies into writable project/cache paths as the runtime user.
-
-Do not auto-build an existing repository Dockerfile during read-only discovery. Image builds execute code. Show an image-extension plan first, and never pass runtime secrets into the build context or image layers.
+- Claude Code runs without the user's own settings, hooks, plugins or MCP servers (`--setting-sources=`, `--strict-mcp-config`); only minions' settings, its plugin and managed settings apply.
+- The Claude Code sandbox is on by default: Bash writes only to the workspace and state, reads outside the working dirs are blocked, credential and browser locations are denied, network goes to an allowlist of domains. Turning it off is a host-only, loosening setting.
+- Per-lease read fences keep workers out of each other's lease files and the secrets dir; secret values are masked before they are stored or sent.
+- Read/Edit/Write tools, the minions hooks and anything approved at a prompt run outside the sandbox and follow permission deny rules only.
+- There are no CPU, memory or process limits; `execution.maxActiveTasks` is the only cap.
 
 ## Repository access
 
-The default workspace is a project-scoped named Docker volume populated by a fresh Git clone. No live host repository bind mount is used. Dirty or unpushed host changes are not imported implicitly.
-
-For a repository without a usable remote, the host CLI can explicitly stage a selected tracked snapshot or Git bundle into a disposable import directory, validate its contents and sensitive-file policy, then copy it into the container workspace. Preserve provenance and report which commit and files were imported.
-
-A snapshot is not a filter for already-committed secrets. Warn on detected tracked secret files, never copy ignored/untracked .env files by default, and do not promise complete secret detection.
-
-Shared Agent Squad files edited in the container are committed to the container clone and delivered through Git. Private state stays in the project's named volumes. Exporting a patch or configuration onto the host is a separate explicit host command that previews paths and refuses destructive overwrites.
-
-Do not expose the host's .git directory or Git common-directory pointer to worktrees inside Docker. Clone first and create all worker worktrees inside the container clone. Fresh clones must use authenticated remotes through the injected project credentials; do not copy host credential helpers into the runtime.
+The agents never work in the user's checkout, and uncommitted changes there never reach them. The agents work in worktrees of the user's repository, so delivered branches (`agent/*`) and the integrated base (`minions/<base>`) are already there. minions' own git calls there run with a neutralized config (no hooks, filters, askpass or ssh commands).
 
 ## Credentials and authentication
 
-Authenticate Claude inside the container, persisting only that project's Claude state in a dedicated named volume. The installer must test supported interactive login or API-key provisioning; host login state is not assumed to transfer.
-
-Provision only explicitly selected GitHub, model-provider, and Telegram credentials. Mount exact secret files read-only; secret mounting limits distribution but does not make the bytes inaccessible to a shell-capable agent that can read the mount.
-
-Keep long-lived App signing keys on the host and inject short-lived GitHub tokens. Use a small trusted host credential-refresh process with fixed configured operations, no arbitrary command interface, and no Docker access from inside.
-
-Do not imply strong credential separation between engineer and reviewer in this single-container version. Distinct GitHub identities provide correct review attribution; they do not make a compromised worker unable to reach every in-container credential. Strong per-worker isolation is a future extension.
+Claude uses the user's existing Claude Code login, or a host-provisioned key in a 0600 file read through `apiKeyHelper`. Tokens are kept in minions' 0600 file store (the sandbox denies it), never in arguments or logs. Approvals are signed on the host with a key the agents cannot read. Workers share one runtime: distinct identities give attribution, not separation.
 
 ## Networking
 
-Default outbound internet is permitted so Claude, Telegram, GitHub, and dependency downloads work. Do not claim a normal Docker network enforces a domain allowlist or blocks the host/LAN.
-
-The default threat boundary is reduced host filesystem and process access, not protection against network exfiltration or remote actions authorized by injected tokens. A restricted-egress mode may be added later only with actual enforceable proxy/firewall controls and tests.
-
-Companion database services use a project-local network and no host port by default. Access to company VPN/internal services must be verified inside Docker and explicitly documented; never bypass organization restrictions to make it work.
+The sandbox allows the npm registry and configured domains; other hosts prompt. An allowed domain can still be abused, and there is no offline mode. Do not claim more.
 
 ## Persistence, recovery, and host controls
 
-Persist repository, runtime SQLite state, private backlog, notes, and Claude sessions in named volumes. Container recreation must preserve these; uninstall must retain volumes unless the user explicitly requests data deletion.
-
-Host control configuration is not writable by the runtime container. Claude can change ordinary workflow configuration in its project state, but changes to mounts, image, resources, published ports, or credential grants produce a host-side change plan for the user's launcher to apply. No reinstall is needed.
-
-A Docker Compose restart does not recreate a lost interactive Claude context automatically. On start/recover, reconcile sessions, branches, task leases, and external actions, then attach or launch the appropriate coordinator.
-
-No silent restart into host execution is allowed. Native macOS/iOS app builds requiring Xcode are unsupported inside the Linux runtime and must be reported as an environment limitation.
+The clone, state and Claude sessions survive `minions down`, restarts and upgrades; uninstall keeps them unless the user asks for data deletion. Host control configuration (`project.json`, `config.local.json`, credentials) is not writable by the agents. On start/recover, reconcile sessions, branches, task leases, and external actions, then attach or launch the appropriate coordinator. Linux is not supported until a Linux host runtime exists.
 
 # 4 Starting profiles
 
@@ -770,20 +737,17 @@ Implement unit and integration tests for behavior, not just prompt snapshots.
 - Dependency cycles and source-edit conflicts are detected.
 - Migration preserves links and can resume after partial failure.
 
-## Docker boundary
+## Host runtime boundary
 
-- Initialization fails clearly when Docker is unavailable; no agent/project command runs on the host as fallback.
-- All coordinator, worker, dependency installation, build, test, and browser commands execute inside the container.
-- Inspect the created container: non-root user, no privileged mode, no daemon socket, no host networking/PID namespace, expected caps and limits.
-- Host home, SSH agent, host Claude credentials, and unrelated project paths are inaccessible.
-- Repository clone and private data survive container recreation.
+- A project created for the removed Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps; no project silently changes runtime.
+- The agents' clone and state are separate from the user's checkout; the checkout is never modified by an agent.
+- With the sandbox on, worker Bash cannot read the user's home (outside the allowed dirs), credentials, other workers' lease files or the secrets dir, and cannot write outside the workspace and state.
+- Host control configuration and credentials are not writable by the agents.
 - A test secret in a host ignored .env file is absent from the runtime by default.
 - Explicit imports preserve the selected commit and exclude unrequested host files.
-- Runtime cannot modify host launch configuration or obtain Docker control.
-- Only requested preview ports are published, bound to loopback.
-- Short-lived token expiry pauses affected actions rather than triggering a host credential dump.
-- Both Apple Silicon and Intel startup paths are tested.
-- Report that outbound internet and shared in-container credentials remain permitted; do not test or claim a nonexistent network or inter-worker isolation boundary.
+- Repository clone and private data survive `minions down`, restarts and upgrades.
+- `minions status` and `minions doctor` report isolation as off whenever the sandbox is off or commands bypass it.
+- Report that the agents run as the user, that allowed domains remain reachable, and that workers share one runtime; do not claim a container boundary.
 
 ## Execution
 

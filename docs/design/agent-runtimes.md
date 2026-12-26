@@ -1,5 +1,7 @@
 # Agent runtime adapters (Codex CLI, JetBrains Junie)
 
+> **Docker removed (2026-11-29):** the container parts of this design are gone; see [autonomy.md, Removed designs](autonomy.md#removed-designs).
+
 Status: design (task-14.1). No harness integration code exists yet; implementation is split into the child tasks at
 the end. Parent: task-14 (non-Claude harnesses). Builds on task-9 (`minions work brief|submit`) and task-33 (role
 registry, contract variants, workflows; [roles-and-workflows.md](roles-and-workflows.md)).
@@ -1179,6 +1181,32 @@ write access to the state dir (the state owned by a minions uid that only the CL
 `minions` calls must write the state, so the latter needs those calls to run unsandboxed (an `excludedCommands`
 entry), which the container runtime does not set up today.
 - **Not here:** a distinct outcome when the lease branch moves during a run (task-14.12).
+
+### The read-block hooks
+
+Task-302, task-315. With `permissions.blockReadsOutsideWorkingDirectories` (every sandboxed host session) Claude Code
+asks about a Bash command whose reads it cannot check, e.g. a path held in a variable or a relative path after `cd`.
+The code is `src/runtime/read-block.ts`; the file tools stay under the read block, which none of this changes.
+
+- **`minions hook permission-request`** (PermissionRequest, Bash, terminal session) answers Yes when the session has
+  `sandbox.enabled` true and `allowUnsandboxedCommands` false, and no command of the line matches a
+  `sandbox.excludedCommands` pattern. Owner decision (2026-12-25): the macOS sandbox is the boundary for Bash, and the
+  same command with a literal path does not ask. In any other case, or on any error, the prompt stays.
+  - The settings reach claude inline (`--settings`), so no file holds them. The generated hook command carries the
+    values (`--sandbox <json>`): always those the running session was started with. Managed settings are not seen;
+    an `excludedCommands` entry there would not be recognized.
+  - Deny rules hold: Claude Code evaluates deny, then ask, then allow, and a PermissionRequest hook "can't approve what
+    a deny rule refuses" (hooks reference, Claude Code 2.1.357). The hook also leaves a line that matches a Bash deny rule.
+  - The hook input has no reason, so **every** Bash prompt of a sandboxed command is answered, not only the read
+    block's: commands Claude Code cannot parse, critical-path removals (`rm -rf "$DIR"/*`; in auto mode Claude Code can
+    ignore the answer), paths under a Read or Edit deny rule, and the prompt that replaces the auto mode classifier after
+    repeated blocks. The sandbox still limits what they reach, but the workspace and the state dir are writable in it.
+    Prompts for a new network host never reach the hook, and an answer has no effect on a Monitor command.
+  - `minions status --dashboard` shows the prompts per day, answered and waiting (target: 0 waiting).
+- **`minions hook pre-read`** (PreToolUse, Bash) denies a relative path read after `cd` with a hint. Reviewed in
+  task-315 and **narrowed** to headless sessions and workers. There nobody can be asked, so Claude Code refuses the call
+  anyway and the hint tells the model what to write instead. In the terminal session the prompt is now answered, so the
+  deny would only cost a turn for a command the owner wants to run.
 
 ### Addendum: child task 4 implementation decisions (task-14.6)
 

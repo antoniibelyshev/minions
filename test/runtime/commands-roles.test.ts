@@ -1,45 +1,17 @@
 // CLI wiring of the role registry (task-33.2): `work claim|brief|submit --role` accept registered worker
 // roles only; project roles are claimable through the stage machine (task-33.4).
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../helpers.js';
-import { tmp } from './fixtures.js';
+import { cliState } from '../cli-state.js';
+import { runJson } from '../run-cli.js';
 
 const { register } = await import('../../src/runtime/commands.js');
 
-let root = '';
-beforeAll(() => {
-  root = tmp();
-  mkdirSync(join(root, 'state'), { recursive: true });
-  const roles = { researcher: { description: 'Researches.', promptText: 'Research.', contract: 'producer' } };
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ ...defaults('independent'), roles }));
-  process.env.MINIONS_RUNTIME = 'host';
-  process.env.MINIONS_STATE_DIR = join(root, 'state');
-  process.env.MINIONS_CONFIG = join(root, 'config.json');
-  process.env.MINIONS_WORKSPACE = join(root, 'workspace');
-});
+const { root } = cliState({ ...defaults(), roles: { researcher: { description: 'Researches.', promptText: 'Research.', contract: 'producer' } } });
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
-async function run(...args: string[]): Promise<{ ok: boolean; data?: unknown; error?: { code: string; message: string } }> {
-  const program = new Command();
-  program.exitOverride();
-  program.option('--json');
-  register(program);
-  const out: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process.stderr, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process, 'exit').mockImplementation(((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c }); }) as typeof process.exit);
-  try {
-    await program.parseAsync(['node', 'minions', ...args, '--json']);
-  } catch (e) {
-    if ((e as { exitCode?: number }).exitCode === undefined) throw e;
-  } finally {
-    vi.restoreAllMocks();
-  }
-  return JSON.parse(out.join('').trim().split('\n').pop()!);
-}
+const run = (...args: string[]) => runJson(register, args);
 
 describe('work claim|brief|submit --role (runtime)', () => {
   it('refuses roles the registry does not know, including the coordinator and prototype keys', async () => {

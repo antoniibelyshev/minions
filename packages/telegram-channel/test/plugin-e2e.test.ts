@@ -12,6 +12,7 @@ import type { TelegramUpdate } from '../src/bot-api.js';
 import type { ChannelProc } from '../src/channel/server.js';
 import { PLUGIN_NAME, runCli, type CliIo } from '../src/cli.js';
 import { resolveConfig } from '../src/config.js';
+import { mcpClient } from './mcp-client.js';
 
 const pkgDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const pluginDir = join(pkgDir, 'plugin');
@@ -64,26 +65,12 @@ async function until<T>(fn: () => T | undefined, what: string): Promise<T> {
 
 /** `telegram-channel serve` with a plain-claude env, and an MCP client on its stdio. */
 function serve(bot: ReturnType<typeof fakeBot>) {
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const lines: any[] = [];
-  let buf = '';
-  output.on('data', (d: Buffer) => {
-    buf += d.toString();
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); }
-  });
   const env = { HOME: dir, TELEGRAM_CHANNEL_STATE_DIR: dir };
-  const io: CliIo = { env, stdin: input, stdout: output, stderr: new PassThrough(), isTty: false, ask: async () => null, proc, fetch: bot.fetch };
-  const exit = runCli(['serve'], io);
-  let id = 0;
-  const request = async (method: string, params?: unknown) => {
-    const myId = ++id;
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: myId, method, ...(params ? { params } : {}) }) + '\n');
-    return until(() => lines.find((l) => l.id === myId), method);
-  };
-  const notifications = () => lines.filter((l) => l.method === 'notifications/claude/channel').map((l) => l.params);
-  return { request, notifications, close: async () => { input.end(); return exit; } };
+  const c = mcpClient((stdin, stdout) => {
+    const io: CliIo = { env, stdin, stdout, stderr: new PassThrough(), isTty: false, ask: async () => null, proc, fetch: bot.fetch };
+    return runCli(['serve'], io);
+  });
+  return { ...c, notifications: () => c.notifications().map((l) => l.params) };
 }
 
 describe('telegram-channel serve end to end (fake Bot API)', () => {
@@ -183,15 +170,6 @@ describe('the plugin files', () => {
       expect(skill).toMatch(topic);
     }
     expect(skill).not.toMatch(/minions|backlog|\btasks?\b|outbox|digest|coordinator/i);
-  });
-
-  it('the README documents the launch command, the development-channels flag and its warning', () => {
-    const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8');
-    expect(readme).toContain('--dangerously-load-development-channels plugin:telegram-channel@inline');
-    expect(readme).toContain('claude --plugin-dir <repo>/packages/telegram-channel/plugin');
-    expect(readme).toContain('WARNING: Loading development channels');
-    expect(readme).toMatch(/at every start/);
-    expect(readme).toMatch(/Claude Code 2\.1\.311/);
   });
 });
 

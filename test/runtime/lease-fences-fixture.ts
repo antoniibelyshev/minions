@@ -45,6 +45,7 @@ export async function leaseCommand(l: FenceLayout, leaseId: string, o: { sandbox
     pluginDir: async () => join(l.projectDir, 'plugin'), claudeBin: '/usr/bin/true',
   });
   const settings = JSON.parse(cmd.argv[cmd.argv.indexOf('--settings') + 1]!) as {
+    permissions: { deny: string[] };
     sandbox?: { filesystem: { denyRead: string[]; allowRead: string[]; allowWrite: string[]; denyWrite: string[] }; network: Record<string, unknown> };
   };
   return { cmd, settings, worktree, scratchDir, configDir: join(l.state, 'run', 'dispatch', 'config', leaseId) };

@@ -5,6 +5,7 @@
 // - Values: <secrets dir>/env/<NAME> (the host-provisioned secrets dir: /opt/minions/secrets in the container,
 //   MINIONS_SECRETS_DIR in the host runtime, where the sandbox denies reading it).
 // - Manifest (no values): secrets.json next to the runtime config, readable by the coordinator, written by the host.
+import { parseHubCredential } from '../telegram/hub-client.js';
 import { readFileSync } from 'node:fs';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -91,6 +92,8 @@ export async function knownSecretValues(paths: SecretFilePaths): Promise<string[
   for (const f of [paths.apiKeyFile, paths.telegramTokenFile, paths.claudeHeadlessTokenFile]) {
     const v = f ? await secretFileValue(f) : null;
     if (v !== null) out.add(v);
+    const hub = v === null ? null : parseHubCredential(v);
+    if (hub) out.add(hub.key); // stored as key:port
   }
   return [...out];
 }

@@ -21,7 +21,8 @@ import { SECRET_FILE_MODE, prepareSecretsDir } from './secrets-access.js';
 import { redact } from '../core/output.js';
 import { CLAUDE_HEADLESS_TOKEN_FILE, credentialStoreDir, credentialStoreFile, defaultsPath, projectPaths, publisherPaths } from '../core/paths.js';
 import { BOTFATHER_URL, checkTelegramTokenFormat } from '../../packages/telegram-channel/src/index.js';
-import { loadRegistry } from './registry.js';
+import { botLabel, checkTelegramCredential } from '../telegram/hub-client.js';
+import { clearTopic, loadRegistry, topicIdOf } from './registry.js';
 
 export { BOTFATHER_URL, checkTelegramTokenFormat };
 import type { Runner } from '../core/exec.js';
@@ -146,7 +147,7 @@ export interface CredentialKind extends StoreKind {
 
 export const TELEGRAM_CREDENTIAL: CredentialKind = {
   name: 'telegram', label: 'Telegram bot token', keychainService: 'minions.telegram', keychainLabel: 'minions-telegram-bot-token',
-  fileName: 'telegram-bot-token', check: (raw) => checkTelegramTokenFormat(raw).token, command: 'minions auth telegram',
+  fileName: 'telegram-bot-token', check: (raw) => checkTelegramCredential(raw).token, command: 'minions auth telegram',
 };
 /** OpenAI API key for the Codex process harness (agent-runtimes D5); the runner reads the `codex-api-key` file. */
 export const CODEX_CREDENTIAL: CredentialKind = {
@@ -175,7 +176,7 @@ export const PUBLISHER_ACCOUNT = 'publisher';
  */
 export const PUBLISHER_CREDENTIAL: StoreKind = {
   label: 'publisher bot token', keychainService: 'minions.publisher', keychainLabel: 'minions-publisher-bot-token',
-  fileName: 'publisher-bot-token', check: (raw) => checkTelegramTokenFormat(raw).token, command: 'minions auth publisher',
+  fileName: 'publisher-bot-token', check: (raw) => checkTelegramCredential(raw).token, command: 'minions auth publisher',
 };
 // ---------------------------------------------------------------- storage backends
 
@@ -425,8 +426,8 @@ export const CredentialsJsonSchema = z.object({
   telegram: z.object({
     backend: z.enum(BACKENDS),
     ref: z.string().min(1),
-    /** Non-secret numeric bot id (token prefix): detects one bot shared by two projects. */
-    botId: z.string().regex(/^\d{6,12}$/),
+    /** Non-secret numeric bot id (token prefix), or `hub:<hash>` for a telegram-hub key: detects one bot (or hub project) used by two projects. */
+    botId: z.string().regex(/^(\d{6,12}|hub:[0-9a-f]{8})$/),
     updatedAt: z.string(),
   }).strict().optional(),
   codex: z.object({
@@ -532,13 +533,14 @@ export async function projectsUsingBot(botId: string, exceptProjectId?: string):
   return out.sort();
 }
 
-const oneBotWarning = (ids: string[]) =>
+const oneBotWarning = (ids: string[], botId: string) => botId.startsWith('hub:')
+  ? `This telegram-hub project is already used by project(s) ${ids.join(', ')}; only one coordinator can read it at a time.` :
   `This bot is already provisioned for project(s) ${ids.join(', ')}. Only one coordinator can poll a bot at a time; use a separate bot (BotFather /newbot) for each project you run simultaneously.`;
 
 /** Validates, optionally verifies with getMe (an invalid token is not stored), stores, and records the non-secret bot id. */
 export async function provisionTelegramToken(opts: TelegramProvisionOptions): Promise<TelegramProvisionResult> {
   const runner = opts.runner ?? run;
-  const { token, botId } = checkTelegramTokenFormat(opts.token);
+  const { token, botId } = checkTelegramCredential(opts.token);
   assertOutsideRepo(opts.projectId, opts.repoPath);
   // The publisher's bot must never become a coordinator bot: a coordinator's token is readable in its runtime.
   if ((await loadPublisherCredentialRef().catch(() => null))?.botId === botId) {
@@ -546,7 +548,7 @@ export async function provisionTelegramToken(opts: TelegramProvisionOptions): Pr
   }
   const warnings: string[] = [];
   let verification: Verification | null = null;
-  if (opts.verify) {
+  if (opts.verify && !botId.startsWith('hub:')) { // connectHubProject has already talked to the hub
     verification = await verifyTelegramToken(token, { fetch: opts.fetch });
     if (verification.status === 'invalid') {
       throw new MinionsError('AUTH_REQUIRED', `Telegram bot token not stored: ${verification.detail}.`, `Copy the token again from ${BOTFATHER_URL} (/mybots -> API Token).`);
@@ -554,10 +556,11 @@ export async function provisionTelegramToken(opts: TelegramProvisionOptions): Pr
     if (verification.status === 'unverified') warnings.push(`Token stored without verification: ${verification.detail}.`);
   }
   const sharedWith = await projectsUsingBot(botId, opts.projectId);
-  if (sharedWith.length) warnings.push(oneBotWarning(sharedWith));
+  if (sharedWith.length) warnings.push(oneBotWarning(sharedWith, botId));
   const { backend, ref } = await storeToken(opts, TELEGRAM_CREDENTIAL, token, runner);
   const refs = await loadCredentialRefs(opts.projectId);
   await saveCredentialRefs(opts.projectId, { ...refs, telegram: { backend, ref, botId, updatedAt: new Date().toISOString() } });
+  if (botId.startsWith('hub:')) await clearTopic(opts.projectId); // a topic in the group would win over the key
   return { projectId: opts.projectId, backend, ref, botId, verification, sharedWith, warnings };
 }
 
@@ -677,10 +680,11 @@ export async function materializeSecrets(projectId: string, runner: Runner = run
   await prepareSecretsDir(projectPaths(projectId).secretsDir);
   const out = { telegram: false, codex: false, claude: false } as Materialized;
   let failure: unknown;
+  const topic = await topicIdOf(projectId) !== undefined; // the server holds the bot: no token copy, also when one is still stored
   for (const kind of CREDENTIAL_KINDS) {
     const file = secretFile(projectId, kind);
     let token: string | null;
-    try { token = await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
+    try { token = topic && kind === TELEGRAM_CREDENTIAL ? null : await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
     if (!token) { await rm(file, { force: true }); continue; }
     await atomicWrite(file, token + '\n', { mode: SECRET_FILE_MODE });
     out[kind.name] = true;
@@ -704,10 +708,16 @@ async function fileModeProblem(kind: StoreKind, projectId: string): Promise<stri
   return mode & 0o077 ? `token file mode is ${mode.toString(8)} (expected 600)` : null;
 }
 
-export interface TelegramCredentialStatus extends CredentialStatus { botId?: string; sharedWith?: string[] }
+export interface TelegramCredentialStatus extends CredentialStatus { botId?: string; sharedWith?: string[]; hint?: string }
 
 /** Telegram bot token: presence, format, file mode, and one-bot-per-project. No network call; never includes the token. */
 export async function telegramCredentialStatus(projectId: string, opts: { runner?: Runner } = {}): Promise<TelegramCredentialStatus> {
+  const topic = await topicIdOf(projectId) !== undefined;
+  if (topic && await publisherOnHub()) {
+    return { state: 'invalid', detail: 'the project still uses a topic of the Telegram group, but the minions server is on telegram-hub and does not serve it',
+      hint: 'Run `minions auth telegram --hub` in this repository, then `minions down && minions start`.' };
+  }
+  if (topic) return { state: 'ok', detail: "not needed: the project's topic goes through the minions server" };
   const runner = opts.runner ?? run;
   let refs: CredentialsJson;
   try { refs = await loadCredentialRefs(projectId); } catch (e) {
@@ -723,15 +733,15 @@ export async function telegramCredentialStatus(projectId: string, opts: { runner
   const where = shortWhere(ref.backend);
   const problems: string[] = [];
   try {
-    if (checkTelegramTokenFormat(token).botId !== ref.botId) problems.push('stored token does not match the recorded bot id');
+    if (checkTelegramCredential(token).botId !== ref.botId) problems.push('stored token does not match the recorded bot id');
   } catch { problems.push('stored value is not a Telegram bot token'); }
   if (ref.backend === 'file') {
     const p = await fileModeProblem(TELEGRAM_CREDENTIAL, projectId);
     if (p) problems.push(p);
   }
   const sharedWith = await projectsUsingBot(ref.botId, projectId);
-  if (problems.length) return { state: 'invalid', backend: ref.backend, botId: ref.botId, sharedWith, detail: `bot ${ref.botId}; stored in ${where}; ${problems.join('; ')}` };
-  return { state: 'ok', backend: ref.backend, botId: ref.botId, sharedWith, detail: `bot ${ref.botId}; stored in ${where}` };
+  if (problems.length) return { state: 'invalid', backend: ref.backend, botId: ref.botId, sharedWith, detail: `${botLabel(ref.botId)}; stored in ${where}; ${problems.join('; ')}` };
+  return { state: 'ok', backend: ref.backend, botId: ref.botId, sharedWith, detail: `${botLabel(ref.botId)}; stored in ${where}` };
 }
 
 /** True when any materialized secret copy exists on the host. */
@@ -762,7 +772,8 @@ export const PublisherCredentialRefSchema = z.object({
   version: z.literal(1),
   backend: z.enum(BACKENDS),
   ref: z.string().min(1),
-  botId: z.string().regex(/^\d{6,12}$/),
+  /** The bot's id, or `hub:<hash>` when the server is a project of telegram-hub (server-hub.ts). */
+  botId: z.string().regex(/^(?:\d{6,12}|hub:[0-9a-f]{8})$/),
   updatedAt: z.string(),
 }).strict();
 export type PublisherCredentialRef = z.infer<typeof PublisherCredentialRefSchema>;
@@ -771,6 +782,9 @@ export type PublisherCredentialRef = z.infer<typeof PublisherCredentialRefSchema
 export async function loadPublisherCredentialRef(): Promise<PublisherCredentialRef | null> {
   return (await readJsonIfExists(publisherPaths().credentialJson, PublisherCredentialRefSchema)) ?? null;
 }
+
+/** The minions server talks through telegram-hub, not through a bot and group of its own. */
+export const publisherOnHub = async (): Promise<boolean> => !!(await loadPublisherCredentialRef().catch(() => null))?.botId.startsWith('hub:');
 
 async function savePublisherCredentialRef(ref: PublisherCredentialRef): Promise<void> {
   await privateDir(publisherPaths().dir);
@@ -793,7 +807,7 @@ export interface PublisherProvisionResult { backend: Backend; ref: string; botId
  */
 export async function provisionPublisherToken(opts: PublisherProvisionOptions): Promise<PublisherProvisionResult> {
   const runner = opts.runner ?? run;
-  const { token, botId } = checkTelegramTokenFormat(opts.token);
+  const { token, botId } = checkTelegramCredential(opts.token);
   const coordinators = await projectsUsingBot(botId);
   if (coordinators.length) {
     throw new MinionsError('CONFLICT', `Bot ${botId} is the coordinator bot of project(s) ${coordinators.join(', ')}; the publisher needs a bot of its own.`,
@@ -801,7 +815,7 @@ export async function provisionPublisherToken(opts: PublisherProvisionOptions): 
   }
   const warnings: string[] = [];
   let verification: Verification | null = null;
-  if (opts.verify) {
+  if (opts.verify && !botId.startsWith('hub:')) {
     verification = await verifyTelegramToken(token, { fetch: opts.fetch });
     if (verification.status === 'invalid') {
       throw new MinionsError('AUTH_REQUIRED', `Publisher bot token not stored: ${verification.detail}.`, `Copy the token again from ${BOTFATHER_URL} (/mybots -> API Token).`);
@@ -823,7 +837,7 @@ export async function readPublisherToken(runner: Runner = run): Promise<{ token:
   if (!ref) return null;
   const token = await storeFor(ref.backend, runner, PUBLISHER_CREDENTIAL).get(PUBLISHER_ACCOUNT);
   if (!token) return null;
-  if (checkTelegramTokenFormat(token).botId !== ref.botId) {
+  if (checkTelegramCredential(token).botId !== ref.botId) {
     throw new MinionsError('INVALID_CONFIG', `The stored publisher bot token does not match the recorded bot ${ref.botId}.`, `Store it again with \`${PUBLISHER_CREDENTIAL.command}\`.`);
   }
   return { token, botId: ref.botId };

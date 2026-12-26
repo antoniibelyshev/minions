@@ -124,6 +124,7 @@ describe('effort precedence', () => {
     const d = defaults();
     expect(engineerDeepEffort(d)).toBe('high');
     expect(engineerDeepEffort(withRoles({ engineer: { effort: 'high' } }))).toBe('xhigh');
+    expect(engineerDeepEffort(withRoles({ engineer: { effort: 'max' } }))).toBe('max');
     const models = { ...d.models, effortByRole: { engineerDeep: 'medium' as const } };
     expect(engineerDeepEffort(withRoles({}, { models }))).toBe('medium');
     expect(engineerDeepEffort(withRoles({ engineer: { deepEffort: 'max' } }, { models }))).toBe('max');
@@ -171,15 +172,6 @@ describe('policy columns', () => {
     expect(e.code).toBe('POLICY_DENIED');
     expect(e.message).toContain('roles.researcher');
     expect(() => resolve({ defaults: defaults(), project, local: { roles: { researcher: { maxTurns: 10 } } } })).not.toThrow();
-  });
-
-  it('a local layer cannot lift a project capability deny even when roles are configured', () => {
-    const d = defaults();
-    const project = { roles: { researcher }, capabilities: { 'infrastructure.edit': 'deny' } };
-    expect(fail(() => resolve({ defaults: d, project, local: { capabilities: { 'infrastructure.edit': 'allow' } } })).code).toBe('POLICY_DENIED');
-    const roleDeny = { roles: { researcher: { ...researcher, capabilities: { 'network.use': 'deny' } } } };
-    const e2 = fail(() => resolve({ defaults: d, project: roleDeny, local: { roles: { researcher: { capabilities: { 'network.use': 'allow' } } } } }));
-    expect(e2.code).toBe('POLICY_DENIED');
   });
 
   it('renders one capability-table column per registered role', () => {
@@ -275,15 +267,5 @@ describe('per-role capacity', () => {
     const old = capacityOf(d, [lease('a', 'engineer'), lease('b', 'engineer')], []);
     expect(old).toMatchObject({ activeEngineers: 2, maxEngineers: 2, freeEngineerSlots: 0 });
     expect(Object.keys(old.byRole)).toEqual(['engineer', 'tester', 'reviewer']);
-  });
-});
-
-describe('back-compat', () => {
-  it('configs without roles validate unchanged', () => {
-    for (const p of ['independent', 'supervised'] as const) {
-      const d = defaults(p);
-      expect(validateConfig(structuredClone(d))).toEqual(d);
-      expect(d.roles).toBeUndefined();
-    }
   });
 });

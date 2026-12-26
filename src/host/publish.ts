@@ -1,16 +1,19 @@
 // Publishing (docs/design/autonomy.md Decision 17): pushing the agents' base branch at one exact commit, from the owner's
 // checkout with the owner's git credentials, after the owner approved that commit. The trusted host publisher
-// (src/host/publisher.ts) and `minions settings requests publish <id>` on the host call it; nothing in a runtime does.
+// (src/host/publisher.ts) and `minions settings requests apply <id>` on the host call it; nothing in a runtime does.
 //
-// - planPublish reads only git: the commit must be in the checkout (exported by `minions pull`'s exportRepo), on the
-//   agents' base (refs/remotes/minions/<base>), and a fast-forward of origin/<base> fetched just before. The outgoing
+// - planPublish reads only git: the commit must be in the owner's repository, on the agents' base (refs/remotes/minions/<base>), and a fast-forward of origin/<base> fetched just before. The outgoing
 //   range is scanned (scanRange) for secret-like files, secret-shaped content in added lines, and large files; any hit
 //   refuses the publish and is reported by path and kind, never by value.
 // - publishCommit pushes exactly that commit: `git push origin <sha>:refs/heads/<base>` (direct; no force, so the
 //   remote refuses anything but a fast-forward even if origin moved after the check) or a `minions/publish-<sha>`
-//   branch plus `gh pr create` (pull-request). Direct mode then fast-forwards the owner's checkout only when it is on
-//   the base branch and has no tracked changes (src/host/pull.ts fastForwardBase); nothing else in the working tree
-//   is touched.
+//   branch plus a pull request (pull-request). Direct mode then moves the owner's base branch with moveMain()
+//   (src/runtime/team-base.ts), as after a landing; nothing else in the working tree is touched.
+// - Pull-request mode keeps one open pull request: the newest open one minions opened for the base (a
+//   `minions/publish-<sha>` branch of the same repository) whose head is an ancestor of the approved commit gets that
+//   commit on its branch (a plain push, never forced) and a new title and body. Otherwise a new one is opened. Any other
+//   open publish pull request (it diverged, or an older duplicate) is left alone and named in the result's note, for the
+//   owner to close. When `gh` cannot list the open ones, nothing is pushed: a guess could open a duplicate.
 // - git runs with HOST_GIT (hooks off, fsmonitor off): the commits are agent-authored, and a hooks path inside the work
 //   tree would run their scripts outside any sandbox with the owner's credentials. No terminal prompts
 //   (GIT_TERMINAL_PROMPT=0): an unattended push that needs a password fails and says so.
@@ -19,7 +22,8 @@ import { run, type RunOptions, type RunResult } from '../core/exec.js';
 import { redact } from '../core/output.js';
 import { HOST_GIT } from './discovery.js';
 import type { Runner } from '../core/exec.js';
-import { fastForwardBase, type FfResult } from './pull.js';
+import type { FfResult } from './pull.js';
+import { moveMain } from '../runtime/team-base.js';
 import { secretLikePaths } from './transfer.js';
 
 /** POSIX shell quoting (git runs GIT_SSH_COMMAND through a shell). */
@@ -147,7 +151,7 @@ export interface PlanOptions extends PublishEnvOptions {
   base: string;
   sha: string;
   runner?: Runner;
-  /** The agents' base the commit must be on (default refs/remotes/minions/<base>, what `minions pull` fetched). */
+  /** The agents' base the commit must be on (default refs/remotes/minions/<base>, where the agents' work lands). */
   agentsRef?: string;
 }
 
@@ -198,10 +202,12 @@ export interface PublishResult {
   mode: PublishMode;
   base: string;
   sha: string;
-  /** The ref pushed to (refs/heads/<base> or refs/heads/minions/publish-<sha>). */
+  /** The ref pushed to (refs/heads/<base> or refs/heads/minions/publish-<sha>; an updated PR keeps the sha it was opened with). */
   ref: string;
   /** Pull-request mode: the PR URL. */
   prUrl: string | null;
+  /** Pull-request mode: what else the owner should know (an open PR was updated, others are still open). */
+  note?: string;
   /** Direct mode: what happened to the owner's checkout. */
   checkout: FfResult | null;
 }
@@ -210,12 +216,43 @@ export interface PublishOptions extends PlanOptions {
   mode: PublishMode;
   /** The plan the owner approved (planPublish right before; refused plans are rejected here too). */
   plan: PublishPlan;
+  /** The agents' worktrees; the owner's branch moves with moveMain(), as after a landing. */
+  agentsDir: string;
   /** Pull-request title and body. */
   title?: string;
   body?: string;
 }
 
 export const prBranch = (sha: string) => `minions/publish-${sha.slice(0, 12)}`;
+
+interface OpenPr { number: number; url: string; headRefName: string; headRefOid: string; isCrossRepository: boolean }
+
+/** The open pull requests minions opened for the base, newest first: `current` can be fast-forwarded to the commit. */
+async function openPublishPrs(git: Git, gh: (args: string[]) => Promise<RunResult>, base: string, sha: string): Promise<{ current: OpenPr | null; others: OpenPr[] }> {
+  const r = await gh(['pr', 'list', '--state', 'open', '--base', base, '--limit', '1000', '--json', 'number,url,headRefName,headRefOid,isCrossRepository']);
+  let all: OpenPr[] | null = null;
+  try { if (r.code === 0) all = JSON.parse(r.stdout) as OpenPr[]; } catch { /* reported below */ }
+  if (!Array.isArray(all)) throw new MinionsError('PRECONDITION', `nothing was pushed: \`gh pr list\` failed: ${tail(r)}`, ghHint(r, 'Check `gh auth status` on this host, then publish again.'));
+  const others = all.filter((p) => !p.isCrossRepository && /^minions\/publish-[0-9a-f]{12}$/.test(p.headRefName)).sort((a, b) => b.number - a.number);
+  for (const [i, p] of others.entries()) {
+    // A head that is not in the checkout (someone pushed to the branch) fails this check too.
+    if (/^[0-9a-f]{40}$/.test(p.headRefOid) && (await git(['merge-base', '--is-ancestor', p.headRefOid, sha])).code === 0) {
+      others.splice(i, 1);
+      return { current: p, others };
+    }
+  }
+  return { current: null, others };
+}
+
+const ghHint = (r: RunResult, otherwise: string) =>
+  (r.code === 127 || /ENOENT|not found/i.test(r.stderr) ? 'Install the GitHub CLI (`gh`) and run `gh auth login` on this host, or set publish.mode direct.' : otherwise);
+
+async function moveOwnerBase(o: PublishOptions): Promise<FfResult> {
+  const m = await moveMain(o.repo, { branch: o.base, to: o.sha, agentsDir: o.agentsDir });
+  if (m.state === 'waiting') return { action: 'skipped', reason: m.reason, base: o.base, from: null, to: o.sha, applied: false };
+  const applied = m.state === 'moved';
+  return { action: applied ? 'fast-forward' : 'up-to-date', reason: applied ? `${o.base} ${short(m.from)} -> ${short(m.to)}` : `${o.base} already contains ${short(m.to)}`, base: o.base, from: m.from, to: m.to, applied };
+}
 
 /** Pushes the approved commit. Throws PRECONDITION with the git or gh error when the push or the PR fails. */
 export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
@@ -224,7 +261,10 @@ export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
   const git = gitIn(o.repo, runner, env);
   if (o.plan.refusal) throw new MinionsError('PRECONDITION', `not published: ${o.plan.refusal.message}`);
   if (o.plan.sha !== o.sha || o.plan.base !== o.base) throw new MinionsError('INTERNAL', 'the plan does not match the commit being published');
-  const ref = o.mode === 'direct' ? `refs/heads/${o.base}` : `refs/heads/${prBranch(o.sha)}`;
+  const gh = (args: string[]) => runner('gh', args, { cwd: o.repo, env, allowFailure: true, timeoutMs: 120_000 });
+  const { current, others } = o.mode === 'direct' ? { current: null, others: [] } : await openPublishPrs(git, gh, o.base, o.sha);
+  const branch = current?.headRefName ?? prBranch(o.sha);
+  const ref = o.mode === 'direct' ? `refs/heads/${o.base}` : `refs/heads/${branch}`;
   // Never forced: the remote accepts only a fast-forward, so a push that raced someone else's is refused, not lost.
   const push = await git(['push', '--no-verify', PUBLISH_REMOTE, `${o.sha}:${ref}`], { timeoutMs: 600_000 });
   if (push.code !== 0) {
@@ -233,14 +273,18 @@ export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
   }
   if (o.mode === 'direct') {
     await git(['update-ref', `refs/remotes/${PUBLISH_REMOTE}/${o.base}`, o.sha]);
-    const checkout = await fastForwardBase(o.repo, o.base, runner, { to: o.sha, target: short(o.sha) }).catch((e: unknown): FfResult =>
-      ({ action: 'skipped', reason: `could not check the checkout: ${(e as Error).message}`, base: o.base, from: null, to: o.sha, applied: false }));
+    const checkout = await moveOwnerBase(o);
     return { mode: 'direct', base: o.base, sha: o.sha, ref, prUrl: null, checkout };
   }
-  const branch = prBranch(o.sha);
   const title = (o.title ?? `minions: publish ${o.plan.commits} commit(s) to ${o.base}`).slice(0, 200);
   const body = (o.body ?? '').slice(0, 60_000);
-  const gh = (args: string[]) => runner('gh', args, { cwd: o.repo, env, allowFailure: true, timeoutMs: 120_000 });
+  const stillOpen = others.length ? [`still open and not updated, close what you no longer need: ${others.map((p) => p.url).join(', ')}`] : [];
+  if (current) {
+    const edit = await gh(['pr', 'edit', String(current.number), '--title', title, '--body', body]);
+    // The approved commit is on the pull request by now: a stale title is reported, not a failed publish.
+    const stale = edit.code === 0 ? [] : [`its title and body were not updated, \`gh pr edit\` failed: ${tail(edit)}`];
+    return { mode: 'pull-request', base: o.base, sha: o.sha, ref, prUrl: current.url, checkout: null, note: [`it was already open and is now at ${short(o.sha)}`, ...stale, ...stillOpen].join('; ') };
+  }
   const pr = await gh(['pr', 'create', '--base', o.base, '--head', branch, '--title', title, '--body', body]);
   let url = /https?:\/\/\S+/.exec(pr.stdout)?.[0] ?? null;
   if (pr.code !== 0) {
@@ -249,10 +293,10 @@ export async function publishCommit(o: PublishOptions): Promise<PublishResult> {
     url = view?.code === 0 ? /https?:\/\/\S+/.exec(view.stdout)?.[0] ?? null : null;
     if (!url) {
       throw new MinionsError('PRECONDITION', `pushed ${branch}, but \`gh pr create\` failed: ${tail(pr)}`,
-        pr.code === 127 || /ENOENT|not found/i.test(pr.stderr) ? 'Install the GitHub CLI (`gh`) and run `gh auth login` on this host, or set publish.mode direct.' : 'Check `gh auth status` on this host; the branch is pushed, open the PR by hand if needed.');
+        ghHint(pr, 'Check `gh auth status` on this host; the branch is pushed, open the PR by hand if needed.'));
     }
   }
-  return { mode: 'pull-request', base: o.base, sha: o.sha, ref, prUrl: url, checkout: null };
+  return { mode: 'pull-request', base: o.base, sha: o.sha, ref, prUrl: url, checkout: null, ...(stillOpen.length ? { note: stillOpen[0] } : {}) };
 }
 
 /** What to do when a push cannot authenticate. */

@@ -1,24 +1,12 @@
 // Host runtime (no Docker): path resolution, host-only selection (repository config cannot set it),
 // the warning, settings hardening, and command delegation in both runtimes. No real tmux/claude/docker.
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RunResult } from '../../src/core/exec.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), 'coordinator\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { runInit, formatInit } = await import('../../src/host/install.js');
 const { hostRuntimePaths, projectPaths, repoPaths } = await import('../../src/core/paths.js');
@@ -26,16 +14,13 @@ const { runtimePaths } = await import('../../src/runtime/paths.js');
 const { requireMode, runtimeMode } = await import('../../src/core/cli-helpers.js');
 const { validateConfig } = await import('../../src/config/resolve.js');
 const { loadEffectiveConfig, loadProjectJson } = await import('../../src/host/project.js');
-const { saveDefaults } = await import('../../src/host/auth.js');
 const {
-  HOST_RUNTIME_SHORT, HostRuntime, hostRuntimeEnv, hostTools, minionsShim, prepareHostRuntime,
+  HOST_RUNTIME_SHORT, HostRuntime, hostRuntimeEnv, hostTools, prepareHostRuntime,
 } = await import('../../src/host/runtime.js');
-const { delegateToRuntime } = await import('../../src/host/delegate.js');
-const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings, shQuote } = await import('../../src/runtime/coordinator.js');
+const { coordinatorSettings, buildClaudeCommand, buildCoordinatorCommand, hostSettings } = await import('../../src/runtime/coordinator.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
-const { runUninstall } = await import('../../src/host/uninstall.js');
 const { defaults } = await import('../helpers.js');
-const { git, makeRepo, withHome } = await import('./fixtures.js');
+const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
 const saved = { ...process.env };
@@ -105,6 +90,14 @@ describe('runtime selection is host-controlled', () => {
     await expect(runInit({ mode: 'independent', path: repo, yes: true })).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
   });
 
+  it('the agents get git settings in their environment: identity, no hooks, no signing', async () => {
+    const { id } = await hostProject();
+    const project = await loadProjectJson(id);
+    const e = hostRuntimeEnv(project);
+    const config = Object.fromEntries(Array.from({ length: Number(e.GIT_CONFIG_COUNT) }, (_, i) => [e[`GIT_CONFIG_KEY_${i}`], e[`GIT_CONFIG_VALUE_${i}`]]));
+    expect(config).toMatchObject({ 'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hostRuntimePaths(id).gitHooks, 'commit.gpgSign': 'false', 'gc.auto': '0' });
+  });
+
   it('init needs no Docker, records the runtime in project.json, and warns', async () => {
     const { r, id } = await hostProject();
     expect(r.plan.runtime).toBe('host');
@@ -120,11 +113,12 @@ describe('runtime selection is host-controlled', () => {
     const repo = makeRepo(env.root);
     const r = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private', dryRun: true });
     const text = formatInit(r);
-    // The deferred-features list names containers on purpose; every other line is runtime-specific.
-    const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|companion containers/.test(l));
+    // The communication line names `minions auth telegram` on purpose.
+    const own = text.split('\n').filter((l) => !l.includes(HOST_RUNTIME_SHORT) && !/^Agent runtime:|^Communication:/.test(l));
     expect(own.join('\n')).not.toMatch(/container|BotFather|minions auth telegram|DM your bot|pair/i);
+    expect(r.plan.unavailable.features).toContain('companion services'); // still deferred, still reported
     expect(text).toContain('Claude authorization: login: your Claude Code login on this Mac');
-    expect(text).toMatch(/Communication: auto \(terminal: the host runtime has no Telegram\)/);
+    expect(text).toMatch(/Communication: auto \(Telegram when a bot token is stored with `minions auth telegram`, otherwise terminal\)/);
     expect(r.plan.writes.map((w) => w.path)).not.toContain(projectPaths(r.plan.projectId).composeYaml);
     // applied: no compose.yaml, no Telegram next steps
     const applied = await runInit({ mode: 'independent', path: repo, yes: true, visibility: 'private' });
@@ -205,6 +199,10 @@ describe('host runtime processes', () => {
     expect(await h.down()).toBe(true);
     const sock = hostRuntimePaths(id).tmuxSocket;
     expect(calls).toEqual([['tmux', '-L', sock, 'has-session', '-t', 'coordinator'], ['tmux', '-L', sock, 'kill-server']]);
+    // 127 is also what `run` gives for ENOENT: the check did not run, which is not "no session".
+    const state = async (code: number) => new HostRuntime(await loadProjectJson(id), async () => ({ code, stdout: '', stderr: '' })).runState();
+    expect([await state(0), await state(1)]).toEqual([{ state: 'running' }, { state: 'stopped' }]);
+    expect(await state(127)).toEqual({ state: 'unknown', reason: expect.stringContaining('tmux was not found on PATH') });
   });
 
   it('host tools report versions and install hints', async () => {
@@ -231,14 +229,13 @@ describe('host runtime processes', () => {
     expect(by('host.backlog')).toMatchObject({ status: 'fail', hint: expect.stringMatching(/backlog.md/) });
     expect(by('docker.daemon')).toBeUndefined();
     expect(by('coordinator')!.status).toBe('warn');
-    expect(by('workspace.worktrees')).toMatchObject({ status: 'warn', detail: expect.stringMatching(/no repository yet/) });
     expect(calls).not.toContain('docker');
   });
 
 });
 
 describe('minions upgrade on the host runtime', () => {
-  it('help: --rebuild-cli is offered and --from-container does not promise a host build', async () => {
+  it('help: --rebuild-cli is offered, --from-container is gone', async () => {
     const { Command } = await import('commander');
     const { register } = await import('../../src/host/commands.js');
     const program = new Command();
@@ -246,8 +243,7 @@ describe('minions upgrade on the host runtime', () => {
     const up = program.commands.find((c) => c.name() === 'upgrade')!;
     const opt = (flag: string) => up.options.find((o) => o.long === flag);
     expect(opt('--rebuild-cli')?.description).toMatch(/rebuilding\/reinstalling the global CLI .*review it first/);
-    expect(opt('--from-container')?.description).toMatch(/^first export the agents' branches from the runtime workspace .*strict fast-forward on a clean tree only$/);
-    expect(opt('--from-container')?.description).not.toMatch(/built|install/);
+    expect(opt('--from-container')).toBeUndefined();
     expect(opt('--timeout')).toBeDefined();
     expect(opt('--now')).toBeDefined();
   });

@@ -1,210 +1,20 @@
-// `minions upgrade` source phase: --from-container fast-forward against real temp git repos, and the
-// installed-CLI check/reinstall with a fake npm (nothing is installed into any real global prefix).
+// `minions upgrade` source phase: the installed-CLI check/reinstall with a fake npm (nothing is installed into any real global prefix).
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { sourceFingerprint } from '../../scripts/source-fingerprint.mjs';
-import { run, type RunOptions, type RunResult } from '../../src/core/exec.js';
-import { MinionsError } from '../../src/core/errors.js';
-import type { ExportResult } from '../../src/host/transfer.js';
+import { type RunOptions, type RunResult } from '../../src/core/exec.js';
 import { formatUpgrade, runUpgrade, type HostUpgradeTarget, type UpgradeResult } from '../../src/host/upgrade.js';
 import { backupInstalledCli, listCliBackups } from '../../src/host/cli-backup.js';
 import { shellQuote } from '../../src/host/setup.js';
-import { applyCli, checkCli, isMinionsCheckout, runSourcePhase, syncFromContainer, upgradeSourceMode, type SourcePhaseOptions } from '../../src/host/upgrade-source.js';
-import { git, makeRepo, tempDir, withHome } from './fixtures.js';
+import { applyCli, checkCli, isMinionsCheckout, runSourcePhase, type SourcePhaseOptions } from '../../src/host/upgrade-source.js';
+import { makeRepo, tempDir, withHome } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 let home: ReturnType<typeof withHome>;
 beforeEach(() => { home = withHome(); });
 afterEach(() => home.cleanup());
-
-// ---------------------------------------------------------------- sync
-
-/** Repo on main plus refs/remotes/minions/main one commit ahead (as an export would leave it). */
-function syncRepo() {
-  const repo = makeRepo(home.root);
-  const base = git(repo, 'rev-parse', 'HEAD');
-  git(repo, 'checkout', '-q', '-b', 'tmp');
-  writeFileSync(join(repo, 'feature.txt'), 'from the container\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-q', '-m', 'agent work');
-  const ahead = git(repo, 'rev-parse', 'HEAD');
-  git(repo, 'checkout', '-q', 'main');
-  git(repo, 'update-ref', 'refs/remotes/minions/main', ahead);
-  git(repo, 'branch', '-q', '-D', 'tmp');
-  let exports = 0;
-  const exportRepo = async (): Promise<ExportResult> => { exports++; return { bundle: 'b', refs: ['refs/heads/main'], changes: [{ ref: 'refs/remotes/minions/main', from: base, to: ahead }], tasks: [] }; };
-  return { repo, base, ahead, exportRepo, exports: () => exports };
-}
-const head = (repo: string, ref = 'refs/heads/main') => git(repo, 'rev-parse', ref);
-const reason = async (p: Promise<unknown>) => { try { await p; } catch (e) { return e as MinionsError; } throw new Error('expected a refusal'); };
-
-describe('--from-container sync', () => {
-  it('fast-forwards the checked-out branch with merge --ff-only after exporting', async () => {
-    const s = syncRepo();
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(s.exports()).toBe(1);
-    expect(r).toMatchObject({ action: 'fast-forward', method: 'merge --ff-only', worktree: s.repo, applied: true, from: s.base, to: s.ahead });
-    expect(head(s.repo)).toBe(s.ahead);
-    expect(readFileSync(join(s.repo, 'feature.txt'), 'utf8')).toBe('from the container\n');
-    expect(git(s.repo, 'status', '--porcelain')).toBe('');
-    expect(r.exported).toHaveLength(1);
-  });
-
-  it('refuses on a dirty tree and keeps the changes and the branch as they were', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'README.md'), '# local edit\n');
-    const e = await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo }));
-    expect(e).toBeInstanceOf(MinionsError);
-    expect(e.code).toBe('PRECONDITION');
-    expect(e.message).toMatch(/uncommitted changes to tracked files.*README\.md.*refusing to move main/);
-    expect(head(s.repo)).toBe(s.base);
-    expect(readFileSync(join(s.repo, 'README.md'), 'utf8')).toBe('# local edit\n');
-  });
-
-  it('fast-forwards past untracked files (a shared install\'s own .minions/) and keeps them', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'notes.txt'), 'mine\n');
-    mkdirSync(join(s.repo, '.minions'));
-    writeFileSync(join(s.repo, '.minions', 'config.json'), '{}\n');
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ action: 'fast-forward', method: 'merge --ff-only', applied: true });
-    expect(head(s.repo)).toBe(s.ahead);
-    expect(readFileSync(join(s.repo, 'notes.txt'), 'utf8')).toBe('mine\n');
-    expect(readFileSync(join(s.repo, '.minions', 'config.json'), 'utf8')).toBe('{}\n');
-  });
-
-  it('refuses when the range adds a path an untracked file occupies, and names it (also on --dry-run)', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'feature.txt'), 'my own\n');
-    for (const dryRun of [true, false]) {
-      const e = await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, dryRun }));
-      expect(e.code).toBe('PRECONDITION');
-      expect(e.message).toMatch(/adds feature\.txt, which an untracked file .* occupies; refusing to move main/);
-    }
-    expect(head(s.repo)).toBe(s.base);
-    expect(readFileSync(join(s.repo, 'feature.txt'), 'utf8')).toBe('my own\n');
-  });
-
-  it('does not count gitignored build output (dist/, node_modules/, *.tgz, .env) as dirty', async () => {
-    const s = syncRepo();
-    // .env is in the committed .gitignore; the build-output patterns go to info/exclude so history is unchanged.
-    writeFileSync(join(s.repo, '.git', 'info', 'exclude'), 'node_modules/\ndist/\n*.tgz\n');
-    for (const d of ['node_modules/esbuild', 'dist']) mkdirSync(join(s.repo, d), { recursive: true });
-    writeFileSync(join(s.repo, 'node_modules', 'esbuild', 'package.json'), '{}\n');
-    writeFileSync(join(s.repo, 'dist', 'cli.js'), '// built\n');
-    writeFileSync(join(s.repo, 'minions-0.1.0.tgz'), 'tarball');
-    writeFileSync(join(s.repo, '.env'), 'SECRET=1\n');
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ action: 'fast-forward', method: 'merge --ff-only', applied: true });
-    expect(head(s.repo)).toBe(s.ahead);
-    for (const f of ['node_modules/esbuild/package.json', 'dist/cli.js', 'minions-0.1.0.tgz', '.env']) expect(existsSync(join(s.repo, f))).toBe(true);
-  });
-
-  it('ignores a dirty worktree that does not have the branch checked out', async () => {
-    const s = syncRepo();
-    const other = join(home.root, 'other-wt');
-    git(s.repo, 'worktree', 'add', '-q', '-b', 'side', other, s.base);
-    writeFileSync(join(other, 'README.md'), 'unrelated edit\n');
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ applied: true, worktree: s.repo });
-    expect(readFileSync(join(other, 'README.md'), 'utf8')).toBe('unrelated edit\n');
-    expect(head(s.repo, 'refs/heads/side')).toBe(s.base);
-  });
-
-  it('a staged-only change counts as dirty, also when the branch is not checked out', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'staged.txt'), 'staged\n');
-    git(s.repo, 'add', 'staged.txt');
-    expect((await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo }))).message).toContain('staged.txt');
-    expect(head(s.repo)).toBe(s.base);
-    git(s.repo, 'checkout', '-q', '-b', 'work');
-    const e = await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo }));
-    expect(e.code).toBe('PRECONDITION');
-    expect(head(s.repo)).toBe(s.base);
-    expect(git(s.repo, 'diff', '--cached', '--name-only')).toBe('staged.txt');
-  });
-
-  it('refuses a divergence (no merge, no reset, no force)', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'host.txt'), 'host work\n');
-    git(s.repo, 'add', '.');
-    git(s.repo, 'commit', '-q', '-m', 'host work');
-    const local = head(s.repo);
-    const e = await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo }));
-    expect(e.code).toBe('CONFLICT');
-    expect(e.message).toMatch(/have diverged/);
-    expect(e.hint).toMatch(/Nothing was changed/);
-    expect(head(s.repo)).toBe(local);
-    expect(existsSync(join(s.repo, 'host.txt'))).toBe(true);
-    expect(head(s.repo, 'refs/remotes/minions/main')).toBe(s.ahead);
-  });
-
-  it('moves a branch that is not checked out with update-ref and leaves HEAD and the tree alone', async () => {
-    const s = syncRepo();
-    git(s.repo, 'checkout', '-q', '-b', 'work');
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ action: 'fast-forward', method: 'update-ref', worktree: null, applied: true });
-    expect(head(s.repo)).toBe(s.ahead);
-    expect(git(s.repo, 'symbolic-ref', 'HEAD')).toBe('refs/heads/work');
-    expect(head(s.repo, 'HEAD')).toBe(s.base);
-    expect(existsSync(join(s.repo, 'feature.txt'))).toBe(false);
-    expect(git(s.repo, 'reflog', 'show', '-1', '--format=%gs', 'refs/heads/main')).toContain('minions upgrade --from-container');
-  });
-
-  it('uses the worktree that has the branch checked out, and refuses when that worktree is dirty', async () => {
-    const s = syncRepo();
-    git(s.repo, 'checkout', '-q', '-b', 'work');
-    const wt = join(home.root, 'wt');
-    git(s.repo, 'worktree', 'add', '-q', wt, 'main');
-    writeFileSync(join(wt, 'README.md'), 'edit in the worktree\n');
-    const e = await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo }));
-    expect(e.message).toContain(wt);
-    expect(head(s.repo)).toBe(s.base);
-    git(wt, 'checkout', '-q', '--', 'README.md');
-    const r = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ method: 'merge --ff-only', worktree: wt, applied: true });
-    expect(existsSync(join(wt, 'feature.txt'))).toBe(true);
-  });
-
-  it('fast-forwards a chosen branch other than the base', async () => {
-    const s = syncRepo();
-    git(s.repo, 'branch', 'release', s.base);
-    const r = await syncFromContainer({ repo: s.repo, branch: 'release', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(r).toMatchObject({ branch: 'release', target: 'refs/remotes/minions/main', method: 'update-ref' });
-    expect(head(s.repo, 'refs/heads/release')).toBe(s.ahead);
-    expect(head(s.repo)).toBe(s.base);
-  });
-
-  it('skips when up to date or ahead, and refuses a missing branch or target', async () => {
-    const s = syncRepo();
-    git(s.repo, 'merge', '-q', '--ff-only', s.ahead);
-    expect((await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo })).action).toBe('up-to-date');
-    git(s.repo, 'commit', '-q', '--allow-empty', '-m', 'more');
-    const ahead = await syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo });
-    expect(ahead).toMatchObject({ action: 'ahead', applied: false });
-    expect((await reason(syncFromContainer({ repo: s.repo, branch: 'nope', baseBranch: 'main', exportRepo: s.exportRepo }))).message).toMatch(/no branch nope/);
-    expect((await reason(syncFromContainer({ repo: s.repo, branch: 'main', baseBranch: 'dev', exportRepo: s.exportRepo }))).message).toMatch(/minions\/dev does not exist/);
-    expect((await reason(syncFromContainer({ repo: s.repo, branch: '-x', baseBranch: 'main', exportRepo: s.exportRepo }))).message).toMatch(/not a valid branch/);
-  });
-
-  it('dry run: no export and no ref change, the plan is reported', async () => {
-    const s = syncRepo();
-    const p = await runSourcePhase({ ...phaseBase(), dryRun: true, sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo } });
-    expect(s.exports()).toBe(0);
-    expect(head(s.repo)).toBe(s.base);
-    expect(p.ok).toBe(true);
-    expect(p.steps[0]).toMatchObject({ id: 'sync', status: 'planned' });
-    expect(p.steps[0]!.detail).toMatch(/merge --ff-only/);
-    // A refusal shows up as a failed step in the plan instead of an error.
-    writeFileSync(join(s.repo, 'README.md'), 'dirty\n');
-    const q = await runSourcePhase({ ...phaseBase(), dryRun: true, sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo } });
-    expect(q.ok).toBe(false);
-    expect(q.steps[0]).toMatchObject({ id: 'sync', status: 'failed' });
-    expect(q.steps[0]!.detail).toMatch(/would refuse/);
-  });
-});
 
 // ---------------------------------------------------------------- cli
 
@@ -269,7 +79,7 @@ function fakeNpm(w: NpmWorld) {
 const mutatingNpm = (calls: string[]) => calls.filter((c) => !/^npm (root|ls) /.test(c));
 
 function phaseBase(over: Partial<SourcePhaseOptions> = {}): SourcePhaseOptions {
-  return { sync: null, checkout: null, continueArgs: ['--json', 'upgrade'], rerun: 'minions upgrade', ...over };
+  return { checkout: null, continueArgs: ['--json', 'upgrade'], rerun: 'minions upgrade', ...over };
 }
 const childResult = (): UpgradeResult => ({
   projectId: ID, dryRun: false, ok: true, interrupted: [], coordinator: null,
@@ -441,20 +251,6 @@ describe('installed CLI check', () => {
     }
   });
 
-  it('never builds commits just fast-forwarded from the container in the same run, even with --rebuild-cli', async () => {
-    const s = syncRepo();
-    const c = checkout();
-    realInstall(g, '0.1.0', 'old0000000000000', 'packed');
-    const w: NpmWorld = { globalRoot: g, checkout: c, calls: [] };
-    const p = await runSourcePhase(phaseBase({
-      checkout: c, runner: fakeNpm(w), rebuildCli: true, spawnCli: async () => { throw new Error('must not spawn'); },
-      sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
-    }));
-    expect(p.sync).toMatchObject({ action: 'fast-forward', applied: true });
-    expect(mutatingNpm(w.calls)).toEqual([]);
-    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the container .*review them/);
-  });
-
   it('keeps only the last 2 backups of the replaced CLI', async () => {
     const c = checkout('0.2.0', false);
     for (const [i, v] of ['0.1.0', '0.1.1', '0.1.2'].entries()) {
@@ -499,7 +295,7 @@ describe('installed CLI check', () => {
     expect(mutatingNpm(w.calls)).toEqual([]);
   });
 
-  it('dry run: without --rebuild-cli, or with a planned fast-forward, plans the stop and is not ok', async () => {
+  it('dry run: without --rebuild-cli plans the stop and is not ok', async () => {
     const c = checkout();
     realInstall(g, '0.1.0', 'old0000000000000', 'packed');
     const w: NpmWorld = { globalRoot: g, checkout: c, calls: [] };
@@ -507,56 +303,7 @@ describe('installed CLI check', () => {
     expect(p.ok).toBe(false);
     expect(p.stop).toBeNull();
     expect(p.steps[0]).toMatchObject({ id: 'cli', status: 'planned', detail: expect.stringMatching(/^would stop: .*rerun with --rebuild-cli/) });
-    const s = syncRepo();
-    const q = await runSourcePhase(phaseBase({
-      dryRun: true, checkout: c, runner: fakeNpm(w), rebuildCli: true,
-      sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
-    }));
-    expect(q.sync).toMatchObject({ action: 'fast-forward', applied: false });
-    expect(q.ok).toBe(false);
-    expect(q.steps.at(-1)).toMatchObject({ id: 'cli', status: 'planned', detail: expect.stringMatching(/^would stop: .*would be fast-forwarded to commits from the container/) });
     expect(mutatingNpm(w.calls)).toEqual([]);
-  });
-
-  it('after a fast-forward, logs the stop and then the fetched range to review, and builds nothing (even with --rebuild-cli)', async () => {
-    // The project repo is a minions checkout with a linked global install; the container is one commit ahead.
-    const repo = makeRepo(home.root, 'minions-co');
-    mkdirSync(join(repo, 'src'), { recursive: true });
-    writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'minions', version: '0.2.0' }));
-    writeFileSync(join(repo, 'src', 'cli.ts'), 'export {};\n');
-    writeFileSync(join(repo, '.git', 'info', 'exclude'), 'node_modules/\ndist/\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'checkout');
-    const base = git(repo, 'rev-parse', 'HEAD');
-    git(repo, 'checkout', '-q', '-b', 'tmp');
-    writeFileSync(join(repo, 'src', 'feature.ts'), 'export const f = 1;\n');
-    git(repo, 'add', '.');
-    git(repo, 'commit', '-q', '-m', 'agent work: add feature');
-    const ahead = git(repo, 'rev-parse', 'HEAD');
-    git(repo, 'checkout', '-q', 'main');
-    git(repo, 'update-ref', 'refs/remotes/minions/main', ahead);
-    git(repo, 'branch', '-q', '-D', 'tmp');
-    for (const d of ['esbuild', 'zod', 'commander']) { mkdirSync(join(repo, 'node_modules', d), { recursive: true }); writeFileSync(join(repo, 'node_modules', d, 'package.json'), '{}'); }
-    stampDist(repo, '0.2.0', 'old0000000000000', 'source');
-    symlinkSync(repo, join(g, 'minions'));
-    const w: NpmWorld = { globalRoot: g, checkout: repo, calls: [], lsResolved: `file:${repo}` };
-    const logs: string[] = [];
-    const exportRepo = async (): Promise<ExportResult> => ({ bundle: 'b', refs: ['refs/heads/main'], changes: [{ ref: 'refs/remotes/minions/main', from: base, to: ahead }], tasks: [] });
-    const p = await runSourcePhase<UpgradeResult>(phaseBase({
-      checkout: repo, runner: fakeNpm(w), log: (m) => logs.push(m), rebuildCli: true,
-      sync: { repo, branch: 'main', baseBranch: 'main', exportRepo, runner: run },
-      spawnCli: async () => { throw new Error('must not spawn'); },
-    }));
-    expect(p.cli?.action).toBe('rebuild');
-    expect(p.ok).toBe(false);
-    expect(p.stop?.rerun).toMatch(/--rebuild-cli$/);
-    expect(mutatingNpm(w.calls)).toEqual([]);
-    expect(logs[0]).toMatch(/^sync: fast-forwarded main/);
-    expect(logs[1]).toMatch(/^cli: .*just fast-forwarded to commits from the container .*review them/);
-    expect(logs[2]).toMatch(new RegExp(`^cli: not built in this run; review the commits fetched from the container \\(${base.slice(0, 12)}\\.\\.${ahead.slice(0, 12)}\\)`));
-    expect(logs[3]).toMatch(/^ {2}[0-9a-f]+ agent work: add feature$/);
-    expect(logs).toHaveLength(4);
-    expect(logs.some((l) => /rebuilt|rebuilding/.test(l))).toBe(false);
   });
 
   it('with --rebuild-cli logs in order: what is built, the npm commands, then the result', async () => {
@@ -601,70 +348,11 @@ describe('installed CLI check', () => {
     expect(mutatingNpm(w.calls)).toEqual([]);
   });
 
-  it('a fast-forward without --rebuild-cli also stops on the fast-forward reason and logs the range', async () => {
-    const s = syncRepo();
-    const c = checkout();
-    realInstall(g, '0.1.0', 'old0000000000000', 'packed');
-    const w: NpmWorld = { globalRoot: g, checkout: c, calls: [] };
-    const logs: string[] = [];
-    const p = await runSourcePhase(phaseBase({
-      checkout: c, runner: fakeNpm(w), log: (m) => logs.push(m), spawnCli: async () => { throw new Error('must not spawn'); },
-      sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
-    }));
-    expect(p.ok).toBe(false);
-    expect(p.stop?.reason).toMatch(/just fast-forwarded to commits from the container/);
-    expect(p.stop?.rerun).toBe('minions upgrade --rebuild-cli');
-    expect(logs.some((l) => l.startsWith(`cli: not built in this run; review the commits fetched from the container (${s.base.slice(0, 12)}..${s.ahead.slice(0, 12)})`))).toBe(true);
-    expect(logs.some((l) => /^ {2}[0-9a-f]+ agent work$/.test(l))).toBe(true);
-    expect(mutatingNpm(w.calls)).toEqual([]);
-  });
-
-  it('dry run with --rebuild-cli and nothing to fast-forward plans the rebuild and stays ok', async () => {
-    const s = syncRepo();
-    git(s.repo, 'merge', '-q', '--ff-only', s.ahead);
-    const c = checkout();
-    realInstall(g, '0.1.0', 'old0000000000000', 'packed');
-    const w: NpmWorld = { globalRoot: g, checkout: c, calls: [] };
-    const p = await runSourcePhase(phaseBase({
-      dryRun: true, checkout: c, runner: fakeNpm(w), rebuildCli: true,
-      sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
-    }));
-    expect(p.sync?.action).toBe('up-to-date');
-    expect(p.ok).toBe(true);
-    expect(p.steps.at(-1)).toMatchObject({ id: 'cli', status: 'planned' });
-    expect(p.steps.at(-1)!.detail).not.toMatch(/would stop/);
-    expect(mutatingNpm(w.calls)).toEqual([]);
-  });
-
-  it('a matching CLI is not gated: a planned fast-forward without --rebuild-cli stays ok', async () => {
-    const s = syncRepo();
-    const c = checkout();
-    realInstall(g, '0.2.0', sourceFingerprint(c), 'packed');
-    const w: NpmWorld = { globalRoot: g, checkout: c, calls: [] };
-    const p = await runSourcePhase(phaseBase({
-      dryRun: true, checkout: c, runner: fakeNpm(w),
-      sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo, runner: run },
-    }));
-    expect(p.sync).toMatchObject({ action: 'fast-forward', applied: false });
-    expect(p.ok).toBe(true);
-    expect(p.stop).toBeNull();
-    expect(p.steps.at(-1)).toMatchObject({ id: 'cli' });
-    expect(p.steps.at(-1)!.detail).not.toMatch(/would stop/);
-  });
-
   it('skips the check outside a minions checkout', async () => {
     expect(isMinionsCheckout(makeRepo(home.root, 'demo'))).toBe(false);
     expect(isMinionsCheckout(checkout())).toBe(true);
     const p = await runSourcePhase(phaseBase());
     expect(p.steps).toEqual([expect.objectContaining({ id: 'cli', status: 'skipped' })]);
-  });
-});
-
-describe('upgradeSourceMode', () => {
-  it('--from-container takes the container; otherwise the checkout, or nothing outside a minions checkout', () => {
-    expect(upgradeSourceMode({ fromContainer: true, checkout: null })).toBe('container');
-    expect(upgradeSourceMode({ fromContainer: false, checkout: '/c' })).toBe('checkout');
-    expect(upgradeSourceMode({ fromContainer: false, checkout: null })).toBe('none');
   });
 });
 
@@ -681,7 +369,7 @@ describe('runUpgrade with the source phase', () => {
 
   it('stops before any runtime step and prints the command (human and --json shapes)', async () => {
     const stop = { reason: 'installed 0.1.0 != checkout 0.2.0', command: 'cd /src && npm ci && npm uninstall -g minions && npm install -g ./minions-0.2.0.tgz', rerun: 'minions upgrade' };
-    const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'cli', status: 'failed', detail: 'x' }], sync: null, cli: null, stop, continued: null }) });
+    const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'cli', status: 'failed', detail: 'x' }], cli: null, stop, continued: null }) });
     expect(runtime).toEqual([]);
     expect(r).toMatchObject({ ok: false, stopped: stop });
     expect(r.steps.map((s) => s.id)).toEqual(['cli']);
@@ -693,20 +381,12 @@ describe('runUpgrade with the source phase', () => {
   });
 
   it('returns the continued result with the source steps first and runs no runtime step itself', async () => {
-    const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'sync', status: 'done', detail: 'ff' }, { id: 'cli', status: 'done', detail: 'reinstalled' }], sync: null, cli: null, stop: null, continued: childResult() }) });
+    const r = await runUpgrade({ ...base, source: async () => ({ ok: true, steps: [{ id: 'cli', status: 'done', detail: 'reinstalled' }], cli: null, stop: null, continued: childResult() }) });
     expect(runtime).toEqual([]);
     expect(r.continued).toBe(true);
     // The continued CLI's own "matches" cli step is not repeated.
-    expect(r.steps.map((s) => `${s.id}:${s.status}`)).toEqual(['sync:done', 'cli:done', 'preflight:done']);
+    expect(r.steps.map((s) => `${s.id}:${s.status}`)).toEqual(['cli:done', 'preflight:done']);
     expect(formatUpgrade(r)).toContain('newly installed CLI');
-  });
-
-  it('propagates a sync refusal before any runtime step', async () => {
-    const s = syncRepo();
-    writeFileSync(join(s.repo, 'README.md'), 'dirty\n');
-    await expect(runUpgrade({ ...base, source: () => runSourcePhase(phaseBase({ sync: { repo: s.repo, branch: 'main', baseBranch: 'main', exportRepo: s.exportRepo } })) }))
-      .rejects.toMatchObject({ code: 'PRECONDITION' });
-    expect(runtime).toEqual([]);
   });
 });
 

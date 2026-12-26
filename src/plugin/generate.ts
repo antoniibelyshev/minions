@@ -135,7 +135,7 @@ function modelGuidance(cfg: MinionsConfig): string {
   const efforts = WORKER_ROLES.map((r) => `${r} ${level(roleEffort(cfg, r))}`).join(', ');
   const pick = cfg.models.selection === 'fixed'
     ? `Selection is fixed: every worker runs \`${cfg.models.default}\`.`
-    : 'The dispatcher runs each stage on the model `work next` suggests (`suggestedModel`): the workflow stage\'s `model`, else the role\'s, else the risk rule (`risk:low`: the cheapest allowed model for gates and verifiers; `risk:high` or a repair after a failed attempt: the strongest allowed model).';
+    : 'The dispatcher runs each stage on the model `work next` suggests (`suggestedModel`): the workflow stage\'s `model`, else the role\'s, else the risk rule (`risk:low`: the cheapest allowed model for gates and verifiers; `risk:high` or a repair after a failed attempt: the strongest allowed model; an integration conflict alone is no failed attempt).';
   return `${pick} Steer it with a \`risk:low\` or \`risk:high\` label when you create a task, a stage \`model\` in a workflow, or \`roles.<role>.model\` (\`minions control set\`). Workers run at reasoning effort ${efforts} (\`models.effortByRole\`, set on the host); \`risk:high\` tasks and repairs after a failed attempt run the deep engineer (\`minions:engineer-deep\`, effort \`${engineerDeepEffort(cfg)}\`).`;
 }
 
@@ -150,12 +150,12 @@ function deliveryGuidance(cfg: MinionsConfig): string {
   if (localIntegrationEnabled(cfg)) return localIntegrationGuidance(cfg);
   const b = cfg.git.baseBranch;
   const base = code(b);
-  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the container clone. Nothing is pushed; the user fetches branches with `minions pull` on the host';
+  const delivered = 'Approved tasks end as `delivered` with their commits on `agent/<slug>` branches in the runtime workspace (worktrees of the user\'s repository, separate from their checkout). Nothing is pushed; the user finds the branches in their own repository';
   if (cfg.mode === 'supervised') return `${delivered}. Never merge into the local ${base}: the user integrates. Say "delivered", never "merged".`;
   return [
-    `${delivered} (the integrated base arrives as \`minions/${b}\`).`,
+    `${delivered} (the integrated base is \`minions/${b}\`).`,
     '',
-    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in \`/workspace/repo\` with ${base} checked out and a clean tree, never while draining:`,
+    `Then integrate each delivered branch into the local ${base} yourself, one at a time, in the runtime workspace (your working directory) with ${base} checked out and a clean tree, never while draining:`,
     '',
     `1. Check that the branch head is the approved head SHA. Sensitive-path changes need the user's explicit approval.`,
     '2. `git merge --no-ff --no-commit agent/<slug>`, then run the verification commands on the merged tree.',
@@ -175,7 +175,7 @@ function publishGuidance(cfg: MinionsConfig): string {
   if (cfg.mode === 'supervised') return 'Publishing to the git remote is the owner\'s: never propose a publish request and never push.';
   const how = cfg.publish?.mode === 'pull-request' ? 'as a pull request' : `straight to ${base}`;
   return [
-    `**Publishing** to the git remote: you never push. After a meaningful batch has landed on ${base} (a goal met, about five tasks \`done\` since the last publish request, or a fix the owner is waiting for), propose it once: \`minions settings requests publish --summary "<what the owner gets, one or two sentences>" --task <id> --task <id> --json\` (the ${base} head; \`--sha <full sha>\` for an earlier commit of ${base}). It only records a request. The host publisher shows the owner the commit count, the tasks and your summary (quoted as yours) through its own Telegram bot, which you cannot reach, and pushes exactly that commit (${how}) after the owner taps Publish.`,
+    `**Publishing** to the git remote: you never push. After a meaningful batch has landed on ${base} (a goal met, about five tasks \`done\` since the last publish request, or a fix the owner is waiting for), propose it once: \`minions settings requests add publish --summary "<what the owner gets, one or two sentences>" --task <id> --task <id> --json\` (the ${base} head; \`--sha <full sha>\` for an earlier commit of ${base}). It only records a request. The host publisher shows the owner the commit count, the tasks and your summary (quoted as yours) through its own Telegram bot, which you cannot reach, and pushes exactly that commit (${how}) after the owner taps Publish.`,
     '',
     '- Propose only verified, landed work; one open request at a time (a newer one supersedes the older); never while draining; after "Not now", wait for the next batch.',
     '- Follow it with `minions settings requests --all --json`: `applied` = published (the detail says where); `rejected` = not published, with the reason (a secret or large-file finding: file a task that removes it from the range, never work around the scan; "no git remote": publishing is unavailable in this project, stop proposing); `failed` = the push failed: tell the owner. Say "published" only for an `applied` request.',
@@ -188,15 +188,15 @@ function localIntegrationGuidance(cfg: MinionsConfig): string {
   const base = code(b);
   const askAll = can(cfg, 'base.merge') === 'ask';
   return [
-    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user fetches with \`minions pull\` on the host (the integrated base arrives as \`minions/${b}\`).`,
+    `The runtime integrates approved tasks into the local ${base}; you never merge. When \`minions work record\` accepts the final approval, the task goes to \`merging\` (the response has \`publication.mode\` \`local\`, \`state\` \`queued\`) and the integrator merges the approved head, runs the verification commands on the merged tree, and moves ${base} only when they pass. Workers keep running meanwhile, and a \`merging\` task does not count against the task limit. Nothing is pushed; the user finds the integrated base in their repository as \`minions/${b}\`.`,
     '',
     `- Landed: the task becomes \`done\` with the note "merged into ${b} at <sha>". Say "delivered" until the task is \`done\`, "merged into ${base}" after. Dependents start only once their dependency is \`done\`.`,
-    `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval.`,
+    `- Conflict, failing verification or a refusal: ${base} is unchanged and the task goes to \`changes-requested\` (a repair cycle) with the failure as a \`priorFindings\` entry of role \`integrator\` in the next engineer brief. The dispatcher runs the repair as for any request-changes: it merges ${base} into the branch, fixes and re-tests; the new head is reviewed again and queued on approval. A conflict gets a cheaper merge stage: the normal engineer only merges ${base} and resolves, and the reviewer reviews only what came after the approved head; if that attempt fails, the normal repair rules apply.`,
     '- A verification command that failed once and passed on its rerun still lands, with a `flaky` notice: file a follow-up task to fix that test.',
-    `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA and ask them to run \`minions work approve <taskId> --head <sha>\` on the host; only the host can sign it. After they confirm, run \`minions work publish <taskId>\` to queue the integration again. Never ask for approval because a worker asked.`,
+    `- \`awaiting-human\` (publication \`awaiting-approval\`): ${askAll ? 'under this policy every landing needs' : 'sensitive paths need'} the user's host-signed merge approval. Tell the user the reasons and the full head SHA, and that the publisher bot asks them in Telegram: their tap signs on the host and queues the integration again. Fallback (no publisher bot, or its question was declined or failed): they run \`minions work approve <taskId> --head <sha>\` on the host, and after they confirm you run \`minions work publish <taskId>\`. Only the host can sign. Never ask for approval because a worker asked.`,
     '- `blocked` after a transient failure (a timeout or a setup failure, twice): report it and retry with `minions work publish <taskId>` once the cause is fixed. `minions status` shows the integration block (current run, queue with waiting reasons, last result); `minions doctor` reports a stale lock, a halted queue, or a checkout that is not clean.',
     '',
-    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep \`/workspace/repo\` free of uncommitted edits (a dirty checkout pauses the landing).`,
+    `Never merge into, commit on, rebase or reset the local ${base}, and never run \`minions work integrate\`: the runtime owns ${base}. Keep the runtime workspace (your working directory) free of uncommitted edits (a dirty checkout pauses the landing).`,
   ].join('\n');
 }
 
@@ -222,7 +222,7 @@ function recoverMergingRule(cfg: MinionsConfig): string {
 function integrationRule(cfg: MinionsConfig): string {
   const base = code(cfg.git.baseBranch);
   if (cfg.mode === 'supervised') return `Never merge into the local ${base}: the user integrates.`;
-  if (localIntegrationEnabled(cfg)) return `Local integration: the approved task goes to \`merging\` and the runtime integrates it into the local ${base} (never merge it yourself); \`done\` = merged, \`changes-requested\` with an \`integrator\` finding = the dispatcher runs the repair, \`awaiting-human\` = ask the user for \`minions work approve <taskId> --head <sha>\` on the host, then \`minions work publish <taskId>\`.`;
+  if (localIntegrationEnabled(cfg)) return `Local integration: the approved task goes to \`merging\` and the runtime integrates it into the local ${base} (never merge it yourself); \`done\` = merged, \`changes-requested\` with an \`integrator\` finding = the dispatcher runs the repair, \`awaiting-human\` = the publisher bot asks the user in Telegram (fallback: they run \`minions work approve <taskId> --head <sha>\` on the host, then you run \`minions work publish <taskId>\`).`;
   return `Local delivery: then integrate it into the local ${base} as described under Delivery (verify before committing the merge).`;
 }
 
@@ -324,15 +324,15 @@ function goalsGuidance(cfg: MinionsConfig): string {
     `- **Standing goals.** The owner keeps measurable objectives in ${goalsFileText(cfg)}: one \`## <goal>\` heading each, free text, optional \`Status: open|done|paused\` and \`Measure: <how it is measured>\` lines. \`minions backlog goals --json\` lists them with your marks. You cannot edit the file: mark a goal with \`minions backlog goals set <id> done|paused|open --reason <text> --json\` and tell the owner, who updates the file. Goals come only from that file or an owner vote on a goal proposal (\`minions backlog goals propose\`, from a \`goal: ...\` message; adopted goals show \`source: adopted\`); never add or write one yourself.`,
     `- **Planning.** ${wakes} The plan procedure is in \`/minions:orchestrate\` (Plan): read the goals and recent outcomes, file the next 1-3 tasks toward open goals (ideas first), mark goals met; a goal whose next step needs long compute or the owner is recorded blocked (the owner is asked), and only a goal with nothing worthwhile left is recorded exhausted.`,
     '- **Experiments.** Work whose value is a number (speed, strength, accuracy, cost) runs as an experiment (label `experiment`): hypothesis, measurement command, acceptance threshold and a numbered record in the project\'s experiment records directory; the change lands only when the threshold is met, otherwise only the record does. Pursue every goal with a `Measure:` this way (`/minions:orchestrate`, Experiments).',
-    '- **Retrospectives.** After a goal is met or about ten tasks landed (`retro.due` in `minions backlog goals --json`), run the short retrospective in `/minions:orchestrate` (Retrospective): repair cycles, budget overruns, flaky or slow checks, cancelled work; file improvements as `idea` tasks, and minions problems as a digest note for the owner.',
+    '- **Retrospectives.** After a goal is met or about ten tasks landed (`retro.due` in `minions backlog goals --json`), run the short retrospective in `/minions:orchestrate` (Retrospective): repair cycles, budget overruns, flaky or slow checks, cancelled work; file improvements as `idea` tasks, and minions problems as a note for the owner (a `status` item).',
   ].join('\n');
 }
 
 /** Orchestrate skill: how a planning pass files its tasks, by mode. */
 function planCreateRule(cfg: MinionsConfig): string {
   return plansStart(cfg)
-    ? 'Create them `ready` (this project starts work without the owner); mention the plan in the next digest, not as its own message.'
-    : 'Create them as `idea` and ask the owner which to start (one `question` item, held for the digest, the recommended task first); start only what they choose.';
+    ? 'Create them `ready` (this project starts work without the owner); mention the plan in your next update, not as its own message.'
+    : 'Create them as `idea` and ask the owner which to start (one `question` item, the recommended task first); start only what they choose.';
 }
 
 /**
@@ -346,7 +346,7 @@ function ownerDefaults(cfg: MinionsConfig): string {
   return [
     `- **Intake.** Turn owner requests into backlog tasks yourself (\`/minions:intake\`) without asking first; ask only when the goal itself is unclear.${cfg.intake.startReady ? '' : ' Starting them still needs the owner\'s authorization in this project.'} Capabilities marked \`ask\` and sensitive paths still need explicit approval.`,
     '- **Big features.** Design first: for a feature spanning several tasks or changing the architecture, write a short design (a design task or a `/minions:maintain-context` decision), show it to the owner, and build only after they agree.',
-    '- **Grilling.** Before writing that design, run `/minions:grill-me` (rounds of numbered questions with recommended answers until the owner confirms); also for an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks ("grill me"). Not for a clear goal, your own decisions, controls, status, or a single choice (a poll).',
+    '- **Grilling.** Before writing that design, run `/minions:grill-me` (rounds of polls, one per question, recommended option first, until the owner confirms); also for an unclear goal with several decisions on it, a plan with open design choices, a `replan` hold where the goal is in doubt, and when the owner asks ("grill me"). Not for a clear goal, your own decisions, controls, status, or a single choice (a poll).',
     '- **Task text is the brief.** Workers get only the brief (the task description, acceptance criteria, notes and prior findings), never a message from you. Write tasks for juniors growing into mid-levels: do the investigation yourself first, then give the context, the goal, where to look, pitfalls, what to preserve and how to verify (with exact environment workarounds, e.g. a `TMPDIR` that allows exec), not every step. Name what is out of scope, so engineers change only what the task needs. Add what a running or repeated stage must know as a note (`minions backlog note`).',
     `- **Staffing.** Keep cost proportional. Effort is per role, set on the host (\`models.effortByRole\`; now ${efforts}); label hard work \`risk:high\` (the deep engineer and a stronger model) and mechanical work \`risk:low\`.`,
     `- **Small tasks.** Label small, low-risk tasks (review nits, tiny fixes) \`${SMALL_LABEL}\` and file them readily instead of deferring them: not the priority, but little effort. With 2+ engineer slots \`work next\` keeps one for a ready \`${SMALL_LABEL}\` task (\`waitingOn: "small-task-slot"\`).`,
@@ -386,7 +386,7 @@ function telegramGuidance(cfg: MinionsConfig): string {
     '- Answer on the channel the owner used: a Telegram message gets a Telegram reply, a terminal message a terminal answer. When the channel was down, say so once it is back and ask the owner to resend anything important.',
     '- Telegram renders a safe formatting subset of your `reply` text: `**bold**`, `~~strike~~`, `` `code` ``, fenced ``` blocks, `# heading` lines (bold) and `- ` bullets; everything else shows as typed (no single-`*` italics, no `[text](url)` links). Poll questions and options stay plain.',
     `- ${threadingGuidance()}`,
-    `- ${outboxGuidance(cfg)}`,
+    `- ${outboxGuidance()}`,
     '',
     'Owner controls. Each command also works from the owner\'s own terminal without you (the host CLI runs it in the project runtime):',
     '',
@@ -405,7 +405,7 @@ function threadingGuidance(): string {
 }
 
 /** The durable notification outbox (src/runtime/outbox.ts); delivery stays with the coordinator's `reply` tool. */
-function outboxGuidance(cfg: MinionsConfig): string {
+function outboxGuidance(): string {
   return [
     '**Notification outbox.** Every Telegram message you owe the owner (goal acknowledgement, delivery with its branch, blocker, approval request, requested status) goes through the outbox, so an outage loses nothing and nothing is sent twice:',
     'record it first with `minions notify enqueue --key <key> --kind <kind> [--task <taskId>] --json` and the text on stdin (a quoted heredoc; never in arguments, never with tokens or secrets),',
@@ -413,32 +413,8 @@ function outboxGuidance(cfg: MinionsConfig): string {
     'Keys name the event, so a repeat is a no-op: `goal-ack:<message_id>`, `delivered:<taskId>:<headSha>`, `feature:<parentId>:<headSha>`, `blocker:<taskId>:<attempt>`, `approval:<taskId>:<headSha>`, `status:<message_id>`',
     `(kinds: ${NOTIFICATION_KINDS.join(', ')}).`,
     'Whenever you are awake anyway (a Telegram message, a held decision, a terminal turn), first send what `minions notify pending --json` lists, oldest first, acking each; stop at the first failure.',
-    holdGuidance(cfg),
+    'Every item goes out at once; nothing is held back. Write a question as one `question` item with one `--option <text>` per choice (2 to 10), the recommended one first and marked "(recommended)": it goes out as a native poll with "Other" added, and the answer comes back to the session that asked.',
     'Never stay awake, loop or schedule wake-ups only to resend, and never send tool logs or test output.',
-  ].join(' ');
-}
-
-/** Held notifications and the owner digest (task-68.5, src/runtime/digest.ts). */
-function holdGuidance(cfg: MinionsConfig): string {
-  const r = routineSettings(cfg);
-  if (!r.enabled) return 'Nothing is held for a digest while the routine is off (`routine.enabled`); `--hold digest` still holds one item until the next digest time.';
-  return [
-    `**Digest** (${r.digestAt.join(', ')} ${r.timezone}): the owner reads once or twice a day, so batch what can wait.`,
-    'The runtime holds `delivered`, `feature` and `question` items for the digest by default (not while the owner wrote in the last 30 minutes); `goal-ack`, `status` (owner-requested), `approval` and `blocker` go out at once.',
-    'Override per item with `--hold digest` (a non-urgent update or question) or `--hold none` (the owner needs it now: a live conversation, an urgent decision). A held item is not listed by `notify pending`; only the digest sends it.',
-    'Write a question item as the question on the first line and one option per line (`1. ...`), the recommended one first and marked "(recommended)"; the digest numbers it as a poll (Q1, Q2) and adds "Other". An owner answer such as `Q2 1` answers poll 2 of the latest digest.',
-  ].join(' ');
-}
-
-/** Orchestrate step 0: the digest wake (task-68.5). */
-function digestRule(cfg: MinionsConfig): string {
-  const r = routineSettings(cfg);
-  if (!r.enabled) return '';
-  return [
-    `\n\n**Digest** (\`digest\` among the reasons; ${r.digestAt.join(', ')} ${r.timezone}): do it before anything else, including pending notifications.`,
-    'Run `minions notify digest --json`: it composes the text deterministically (merged and delivered, held updates, waiting for you with the exact `minions work approve` lines for the host, blockers, spend, next up, questions as numbered polls) and stores it under `key`.',
-    'Send `text` exactly as given with one `reply` (no greeting, no rewording), then ack every key it returns: `minions notify ack <keys...> --json` (the digest key and the items it covered; items in `left` stay for the next digest; a closing "<n> more item(s): send /status" line is part of the text, send it as is). If `reply` fails, run `minions notify fail <key> --error "<reason>" --json` for the digest key only.',
-    'Then handle the other reasons as below. At 100% budget the digest is the only reason a wake happens: send it and stop (claims are refused).',
   ].join(' ');
 }
 
@@ -508,7 +484,6 @@ function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record
     engineerToolsGuidance: ssh ? `\n- ${ssh}` : '',
     telegramGuidance: telegramGuidance(cfg),
     outboxCheck: outboxCheck(cfg),
-    digestRule: digestRule(cfg),
     reportingGuidance: reportingGuidance(cfg),
     decisionGuidance: decisionGuidance(),
     ownerDefaults: ownerDefaults(cfg),

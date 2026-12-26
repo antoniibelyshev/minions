@@ -11,6 +11,7 @@ import {
   ADVANCED_COMMANDS, INTERNAL_COMMANDS, PRIMARY_COMMANDS, surfaceListing, tierOf,
 } from '../src/surface.js';
 import { defaults } from './helpers.js';
+import { runProgram } from './run-cli.js';
 
 const root = join(import.meta.dirname, '..');
 const dirs: string[] = [];
@@ -36,36 +37,7 @@ async function runIn(mode: 'host', args: string[]): Promise<{ out: string; code:
   }
 }
 
-async function runHost(args: string[]): Promise<{ out: string; code: number | undefined }> {
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => {
-    cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } });
-    cmd.commands.forEach(capture);
-  };
-  capture(program);
-  const write = process.stdout.write.bind(process.stdout);
-  const writeErr = process.stderr.write.bind(process.stderr);
-  const exit = process.exit.bind(process);
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink;
-  process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  const before = process.exitCode;
-  let code: number | undefined;
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-    code = process.exitCode === before ? 0 : Number(process.exitCode);
-  } catch (err) {
-    code = (err as { exitCode?: number }).exitCode ?? 1;
-  } finally {
-    process.stdout.write = write;
-    process.stderr.write = writeErr;
-    process.exit = exit;
-    process.exitCode = before;
-  }
-  return { out, code };
-}
+const runHost = (args: string[]) => runProgram(buildProgram(), args);
 
 /** Top-level command names listed in a help text section (lines indented by exactly two spaces). */
 function listed(help: string, heading = 'Commands:'): string[] {
@@ -117,17 +89,18 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     const { out, code } = await run(['help', '--all']);
     expect(code).toBe(0);
     expect(listed(out, 'Advanced commands:')).toEqual([...ADVANCED_COMMANDS]);
-    expect(listed(out, 'Internal commands (used by the coordinator, agents and the container):')).toEqual([...INTERNAL_COMMANDS]);
+    expect(listed(out, 'Internal commands (used by the coordinator, agents and the runtime):')).toEqual([...INTERNAL_COMMANDS]);
     expect(out.indexOf('Commands:')).toBeLessThan(out.indexOf('Advanced commands:'));
     expect(out).not.toContain('git-credential');
     expect(out).not.toContain('minions help --all` for advanced');
   });
 
-  it('`minions help --all --json` returns the tiers', async () => {
+  it('`minions help --all --json` returns the tiers; without --all only the primary one', async () => {
     const { out } = await run(['help', '--all', '--json']);
     const parsed = JSON.parse(out) as { ok: boolean; data: unknown };
     expect(parsed).toEqual({ ok: true, data: surfaceListing(buildProgram(), true) });
     expect(parsed.data).toEqual({ primary: [...PRIMARY_COMMANDS], advanced: [...ADVANCED_COMMANDS], internal: [...INTERNAL_COMMANDS] });
+    expect(JSON.parse((await run(['help', '--json'])).out)).toEqual({ ok: true, data: { primary: [...PRIMARY_COMMANDS] } });
   });
 
   it('hidden commands still parse and dispatch, with their own subcommand help', async () => {
@@ -136,7 +109,7 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       [['backlog', '--help'], ['ready', 'list', 'show', 'create', 'update', 'note', 'export']],
       [['hook', '--help'], ['stop', 'pre-agent', 'pre-telegram', 'pre-bash', 'pre-file']],
       [['coordinator', '--help'], ['run', 'sync', 'restart']],
-      [['workspace', '--help'], ['setup', 'import', 'export']],
+      [['workspace', '--help'], ['setup', 'state-import', 'state-export']],
       [['auth', '--help'], ['show', 'set', 'refresh', 'telegram', 'codex']],
       [['help', 'work'], ['claim', 'record']],
     ] as const) {
@@ -148,17 +121,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     expect(out).toContain('Usage: minions work claim');
   });
 
-  it('`setup` and `init` have no --runtime option; `runtime` and `tools` are gone (host-only-runtime.md F-1)', async () => {
-    for (const cmd of ['setup', 'init']) {
-      const { out, code } = await run([cmd, '--help']);
-      expect(code, cmd).toBe(0);
-      expect(out, cmd).not.toContain('--runtime');
-    }
-    const names = buildProgram().commands.map((c) => c.name());
-    expect(names).not.toContain('runtime');
-    expect(names).not.toContain('tools');
-  });
-
   it('hidden commands reach their action handlers (not commander\'s unknown-command error)', async () => {
     // Runtime-only commands run on the host fail closed inside their action with INCOMPATIBLE_RUNTIME.
     for (const args of [['workspace', 'setup'], ['work', 'list'], ['work', 'run', 'lease-x'], ['backlog', 'ready'], ['coordinator', 'supervise']]) {
@@ -166,22 +128,6 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
       expect(code, args.join(' ')).toBe(6);
       expect(JSON.parse(out).error.code).toBe('INCOMPATIBLE_RUNTIME');
     }
-  });
-
-  it('keeps `doctor` and `init`; `down` has no alias and `status` no `--check`', () => {
-    const program = buildProgram();
-    const find = (n: string) => program.commands.find((c) => c.name() === n || c.aliases().includes(n));
-    expect(find('stop')).toBeUndefined();
-    expect(find('down')?.aliases()).toEqual([]);
-    expect(find('doctor')).toBeDefined();
-    expect(find('init')).toBeDefined();
-    expect(find('status')?.options.map((o) => o.long)).not.toContain('--check');
-  });
-
-  it('`minions help --json` without --all returns only the primary tier', async () => {
-    const { out, code } = await run(['help', '--json']);
-    expect(code).toBe(0);
-    expect(JSON.parse(out)).toEqual({ ok: true, data: { primary: [...PRIMARY_COMMANDS] } });
   });
 
   it('`minions help <command> --json` prints structured help instead of text', async () => {
@@ -253,41 +199,24 @@ describe('CLI surface (docs/design/cli-surface.md)', () => {
     }
   });
 
-  it('a bare `minions export` is refused with a one-line hint to `minions pull`; `export --state` stays', async () => {
+  it('`minions upgrade --server` is an unknown option and not in the help (server build 24)', async () => {
+    const { out, code } = await run(['upgrade', '--server', '--dry-run', '--json']);
+    expect(code).not.toBe(0);
+    expect(out).toContain("unknown option '--server'");
+    expect((await run(['upgrade', '--help'])).out).not.toContain('--server');
+  });
+
+  it('a bare `minions export` is refused with a one-line hint; `minions pull` is gone (server build 21)', async () => {
     for (const args of [['export'], ['export', '--dry-run']]) {
       const { out, code } = await run([...args, '--json']);
       expect(code, args.join(' ')).not.toBe(0);
       const error = (JSON.parse(out) as { error: { code: string; hint: string } }).error;
       expect(error.code).toBe('PRECONDITION');
-      expect(error.hint).toContain('`minions pull`');
+      expect(error.hint).toContain('`minions export --state [file]`');
       expect(error.hint).not.toContain('\n');
     }
     expect(buildProgram().commands.find((c) => c.name() === 'export')?.options.map((o) => o.long)).toContain('--state');
-  });
-
-  it('the removed options `status --check` and `upgrade --sync-only` fail with the unknown-option error', async () => {
-    for (const [args, option] of [[['status', '--check'], '--check'], [['upgrade', '--sync-only'], '--sync-only']] as const) {
-      const { out, code } = await run([...args]);
-      expect(code, args.join(' ')).not.toBe(0);
-      expect(out).toContain(`unknown option '${option}'`);
-    }
-  });
-
-  it('the removed `mode show` and `channel show` are unknown commands', async () => {
-    for (const parent of ['mode', 'channel']) {
-      const { out, code } = await run([parent, 'show']);
-      expect(code, parent).not.toBe(0);
-      expect(out).toMatch(/unknown command 'show'/);
-    }
-    const program = buildProgram();
-    const subs = (n: string) => program.commands.find((c) => c.name() === n)!.commands.map((c) => c.name());
-    expect(subs('mode')).toEqual(['set']);
-    expect(subs('channel')).toEqual(['set']);
-  });
-
-  it('`minions help <unknown>` fails with NOT_FOUND', async () => {
-    const { code } = await run(['help', 'no-such-command']);
-    expect(code).not.toBe(0);
+    expect(buildProgram().commands.map((c) => c.name())).not.toContain('pull');
   });
 });
 
@@ -356,5 +285,13 @@ describe('back-compat: every `minions ...` call shipped to agents, hooks and ins
     const install = invocations(await readFile(join(root, 'install.sh'), 'utf8'), { shell: true });
     expect(install).toContainEqual(['setup']);
     check(install, 'install.sh');
+  });
+
+  it('install.sh has no Docker checks and stops on Linux with a macOS-only message (host-only-runtime.md F-4)', async () => {
+    const text = await readFile(join(root, 'install.sh'), 'utf8');
+    expect(text).not.toMatch(/docker/i);
+    const linux = /^\s*Linux\) (.*) ;;$/m.exec(text)?.[1] ?? '';
+    expect(linux).toMatch(/^die "minions runs on macOS only for now/);
+    expect(linux).toContain('docs/compatibility.md');
   });
 });

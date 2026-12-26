@@ -20,7 +20,7 @@ import type { RunOptions, RunResult } from '../../src/core/exec.js';
 type Tree = Record<string, string>;
 interface Commit { sha: string; parent: string | null; tree: Tree; message: string }
 interface Worktree { path: string; branch: string | null; head: string }
-interface Repo { path: string; commits: Map<string, Commit>; branches: Map<string, string>; worktrees: Worktree[] }
+interface Repo { path: string; commits: Map<string, Commit>; branches: Map<string, string>; /** Other refs, by full name (refs/remotes/...). */ refs: Map<string, string>; worktrees: Worktree[] }
 
 // Module state: one instance per test file (the vi.mock factory imports this same module as fixtures.ts does), so a
 // file that never installs the fake keeps real git even in a worker that ran one that did.
@@ -31,6 +31,13 @@ let active = false;
 export const fakeGitActive = () => active;
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return resolve(p); } };
+/** `real` for a work tree path, resolved once per repository: every git call compares its cwd with all of them. */
+const realPaths = new Map<string, string>();
+const realTree = (wt: Worktree) => {
+  let r = realPaths.get(wt.path);
+  if (r === undefined) realPaths.set(wt.path, r = real(wt.path));
+  return r;
+};
 const within = (dir: string, p: string) => p === dir || p.startsWith(dir + sep);
 
 let counter = 0;
@@ -65,7 +72,7 @@ function locate(cwd: string): { repo: Repo; wt: Worktree } | null {
   let best: { repo: Repo; wt: Worktree } | null = null;
   for (const repo of repos) {
     for (const wt of repo.worktrees) {
-      if (within(real(wt.path), c) && (!best || real(wt.path).length > real(best.wt.path).length)) best = { repo, wt };
+      if (within(realTree(wt), c) && (!best || realTree(wt).length > realTree(best.wt).length)) best = { repo, wt };
     }
   }
   return best;
@@ -81,7 +88,7 @@ function resolveRef(repo: Repo, wt: Worktree, ref: string): string | null {
   let sha: string | null = null;
   if (r === 'HEAD') sha = headSha(repo, wt);
   else if (r.startsWith('refs/heads/')) sha = repo.branches.get(r.slice(11)) ?? null;
-  else if (r.startsWith('refs/')) sha = null;
+  else if (r.startsWith('refs/')) sha = repo.refs.get(r) ?? null;
   else if (repo.branches.has(r)) sha = repo.branches.get(r)!;
   else if (/^[0-9a-f]{4,40}$/.test(r)) {
     const hits = [...repo.commits.keys()].filter((k) => k.startsWith(r));
@@ -243,6 +250,12 @@ export function fakeGit(cwd0: string, args0: string[]): RunResult {
       if (!sha) return fail('fatal: bad revision', 128);
       return ok(`${repo.commits.get(sha)!.message}\n`);
     }
+    case 'update-ref': {
+      const sha = resolveRef(repo, wt, pos[1]!);
+      if (!sha || !pos[0]!.startsWith('refs/remotes/')) return fail(`fatal: cannot update ref '${pos[0]}'`, 128);
+      repo.refs.set(pos[0]!, sha);
+      return ok();
+    }
     case 'config': return ok();
   }
   return fail(`fake git: unsupported command: git ${args.join(' ')}`, 129);
@@ -255,7 +268,7 @@ export function fakeInitRepo(dir: string, branch = 'main'): string {
   const tree: Tree = Object.keys(prior).length ? prior : { 'README.md': '# test\n' };
   checkout(dir, tree);
   const sha = newSha(null, tree, 'init');
-  const repo: Repo = { path: resolve(dir), commits: new Map([[sha, { sha, parent: null, tree, message: 'init' }]]), branches: new Map([[branch, sha]]), worktrees: [] };
+  const repo: Repo = { path: resolve(dir), commits: new Map([[sha, { sha, parent: null, tree, message: 'init' }]]), branches: new Map([[branch, sha]]), refs: new Map(), worktrees: [] };
   repo.worktrees.push({ path: resolve(dir), branch, head: sha });
   repos.push(repo);
   return sha;

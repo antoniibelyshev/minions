@@ -14,6 +14,8 @@ export interface RunOptions {
    * stays (cut at the cap) and the result has `outputLimited: true` (code 125 unless it timed out or was aborted).
    */
   maxOutputBytes?: number;
+  /** Gets stderr as it arrives (it is still in the result). */
+  onStderr?: (chunk: string) => void;
   /**
    * POSIX: the child leads its own process group, and the timeout, abort and output cap signal the whole group
    * (SIGTERM, SIGKILL after the grace), so grandchildren that keep the output pipes open cannot hold the call. Without
@@ -66,7 +68,7 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
       return keep;
     };
     child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += take(d)));
-    child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += take(d)));
+    child.stderr.setEncoding('utf8').on('data', (d: string) => { const t = take(d); stderr += t; opts.onStderr?.(t); });
     const terminate = () => {
       if (killTimer || settled) return;
       signal('SIGTERM');

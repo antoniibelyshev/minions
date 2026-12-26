@@ -1,15 +1,16 @@
 // Task outcome records (docs/design/autonomy.md Decision 19): the row the dispatcher writes once per terminal task, and
-// the aggregates status, the retrospective and the digest read. A fixed clock; no subprocess.
+// the aggregates status and the retrospective read. A fixed clock; no subprocess.
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { enqueue } from '../../src/runtime/outbox.js';
 import { recordLeaseUsage } from '../../src/runtime/spend.js';
-import { humanOutcomes, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
-import { composeDigest, type DigestInput } from '../../src/runtime/digest.js';
+import { settlePeriodic } from '../../src/runtime/verify-step.js';
+import { humanOutcomes, namesBaseConflict, outcomeAggregate, outcomeLine, outcomesStatus, recordOutcomes } from '../../src/runtime/outcomes.js';
 import { collectStatus, humanStatus } from '../../src/runtime/commands.js';
 import { humanGoalsList } from '../../src/backlog/commands.js';
 import { goalsView, readGoalsState, writeGoalsState } from '../../src/runtime/goals.js';
+import { MemoryBacklog } from '../backlog/harness.js';
 import { makeDbEnv, tmp } from './fixtures.js';
 
 const at = (min: number) => new Date(Date.parse('2026-11-01T00:00:00Z') + min * 60_000);
@@ -83,11 +84,12 @@ describe('recordOutcomes: one row per terminal task', () => {
     expect(row(d, 'task-4')).toMatchObject({ outcome: 'blocked', started_at: iso(5), ended_at: iso(5), wall_ms: 0 });
   });
 
-  it('job-finished holds (a finished job handed to the coordinator) are not counted as holds or interventions', () => {
+  it('job-finished and experiment-finished holds (a result handed to the coordinator) are not counted as holds or interventions', () => {
     const d = db();
     for (const id of ['task-6', 'task-7']) {
       lease(d, id, 'engineer', 1, 0, 5);
       d.addEvent('dispatch-decision', id, { kind: 'job-finished', message: 'job done' }, iso(6));
+      d.addEvent('dispatch-decision', id, { kind: 'experiment-finished', message: 'kept' }, iso(6));
     }
     d.addEvent('dispatch-decision', 'task-7', { kind: 'no-result', message: 'x' }, iso(7));
     recordOutcomes(d, [{ id: 'task-6', status: 'done' }, { id: 'task-7', status: 'done' }], at(10));
@@ -133,12 +135,75 @@ describe('aggregates since the last retrospective', () => {
     expect(a).toEqual({
       since: iso(50), count: 3, byOutcome: { landed: 2, cancelled: 1, blocked: 0 },
       tokens: { median: 400_000, max: 600_000 }, wallMs: { median: 30 * 60_000, max: 90 * 60_000 },
-      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, interventionRate: 0.33,
+      repairs: 1, repairRate: 0.33, holds: 1, questions: 1, integrationRetries: 1, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0, preReviewConflicts: 0, conflictRepairs: { count: 0, medianTokens: 0, maxTokens: 0 }, interventionRate: 0.33, periodicFailures: 0,
     });
     expect(outcomeLine(a)).toBe('2 landed, 1 cancelled, median 400k tokens, median 0h30m, 1 repair, 1 owner question, 1 hold');
     expect(outcomeAggregate(d, iso(0)).count).toBe(4);
     expect(outcomeLine(outcomeAggregate(d, iso(200)))).toBeNull();
   });
+
+  it('conflict repairs: the tokens of the leases between a conflict and the next integration', () => {
+    const d = db();
+    const spend = (role: string, start: number, tokens: number) => recordLeaseUsage(d, lease(d, 'task-1', role, 1, start, start + 5), { tokens, model: 'opus', source: 'record' });
+    spend('engineer', 0, 900_000);
+    integration(d, 'task-1', 'conflict', 20);
+    spend('engineer', 21, 200_000);
+    spend('reviewer', 30, 50_000);
+    integration(d, 'task-1', 'conflict', 50);
+    spend('engineer', 51, 100_000);
+    integration(d, 'task-1', 'red', 70);
+    spend('engineer', 71, 800_000);
+    integration(d, 'task-1', 'landed', 90);
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    const a = outcomeAggregate(d, iso(0));
+    expect(a.conflictRepairs).toEqual({ count: 2, medianTokens: 175_000, maxTokens: 250_000 });
+    expect(outcomeLine(a)).toContain('2 conflict repairs (median 175k tokens)');
+  });
+
+  it('splits retries by cause and counts reviewer conflicts, for rows recorded before the split existed too', () => {
+    const d = db();
+    const run = (taskId: string, phase: string, head: string, end: number) => d.exec(
+      'INSERT INTO integrations (task_id, branch, head_sha, phase, queued_at, ended_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?)', taskId, 'b', head, phase, iso(end - 1), iso(end), phase);
+    const review = (taskId: string, verdict: string, findings: unknown[], valid = 1) => d.exec('UPDATE leases SET result_json = ?, result_valid = ? WHERE id = ?',
+      JSON.stringify({ verdict, findings }), valid, lease(d, taskId, 'reviewer', 1, 1, 2));
+    // Approved by the owner, then a conflict, then red, then a new head after a wait for approval: 4 retries.
+    [['awaiting-approval', 'h1'], ['conflict', 'h1'], ['red', 'h2'], ['awaiting-approval', 'h3'], ['landed', 'h4']].forEach(([p, h], i) => run('task-1', p!, h!, 10 * (i + 1)));
+    review('task-1', 'request-changes', ['The branch conflicts with main in docs/cli.md.', 'Merging main conflicts in docs/guide.md.']); // one result, one count
+    review('task-1', 'request-changes', [{ text: 'It conflicts with the current base 8747be9c in three files.', severity: 'major' }]);
+    review('task-1', 'request-changes', ['A test is missing.']);
+    review('task-1', 'approve', ['The branch conflicts with main in docs/cli.md.']);
+    review('task-1', 'request-changes', ['The branch conflicts with main in docs/cli.md.'], 0);
+    // Found before the review: neither a retry nor a reviewer conflict.
+    for (const outcome of ['conflict', 'clean', 'error', 'conflict']) d.addEvidence({ task_id: 'task-1', head_sha: 'h1', kind: 'conflict-check', config_revision: 1, outcome, details_json: null });
+    run('task-2', 'conflict', 'h', 20); // cancelled after its only run: nothing was retried
+    recordOutcomes(d, [{ id: 'task-1', status: 'done' }], at(100));
+    lease(d, 'task-2', 'engineer', 1, 0, 5);
+    recordOutcomes(d, [{ id: 'task-2', status: 'cancelled' }], at(100));
+    const a = outcomeAggregate(d, iso(0));
+    expect(a).toMatchObject({ integrationRetries: 4, retryCauses: { conflict: 1, approvalRequeue: 1 }, reviewerConflicts: 2, preReviewConflicts: 2 });
+  });
+
+  it.each([
+    ["the branch conflicts with the brief's base and omits the experiments", true],
+    ['The base moved to 210d751d (task-255): the branch conflicts with it in four files', true],
+    ["The head cannot land: the brief's base 299918b3 (task-256) conflicts with it in two docs files", true],
+    ['The branch is based on 47f01b52 and conflicts with main (908e96d7) in src/host/status-all.ts', true],
+    ['Merge conflict with `main`.', true],
+    ['The branch conflicts with minions/main in docs/cli.md', true],
+    ['Merge main and resolve the conflict in docs/cli.md', true],
+    ['The conflicts with main must be resolved first.', true],
+    ['docs/cli.md:12 still has <<<<<<< HEAD', true],
+    ['A conflict marker is left in docs/cli.md', true],
+    ['No conflict with main.', false],
+    ['The head does not conflict with main', false],
+    ['The conflict with main was resolved by dropping a test', false],
+    ['No conflict markers are left', false],
+    ['The text conflicts with the main design goal', false],
+    ['The override conflicts with the base class', false],
+    ['The option conflicts with main.ts', false],
+    ['In main, the two flags conflict with each other', false],
+    ['Two tests conflict over a port. Rebuild after main moves.', false],
+  ])('reviewer conflict rule: %j -> %s', (text, hit) => { expect(namesBaseConflict(text)).toBe(hit); });
 
   it('formats short durations in seconds and tokens below 1M in k', () => {
     const base = outcomeAggregate(db(), iso(0));
@@ -160,17 +225,7 @@ describe('aggregates since the last retrospective', () => {
     expect(outcomesStatus(d, null).sinceRetro.count).toBe(4);
   });
 
-  it('minions status carries the outcomes block (since the goals retro) and prints its line', async () => {
-    const env = makeDbEnv();
-    three(env.db);
-    const goals = { ...goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []) };
-    const s = await collectStatus({ db: env.db, config: env.config, backlog: async () => env.backlog, goals: () => goals });
-    expect(s.outcomes?.recent).toHaveLength(4);
-    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
-    expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
-  });
-
-  it('minions status counts only the outcomes after the retro recorded in goals.json (the CLI passes no backlog to the goals view)', async () => {
+  it('minions status carries the outcomes block and its line: only the outcomes after the retro recorded in goals.json (the CLI passes no backlog to the goals view)', async () => {
     const env = makeDbEnv();
     three(env.db);
     const state = join(env.root, 'state');
@@ -178,19 +233,65 @@ describe('aggregates since the last retrospective', () => {
     expect(before.outcomes?.sinceRetro.count).toBe(4);
     await writeGoalsState(state, { ...readGoalsState(state), retro: { at: iso(50), done: 0, summary: 'r' } });
     const s = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog, goals: () => goalsView('## Elo\n', readGoalsState(state), undefined) });
-    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
+    expect(s.outcomes?.recent).toHaveLength(4);
+    expect(s.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3, retryCauses: { conflict: 1, approvalRequeue: 0 }, reviewerConflicts: 0 });
+    expect(humanStatus(s)).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
     const noGoals = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog });
     expect(noGoals.outcomes?.sinceRetro).toMatchObject({ since: iso(50), count: 3 });
   });
 
-  it('backlog goals shows the retro aggregates; the digest gets one line only when a task landed', () => {
+  it('minions status shows the next weekly review, counted from the mark in goals.json', async () => {
+    const env = makeDbEnv();
+    env.config.routine = { enabled: true };
+    three(env.db);
+    const state = join(env.root, 'state');
+    const last = { at: iso(50), landed: 4, finding: null };
+    await writeGoalsState(state, { ...readGoalsState(state), review: last });
+    const s = await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog });
+    expect(s.review).toEqual({ last, dueAt: '2026-11-08T07:00:00.000Z', landedSince: 2 });
+    expect(humanStatus(s)).toContain(`review: last ${iso(50)}; next from 2026-11-08T07:00:00.000Z, once 3 tasks landed (2 since the last)`);
+    env.config.routine = { enabled: true, reviewEveryDays: 0 };
+    expect(humanStatus(await collectStatus({ db: env.db, config: env.config, state, backlog: async () => env.backlog }))).not.toContain('review: last');
+  });
+
+  it('counts regressions from the backlog on each read: a fix filed later still counts on its cause', () => {
+    const d = db();
+    three(d);
+    const stored = row(d, 'task-1');
+    expect(outcomeAggregate(d, iso(50), [{}])).toMatchObject({ regressions: 0, regressionRate: 0 });
+    const tasks = [{ regressionOf: 'task-1' }, { regressionOf: 'task-1' }, { regressionOf: 'task-0' }, {}]; // task-0 landed before the retro
+    const s = outcomesStatus(d, iso(50), tasks);
+    expect(Object.fromEntries(s.recent.map((r) => [r.taskId, r.regressions]))).toEqual({ 'task-0': 1, 'task-1': 2, 'task-2': 0, 'task-5': 0 });
+    expect(s.sinceRetro).toMatchObject({ regressions: 2, regressionRate: 0.5 }); // one cause of the two landed
+    expect(humanOutcomes(s)).toMatch(/, 2 regressions$/);
+    expect(row(d, 'task-1')).toEqual(stored);
+    // The backlog was not read: no number rather than a false 0.
+    expect(outcomeAggregate(d, iso(50))).not.toHaveProperty('regressions');
+  });
+
+  it('counts periodic failures by the verify:periodic tasks created in the window', async () => {
+    const env = makeDbEnv();
+    const backlog = new MemoryBacklog(env.db.idempotency); // keys in the DB, as in the runtime
+    const settle = (base: string, min: number, state: 'red' | 'green') => {
+      clock(min);
+      return settlePeriodic({ db: env.db, backlog, cfg: env.config, now: at(min) }, base,
+        (state === 'red' ? { state, command: 'npm run test:integration', detail: 'boom' } : { state }) as Parameters<typeof settlePeriodic>[2]);
+    };
+    const close = async (id: string | null) => { await backlog.closeTask(id!, 'done'); };
+    await close(await settle('aaa', 10, 'red')); // before the window
+    const second = await settle('bbb', 60, 'red');
+    expect(await settle('ccc', 70, 'red')).toBeNull(); // bbb's task is still open: no new task
+    await close(second);
+    await settle('ddd', 80, 'green');
+    expect(outcomeAggregate(env.db, iso(50)).periodicFailures).toBe(1);
+    expect(outcomeAggregate(env.db, iso(0)).periodicFailures).toBe(2);
+  });
+
+  it('backlog goals shows the retro aggregates', () => {
     const d = db();
     three(d);
     const g = goalsView('## Elo\n', { marks: {}, exhausted: null, blocked: {}, skips: [], retro: { at: iso(50), done: 0, summary: 'r' }, log: [] }, []);
     const outcomes = outcomeAggregate(d, iso(50));
     expect(humanGoalsList({ ...g, retro: { ...g.retro!, outcomes } })).toContain('task outcomes since the last retrospective: 2 landed, 1 cancelled');
-    const base: DigestInput = { now: at(200), timezone: 'UTC', key: 'digest:x', since: iso(50), items: [], tasks: [], merged: [], approvals: [], spend: null, runnable: [] };
-    expect(composeDigest({ ...base, outcomes }).text).toContain('Task outcomes:\n- 2 landed, 1 cancelled, median 400k tokens');
-    expect(composeDigest({ ...base, outcomes: outcomeAggregate(d, iso(145)) }).text).not.toContain('Task outcomes');
   });
 });

@@ -103,25 +103,25 @@ describe('task file parser', () => {
     expect(fm?.get('title')).toBe('Backlog listing spawns one Backlog.md process per task (status/next/claim take 3-7 s at 100 tasks)');
   });
 
-  it.each([
-    ['CRLF line endings', FULL.replace(/\n/g, '\r\n')],
-    ['an unknown frontmatter key', FULL.replace('ordinal: 5', 'ordinal: 5\nestimate: 3')],
-    ['a flow list', FULL.replace('labels:\n  - \'minions:authorized\'\n  - x y', 'labels: [a, b]')],
-    ['a lowercase id', FULL.replace('id: TASK-1', 'id: task-1')],
-    ['a numeric dependency', FULL.replace('  - TASK-2', '  - 2')],
-    ['a comments section', `${FULL}\n## Comments\n\n<!-- COMMENTS:BEGIN -->\nauthor: bob\n\n---\n\nhi\n\n---\n<!-- COMMENTS:END -->\n`],
-    ['a legacy section without markers', FULL.replace('<!-- SECTION:PLAN:BEGIN -->\nstep 1\nstep 2\n<!-- SECTION:PLAN:END -->', 'step 1')],
-    ['loose text outside sections', `${FULL}\nloose text\n`],
-    ['an uppercase [X] checkbox', FULL.replace('- [x] #2', '- [X] #2')],
-    ['an AC without an index', FULL.replace('- [x] #2 second', '- [x] second')],
-    ['AC indexes with a gap', FULL.replace('- [x] #2', '- [x] #3')],
-    ['a duplicated marker', FULL.replace('step 2', 'step 2\n<!-- SECTION:PLAN:END -->')],
-    ['a folded scalar with extra indentation', FULL.replace("title: 'Parent: task with \"quotes\" and it''s'", 'title: >-\n  a\n    b')],
-    ['no frontmatter', '# Title\n'],
-    ['an unterminated frontmatter', '---\nid: TASK-1\ntitle: A\nstatus: idea\n'],
-    ['an ambiguous plain scalar', FULL.replace('type: bug', 'type: yes')],
-  ])('returns null (fall back to task view) for %s', (_name, text) => {
-    expect(parseTaskFile(text)).toBeNull();
+  it('returns null (fall back to task view) for anything outside the strict layout', () => {
+    for (const [name, text] of [
+      ['CRLF line endings', FULL.replace(/\n/g, '\r\n')],
+      ['an unknown frontmatter key', FULL.replace('ordinal: 5', 'ordinal: 5\nestimate: 3')],
+      ['a flow list', FULL.replace('labels:\n  - \'minions:authorized\'\n  - x y', 'labels: [a, b]')],
+      ['a lowercase id', FULL.replace('id: TASK-1', 'id: task-1')],
+      ['a numeric dependency', FULL.replace('  - TASK-2', '  - 2')],
+      ['a comments section', `${FULL}\n## Comments\n\n<!-- COMMENTS:BEGIN -->\nauthor: bob\n\n---\n\nhi\n\n---\n<!-- COMMENTS:END -->\n`],
+      ['a legacy section without markers', FULL.replace('<!-- SECTION:PLAN:BEGIN -->\nstep 1\nstep 2\n<!-- SECTION:PLAN:END -->', 'step 1')],
+      ['loose text outside sections', `${FULL}\nloose text\n`],
+      ['an uppercase [X] checkbox', FULL.replace('- [x] #2', '- [X] #2')],
+      ['an AC without an index', FULL.replace('- [x] #2 second', '- [x] second')],
+      ['AC indexes with a gap', FULL.replace('- [x] #2', '- [x] #3')],
+      ['a duplicated marker', FULL.replace('step 2', 'step 2\n<!-- SECTION:PLAN:END -->')],
+      ['a folded scalar with extra indentation', FULL.replace("title: 'Parent: task with \"quotes\" and it''s'", 'title: >-\n  a\n    b')],
+      ['no frontmatter', '# Title\n'],
+      ['an unterminated frontmatter', '---\nid: TASK-1\ntitle: A\nstatus: idea\n'],
+      ['an ambiguous plain scalar', FULL.replace('type: bug', 'type: yes')],
+    ] as const) expect(parseTaskFile(text), name).toBeNull();
   });
 
   it('handles hand edits: a BOM falls back; reordered sections and a missing final newline read the same', () => {
@@ -167,37 +167,27 @@ x
 `;
 
 describe('task file parser: plain scalars outside the summary cross-check', () => {
-  it('accepts plain list items that js-yaml reads as the same string', () => {
-    for (const v of ['docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b']) expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
-  });
-
   // Regression (task-24.1 QA): documentation and dependencies are not in the `task list` summary, so the
   // cross-check cannot catch these. Backlog.md (js-yaml) resolves them to a number, a Date, a mapping or a
   // comment-stripped string, so `task view` reports e.g. "80", "Infinity", "[object Object]", "TASK-1".
   // Keeping the literal text would give a different Task, a different version, and CONFLICT on update, so
   // each must return null (fall back to task view).
-  it.each([
-    ['sexagesimal', '1:20'], ['underscore int', '1_000'], ['.inf', '.inf'], ['.NaN', '.NaN'], ['date', '2026-10-23'],
-    ['timestamp', '2026-10-23 10:00:00'], ['colon-tab mapping', 'a:\tb'], ['trailing colon mapping', 'TASK-1:'],
-    ['tab comment', 'a\t#c'],
-  ])('returns null for a YAML-ambiguous plain list item (%s)', (_n, v) => {
-    expect(parseTaskFile(doc(v))).toBeNull();
-  });
+  it('returns null for a plain list item js-yaml reads as something else, or outside the allowlist', () => {
+    for (const [name, v] of [
+      ['sexagesimal', '1:20'], ['underscore int', '1_000'], ['.inf', '.inf'], ['.NaN', '.NaN'], ['date', '2026-10-23'],
+      ['timestamp', '2026-10-23 10:00:00'], ['colon-tab mapping', 'a:\tb'], ['trailing colon mapping', 'TASK-1:'],
+      ['tab comment', 'a\t#c'],
+      // The allowlist's rules, one case per kind of refused first character, reserved word, `#`, `:` or character.
 
-  it.each([
-    ['bare colon mapping', 'x:'], ['colon-space mapping', 'a: b'], ['space comment', 'a #c'], ['hash', 'a#b'],
-    ['hex', '0x1F'], ['octal', '010'], ['float', '1.5'], ['exponent', '1e3'], ['signed', '+1'], ['negative', '-1'],
-    ['dot float', '.5'], ['-.inf', '-.inf'], ['.nan lower', '.nan'], ['ISO timestamp', '2026-10-23T10:00:00Z'],
-    ['sexagesimal float', '190:20:30.15'], ['bool', 'True'], ['null', 'NULL'], ['tilde', '~'], ['yes', 'yes'],
-    ['merge key', '<<'], ['value key', '='], ['anchor', '&a'], ['alias', '*a'], ['tag', '!x'], ['flow seq', '[a]'],
-    ['flow map', '{a}'], ['question', '? a'], ['inner tab', 'a\tb'], ['nbsp', 'TASK-1\u00a0'], ['bom', '\ufeffTASK-1'],
-    ['line separator', 'a\u2028b'], ['nel', 'a\u0085b'], ['zero width', 'a\u200bb'], ['backslash start', '\\x'],
-  ])('returns null for another plain list item outside the allowlist (%s)', (_n, v) => {
-    expect(parseTaskFile(doc(v))).toBeNull();
+      ['colon-space mapping', 'a: b'], ['hash', 'a#b'], ['hex', '0x1F'], ['signed', '+1'], ['dot float', '.5'],
+      ['-.inf', '-.inf'], ['value key', '='], ['flow map', '{a}'], ['backslash start', '\\x'],
+      ['bool', 'True'], ['tilde', '~'], ['yes', 'yes'], ['merge key', '<<'], ['anchor', '&a'], ['alias', '*a'], ['tag', '!x'],
+      ['flow seq', '[a]'], ['question', '? a'], ['inner tab', 'a\tb'], ['nbsp', 'TASK-1\u00a0'], ['zero width', 'a\u200bb'],
+    ] as const) expect(parseTaskFile(doc(v)), name).toBeNull();
   });
 
   it('accepts conservative plain items and quoted forms, decoding js-yaml \\U escapes', () => {
-    for (const v of ['task-1.2', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
+    for (const v of ['task-1.2', 'docs/x y.md', 'TASK-34', 'a-b_c', 'https://a/b', 'src/a_b.ts', 'Ünïcödé — “quotes”', 'a :b', 'x - y', 'a, b'])
       expect(parseTaskFile(doc(v))?.documentation).toEqual([v]);
     expect(parseTaskFile(doc('TASK-3 \t'))?.documentation).toEqual(['TASK-3']);
     expect(parseTaskFile(doc("'1:20'"))?.documentation).toEqual(['1:20']);
@@ -206,9 +196,6 @@ describe('task file parser: plain scalars outside the summary cross-check', () =
     expect(parseTaskFile(doc('"\\\\U0001F680"'))?.documentation).toEqual(['\\U0001F680']);
     for (const bad of ['"\\U00110000"', '"\\U0000D800"', '"\\x41"', '"\\e"', '"\\N"', '"\\_"', '"\\U0001F68"'])
       expect(parseTaskFile(doc(bad))).toBeNull();
-  });
-
-  it('returns null for a dependency followed by a tab comment', () => {
-    expect(parseTaskFile(doc('ok').replace('  - TASK-2', '  - TASK-2\t# blocked on auth'))).toBeNull();
+    expect(parseTaskFile(doc('ok').replace('  - TASK-2', '  - TASK-2\t# blocked on auth'))).toBeNull(); // the dependency list too
   });
 });

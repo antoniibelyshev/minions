@@ -1,19 +1,26 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { readJsonIfExists, writeJson } from '../core/fsutil.js';
-import { registryPath, repoPaths } from '../core/paths.js';
+import { hostRoot, registryPath, repoPaths } from '../core/paths.js';
+import { takeFileLock } from '../runtime/db.js';
 
 export const RegistryEntrySchema = z.object({
   gitCommonDir: z.string().min(1),
   repoPath: z.string().min(1),
   visibility: z.enum(['shared', 'private']),
-  /** Started by `minions start`, cleared by `minions down`: the host service starts it again after a reboot. */
+  /** The desired state: true (awake, set by `minions start`) is kept running by the host service (autostart.ts); `minions down` clears it. */
   autostart: z.boolean().optional(),
+  /** Falling asleep: the team is stopped once its workers and jobs have finished (sleep.ts). */
+  sleeping: z.boolean().optional(),
   /** The intake project (`minions defaults intake here`, at most one entry): observations from every project are filed into its backlog. */
   intake: z.boolean().optional(),
+  /** The project's topic in the owner's Telegram group (absent: the project has a bot of its own). */
+  topicId: z.number().int().positive().optional(),
 }).strict();
 export type RegistryEntry = z.infer<typeof RegistryEntrySchema>;
 
@@ -27,29 +34,71 @@ export async function loadRegistry(): Promise<Registry> {
   return (await readJsonIfExists(registryPath(), RegistrySchema)) ?? { version: 1, projects: {} };
 }
 
+/** The project's topic id; undefined: it has a bot of its own. */
+export const topicIdOf = async (projectId: string): Promise<number | undefined> => (await loadRegistry()).projects[projectId]?.topicId;
+
 export async function saveRegistry(reg: Registry): Promise<void> {
   await writeJson(registryPath(), reg, { mode: 0o600 });
 }
 
-/** Sets or clears a project's autostart mark (no write when unchanged or unregistered). */
-export async function setAutostart(projectId: string, on: boolean): Promise<void> {
-  const reg = await loadRegistry();
-  const e = reg.projects[projectId];
-  if (!e || !!e.autostart === on) return;
-  if (on) e.autostart = true; else delete e.autostart;
-  await saveRegistry(reg);
+const LOCK_WAIT_MS = 10_000;
+
+/**
+ * Every change of the registry: loads it, applies `change` and saves the result under a lock, so the server and a
+ * terminal command that write at once both keep their change. `change` returns the registry to save; undefined: no write.
+ */
+export async function updateRegistry(change: (reg: Registry) => Registry | undefined | Promise<Registry | undefined>): Promise<void> {
+  let release: (() => void) | null;
+  for (const end = Date.now() + LOCK_WAIT_MS; !(release = takeFileLock(`${registryPath()}.lock`));) {
+    if (Date.now() > end) throw new MinionsError('CONFLICT', 'Another change of the project registry is in progress.', 'Retry in a few seconds.');
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  try {
+    const next = await change(await loadRegistry());
+    if (next) await saveRegistry(next);
+  } finally { release(); }
 }
+
+/** Sets or clears a project's autostart mark and ends a park in progress (no write when unchanged or unregistered). */
+export const setAutostart = (projectId: string, on: boolean): Promise<void> => updateRegistry((reg) => {
+  const e = reg.projects[projectId];
+  if (!e || (!!e.autostart === on && !e.sleeping)) return undefined;
+  if (on) e.autostart = true; else delete e.autostart;
+  delete e.sleeping;
+  return reg;
+});
+
+/** Starts a park (the project is no longer awake) or marks it finished. */
+export const setSleeping = (projectId: string, on: boolean): Promise<void> => updateRegistry((reg) => {
+  const e = reg.projects[projectId];
+  if (!e || !!e.sleeping === on) return undefined;
+  if (on) { e.sleeping = true; delete e.autostart; } else delete e.sleeping;
+  return reg;
+});
+
+/** Stores a project's topic (nothing when it is no longer registered). */
+export const setTopic = (projectId: string, topicId: number): Promise<void> => updateRegistry((reg) => {
+  if (!reg.projects[projectId]) return undefined;
+  reg.projects[projectId].topicId = topicId;
+  return reg;
+});
+
+/** Removes a project's topic: it talks through its own bot or hub key again. */
+export const clearTopic = (projectId: string): Promise<void> => updateRegistry((reg) => {
+  if (reg.projects[projectId]?.topicId === undefined) return undefined;
+  delete reg.projects[projectId].topicId;
+  return reg;
+});
 
 /** The intake project's id and entry, if one is marked. */
 export const intakeOf = (reg: Registry): [string, RegistryEntry] | undefined => Object.entries(reg.projects).find(([, e]) => e.intake);
 
 /** Marks `projectId` as the intake project and clears the mark from every other entry. */
-export async function setIntake(projectId: string): Promise<void> {
-  const reg = await loadRegistry();
+export const setIntake = (projectId: string): Promise<void> => updateRegistry((reg) => {
   if (!reg.projects[projectId]) throw new MinionsError('NOT_FOUND', `Project ${projectId} is not registered.`, 'Run `minions init` in this repository first.');
   for (const [id, e] of Object.entries(reg.projects)) { if (id === projectId) e.intake = true; else delete e.intake; }
-  await saveRegistry(reg);
-}
+  return reg;
+});
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const r = await run('git', args, { cwd, allowFailure: true, timeoutMs: 15_000 });
@@ -133,12 +182,44 @@ export function resolveIdentity(reg: Registry, input: IdentityInput): Identity {
   return { projectId: randomUUID(), source: 'new' };
 }
 
+/** The fields init owns; the others (autostart, intake, topicId) belong to other writers and survive a rerun. */
+export type RegistryBinding = Pick<RegistryEntry, 'gitCommonDir' | 'repoPath' | 'visibility'>;
+
 /** Returns a registry with `projectId` bound to the repo (removing other bindings of the same common dir). */
-export function bindProject(reg: Registry, projectId: string, entry: RegistryEntry): Registry {
+export function bindProject(reg: Registry, projectId: string, entry: RegistryBinding): Registry {
   const projects: Registry['projects'] = {};
   for (const [id, e] of Object.entries(reg.projects)) if (id !== projectId && e.gitCommonDir !== entry.gitCommonDir) projects[id] = e;
-  projects[projectId] = entry;
+  projects[projectId] = { ...reg.projects[projectId], ...entry };
   return { version: 1, projects };
+}
+
+/**
+ * Undoes bindProject under the lock, given the registry from before it. Only the binding goes back: what other
+ * commands changed since then stays (an interrupted install may be rolled back much later).
+ */
+export const unbindProject = (projectId: string, before: Registry): Promise<void> => updateRegistry((reg) => {
+  const cur = reg.projects[projectId];
+  if (!cur) return undefined; // never written, or uninstalled since
+  const prev = before.projects[projectId];
+  if (prev) reg.projects[projectId] = { ...cur, gitCommonDir: prev.gitCommonDir, repoPath: prev.repoPath, visibility: prev.visibility };
+  else delete reg.projects[projectId];
+  for (const [id, e] of Object.entries(before.projects)) if (e.gitCommonDir === cur.gitCommonDir) reg.projects[id] ??= e;
+  return reg;
+});
+
+/**
+ * Whether a command run in `cwd` acts on every project: only outside any Git repository. A repository that git refuses to
+ * read counts as one, so it never widens the command. The minions home always does (the update pass runs `upgrade` there).
+ */
+export async function outsideRepo(cwd: string = process.cwd()): Promise<boolean> {
+  const dir = await realpath(cwd);
+  if (dir === await realpath(hostRoot()).catch(() => null)) return true;
+  for (let d = dir; ; d = dirname(d)) {
+    if (existsSync(join(d, '.git'))) return false;
+    if (d === dirname(d)) break;
+  }
+  const r = await run('git', ['rev-parse', '--git-dir'], { cwd: dir, allowFailure: true, timeoutMs: 15_000, env: { ...process.env, LC_ALL: 'C' } });
+  return r.code !== 0 && /not a git repository/i.test(r.stderr);
 }
 
 export interface ProjectRef { projectId: string; entry: RegistryEntry; repoPath: string }
@@ -148,7 +229,7 @@ export async function projectForPath(cwd: string): Promise<ProjectRef> {
   const commonDir = await gitCommonDir(cwd);
   const found = findByCommonDir(await loadRegistry(), commonDir);
   if (!found) {
-    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions init` in this repository first.');
+    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions setup` in this repository first.');
   }
   return { projectId: found[0], entry: found[1], repoPath: await repoRoot(cwd).catch(() => found[1].repoPath) };
 }

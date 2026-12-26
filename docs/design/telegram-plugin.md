@@ -6,6 +6,9 @@ filed phase tasks 182-184 instead of proposing them from scratch. Background: [t
 (server, token isolation, one poller, inbound/outbound formats, threading), [telegram.md](telegram.md),
 [coordinator-sessions.md](coordinator-sessions.md) (threads and refs), [smaller-minions.md](smaller-minions.md) (the size goal).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Every section below states a **decision** and the **reason**. Code is out of scope here.
 
 ## What moves and what stays
@@ -167,7 +170,7 @@ build objects.
 | `refFooter` | `true` | `true` | both; off = no `ref: #` footer **and** no ref parsing of owner replies (threading by `reply_to` only) |
 | `botCommands` | `SERVER_COMMANDS` (`/help`, `/status`, `/start`) + `extraCommands: []` | `GATEWAY_COMMANDS` as `extraCommands`; texts unchanged | both (extra: minions) |
 | `pollerPolicy` | `lock` (`lock` \| `none`) | `lock` + the coordinator-wins `eligible` hook (section 4) | both; `none` plugin-only |
-| `groups` | absent; reserved hook (see below) | absent | later (task-179) |
+| `groups` | absent | the project's topic, when it has one | built with [minions-server.md](minions-server.md) S2 as `{ chatId, threadId, ownerId }` |
 | `inbox` | `{ dir: "<stateDir>/inbox", maxBytes: 20 MB }` | the minions inbox dir (task-176 picks it) | task-176 |
 | `outboundFiles` | `{ maxBytes: 50 MB, roots: [] }` (empty roots = any absolute path the user can read) | worktree, `/state`, scratch roots | task-177 |
 | `formatting` | `html` (`html` \| `plain`) | `html` | task-178 |
@@ -181,7 +184,7 @@ build objects.
 - **No `newest-wins`.** Reason: the 409 handling and the lock give one winner already; newest-wins would let a stray
   session steal the owner's bot from the real one (the incident class task-17/51/52 fixed). `none` is for a user who
   knows only one session runs and wants no lock file.
-- **Groups and forum topics.** Decision: `groups?: unknown` is accepted and ignored with a log line, and the server has
+- **Groups and forum topics.** (Superseded: `groups` is built, see the table.) Decision: `groups?: unknown` is accepted and ignored with a log line, and the server has
   one internal routing seam (`threadKeyOf(message)` returning today's `reply_to`-based key) that task-179's outcome
   replaces. Reason: task-179 decides between forum topics and a channel + discussion group; the package must not
   pre-empt that decision.

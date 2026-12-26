@@ -5,7 +5,7 @@ import type { IdempotencyStore } from '../backlog/types.js';
 import { MinionsError } from '../core/errors.js';
 import { runtimePaths } from './paths.js';
 
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 21;
 
 /** The built-in worker roles (always registered). */
 export type BuiltinLeaseRole = 'engineer' | 'tester' | 'reviewer';
@@ -49,17 +49,18 @@ export interface ApprovalRow { id: number; task_id: string; scope: string; head_
 
 /**
  * A change request: an upgrade the coordinator proposes from the runtime (src/runtime/change-requests.ts).
- * proposed: waiting for the host; confirmed: the host is applying it; applied / failed: the host's outcome;
+ * proposed: waiting for the host; confirmed: the owner approved it (detail starts "approved by the owner") or the host
+ * is applying it; applied / failed: the host's outcome;
  * rejected: the owner said no; expired: superseded by a newer request. Only the host moves a request past proposed.
  * Rows of the removed kinds (config-set, restart) may remain in old databases; they are never listed.
  */
 export const CHANGE_REQUEST_STATUSES = ['proposed', 'confirmed', 'applied', 'failed', 'rejected', 'expired'] as const;
 export type ChangeRequestStatus = (typeof CHANGE_REQUEST_STATUSES)[number];
 /**
- * `upgrade` (`minions upgrade` in the runtime), `publish` (`settings requests publish`, docs/design/autonomy.md Decision 17)
- * and `observation` (`/observe` in the chat, docs/design/multi-project.md part 5).
+ * `upgrade` and `publish` (`settings requests add upgrade|publish` in the runtime, docs/design/autonomy.md Decision 17)
+ * `observation` (`/observe` in the chat, docs/design/multi-project.md part 5) and `file-task` (part 6).
  */
-export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation'] as const;
+export const CHANGE_REQUEST_KINDS = ['upgrade', 'publish', 'observation', 'file-task'] as const;
 export type ChangeRequestKind = (typeof CHANGE_REQUEST_KINDS)[number];
 export interface ChangeRequestRow {
   id: string; kind: ChangeRequestKind; payload: string; reason: string | null; created_at: string;
@@ -253,6 +254,17 @@ const MIGRATIONS: Record<number, Migration> = {
   18: (sql) => { addColumn(sql, 'outbox', 'poll_multiple', 'INTEGER NOT NULL DEFAULT 0'); },
   // Files sent after a notification's text (task-177, `notify enqueue --file`): a JSON array of checked absolute paths.
   19: (sql) => { addColumn(sql, 'outbox', 'files_json', 'TEXT'); },
+  // Process experiments (docs/design/autonomy.md Decision 29, src/runtime/experiments.ts): one row per time-boxed control
+  // change, with the baseline computed at its start. reported_at NULL: running, or its result not handed over yet.
+  20: `
+    CREATE TABLE IF NOT EXISTS experiments (
+      id TEXT PRIMARY KEY, task_id TEXT, changes_json TEXT NOT NULL, revision INTEGER NOT NULL, reason TEXT NOT NULL, note TEXT,
+      metric TEXT NOT NULL, threshold TEXT NOT NULL, landed INTEGER NOT NULL, baseline_landed INTEGER NOT NULL,
+      baseline_json TEXT NOT NULL, started_at TEXT NOT NULL, state TEXT NOT NULL, numbers_json TEXT, detail TEXT,
+      finished_at TEXT, reported_at TEXT);
+  `,
+  // The chat a message id belongs to (docs/design/minions-server.md S2): every chat counts from 1. NULL: the project's own bot's chat.
+  21: (sql) => { addColumn(sql, 'tg_messages', 'chat_id', 'TEXT'); },
 };
 
 let warningFilterInstalled = false;
@@ -270,7 +282,7 @@ function suppressSqliteWarning(): void {
   };
 }
 
-function loadSqlite(): typeof import('node:sqlite') {
+export function loadSqlite(): typeof import('node:sqlite') {
   suppressSqliteWarning();
   const mod = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined;
   if (!mod) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'node:sqlite is unavailable in this Node.js build.', 'Use Node.js >= 22.13.');
@@ -282,11 +294,26 @@ const nowIso = () => new Date().toISOString();
 /** busy_timeout for every connection, and the time budget for retrying the WAL switch. */
 const BUSY_TIMEOUT_MS = 5000;
 /** SQLITE_BUSY (primary result code 5, any extended code) as thrown by node:sqlite. */
-const isBusy = (e: unknown): boolean => {
+export const isBusy = (e: unknown): boolean => {
   const code = (e as { errcode?: unknown } | null)?.errcode;
   return typeof code === 'number' && (code & 0xff) === 5;
 };
 const sleepSync = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/**
+ * Takes the exclusive lock kept in `file`: a SQLite transaction, which the system ends with its process, so a holder that
+ * died never keeps it (a pid file could name a reused pid). Null: held elsewhere. Returns the release.
+ */
+export function takeFileLock(file: string, waitMs = 0): (() => void) | null {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const db = new (loadSqlite().DatabaseSync)(file);
+  try { db.exec(`PRAGMA busy_timeout = ${waitMs}`); db.exec('BEGIN EXCLUSIVE'); } catch (e) {
+    db.close();
+    if (isBusy(e)) return null;
+    throw e;
+  }
+  return () => db.close();
+}
 
 /** Whether a process with this pid exists (EPERM: exists, owned by someone else). */
 export function pidAlive(pid: number): boolean {
@@ -511,6 +538,9 @@ export class RuntimeDb {
   getMeta(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM meta WHERE key = ?', key)?.value; }
   setMeta(key: string, value: string): void { this.exec('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value); }
   deleteMeta(key: string): void { this.exec('DELETE FROM meta WHERE key = ?', key); }
+  /** The group whose topic the gateway serves; null: the project's own bot's chat. Every tg_messages lookup and row uses it. */
+  telegramChat(): string | null { return this.getMeta('telegram_chat') ?? null; }
+  setTelegramChat(chatId: number | null): void { if (chatId === null) this.deleteMeta('telegram_chat'); else this.setMeta('telegram_chat', String(chatId)); }
 
   getControl(key: string): string | undefined { return this.get<{ value: string }>('SELECT value FROM controls WHERE key = ?', key)?.value; }
   setControl(key: string, value: string): void { this.exec('INSERT INTO controls (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, value); }
@@ -684,12 +714,12 @@ export class RuntimeDb {
   }
   /**
    * Stores a proposed request. Earlier open requests (proposed or failed) of the same kind become `expired`: the newer
-   * one replaces them. Observations are independent: they never supersede each other.
+   * one replaces them. Observations and file-task requests are independent: they never supersede each other.
    */
   addChangeRequest(r: { id: string; kind: ChangeRequestKind; payload: Record<string, unknown>; reason: string | null }): { row: ChangeRequestRow; expired: string[] } {
     return this.transaction(() => {
       const at = nowIso();
-      const expired = r.kind === 'observation' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
+      const expired = r.kind === 'observation' || r.kind === 'file-task' ? [] : this.all<{ id: string }>("SELECT id FROM change_requests WHERE kind = ? AND status IN ('proposed', 'failed')", r.kind).map((x) => x.id);
       for (const id of expired) this.exec("UPDATE change_requests SET status = 'expired', detail = ?, updated_at = ? WHERE id = ?", `superseded by ${r.id}`, at, id);
       this.exec("INSERT INTO change_requests (id, kind, payload, reason, created_at, status, updated_at) VALUES (?, ?, ?, ?, ?, 'proposed', ?)",
         r.id, r.kind, JSON.stringify(r.payload), r.reason, at, at);
@@ -706,7 +736,11 @@ export class RuntimeDb {
     return this.transaction(() => {
       const row = this.changeRequest(id);
       if (!row) throw new MinionsError('NOT_FOUND', `No change request ${id}.`, 'List requests with `minions settings requests --all`.');
-      if (row.status === status) return row;
+      if (row.status === status) {
+        // An executor taking an owner-approved request (confirmed) records that it took it.
+        if (status === 'confirmed' && detail !== null && detail !== row.detail) this.exec('UPDATE change_requests SET detail = ?, updated_at = ? WHERE id = ?', detail, nowIso(), id);
+        return this.changeRequest(id)!;
+      }
       const open = row.status === 'proposed' || row.status === 'failed';
       const ok = (open && status !== 'proposed') || (row.status === 'confirmed' && (status === 'applied' || status === 'failed'));
       if (!ok) throw new MinionsError('CONFLICT', `Change request ${id} is ${row.status}; it cannot become ${status}.`, 'List requests with `minions settings requests --all`.');

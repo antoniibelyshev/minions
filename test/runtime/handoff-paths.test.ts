@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MinionsError } from '../../src/core/errors.js';
 import { briefPath, fetchBrief, recordSubmitted, rejectedPath, submissionPath, submitResult, type HandoffPaths } from '../../src/runtime/handoff.js';
+import { branchFor, taskSlug } from '../../src/runtime/worktree.js';
 import { makeDbEnv } from './fixtures.js';
 
 const fail = async (p: Promise<unknown>) => {
@@ -30,4 +31,10 @@ describe('hand-off paths', () => {
     expect(submissionPath(p, 'lease-0123abcd')).toMatch(/^\/s\/results\/lease-0123abcd/);
     expect(rejectedPath(p, 'lease-0123abcd')).toMatch(/^\/s\/results\/lease-0123abcd/);
   });
+});
+
+it('hostile task ids and titles produce a safe branch name', () => {
+  for (const [id, title] of [['task-1', '--upload-pack=evil; rm -rf /'], ['../../x', 'a b..c~^:?*[\\ @{'], ['$(id)', '`x`\n-flag']] as const) {
+    expect(branchFor(taskSlug(id, title))).toMatch(/^agent\/[a-z0-9][a-z0-9-]*$/);
+  }
 });

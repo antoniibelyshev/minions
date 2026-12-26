@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import type { BacklogAdapter, ScopeFilter, Task, TaskStatus } from '../backlog/types.js';
 import { can, matchesAny } from '../config/capabilities.js';
 import { autoMergeConfigReasons, dependencyDoneStatuses, localIntegrationEnabled } from '../config/delivery.js';
-import { isSmall, notReadyReason, sortByPriority } from '../backlog/ready.js';
+import { dependencyBlock, dependencyStall, isSmall, notReadyReason, sortByPriority, type StallBlocker } from '../backlog/ready.js';
 import { CURRENT_PHASE, HARNESSES, harnessModels, isHarnessId, isProcessHarness, phaseAllows, type HarnessId, type PhaseRules } from '../config/harnesses.js';
 import { launchFor, type Launch } from '../config/launch.js';
 import { suggestModel, type ModelSuggestion } from '../config/models.js';
-import { baseRoleName, defaultMovedGates, ENGINEER_ROLE, exactWorkerRole, harnessRoleEffort, TESTER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
+import { baseRoleName, defaultMovedGates, ENGINEER_ROLE, exactWorkerRole, harnessRoleEffort, TESTER_ROLE, REVIEWER_ROLE, roleLimit, workerRole, workerRoleNames, type RoleDef } from '../config/roles.js';
 import type { MinionsConfig, RoleContract } from '../config/schema.js';
 import {
   claimableStatuses, configuredStages, contractOf, derivePosition, finalGateIndex, parseStages, positionForRole, repairTarget,
@@ -24,10 +24,15 @@ import { missingApprovalKeyReason, runtimePaths } from './paths.js';
 import { normalizeCheckCommand, resultContractText, validateResult, type WorkerResult } from './results.js';
 import { assertBudgetAllowsStart, billingOf, spendCaps, taskCapText, budgetNotice, latestLeaseUsage, recordLeaseUsage, tokensFromResultUsage, type Billing, type BudgetNotice, type SpendContext, type SpendCaps } from './spend.js';
 import { gateGit } from './git-hardening.js';
+import type { MergeTreeResult } from './isolated-git.js';
+import { briefMaturity, maturityReport, type MaturityReport } from './maturity.js';
 import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
-import { enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
+import { CONFLICT_CHECK_EVIDENCE, enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
+import { runtimeProjectFacts } from './change-requests.js';
+import { claimBase, teamRecord } from './team-base.js';
 import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
+import { USAGE_LIMIT_EVENT, usageLimitPause, usageLimitText } from './usage-limit.js';
 
 /** Backlog statuses a role may be claimed from. */
 export const ROLE_STATUSES: Record<BuiltinLeaseRole, TaskStatus[]> = {
@@ -64,6 +69,10 @@ export interface SchedulerDeps {
    * integration on). Default: integrator.ts startIntegratorDetached. Tests inject one.
    */
   startIntegrator?: () => void;
+  /** `layout: "checkout"`: claims start from the team base (default: the runtime's project.json). */
+  checkout?: boolean;
+  /** The component maturity table of the briefs (default: read from the workspace repository). Tests inject one. */
+  maturity?: () => Promise<MaturityReport>;
 }
 
 /**
@@ -151,10 +160,13 @@ export interface WaitingStage extends NextStage {
   /**
    * starts: paused, draining, the owner budget or a daily spend cap; budget: the task reached a per-task spend cap; capacity: active task limit; role-capacity: execution.maxByRole;
    * harness-capacity: the phase cap on process-harness producers (agent-runtimes D9); requires: a stage capability not allowed;
-   * small-task-slot: the last engineer slot is kept for a runnable `small` task (task-97).
+   * small-task-slot: the last engineer slot is kept for a runnable `small` task (task-97);
+   * dependency-blocked: a ready task behind a blocked or cancelled dependency (`blockedOn`).
    */
-  waitingOn: 'starts' | 'budget' | 'capacity' | 'role-capacity' | 'harness-capacity' | 'requires' | 'small-task-slot';
+  waitingOn: 'starts' | 'budget' | 'capacity' | 'role-capacity' | 'harness-capacity' | 'requires' | 'small-task-slot' | 'dependency-blocked';
   why: string;
+  /** With dependency-blocked: the blocked or cancelled task ids. */
+  blockedOn?: string[];
 }
 
 /** A task in a stage status without a lease from which no stage can be claimed (or whose workflow is not configured). */
@@ -164,6 +176,8 @@ export interface NextReport {
   runnable: NextStage[];
   waiting: WaitingStage[];
   stuck: StuckTask[];
+  /** Nothing runs or can start because every ready task waits on these blocked or cancelled tasks; else null. */
+  stall: StallBlocker[] | null;
   /** Why nothing may start (the error a claim would return), or null. */
   startsBlocked: { code: string; message: string; hint?: string } | null;
   capacity: Capacity;
@@ -239,8 +253,12 @@ export interface TaskBrief {
   maxTurns: number;
   configRevision: number;
   priorFindings: { leaseId: string; role: string; status: string; findings: unknown[]; nextAction: string }[];
+  /** Engineer and reviewer: how much testing the task's components need (./maturity.ts); absent when the project has none. */
+  testMaturity?: string[];
   /** Present when the previous stage of this task was wound down by a drain (upgrade): continue from its checkpoint. */
   resume?: DrainResume;
+  /** Present when the stage only repairs (producer) a conflict with the base, or re-reviews (gate) that repair of an approved head. */
+  merge?: MergeScope;
   /**
    * The lease's own disk-backed, exec-allowed scratch dir (set by claimWithBrief): the worker uses it as TMPDIR
    * for test runs and tools. Removed when the lease ends and on coordinator start; absent = use the inherited TMPDIR.
@@ -256,6 +274,18 @@ export interface TaskBrief {
   /** The result contract of the role's variant (D4: producer, verifier, gate). */
   resultContract: string;
 }
+
+/** The merge stage (docs/design/local-auto-integration.md): what the conflict was, and what this worker is limited to. */
+export interface MergeScope {
+  /** Who found the conflict: the integrator, or the check before the review. */
+  source: 'integrator' | 'pre-review';
+  /** Absent for `pre-review`: that head was not reviewed yet. */
+  approvedHead?: string;
+  conflict: string; instruction: string;
+}
+
+/** A conflict of a task's head with the base that no later check or integration replaced. */
+interface OpenConflict { source: MergeScope['source']; head: string; detail: string | null; since: Lease[] }
 
 /** The checkpoint a drained worker left: its partial result and the head it committed (`wip:` commit). */
 export interface DrainResume {
@@ -294,15 +324,21 @@ export class Scheduler {
   private readonly now: () => Date;
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
+  readonly checkout: boolean;
+  private readonly readMaturity: () => Promise<MaturityReport>;
+  /** Read once per scheduler: the dispatcher makes one per pass. */
+  private maturity?: Promise<MaturityReport | null>;
 
   constructor(deps: SchedulerDeps) {
     this.startIntegratorFn = deps.startIntegrator ?? (() => { startIntegratorDetached({ log: join(runtimePaths().logs, 'integration', 'integrator.log'), cwd: this.layout.repo }); });
     this.runs = deps.runs ?? null;
+    this.checkout = deps.checkout ?? !!runtimeProjectFacts().checkout;
     this.db = deps.db; this.backlog = deps.backlog; this.config = deps.config;
     this.layout = deps.layout ?? workspaceLayout();
     this.handoff = deps.handoff ?? null;
     this.approvalPublicKeyFile = deps.approvalPublicKeyFile ?? runtimePaths().approvalPublicKey;
     this.now = deps.now ?? (() => new Date());
+    this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now(), this.checkout ? teamRecord(this.db) : null));
     this.billing = deps.billing ?? billingOf();
     this.phase = deps.phase ?? CURRENT_PHASE;
   }
@@ -540,6 +576,67 @@ export class Scheduler {
   }
 
   /**
+   * The task's open conflict with the base, with the leases recorded since (drained and released ones do not count): the
+   * latest check before the review when it found one and no integration was queued after it, else the latest integration
+   * when it ended in one. A clean check therefore uncovers the integration conflict its merge stage repaired.
+   */
+  private openConflict(taskId: string): OpenConflict | null {
+    const row = integrationRows(this.db, taskId).at(-1);
+    const check = this.db.evidenceOfKind(taskId, CONFLICT_CHECK_EVIDENCE).at(-1);
+    let found: Omit<OpenConflict, 'since'>, at: string;
+    if (check?.outcome === 'conflict' && !(row && row.queued_at > check.recorded_at)) {
+      const d = JSON.parse(check.details_json ?? '{}') as { detail?: string };
+      found = { source: 'pre-review', head: check.head_sha, detail: d.detail ?? null };
+      at = check.recorded_at;
+    } else if (row?.phase === 'conflict' && row.ended_at) {
+      found = { source: 'integrator', head: row.head_sha, detail: row.detail };
+      at = row.ended_at;
+    } else return null;
+    const since = this.db.leases({ taskId, all: true })
+      .filter((l) => l.started_at >= at && (l.status === 'completed' || l.status === 'unvalidated') && !this.wasDrained(l));
+    return { ...found, since };
+  }
+
+  /**
+   * Whether the task's next producer stage is a merge stage: the integrator or the check before the review reported a
+   * conflict and nothing was recorded since. A failed merge attempt, a red verification or a reviewer finding after it is a normal repair again.
+   */
+  private isMergeStage(task: Task, def: RoleDef): boolean {
+    // At the repair limit the coordinator replans and may rewrite the task: that needs a normal attempt.
+    return def.contract === 'producer' && task.status === 'changes-requested'
+      && this.db.repairCycles(task.id) < this.config.execution.maxRepairCyclesBeforeReplan && this.openConflict(task.id)?.since.length === 0;
+  }
+
+  /** The team base of a checkout project (throws CAPACITY while there is none); null without the layout. */
+  async teamHead(): Promise<{ branch: string; sha: string } | null> {
+    return this.checkout ? claimBase(this.layout.repo, this.config.git.baseBranch, teamRecord(this.db)) : null;
+  }
+
+  /** The brief's `merge` block: for a merge stage, and for a gate on its result while the approved head's approval still counts. */
+  private async mergeScope(task: Task, def: RoleDef, head: string, claimed: { branch: string; sha: string }): Promise<MergeScope | undefined> {
+    const open = this.openConflict(task.id);
+    if (!open) return undefined;
+    const base = claimed.branch;
+    // In a checkout project the owner's branch can be behind the team base, so the claim's commit is named.
+    const target = this.checkout ? claimed.sha : base;
+    const conflict = open.detail ?? '(no detail)';
+    if (open.source === 'pre-review') {
+      if (!this.isMergeStage(task, def)) return undefined;
+      return { source: open.source, conflict, instruction: `The task's work is complete at ${open.head} but not reviewed yet; it conflicts with ${base}, and only the merge is left. Merge the base into the branch (\`git merge ${target}\`, a merge commit, no rebase), resolve the conflicts so that both sides keep their behaviour, run the fast checks and commit. Change nothing else, except what the merge itself breaks. A full review follows.` };
+    }
+    const approvedHead = open.head;
+    const scope = { source: open.source, approvedHead, conflict };
+    if (this.isMergeStage(task, def)) {
+      return { ...scope, instruction: `The task's work is approved at ${approvedHead}; only the merge is left. Merge ${base} into the branch (\`git merge ${target}\`, a merge commit, no rebase), resolve the conflicts so that both sides keep their behaviour, run the fast checks and commit. Change nothing else, except what the merge itself breaks. In acceptanceEvidence refer to the approved head.` };
+    }
+    const [first] = open.since;
+    if (def.contract !== 'gate' || !first || this.claimData(first)?.merge !== true) return undefined;
+    if (open.since.some((l) => l.result_valid !== 1 || (JSON.parse(l.result_json!) as WorkerResult).status !== 'complete')) return undefined;
+    if (!this.passedAt(task.id, approvedHead, 'gate') || !(await this.isAncestor(approvedHead, head))) return undefined;
+    return { ...scope, instruction: `${approvedHead} was already approved; the branch then only merged ${base} to resolve the conflict. Review only what came after it: list the commits with \`git log --first-parent ${approvedHead}..${head}\`, read each merge commit's resolution with \`git show --remerge-diff <commit>\` and any other commit in full. Check that both sides keep their behaviour and that nothing unrelated changed. Do not review the approved work again.` };
+  }
+
+  /**
    * `minions work next` (D12, thin runner): every stage a claim could start now, from the stage machine
    * (stagePlan, with a changed workflow's reset previewed), in dispatch order: tasks already under way first,
    * then priority. Capacity is applied greedily in that order (`runnable` fits together; the rest is
@@ -565,15 +662,20 @@ export class Scheduler {
         if (task.job === null) stuck.push({ taskId: task.id, status: task.status, reason: 'job task with an invalid job spec in its meta block; fix or cancel it' });
         continue;
       }
-      if (task.status === 'ready' && notReadyReason(task, readyCtx) !== null) continue;
+      const notReady = task.status === 'ready' ? notReadyReason(task, readyCtx) : null;
+      const blockedOn = notReady === 'dependency' ? dependencyBlock(task, readyCtx).blockers : [];
+      if (notReady !== null && !blockedOn.length) continue;
+      const waitsOnBlocked = (entry: NextStage) => waiting.push({ ...entry, waitingOn: 'dependency-blocked', blockedOn,
+        why: `dependency-blocked: ${blockedOn.map((id) => `${id} (${byId.get(id)!.status})`).join(', ')}` });
       if (isQaSweep(task)) {
         // A QA sweep has no stage plan: a tester checks the base branch, claimed from ready only.
         if (task.status !== 'ready') { stuck.push({ taskId: task.id, status: task.status, reason: `QA sweep in "${task.status}" without a lease; a sweep is only claimed from ready` }); continue; }
         const def = workerRole(cfg, TESTER_ROLE)!;
         const m = this.stageSuggestion(def, { roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, harness: def.harness, repairAfterFailure: this.attemptFailed(task, TESTER_ROLE, def) });
         if ('stuck' in m) { stuck.push({ taskId: task.id, status: task.status, reason: m.stuck }); continue; }
-        candidates.push(this.nextEntry(task, def, m, { kind: 'qa-sweep', position: null, count: null, workflow: null },
-          `QA sweep of ${cfg.git.baseBranch}: a tester checks the base branch head`));
+        const entry = this.nextEntry(task, def, m, { kind: 'qa-sweep', position: null, count: null, workflow: null },
+          `QA sweep of ${cfg.git.baseBranch}: a tester checks the base branch head`);
+        if (blockedOn.length) waitsOnBlocked(entry); else candidates.push(entry);
         continue;
       }
       let preview: Awaited<ReturnType<Scheduler['previewStage']>>;
@@ -591,18 +693,21 @@ export class Scheduler {
       }
       const def = workerRole(cfg, stage.role);
       if (!def) { stuck.push({ taskId: task.id, status: task.status, reason: `stage role ${stage.role} is not registered` }); continue; }
+      const merge = this.isMergeStage(task, def);
       const m = this.stageSuggestion(def, {
         stageModel: stage.model, roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, harness: def.harness,
-        allHinted: configuredStages(plan.stages).every((x) => x.model !== undefined), repairAfterFailure: this.attemptFailed(task, def.name, def),
+        allHinted: configuredStages(plan.stages).every((x) => x.model !== undefined), repairAfterFailure: !merge && this.attemptFailed(task, def.name, def),
       });
       if ('stuck' in m) { stuck.push({ taskId: task.id, status: task.status, reason: m.stuck }); continue; }
       const at = `stage ${plan.position + 1}/${plan.stages.length} (${stage.role}) of workflow ${plan.workflow}`;
       const why = [
         task.status === 'changes-requested' ? `changes-requested: repair (cycle ${this.db.repairCycles(task.id)}) at ${at}` : `${task.status}: ${at}`,
+        merge ? 'merge stage: only a conflict with the base to resolve' : null,
         stage.inserted === 'legacy' ? 'stage added for a legacy status' : null,
         reset ? `workflow changed: the claim resets the position by evidence at the head${status !== task.status ? ` and moves the task to ${status}` : ''}` : null,
       ].filter(Boolean).join('; ');
       const entry = this.nextEntry(task, def, m, { kind: 'task', position: plan.position, count: plan.stages.length, workflow: plan.workflow }, why);
+      if (blockedOn.length) { waitsOnBlocked(entry); continue; }
       const refused = def.requires.find((cap) => can(cfg, cap, { role: def.name }) !== 'allow');
       if (refused) {
         const effect = can(cfg, refused, { role: def.name });
@@ -670,7 +775,8 @@ export class Scheduler {
           : 'Nothing runnable: no ready task and no task waiting for its next stage.';
     const warnings = defaultMovedGates(cfg, this.phase).map(({ role, harness }) =>
       `harnesses.default moves the gate role ${role} onto ${HARNESSES[harness].label} (harness ${harness}); set roles.${role}.harness to claude on the host to keep it on Claude Code, or to ${harness} to make it explicit`);
-    return { runnable, waiting, stuck, startsBlocked, capacity: cap, caps, message, ...(warnings.length ? { warnings } : {}) };
+    const stall = leases.length || runnable.length || startsBlocked ? null : dependencyStall(tasks, readyCtx);
+    return { runnable, waiting, stuck, stall, startsBlocked, capacity: cap, caps, message, ...(warnings.length ? { warnings } : {}) };
   }
 
   private nextEntry(task: Task, def: RoleDef, m: ModelSuggestion, at: Pick<NextStage, 'kind' | 'position' | 'count' | 'workflow'>, reason: string): NextStage {
@@ -743,6 +849,8 @@ export class Scheduler {
       }
       throw new MinionsError('POLICY_DENIED', 'Starts are paused (paused_starts).', 'Run `minions resume` to allow new work.');
     }
+    const limit = usageLimitPause(this.db, this.now());
+    if (limit) throw new MinionsError('POLICY_DENIED', `Starts wait: ${usageLimitText(limit, this.now())}.`, 'New stages start by themselves then.');
     // Owner budget used up: refuse new claims (running leases continue and are recorded as usual).
     assertBudgetAllowsStart(this.spendContext(), taskId);
   }
@@ -817,10 +925,12 @@ export class Scheduler {
       }
     }
     const allTasks = await listing();
+    const team = await this.teamHead();
     // A QA sweep's lease is on the base branch itself; its worktree is detached at the base head.
-    const sweepBase = sweep ? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch) : null;
-    const { branch, slug } = sweepBase ? { branch: sweepBase.branch, slug: `qa-${taskSlug(task.id, task.title)}` } : this.branchForTask(task);
+    const sweepBase = sweep ? team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch) : null;
+    const { branch, slug } = sweepBase ? { branch: cfg.git.baseBranch, slug: `qa-${taskSlug(task.id, task.title)}` } : this.branchForTask(task);
     const leaseId = newLeaseId();
+    const mergeStage = !!plan && this.isMergeStage(task, def);
     // In a coordinator session (MINIONS_SESSION, phase 6) the lease belongs to the session: its key is the holder.
     const holder = opts.holder ?? scope?.key ?? `pid:${process.pid}`;
 
@@ -842,15 +952,19 @@ export class Scheduler {
         throw new MinionsError('CAPACITY', `${label} limit reached (${slots.active}/${slots.max}).`, `Wait for a${role === ENGINEER_ROLE ? 'n' : ''} ${role} to finish.`, cap);
       }
       this.assertHarnessAllowed(def, active);
-      const n = this.db.get<{ n: number }>('SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ?', task.id, role)!.n + 1;
+      // A lease the usage limit ended is no attempt: the retry keeps its number.
+      const n = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM leases WHERE task_id = ? AND role = ? AND NOT (status = 'released' AND id IN (
+        SELECT json_extract(data_json, '$.leaseId') FROM events WHERE kind = ? AND task_id = ? AND json_extract(data_json, '$.source') = 'worker'))`,
+      task.id, role, USAGE_LIMIT_EVENT, task.id)!.n + 1;
       this.db.exec(`INSERT INTO leases (id, task_id, role, attempt, holder, branch, config_revision, started_at, status, harness)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`, leaseId, task.id, role, n, holder, branch, cfg.configRevision, nowIso(), def.harness);
-      this.db.addEvent('claim', task.id, { leaseId, role, attempt: n, fromStatus: task.status, holder, ...(sweep ? { kind: 'qa-sweep' } : {}) });
+      this.db.addEvent('claim', task.id, { leaseId, role, attempt: n, fromStatus: task.status, holder, ...(sweep ? { kind: 'qa-sweep' } : {}), ...(mergeStage ? { merge: true } : {}) });
       if (plan) this.db.setTaskStage(task.id, plan.workflow, plan.stages, plan.position);
       return n;
     });
 
     let worktree: string, baseBranch: string, baseSha: string, head: string;
+    let merge: MergeScope | undefined;
     try {
       if (sweepBase) {
         baseBranch = sweepBase.branch; baseSha = head = sweepBase.sha;
@@ -865,14 +979,15 @@ export class Scheduler {
       }
       // Worktree kind from the role (D4): review = detached at the exact head (read-only); branch = the task branch.
       if (def.worktree === 'review') {
-        const b = await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch);
+        const b = team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch);
         baseBranch = b.branch; baseSha = b.sha; head = (await headOf(this.layout.repo, branch))!;
         worktree = (await ensureReviewWorktree(this.layout, slug, head)).worktree;
       } else {
-        const wt = await ensureBranchWorktree(this.layout, slug, cfg.git.baseBranch);
+        const wt = await ensureBranchWorktree(this.layout, slug, team?.branch ?? cfg.git.baseBranch, team?.sha);
         baseBranch = wt.baseBranch; baseSha = wt.baseSha; head = wt.head; worktree = wt.worktree;
       }
       this.db.exec('UPDATE leases SET worktree = ?, base_sha = ?, head_sha = ? WHERE id = ?', worktree, baseSha, head, leaseId);
+      if (plan) merge = await this.mergeScope(task, def, head, { branch: baseBranch, sha: baseSha });
       // The task sits in the stage's status while it runs (D6): an engineer claimed from ready/changes-requested
       // goes to implementing, as before; a stage claimed from its own status leaves it unchanged.
       const running = plan ? stageStatusOf(cfg, plan.stages[plan.position]!) : def.stageStatus;
@@ -887,10 +1002,17 @@ export class Scheduler {
       throw e;
     }
 
-    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan });
+    const testMaturity = role === ENGINEER_ROLE || role === REVIEWER_ROLE ? await this.testMaturity(task) : undefined;
+    return this.buildBrief(this.db.lease(leaseId)!, task, { attempt, branch, worktree, baseBranch, baseSha, head, startEffect, plan, testMaturity, merge });
   }
 
-  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null }): TaskBrief {
+  /** The brief's test-maturity block. A table that cannot be read leaves it out: it never fails a claim. */
+  private async testMaturity(task: Task): Promise<string[] | undefined> {
+    const report = await (this.maturity ??= this.readMaturity().catch(() => null));
+    return report ? briefMaturity(report, this.config, [task.title, task.description, ...task.acceptanceCriteria.map((c) => c.text)].join('\n')) : undefined;
+  }
+
+  private buildBrief(lease: Lease, task: Task, x: { attempt: number; branch: string; worktree: string; baseBranch: string; baseSha: string; head: string; startEffect: string; sweep?: boolean; plan?: StagePlan | null; testMaturity?: string[] | undefined; merge?: MergeScope | undefined }): TaskBrief {
     const cfg = this.config;
     const role = lease.role;
     const def = workerRole(cfg, role);
@@ -903,8 +1025,12 @@ export class Scheduler {
         const r = JSON.parse(l.result_json!) as WorkerResult;
         return { leaseId: l.id, role: l.role, status: r.status, findings: r.findings, nextAction: r.nextAction };
       });
-    const integ = this.integratorFinding(task.id);
+    // A checkout project's owner branch can be behind the team base, so the claim's commit is named.
+    const target = this.checkout ? `${x.baseBranch} (\`git merge ${x.baseSha}\`)` : null;
+    const integ = this.integratorFinding(task.id, target);
     if (integ) priorFindings.push(integ);
+    const conflict = this.preReviewFinding(task.id, target);
+    if (conflict) priorFindings.push(conflict);
     const verify = this.verifyFinding(task.id);
     if (verify) priorFindings.push(verify);
     const resume = this.drainResume(task.id, lease, x.branch);
@@ -941,7 +1067,9 @@ export class Scheduler {
       maxTurns: cfg.execution.attemptMaxTurns,
       configRevision: cfg.configRevision,
       priorFindings,
+      ...(x.testMaturity ? { testMaturity: x.testMaturity } : {}),
       ...(resume ? { resume } : {}),
+      ...(x.merge ? { merge: x.merge } : {}),
       ...(x.plan && stage ? { stage: { workflow: x.plan.workflow, position: x.plan.position, count: x.plan.stages.length, role: stage.role, ...(stage.model ? { model: stage.model } : {}) } } : {}),
       ...(def.builtin ? {} : { editScope: { edits: typeof def.edits === 'string' ? def.edits : { paths: [...def.edits.paths] }, commits: def.commits } }),
       // A QA sweep checks the base head and commits nothing: the verifier contract without commits.
@@ -994,8 +1122,13 @@ export class Scheduler {
   }
 
   private preClaimStatus(lease: Lease): TaskStatus | undefined {
+    return this.claimData(lease)?.fromStatus;
+  }
+
+  /** What the lease's claim event recorded. */
+  private claimData(lease: Lease): { fromStatus?: TaskStatus; merge?: boolean } | undefined {
     const ev = this.db.events(lease.task_id, 'claim').find((e) => (e.data as { leaseId?: string })?.leaseId === lease.id);
-    return (ev?.data as { fromStatus?: TaskStatus } | undefined)?.fromStatus;
+    return ev?.data as { fromStatus?: TaskStatus; merge?: boolean } | undefined;
   }
 
   /** Whether the lease is a QA sweep (a tester claimed against the base branch). */
@@ -1263,7 +1396,7 @@ export class Scheduler {
           message = `Approved at ${head}; queued for local integration into ${cfg.git.baseBranch} (the runtime merges, verifies and lands it; the task becomes done when it lands).`;
         } else {
           to = 'delivered'; approved = true;
-          message = `Approved at ${head}; delivered locally (fetch with minions pull)${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
+          message = `Approved at ${head}; delivered locally${end?.merge ? `; the ${plan!.workflow} flow asks for a merge, but local integration is off (${autoMergeConfigReasons(cfg).join('; ')})` : ''}.`;
         }
         break;
       }
@@ -1335,7 +1468,7 @@ export class Scheduler {
         'An integration is queued when a reviewer approval is recorded with delivery.merge "auto-when-eligible".');
     }
     if (!localIntegrationEnabled(this.config)) {
-      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'Fetch branches with `minions pull` on the host.');
+      throw new MinionsError('PRECONDITION', `Local integration is off (${autoMergeConfigReasons(this.config).join('; ')}).`, 'The approved commits are on the task\'s `agent/<slug>` branch.');
     }
     return this.requeueIntegration(taskId);
   }
@@ -1391,25 +1524,77 @@ export class Scheduler {
     return resp('queued', 'merging', `Queued the integration of ${pub.branch} at ${head} into ${cfg.git.baseBranch}; the runtime merges, verifies and lands it.`);
   }
 
-  /** The integrator finding of a task's latest integration when it failed (conflict, red, refused): repair brief input. */
-  private integratorFinding(taskId: string): TaskBrief['priorFindings'][number] | null {
+  /** The integrator finding of a task's latest integration when it failed (conflict, red, refused): repair brief input. `target`: the team base to merge (checkout project). */
+  private integratorFinding(taskId: string, target: string | null): TaskBrief['priorFindings'][number] | null {
     const last = integrationRows(this.db, taskId).at(-1);
     if (!last || !['conflict', 'red', 'refused'].includes(last.phase)) return null;
     return {
       leaseId: `integration-${last.id}`, role: 'integrator', status: 'needs_changes',
       findings: [
         `integration ${last.phase}: ${last.detail ?? '(no detail)'}`,
-        `base ${this.config.git.baseBranch} at ${last.base_sha ?? '(unknown)'}; approved head ${last.head_sha}`,
+        `base ${target ? '' : `${this.config.git.baseBranch} at `}${last.base_sha ?? '(unknown)'}; approved head ${last.head_sha}`,
       ],
       nextAction: last.phase === 'refused'
         ? 'Follow the refusal (for example revert the named revert on the branch), re-test, and record the new head.'
-        : `Merge ${this.config.git.baseBranch} into the branch, fix the ${last.phase === 'conflict' ? 'conflicts' : 'failing verification'}, re-test, and record the new head.`,
+        : `Merge ${target ?? this.config.git.baseBranch} into the branch, fix the ${last.phase === 'conflict' ? 'conflicts' : 'failing verification'}, re-test, and record the new head.`,
+    };
+  }
+
+  /** The conflict found before the review, until a complete result follows it: repair brief input. */
+  private preReviewFinding(taskId: string, target: string | null): TaskBrief['priorFindings'][number] | null {
+    const open = this.openConflict(taskId);
+    if (open?.source !== 'pre-review' || open.since.some((l) => l.result_valid === 1 && (JSON.parse(l.result_json!) as WorkerResult).status === 'complete')) return null;
+    return {
+      leaseId: 'conflict-check', role: 'conflict-check', status: 'needs_changes', findings: [`conflict before the review: ${open.detail ?? '(no detail)'}`],
+      nextAction: `Merge ${target ?? 'the base'} into the branch, fix the conflicts, re-test, and record the new head.`,
     };
   }
 
   /** An owner notice of the integration (outbox; one line each). A failure to queue it is an event, never fatal. */
   private integrationNotice(n: { key: string; kind: 'approval' | 'blocker' | 'other'; taskId: string; text: string }): void {
     try { enqueueNotice(this.db, { ...n, text: n.text.slice(0, 3_900) }, () => this.now()); } catch (e) { this.db.addEvent('integration-notice-error', n.taskId, { key: n.key, error: (e as Error).message }); }
+  }
+
+  // ---------------------------------------------------------------- the check before the review (local-auto-integration.md, "Merge stage")
+
+  /**
+   * Checks an engineer's just recorded `head` against the current base (the one a claim would start from) and records
+   * the outcome. A conflict sends the task to the merge stage with a counted repair cycle, as an integration conflict
+   * does; clean or an error (no base, git failed, a custom merge driver) changes nothing. null: no stage follows, or the
+   * task moved on during the check.
+   */
+  async checkConflict(taskId: string, head: string, merge: (base: string, head: string) => Promise<MergeTreeResult>): Promise<{ message: string; hold?: { kind: 'replan'; message: string } } | null> {
+    const cfg = this.config;
+    const st = this.db.taskStage(taskId);
+    const stages = st ? parseStages(st.stages_json) : null;
+    if (!st || !stages || st.position >= stages.length) return null;
+    let branch = cfg.git.baseBranch;
+    let base: string | null = null;
+    let r: MergeTreeResult;
+    try {
+      ({ branch, sha: base } = await this.teamHead() ?? await resolveBaseBranch(this.layout.repo, branch));
+      r = await merge(base, head);
+    } catch (e) { r = { state: 'error', message: (e as Error).message }; }
+    const task = await this.backlog.getTask(taskId);
+    if (await headOf(this.layout.repo, this.branchForTask(task).branch) !== head || this.db.activeLeases().some((l) => l.task_id === taskId)) return null;
+    const outcome = r.state === 'clean' || r.state === 'conflict' ? r.state : 'error';
+    const detail = r.state === 'conflict' ? `merging ${head} into ${branch} (${base}) conflicts in: ${r.files.join(', ')}` : r.state === 'clean' ? null : r.message;
+    let cycles = 0;
+    this.db.transaction(() => {
+      this.db.addEvidence({ task_id: taskId, head_sha: head, kind: CONFLICT_CHECK_EVIDENCE, config_revision: cfg.configRevision,
+        outcome, details_json: JSON.stringify({ base, detail: detail?.slice(0, 3_000) ?? null }) });
+      if (outcome !== 'conflict') return;
+      cycles = this.db.incrementRepairs(taskId);
+      this.db.setTaskStage(taskId, st.workflow, stages, repairTarget(cfg, stages, st.position));
+    });
+    if (outcome === 'clean') return { message: `conflict check: ${head.slice(0, 12)} merges cleanly into ${branch}` };
+    if (outcome === 'error') return { message: `conflict check of ${head.slice(0, 12)} failed, the normal path goes on: ${detail}` };
+    const replan = cycles >= cfg.execution.maxRepairCyclesBeforeReplan;
+    const status: TaskStatus = replan ? 'awaiting-human' : 'changes-requested';
+    const message = `conflict found before the review; task → ${status} (repair cycle ${cycles}${replan ? `, the limit ${cfg.execution.maxRepairCyclesBeforeReplan}: replan before more repairs` : ''}): ${detail}`;
+    if (status !== task.status) await this.backlog.updateTask(taskId, task.version, { status });
+    await this.note(taskId, `minions: ${message}.`);
+    return { message, ...(replan ? { hold: { kind: 'replan', message } } : {}) };
   }
 
   // ---------------------------------------------------------------- the verify step (docs/design/autonomy.md Decision 12)
@@ -1422,7 +1607,8 @@ export class Scheduler {
 
   /**
    * What the dispatcher verifies before it starts `role` on the task: a gate stage starts only on a head whose verify
-   * step passed with the current commands. null = nothing to run (not a gate, no commands, or already verified).
+   * step passed with the current commands. null = nothing to run (not a gate, no commands, already verified, or skipped
+   * by verification.preReview `trust-engineer`, which is recorded here once per head).
    */
   async verificationDue(taskId: string, role: string): Promise<{ head: string; commands: string[] } | null> {
     if (workerRole(this.config, role)?.contract !== 'gate') return null;
@@ -1431,15 +1617,39 @@ export class Scheduler {
     if (!commands.length) return null;
     const head = await headOf(this.layout.repo, this.branchForTask(task).branch);
     if (!head || verifiedTree(this.db, taskId, head, commands) !== null) return null;
+    if (this.config.verification.preReview === 'trust-engineer' && this.engineerVerified(taskId, head, commands)) {
+      this.recordTrustedSkip(taskId, head, commands);
+      return null;
+    }
     return { head, commands };
+  }
+
+  /** Whether the engineer's latest result is for exactly `head` and reports every command passed (and no failing check). */
+  private engineerVerified(taskId: string, head: string, commands: string[]): boolean {
+    const last = this.db.leases({ taskId, all: true }).filter((l) => baseRoleName(this.config, l.role) === ENGINEER_ROLE && l.result_json).at(-1);
+    if (last?.result_valid !== 1) return false;
+    const { headSha, checks } = JSON.parse(last.result_json!) as WorkerResult;
+    const passed = new Set(checks.filter((c) => c.outcome === 'pass').map((c) => normalizeCheckCommand(c.command)));
+    return headSha === head && !checks.some((c) => c.outcome === 'fail') && commands.every((c) => passed.has(normalizeCheckCommand(c)));
+  }
+
+  /** Records a skipped verify step once per head. The evidence is `skipped`, never `pass`: the integrator still verifies the merged tree. */
+  private recordTrustedSkip(taskId: string, head: string, commands: string[]): void {
+    if (this.db.evidenceFor(taskId, head, VERIFY_EVIDENCE).at(-1)?.outcome === 'skipped') return;
+    const reason = 'trusted-engineer';
+    this.db.transaction(() => {
+      this.db.addEvidence({ task_id: taskId, head_sha: head, kind: VERIFY_EVIDENCE, config_revision: this.config.configRevision,
+        outcome: 'skipped', details_json: JSON.stringify({ commands, reason }) });
+      this.db.addEvent('verify-skipped', taskId, { head, commands, reason });
+    });
   }
 
   /**
    * Records the verify step's result for `head`. Green: evidence with the head's tree (the reviewer starts; the
    * integrator skips a candidate with that tree). Red: a repair cycle as after a request-changes (the failing command
    * and its output tail reach the engineer as a `verify` finding); the limit sends the task to awaiting-human. Transient
-   * (timeout, exit 127, setup): blocked with a setup hint, as in the integrator. Ignored when the head moved or a lease
-   * started meanwhile. `hold` = the decision the coordinator must take.
+   * (timeout, exit 127, setup): blocked, with the last output lines for a timeout and a setup hint otherwise. Ignored
+   * when the head moved or a lease started meanwhile. `hold` = the decision the coordinator must take.
    */
   async settleVerification(taskId: string, head: string, commands: string[], v: VerifyResult): Promise<{ status: TaskStatus | null; message: string; hold?: { kind: 'replan' | 'blocked'; message: string } }> {
     const cfg = this.config;
@@ -1477,7 +1687,11 @@ export class Scheduler {
     } else {
       evidence('transient', { detail: v.detail.slice(-3_000) });
       status = 'blocked';
-      message = `the verification of ${short} could not run (a setup problem, not a code failure): ${v.detail.split('\n')[0]!.slice(0, 400)}. Fix the setup (verification.setupCommands, the tools the commands need), then set the task back to ${task.status}`;
+      const [reason, ...output] = v.detail.split('\n');
+      const last = output.filter((l) => l.trim()).slice(-3).map((l) => l.trim().slice(0, 200)).join(' | ');
+      message = v.timeout
+        ? `the verification of ${short} timed out after ${v.timeout.after} on \`${v.timeout.command.slice(0, 400)}\` (${last ? `the last output lines: ${last}` : 'no output'}). Look for a hanging test, or set the task back to ${task.status} to run it again`
+        : `the verification of ${short} could not run (a setup problem, not a code failure): ${reason!.slice(0, 400)}. Fix the setup (verification.setupCommands, the tools the commands need), then set the task back to ${task.status}`;
       hold = { kind: 'blocked', message };
     }
     if (status !== task.status) await this.backlog.updateTask(taskId, task.version, { status });
@@ -1503,7 +1717,8 @@ export class Scheduler {
    * The integrator's onSettled hook (`work integrate`): moves the task for a terminal integration row.
    * landed -> done; conflict | red | refused -> changes-requested with a counted repair cycle (the limit sends it to
    * awaiting-human for a replan) and an integrator finding in the next brief; awaiting-approval -> awaiting-human
-   * (base.merge denied: delivered, the user integrates); transient -> blocked (retry with `work publish`).
+   * (base.merge denied: delivered, the user integrates); transient -> blocked (retry with `work publish`); replayed ->
+   * verified and reviewed again at the branch's new head.
    * A row for a head that is no longer the task's publication head is ignored.
    */
   async settleIntegration(row: IntegrationRow): Promise<{ taskId: string; status: TaskStatus | null; message: string }> {
@@ -1554,6 +1769,22 @@ export class Scheduler {
           text: `${taskId}: integration ${row.phase} (${(row.detail ?? '').split('\n')[0]!.slice(0, 300)}); ${base} is unchanged, task → ${status}${replan ? ' (repair limit reached: replan)' : ' for a repair'}.` });
         break;
       }
+      case 'replayed': {
+        // The branch has a new head: the stages after the producer (and the verify step) run again on it. No repair cycle.
+        const st = this.db.taskStage(taskId);
+        const stages = st ? parseStages(st.stages_json) : null;
+        const gate = stages ? Math.max(0, finalGateIndex(cfg, stages)) : 0;
+        const pos = stages ? Math.min(gate, repairTarget(cfg, stages, gate) + 1) : 0;
+        this.db.transaction(() => {
+          this.db.setPublicationState(taskId, 'failed', { errorCode: row.phase, error: row.detail });
+          evidence();
+          if (st && stages) this.db.setTaskStage(taskId, st.workflow, stages, pos);
+        });
+        status = stages?.[pos] ? stageStatusOf(cfg, stages[pos]!) : 'reviewing';
+        await this.setStatus(taskId, status);
+        message = `${row.detail}; task → ${status} for a new review`;
+        break;
+      }
       case 'awaiting-approval': {
         if (can(cfg, 'base.merge') === 'deny') {
           this.db.transaction(() => { this.db.setPublicationState(taskId, 'failed', { errorCode: 'POLICY_DENIED', error: 'base.merge is denied by policy' }); evidence(); });
@@ -1565,9 +1796,9 @@ export class Scheduler {
         this.db.transaction(() => { this.db.setPublicationState(taskId, 'awaiting-approval', { error: row.detail ?? null }); evidence(); });
         await this.setStatus(taskId, 'awaiting-human');
         status = 'awaiting-human';
-        message = `the integration of ${pub.branch} waits for human approval (${row.detail ?? 'merge approval needed'}); the user runs \`minions work approve ${taskId} --head ${row.head_sha}\` on the host, then \`minions work publish ${taskId}\``;
+        message = `the integration of ${pub.branch} waits for human approval (${row.detail ?? 'merge approval needed'}); the publisher bot asks the user in Telegram, and the tap also queues the integration again. Without that bot the user runs \`minions work approve ${taskId} --head ${row.head_sha}\` on the host, then \`minions work publish ${taskId}\``;
         this.integrationNotice({ key: `integration-approval:${taskId}:${row.head_sha}`, kind: 'approval', taskId,
-          text: `${taskId} waits for your merge approval before it lands on ${base} (${(row.detail ?? 'merge approval needed').slice(0, 400)}). On the host: \`minions work approve ${taskId} --head ${row.head_sha}\`.` });
+          text: `${taskId} waits for your merge approval before it lands on ${base} (${(row.detail ?? 'merge approval needed').slice(0, 400)}). The publisher bot asks you in Telegram. Without that bot, on the host: \`minions work approve ${taskId} --head ${row.head_sha}\`.` });
         break;
       }
       case 'transient': {
@@ -1612,7 +1843,7 @@ export class Scheduler {
     }
     if (!opts.signature) {
       throw new MinionsError('PRECONDITION', 'Merge approvals must be signed on the host; an unsigned approval is not accepted.',
-        `The user runs \`minions work approve ${taskId} --head ${pub.head_sha}\` on the host, in the repository (not inside the runtime).`);
+        `The user approves in Telegram when the publisher bot asks, or runs \`minions work approve ${taskId} --head ${pub.head_sha}\` on the host, in the repository (not inside the runtime).`);
     }
     let publicKey: string | null = null;
     try { publicKey = readFileSync(this.approvalPublicKeyFile, 'utf8'); } catch { publicKey = null; }

@@ -8,6 +8,9 @@ to an interactive terminal session (`session:terminal`) that never resets itself
 or wake. The text below is the original design; where it describes the single coordinator, the wake path, the
 `sessions.enabled` rollback or `minWakeGapMinutes`/`maxWakesPerDay`, it is history.
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Original status: **agreed direction, build phases proposed** (task-57.4 design check against main @ 18486ec, 2026-10-28).
 Step 1 (token tracking, task-57.1) is built. The owner decided to build the router and per-task sessions (TG 427,
 2026-10-28) after this design check. Phases 3 (spike), 4 (schema and launch builder), 5 (supervisor), 6 (session-scoped
@@ -150,6 +153,9 @@ Re-checked for this revision. Changes against the first version (main @ a062a51)
      `--permission-mode`, `--output-format stream-json`;
    - no `--channels`;
    - an env allowlist (no `TELEGRAM_*`) plus `MINIONS_SESSION=<key>`, which the hooks use to scope themselves.
+   - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, and session notes without the session's id, so the sessions share one cached
+     prompt prefix (task-290.1). The supervisor ends each message to a task or thread session with
+     `(this session: <key>)` instead, which survives a resume and a compacted context.
 
    The task-96 live-run rule "refuse while a lease is active" applies to ad-hoc live runs only, not to the
    supervisor. Both share the builder, and the policy check stays in the entry point.
@@ -365,6 +371,20 @@ Reading the table:
 - With a subscription (login billing) the token column is what matters (rate-limit windows), and C saves about 80%.
 - The first version's go/no-go rule (a saving of at least 25% of coordinator spend) is met by B, C and D. Phase 9
   checks the prediction with the per-role baseline after 3 deliveries.
+
+### Phase 9 result (measured 2026-12-24)
+
+Recorded in [docs/process/reports/2026-12-24-cost-and-reliability.md](../process/reports/2026-12-24-cost-and-reliability.md)
+(`minions work spend --report`, task-268). Mean coordinator tokens per landed task fell from 1.17M (all a share
+of shared sessions; n=20 landed, 29 October to 14 November 2026) to about 0.74M (a 339k share, n=88, plus a 396k
+mean in the task's own sessions, n=74) since task-152.1 made headless sessions the only way: about 37% lower, and
+about 91% below the 8.6M of the measured baseline above (which predates the DB's lease records and includes the
+blocked session).
+The go/no-go rule (at least 25% less coordinator spend) is met on tokens. The USD prediction ("about 40% less per
+delivered task") cannot be confirmed from the records: the coordinator model has no price in `usdPerMTok` and worker
+totals have no input/cache/output split. Worker-side before/after is not comparable (task-notification totals
+before, dispatcher totals after). Reliability over the whole range: 98% of started tasks landed, 81% approved by
+the first review, 60% without a repair cycle (n=139/134/136).
 
 ## Risks
 

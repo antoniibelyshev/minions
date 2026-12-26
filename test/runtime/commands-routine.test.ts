@@ -1,12 +1,13 @@
 // CLI wiring of the routine pass (task-68.2): `minions sync --routine [--trigger] [--force] [--last]` through the real
 // commander program, the runtime DB and the routine event, with the scheduler and the detached restart stubbed (routine.test.ts covers the pass logic; this covers the flags, the deps the CLI builds, the exit
 // code and what `--last` and `status` read back). Nothing here spawns a process.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Command } from 'commander';
+import type { Command } from 'commander';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { defaults } from '../helpers.js';
-import { tmp } from './fixtures.js';
+import { cliState } from '../cli-state.js';
+import { runRegistered } from '../run-cli.js';
 // Unit tier: process liveness (on macOS) runs on a fake (./fake-process-facts.ts), and the coordinator status probe
 // `tmux has-session` reads as "no session" (the coordinator is not running in these tests).
 vi.mock('../../src/core/exec.js', async (orig) => {
@@ -34,44 +35,20 @@ vi.mock('../../src/runtime/coordinator.js', async (orig) => ({
 // The CLI caches its config per process (each clock pass is a fresh process): reload the module after a change.
 let register: (p: Command) => void;
 
-let root = '';
-let state = '';
+const { state, config } = cliState();
 async function writeConfig(routine?: Record<string, unknown>) {
-  writeFileSync(join(root, 'config.json'), JSON.stringify({ ...defaults('independent'), ...(routine ? { routine } : {}) }));
+  writeFileSync(config, JSON.stringify({ ...defaults('independent'), ...(routine ? { routine } : {}) }));
   vi.resetModules();
   register = (await import('../../src/runtime/commands.js')).register;
 }
 
-beforeAll(async () => {
-  root = tmp();
-  state = join(root, 'state');
-  mkdirSync(state, { recursive: true });
-  process.env.MINIONS_RUNTIME = 'host';
-  process.env.MINIONS_STATE_DIR = state;
-  process.env.MINIONS_CONFIG = join(root, 'config.json');
-  process.env.MINIONS_WORKSPACE = join(root, 'workspace');
-  await writeConfig();
-});
+beforeAll(() => writeConfig());
 afterEach(() => { process.exitCode = undefined; vi.restoreAllMocks(); });
 
+/** What the command printed, and its exit code when that is not 0. */
 async function run(...args: string[]): Promise<string> {
-  const program = new Command();
-  program.exitOverride();
-  program.option('--json');
-  register(program);
-  const out: string[] = [];
-  vi.spyOn(process.stdout, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  vi.spyOn(process.stderr, 'write').mockImplementation((s) => { out.push(String(s)); return true; });
-  // A refused command exits through handleError: record the code instead of ending the test process.
-  vi.spyOn(process, 'exit').mockImplementation(((code?: number) => { throw Object.assign(new Error('exit'), { exitCode: code }); }) as never);
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-  } catch (e) {
-    const code = (e as { exitCode?: number }).exitCode;
-    if (code === undefined) throw e;
-    out.push(`\nexit ${code}`);
-  } finally { vi.restoreAllMocks(); }
-  return out.join('');
+  const { out, code } = await runRegistered(register, args);
+  return code ? `${out}\nexit ${code}` : out;
 }
 const json = async (...args: string[]) => (JSON.parse(await run('--json', ...args)) as { data: Record<string, any> }).data;
 
@@ -91,7 +68,6 @@ describe('minions sync --routine (CLI)', () => {
     }
     const r = await json('sync', '--routine');
     expect(r).toMatchObject({ ran: true, trigger: 'manual', decision: { action: 'none', why: 'routine.enabled is off' } });
-    expect(process.exitCode).toBeUndefined();
     const last = await json('sync', '--routine', '--last');
     expect(last).toMatchObject({ enabled: false, last: { at: r.at, trigger: 'manual' }, nextAt: null });
     expect(await run('sync', '--routine', '--last')).toMatch(/^routine: off \(routine\.enabled\); last pass /);

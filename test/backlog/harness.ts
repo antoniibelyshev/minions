@@ -9,13 +9,18 @@
 //
 // The real Backlog.md CLI round trip (argument mapping, task files, notes, versions) stays covered end to end by
 // test/backlog/backlogmd.test.ts and test/backlog/taskfile.test.ts in the integration tier.
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Command } from 'commander';
+import { afterAll, beforeAll } from 'vitest';
 import { boundNotes, normalizeId } from '../../src/backlog/backlogmd.js';
 import type * as Factory from '../../src/backlog/factory.js';
 import { AUTHORIZED_LABEL, cycleIfAdded } from '../../src/backlog/ready.js';
 import type { BacklogAdapter, CreateTaskInput, IdempotencyStore, ScopeFilter, Task, TaskStatus } from '../../src/backlog/types.js';
 import { MinionsError } from '../../src/core/errors.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
+import { defaults } from '../helpers.js';
 
 type Patch = Parameters<BacklogAdapter['updateTask']>[2];
 
@@ -57,7 +62,7 @@ export class MemoryBacklog implements BacklogAdapter {
       priority: input.priority ?? null, dependencies: (input.dependencies ?? []).map(normalizeId), parent: input.parent ? normalizeId(input.parent) : null,
       externalLinks: input.externalLinks ?? [], labels: input.labels ?? [], authorized: false, branch: null, commits: [],
       provenance: input.provenance ?? 'user-decision', version: '', milestone: null, ...(input.workflow ? { workflow: input.workflow } : {}),
-      ...(input.job ? { job: input.job } : {}),
+      ...(input.job ? { job: input.job } : {}), ...(input.regressionOf ? { regressionOf: input.regressionOf } : {}),
     };
     this.bump(task);
     this.tasks.set(id, { task, notes: [] });
@@ -130,10 +135,11 @@ export async function runCli(args: string[]): Promise<{ out: string; code: numbe
   const exit = process.exit.bind(process);
   process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
   const before = process.exitCode;
+  process.exitCode = 0; // an earlier run's code must not hide the same code now
   let code = 0;
   try {
     await program.parseAsync(['node', 'minions', ...args, '--json']);
-    code = process.exitCode === before ? 0 : Number(process.exitCode);
+    code = Number(process.exitCode);
   } catch (err) {
     code = (err as { exitCode?: number }).exitCode ?? 1;
   } finally {
@@ -145,4 +151,22 @@ export async function runCli(args: string[]): Promise<{ out: string; code: numbe
   let body: CliBody = { ok: false };
   try { body = JSON.parse(out) as CliBody; } catch { /* not JSON */ }
   return { out, code, body };
+}
+
+/** A temp state dir with a config (and `files`) for this test file's CLI runs in runtime mode; removed afterwards. */
+export function cliState(config: object = defaults(), files: Record<string, string> = {}): { readonly dir: string } {
+  const s = { dir: '' };
+  const saved: Record<string, string | undefined> = {};
+  beforeAll(() => {
+    s.dir = mkdtempSync(join(tmpdir(), 'minions-backlog-cli-'));
+    for (const [name, text] of Object.entries({ ...files, 'config.json': JSON.stringify(config) })) writeFileSync(join(s.dir, name), text);
+    const env = { MINIONS_RUNTIME: 'host', MINIONS_STATE_DIR: s.dir, MINIONS_CONFIG: join(s.dir, 'config.json') };
+    for (const k of Object.keys(env)) saved[k] = process.env[k];
+    Object.assign(process.env, env);
+  });
+  afterAll(() => {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(s.dir, { recursive: true, force: true });
+  });
+  return s;
 }

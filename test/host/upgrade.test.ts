@@ -9,16 +9,15 @@ import { projectPaths } from '../../src/core/paths.js';
 import { checkPlugin, pluginMismatch, refreshDerived, runInit } from '../../src/host/install.js';
 import { loadEffectiveConfig, loadProjectJson } from '../../src/host/project.js';
 import { STATUS_RETRY_MS, UPGRADE_RELEASE_REASON, formatUpgrade, inheritedPause, runUpgrade, upgradeTimeout, type HostUpgradeTarget, type InterruptHooks, type LeaseInfo, type UpgradeMarker, type UpgradeOptions } from '../../src/host/upgrade.js';
-import { makeRepo, withHome } from './fixtures.js';
+import { makeRepo, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
+const ATTACH = 'tmux -L minions-0123456789ab attach -t coordinator';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 const env = (data: unknown) => ok(JSON.stringify({ ok: true, data }) + '\n');
 type Exec = (args: string[], o?: RunOptions) => Promise<RunResult>;
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+const home = homeEachTest();
 
 interface World {
   paused: { intake: boolean; starts: boolean };
@@ -30,8 +29,6 @@ interface World {
   /** Last `controls` event that set starts (the runtime's pauseChanges.starts); ids continue from lastEvent. */
   startsChange: { id: number; at: string; value: boolean } | null;
   lastEvent: number;
-  /** A runtime from before task-3.6: no pauseChanges in status or pause output. */
-  legacyRuntime?: boolean;
   /** Number of drain status polls (after the preflight read) that fail before they succeed again. */
   statusFailures?: number;
   /** Lease ids whose `work release` answers CONFLICT "already ended" (the lease finished after the last poll). */
@@ -42,6 +39,10 @@ interface World {
   draining?: { reason: string; requestedAt: string; eventId: number } | null;
   /** A runtime from before task-3.7: `pause --drain` is an unknown option, status has no draining. */
   noDrain?: boolean;
+  /** coordinatorReady states of the status reads after the coordinator restart (the last one repeats); absent: an older runtime. */
+  ready?: ('starting' | 'waiting' | 'ready')[];
+  /** The terminal coordinator is in a turn until this time on the fake clock. */
+  turnEnds?: number;
 }
 
 function world(over: Partial<World> = {}): World {
@@ -51,7 +52,7 @@ function world(over: Partial<World> = {}): World {
 function harness(w: World) {
   const events: string[] = [];
   const setStarts = (value: boolean) => { w.paused.starts = value; w.startsChange = { id: ++w.lastEvent, at: new Date().toISOString(), value }; };
-  const changes = () => (w.legacyRuntime ? {} : { pauseChanges: { intake: null, starts: w.startsChange } });
+  const changes = () => ({ pauseChanges: { intake: null, starts: w.startsChange } });
   const calls: string[][] = [];
   let statusCalls = 0;
   /** The project's minions shim: `minions <verb> ...` against the runtime DB. */
@@ -61,8 +62,11 @@ function harness(w: World) {
     if (line === 'status') {
       if (statusCalls > 0 && w.statusFailures) { w.statusFailures--; events.push('status:failed'); return { code: 1, stdout: '', stderr: 'database is locked' }; }
       if (statusCalls++ > 0 && w.leaseTimeline.length) w.leases = w.leaseTimeline.length > 1 ? w.leaseTimeline.shift()! : w.leaseTimeline[0]!;
-      events.push('status');
-      return env({ paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
+      const restarted = events.includes('coordinator');
+      if (!events.includes('workspace')) events.push('status'); // not the later turn and readiness reads
+      const state = restarted && w.ready ? (w.ready.length > 1 ? w.ready.shift()! : w.ready[0]!) : null;
+      const turn = !restarted && t < (w.turnEnds ?? 0);
+      return env({ ...(turn ? { coordinatorReady: { state: 'ready', since: 'S', attach: ATTACH, turnSince: 'T' } } : {}), ...(state ? { coordinatorReady: { state, since: '2026-12-23T17:37:00.000Z', attach: ATTACH } } : {}), paused: { ...w.paused }, activeLeases: w.leases, ...changes(), ...(w.noDrain ? {} : { draining: w.draining ?? null }) });
     }
     if (line === 'pause --starts --drain --reason upgrade') {
       if (w.noDrain) return { code: 1, stdout: '', stderr: "error: unknown option '--drain'" };
@@ -85,7 +89,7 @@ function harness(w: World) {
       return env({ leaseId: args[3] });
     }
     if (line === 'workspace setup') { events.push('workspace'); return w.fail?.workspace ? { code: 1, stdout: '', stderr: 'disk full' } : env({}); }
-    if (line === 'coordinator restart --recover') {
+    if (line === 'coordinator restart --recover --wait 0') {
       events.push('coordinator');
       // Mirrors task-3.1: refuses while leases are active in a running session.
       if (w.coordinatorRunning && w.leases.length) return ok(JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'leases active' } }));
@@ -118,6 +122,45 @@ function harness(w: World) {
 const ids = (r: { steps: { id: string; status: string }[] }) => r.steps.map((s) => `${s.id}:${s.status}`);
 const lease = (id: string, task: string, role = 'engineer'): LeaseInfo => ({ id, task_id: task, role });
 
+describe('runUpgrade: the restarted coordinator\'s startup prompts (task-261)', () => {
+  it('a slow start is waited for', async () => {
+    const h = harness(world({ ready: ['starting', 'starting', 'ready'] }));
+    const r = await runUpgrade(h.opts());
+    expect(r.ok).toBe(true);
+    expect(r.steps.find((s) => s.id === 'coordinator')).toMatchObject({ status: 'done', detail: expect.stringMatching(/; session ready$/) });
+  });
+
+  it.each([['waiting at a prompt', ['starting', 'waiting']], ['still starting at the deadline', ['starting']]] as const)('%s: the upgrade is not healthy and names the attach command', async (_n, ready) => {
+    const h = harness(world({ ready: [...ready] }));
+    const r = await runUpgrade(h.opts());
+    expect(r.ok).toBe(false);
+    expect(r.steps.find((s) => s.id === 'coordinator')).toMatchObject({ status: 'failed', detail: expect.stringMatching(new RegExp(`^restarted, but .*startup prompt.*${ATTACH}$`)) });
+    expect(r.steps.find((s) => s.id === 'helpers-check')!.detail).not.toContain('did not restart');
+    expect(h.elapsed()).toBeLessThanOrEqual(200_000);
+  });
+});
+
+describe('runUpgrade: the terminal coordinator is in a turn (task-303)', () => {
+  it.each([['ends', 60_000, /^waited 1 min/], ['outlasts the limit', Infinity, /limit of 10 min reached/]])('a turn that %s is waited for with starts still paused; the restart follows without a second wait; --now does not wait', async (_n, turnEnds, how) => {
+    const w = world({ turnEnds }), h = harness(w), said: string[] = [];
+    let resumedAt = -1;
+    const exec: Exec = async (args, o) => {
+      if (args[1] === 'resume') resumedAt = h.elapsed();
+      // The busy session starts a worker as soon as it can: a wait after the resume would make the restart refuse.
+      if (args[1] === 'status' && resumedAt >= 0 && !h.events.includes('coordinator')) w.leases = [lease('l9', 'task-9')];
+      return h.exec(args, o);
+    };
+    const r = await runUpgrade(h.opts({ log: (m) => said.push(m) }, { exec }));
+    expect(r).toMatchObject({ ok: true, coordinator: { turnWait: expect.stringMatching(how) } });
+    expect(resumedAt).toBe(Math.min(turnEnds, 600_000));
+    expect(h.mutating().slice(-2).map((c) => c.slice(1, -1).join(' '))).toEqual(['resume --starts', 'coordinator restart --recover --wait 0']);
+    expect(said).toContainEqual(expect.stringContaining('is in a turn since T; waiting up to 10 min'));
+    const now = harness(world({ turnEnds: Infinity }));
+    expect((await runUpgrade(now.opts({ now: true, timeoutSec: 0 }))).ok).toBe(true);
+    expect(now.elapsed()).toBe(0);
+  });
+});
+
 describe('runUpgrade', () => {
   it('runs every step in order', async () => {
     const w = world();
@@ -132,26 +175,9 @@ describe('runUpgrade', () => {
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
     expect(formatUpgrade(r)).toContain('complete');
-  });
-
-  it('runs only the drain, setup, resume and restart verbs in the runtime: no import, no re-clone, no backlog writes', async () => {
-    const w = world({ leaseTimeline: [[lease('l1', 'task-1')], []], leases: [lease('l1', 'task-1')] });
-    const h = harness(w);
-    await runUpgrade(h.opts());
-    // `settings requests`: the open upgrade requests a successful upgrade marks applied.
-    const verbs = h.calls.map((a) => a.slice(1).filter((x) => x !== '--json').slice(0, 2).join(' '));
-    expect(new Set(verbs)).toEqual(new Set(['status', 'pause --starts', 'workspace setup', 'resume --starts', 'coordinator restart', 'settings requests']));
-  });
-
-  it('waits for active leases to end before touching the runtime', async () => {
-    const a = lease('l1', 'task-1'), b = lease('l2', 'task-2', 'reviewer');
-    const w = world({ leases: [a, b], leaseTimeline: [[a, b], [b], []] });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(r.interrupted).toEqual([]);
-    expect(h.events.slice(0, 6)).toEqual(['status', 'pause', 'status', 'status', 'status', 'files']);
-    expect(h.elapsed()).toBe(30_000);
+    // No import, re-clone or backlog write. `settings requests`: the open upgrade requests a successful upgrade marks applied.
+    expect(new Set(h.calls.map((a) => a.slice(1).filter((x) => x !== '--json').slice(0, 2).join(' '))))
+      .toEqual(new Set(['status', 'pause --starts', 'workspace setup', 'resume --starts', 'coordinator restart', 'settings requests']));
   });
 
   it('aborts on --timeout without --now: starts resumed, runtime untouched', async () => {
@@ -166,6 +192,7 @@ describe('runUpgrade', () => {
     expect(w.paused.starts).toBe(false);
     expect(w.coordinatorRunning).toBe(true);
     expect(h.elapsed()).toBe(25_000);
+    expect(w.draining).toBeNull(); // the drain request went with the pause
     expect(err.details.steps.map((s: { id: string; status: string }) => `${s.id}:${s.status}`)).toEqual(['preflight:done', 'pause:done', 'drain:failed', 'resume:done']);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
   });
@@ -182,16 +209,6 @@ describe('runUpgrade', () => {
     expect(formatUpgrade(r)).toMatch(/Interrupted leases .*l1 \(task-1, engineer\), l2 \(task-2, tester\)/);
   });
 
-  it('leaves starts paused by the user paused', async () => {
-    const w = world({ paused: { intake: false, starts: true } });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(h.events).not.toContain('pause');
-    expect(h.events).not.toContain('resume');
-    expect(w.paused.starts).toBe(true);
-    expect(r.steps.find((s) => s.id === 'resume')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/paused before the upgrade/) });
-  });
-
   it('--dry-run lists every step and changes nothing', async () => {
     const a = lease('l1', 'task-1');
     const w = world({ leases: [a] });
@@ -201,6 +218,9 @@ describe('runUpgrade', () => {
     expect(r.steps.map((s) => s.id)).toEqual(['preflight', 'pause', 'drain', 'files', 'secrets', 'shim', 'workspace', 'helpers', 'resume', 'coordinator', 'helpers-check']);
     expect(r.steps.filter((s) => s.id !== 'preflight').every((s) => s.status === 'planned')).toBe(true);
     expect(r.steps.find((s) => s.id === 'drain')?.detail).toMatch(/release 1 active lease\(s\) now .*l1 \(task-1, engineer\)/);
+    const waits = await runUpgrade(h.opts({ dryRun: true })); // without --now: the drain request
+    expect(waits.steps.find((s) => s.id === 'pause')?.detail).toMatch(/request a drain/);
+    expect(waits.steps.find((s) => s.id === 'drain')?.detail).toMatch(/ask 1 worker\(s\) to commit work in progress and return partial results, wait up to 60s/);
     expect(h.mutating()).toEqual([]);
     expect(h.events.filter((e) => e !== 'status')).toEqual([]);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
@@ -225,7 +245,7 @@ describe('runUpgrade', () => {
     expect(err.message).toMatch(/regenerating the host runtime shims: EACCES/);
     expect(err.hint).toMatch(/Rerun `minions upgrade`/);
     expect(w.paused.starts).toBe(true);
-    expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(projectPaths(ID).dir, 'upgrade.json'), 'utf8'))).toMatchObject({ pausedStarts: true, eventId: w.startsChange!.id, at: expect.any(String) });
     expect(h.events).not.toContain('workspace');
 
     // The rerun sees starts paused, but by the unfinished upgrade: it resumes them at the end.
@@ -235,6 +255,7 @@ describe('runUpgrade', () => {
     expect(r.ok).toBe(true);
     expect(h2.events).not.toContain('pause');
     expect(h2.events).toContain('resume');
+    expect(r.steps.find((s) => s.id === 'pause')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/unfinished upgrade/) });
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
   });
@@ -257,44 +278,6 @@ describe('runUpgrade: interruption and recovery', () => {
   /** The runtime state an upgrade killed after its pause leaves: starts paused by event 7, the marker's event. */
   const ourPause = () => ({ paused: { intake: false, starts: true }, startsChange: { id: 7, at: '2026-01-01T00:00:01.000Z', value: true }, lastEvent: 7 });
 
-  it('the drain only polls status while the coordinator session runs: nothing is released, killed or regenerated early', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a], [a], [a], []] });
-    const h = harness(w);
-    let checked = 0;
-    const r = await runUpgrade(h.opts({
-      timeoutSec: 600,
-      sleep: async (ms) => {
-        // Every wait happens with the session alive and the runtime untouched.
-        expect(w.coordinatorRunning).toBe(true);
-        expect(h.events).not.toContain('shim');
-        expect(h.mutating().filter((a) => !a.includes('pause'))).toEqual([]);
-        checked++;
-        await h.opts().sleep!(ms);
-      },
-    }));
-    expect(r.ok).toBe(true);
-    expect(checked).toBe(4); // initial read, then three polls still showing l1, then the empty set
-    expect(r.interrupted).toEqual([]);
-    expect(h.events.filter((e) => e.startsWith('release'))).toEqual([]);
-    expect(h.events.indexOf('shim')).toBeGreaterThan(h.events.lastIndexOf('status'));
-  });
-
-  it('a run killed mid-drain leaves its pause and marker; the rerun finishes the drain and resumes starts', async () => {
-    // State left by a SIGINT/SIGTERM during the wait: starts paused by the upgrade, marker on disk, lease active.
-    const a = lease('l1', 'task-1');
-    writeMarker();
-    const w = world({ ...ourPause(), leases: [a], leaseTimeline: [[a], []] });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(r.steps.find((s) => s.id === 'pause')).toMatchObject({ status: 'skipped', detail: expect.stringMatching(/unfinished upgrade/) });
-    expect(h.events).not.toContain('pause');
-    expect(h.events.slice(-2)).toEqual(['resume', 'coordinator']);
-    expect(w.paused.starts).toBe(false);
-    expect(existsSync(markerFile())).toBe(false);
-  });
-
   it('a rerun after a killed run that times out again still resumes the inherited pause', async () => {
     const a = lease('l1', 'task-1');
     writeMarker();
@@ -309,27 +292,6 @@ describe('runUpgrade: interruption and recovery', () => {
     expect(existsSync(markerFile())).toBe(false);
   });
 
-  it('a stale marker after the user resumed manually: pauses and resumes normally and clears the marker', async () => {
-    writeMarker();
-    const w = world();
-    const h = harness(w);
-    const r = await runUpgrade(h.opts());
-    expect(r.ok).toBe(true);
-    expect(h.events).toEqual(['status', 'pause', 'files', 'secrets', 'shim', 'workspace', 'resume', 'coordinator']);
-    expect(w.paused.starts).toBe(false);
-    expect(existsSync(markerFile())).toBe(false);
-  });
-
-  it('--dry-run with a stale marker reads it but does not remove it or touch the runtime', async () => {
-    writeMarker();
-    const w = world(ourPause());
-    const h = harness(w);
-    const r = await runUpgrade(h.opts({ dryRun: true }));
-    expect(r.steps.find((s) => s.id === 'resume')?.status).toBe('planned');
-    expect(h.mutating()).toEqual([]);
-    expect(existsSync(markerFile())).toBe(true);
-  });
-
   it('--timeout N --now waits N seconds, lets finished leases end normally, then releases only the rest', async () => {
     const a = lease('l1', 'task-1'), b = lease('l2', 'task-2', 'reviewer');
     const w = world({ leases: [a, b], leaseTimeline: [[a, b], [b]] });
@@ -339,6 +301,7 @@ describe('runUpgrade: interruption and recovery', () => {
     expect(h.elapsed()).toBe(30_000);
     expect(r.interrupted).toEqual([b]);
     expect(h.events.filter((e) => e.startsWith('release'))).toEqual(['release:l2']);
+    expect(w.draining).toBeNull();
     expect(h.events.indexOf('release:l2')).toBeLessThan(h.events.indexOf('shim'));
   });
 
@@ -378,24 +341,17 @@ describe('runUpgrade: interruption and recovery', () => {
     expect(w.coordinatorRunning).toBe(true);
   });
 
-  it('--now: a CONFLICT for another reason (not "already ended") is not taken as ended: the upgrade aborts', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
-    const h = harness(w);
-    const conflict = { code: 4, stdout: JSON.stringify({ ok: false, error: { code: 'CONFLICT', message: 'Lease l1 is held by another coordinator.' } }) + '\n', stderr: 'already ended' };
-    const exec: Exec = async (args, o) => (args.includes('release') ? conflict : h.exec(args, o));
-    const err = await runUpgrade(h.opts({ timeoutSec: 0, now: true }, { exec })).catch((e) => e);
-    expect(err.message).toMatch(/aborted at drain: work release l1 failed/);
-    expect(h.events).not.toContain('shim');
-    expect(w.paused.starts).toBe(false);
-    // Another error code with an "already ended" message is not a race either.
-    const w2 = world({ leases: [a], leaseTimeline: [[a]] });
-    const h2 = harness(w2);
-    const notFound = { code: 3, stdout: JSON.stringify({ ok: false, error: { code: 'NOT_FOUND', message: 'Lease l1 already ended (completed).' } }) + '\n', stderr: '' };
-    const exec2: Exec = async (args, o) => (args.includes('release') ? notFound : h2.exec(args, o));
-    const err2 = await runUpgrade(h2.opts({ timeoutSec: 0, now: true }, { exec: exec2 })).catch((e) => e);
-    expect(err2.message).toMatch(/aborted at drain/);
-    expect(h2.events).not.toContain('shim');
+  it('--now: only a CONFLICT that says "already ended" is taken as ended; another conflict or code aborts the upgrade', async () => {
+    for (const [code, message] of [['CONFLICT', 'Lease l1 is held by another coordinator.'], ['NOT_FOUND', 'Lease l1 already ended (completed).']]) {
+      const w = world({ leases: [lease('l1', 'task-1')], leaseTimeline: [[lease('l1', 'task-1')]] });
+      const h = harness(w);
+      const refusal = { code: 4, stdout: JSON.stringify({ ok: false, error: { code, message } }) + '\n', stderr: 'already ended' };
+      const exec: Exec = async (args, o) => (args.includes('release') ? refusal : h.exec(args, o));
+      const err = await runUpgrade(h.opts({ timeoutSec: 0, now: true }, { exec })).catch((e) => e);
+      expect(err.message, code).toMatch(/aborted at drain: work release l1 failed/);
+      expect(h.events, code).not.toContain('shim');
+      expect(w.paused.starts, code).toBe(false);
+    }
   });
 
   it('a failed drain poll is retried with backoff; the drain goes on when status answers again', async () => {
@@ -453,17 +409,18 @@ describe('runUpgrade: SIGINT/SIGTERM', () => {
     return { hooks, fire, notices, exits, unsubscribed: () => unsubscribed };
   }
 
-  it('mid-drain: resumes the starts it paused, prints the rerun hint, exits 130, never regenerates the shims', async () => {
+  it.each([['mid-drain', 0, [10_000]], ['during a status-retry backoff', 99, [10_000, STATUS_RETRY_MS[0]!]]])('%s: resumes the starts it paused, prints the rerun hint, exits 130, stops polling, never regenerates the shims', async (_n, statusFailures, sleeps) => {
     const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
+    const w = world({ leases: [a], leaseTimeline: [[a]], statusFailures });
     const h = harness(w);
     const sig = signals();
-    let fired = false;
-    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async () => { if (!fired) { fired = true; await sig.fire('SIGINT'); } } })).catch((e) => e);
+    const slept: number[] = [];
+    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async (ms) => { slept.push(ms); if (slept.length === sleeps.length) await sig.fire('SIGINT'); } })).catch((e) => e);
+    expect(slept).toEqual(sleeps);
     expect(sig.exits).toEqual([130]);
     expect(sig.notices).toHaveLength(1);
     expect(sig.notices[0]).toMatch(/interrupted \(SIGINT\): the shims were not regenerated and starts were resumed\. Rerun `minions upgrade`/);
-    expect(h.events.filter((e) => e !== 'status')).toEqual(['pause', 'resume']);
+    expect(h.events.filter((e) => !e.startsWith('status'))).toEqual(['pause', 'resume']);
     expect(w.paused.starts).toBe(false);
     expect(existsSync(join(projectPaths(ID).dir, 'upgrade.json'))).toBe(false);
     expect(err.message).toMatch(/interrupted \(SIGINT\)/);
@@ -517,22 +474,6 @@ describe('runUpgrade: SIGINT/SIGTERM', () => {
     expect(sig.notices).toHaveLength(1);
     expect(sig.notices[0]).toMatch(/interrupted \(SIGTERM\) after the shim regeneration started; the workspace is kept\. Rerun `minions upgrade` to finish/);
     expect(markerAtSignal).toBe(true);
-  });
-
-  it('during a status-retry backoff: resumes, prints the hint, stops polling, never regenerates the shims', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]], statusFailures: 99 });
-    const h = harness(w);
-    const sig = signals();
-    const slept: number[] = [];
-    const err = await runUpgrade(h.opts({ interrupt: sig.hooks, sleep: async (ms) => { slept.push(ms); if (ms === STATUS_RETRY_MS[0]) await sig.fire('SIGINT'); } })).catch((e) => e);
-    expect(slept).toEqual([10_000, STATUS_RETRY_MS[0]]);
-    expect(h.events.filter((e) => e === 'status:failed')).toHaveLength(1);
-    expect(h.events.filter((e) => !e.startsWith('status'))).toEqual(['pause', 'resume']);
-    expect(w.paused.starts).toBe(false);
-    expect(sig.exits).toEqual([130]);
-    expect(sig.notices[0]).toMatch(/starts were resumed\. Rerun `minions upgrade`/);
-    expect(err.message).toMatch(/interrupted \(SIGINT\)/);
   });
 
   it('during --now releases: the remaining leases are not released, starts resumed, never regenerates the shims', async () => {
@@ -597,13 +538,6 @@ describe('runUpgrade: pause ownership (stale marker)', () => {
   const markerFile = () => join(projectPaths(ID).dir, 'upgrade.json');
   const writeMarker = (m: Record<string, unknown>) => { mkdirSync(projectPaths(ID).dir, { recursive: true }); writeFileSync(markerFile(), JSON.stringify(m)); };
 
-  it('records the pause event id in the marker', async () => {
-    const w = world({ lastEvent: 41, fail: { shim: true } });
-    const h = harness(w);
-    await runUpgrade(h.opts()).catch(() => undefined);
-    expect(JSON.parse(readFileSync(markerFile(), 'utf8'))).toMatchObject({ pausedStarts: true, eventId: 42, at: expect.any(String) });
-  });
-
   it('a stale marker does not claim a pause the user made after resuming by hand: left paused, marker dropped', async () => {
     // Upgrade paused (event 7) and died; the user resumed (8), later paused again (9) and reruns.
     writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z', eventId: 7 });
@@ -621,31 +555,7 @@ describe('runUpgrade: pause ownership (stale marker)', () => {
     writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z', eventId: 7 });
     const d = await runUpgrade(harness(w).opts({ dryRun: true }));
     expect(d.steps.find((s) => s.id === 'resume')?.status).toBe('skipped');
-  });
-
-  it('a marker without an event id owns only a pause recorded right after it', async () => {
-    writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z' });
-    const user = world({ paused: { intake: false, starts: true }, startsChange: { id: 9, at: '2026-01-01T06:00:00.000Z', value: true }, lastEvent: 9 });
-    const h = harness(user);
-    await runUpgrade(h.opts());
-    expect(h.events).not.toContain('resume');
-    expect(user.paused.starts).toBe(true);
-
-    writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z' });
-    const ours = world({ paused: { intake: false, starts: true }, startsChange: { id: 9, at: '2026-01-01T00:00:02.000Z', value: true }, lastEvent: 9 });
-    const h2 = harness(ours);
-    await runUpgrade(h2.opts());
-    expect(h2.events).toContain('resume');
-    expect(ours.paused.starts).toBe(false);
-  });
-
-  it('an older runtime without pause events: the marker is trusted (previous behavior)', async () => {
-    writeMarker({ pausedStarts: true, at: '2026-01-01T00:00:00.000Z' });
-    const w = world({ legacyRuntime: true, paused: { intake: false, starts: true } });
-    const h = harness(w);
-    await runUpgrade(h.opts());
-    expect(h.events).toContain('resume');
-    expect(w.paused.starts).toBe(false);
+    expect(existsSync(markerFile())).toBe(true); // a dry run only reads it
   });
 
   it('inheritedPause: event id match, time window, legacy runtime', () => {
@@ -674,7 +584,9 @@ describe('runUpgrade: drain request (workers wind down)', () => {
     const h = harness(w);
     const logs: string[] = [];
     const r = await runUpgrade(h.opts({ log: (m) => logs.push(m) }));
-    expect(r.ok).toBe(true);
+    expect(r).toMatchObject({ ok: true, interrupted: [] });
+    expect(h.events.slice(0, 6)).toEqual(['status', 'pause', 'status', 'status', 'status', 'files']);
+    expect(h.elapsed()).toBe(30_000);
     expect(execLines(h)).toContain('pause --starts --drain --reason upgrade --json');
     expect(execLines(h)).not.toContain('pause --starts --json');
     expect(r.steps.find((s) => s.id === 'pause')?.detail).toBe('new starts paused; drain requested');
@@ -684,27 +596,6 @@ describe('runUpgrade: drain request (workers wind down)', () => {
     expect(w.draining).toBeNull();
     expect(w.paused.starts).toBe(false);
     expect(h.events.slice(-2)).toEqual(['resume', 'coordinator']);
-  });
-
-  it('an abort on --timeout clears the drain together with the pause', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
-    const h = harness(w);
-    const err = await runUpgrade(h.opts({ timeoutSec: 10 })).catch((e) => e);
-    expect(err).toMatchObject({ code: 'PRECONDITION' });
-    expect(w.draining).toBeNull();
-    expect(w.paused.starts).toBe(false);
-  });
-
-  it('--now stays the hard fallback: the drain is requested, then the rest is released', async () => {
-    const a = lease('l1', 'task-1');
-    const w = world({ leases: [a], leaseTimeline: [[a]] });
-    const h = harness(w);
-    const r = await runUpgrade(h.opts({ timeoutSec: 20, now: true }));
-    expect(r.ok).toBe(true);
-    expect(r.interrupted).toEqual([a]);
-    expect(h.events.filter((e) => e !== 'status').slice(0, 2)).toEqual(['pause', 'release:l1']);
-    expect(w.draining).toBeNull();
   });
 
   it('starts paused by the user: the drain is requested on top, and only the drain is cleared at the end', async () => {
@@ -741,15 +632,6 @@ describe('runUpgrade: drain request (workers wind down)', () => {
     expect(logs).toContain('waiting for 1 active lease(s): l1 (task-1, engineer)');
     expect(r.steps.find((s) => s.id === 'pause')?.detail).toBe('new starts paused');
     expect(w.paused.starts).toBe(false);
-  });
-
-  it('--dry-run plans the drain request', async () => {
-    const a = lease('l1', 'task-1');
-    const h = harness(world({ leases: [a] }));
-    const r = await runUpgrade(h.opts({ dryRun: true }));
-    expect(r.steps.find((s) => s.id === 'pause')?.detail).toMatch(/request a drain/);
-    expect(r.steps.find((s) => s.id === 'drain')?.detail).toMatch(/ask 1 worker\(s\) to commit work in progress and return partial results, wait up to 60s/);
-    expect(h.mutating()).toEqual([]);
   });
 });
 
@@ -807,7 +689,7 @@ describe('plugin regeneration after a CLI rebuild in the same upgrade run', () =
           refresh: async () => { order.push('files'); return refreshDerived(project, config); },
           checkPlugin: async () => pluginMismatch(await checkPlugin(project, config)),
         }));
-        return { steps: [{ id: 'cli', status: 'done', detail: 'rebuilt' }], ok: true, sync: null, cli: null, stop: null, continued };
+        return { steps: [{ id: 'cli', status: 'done', detail: 'rebuilt' }], ok: true, cli: null, stop: null, continued };
       },
     }));
     expect(order).toEqual(['cli: rebuilt', 'files']);

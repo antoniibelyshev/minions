@@ -1,95 +1,36 @@
 // Edge cases for `minions setup`: idempotent --yes reruns (shared and private), --dry-run on an existing
 // installation, declined integrations leaving nothing behind, secret-free error paths, and CLI wiring
 // (non-TTY refusal, stdin-only tokens, install.sh passthrough flags).
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commitAll, fsStatus } from './fs-git.js';
+import { allFiles, fakeRuntime, scripted, step } from './setup-fakes.js';
+import { commitAll } from './fs-git.js';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
-// The host service is installed by every setup run (with or without a remote): never a real launchd / systemd unit here.
-vi.mock('../../src/host/publisher-service.js', async (orig) => ({ ...(await orig<typeof import('../../src/host/publisher-service.js')>()), installPublisherService: async () => ({ action: 'installed', kind: null, path: null, started: true, warnings: [] }) }));
-
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (cfg: { delivery: { merge: string }; communication: { channel: string } }, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      await writeFile(j(outDir, 'coordinator.md'), `merge ${cfg.delivery.merge} channel ${cfg.communication.channel}\n`);
-      return [];
-    },
-  };
-});
+vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./setup-fakes.js')).withFakeService(await orig()));
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { runSetup, formatSetup } = await import('../../src/host/setup.js');
 const { runInit } = await import('../../src/host/install.js');
 const { loadCredentialRefs } = await import('../../src/host/credentials.js');
 const { loadRegistry } = await import('../../src/host/registry.js');
-const { projectPaths, repoPaths } = await import('../../src/core/paths.js');
-const { register } = await import('../../src/host/commands.js');
+const { hostRuntimePaths, projectPaths, repoPaths } = await import('../../src/core/paths.js');
+const { formatStateBackup, register } = await import('../../src/host/commands.js');
 const { modeDefaults } = await import('../../src/config/modes.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
-type SetupRuntime = import('../../src/host/setup.js').SetupRuntime;
 type SetupResult = import('../../src/host/setup.js').SetupResult;
 
 const TG_TOKEN = '987654321:AAHsecretsecretsecretsecretsecre_-9876';
 
 let env: ReturnType<typeof withHome>;
-let prevStore: string | undefined;
-beforeEach(() => { env = withHome(); prevStore = process.env.MINIONS_CREDENTIAL_STORE; process.env.MINIONS_CREDENTIAL_STORE = 'file'; });
+beforeEach(() => { env = withHome(); });
 afterEach(() => {
-  if (prevStore === undefined) delete process.env.MINIONS_CREDENTIAL_STORE; else process.env.MINIONS_CREDENTIAL_STORE = prevStore;
   env.cleanup();
   vi.restoreAllMocks();
 });
 
-function scripted(answers: Record<string, string> = {}, secrets: string[] = []) {
-  const asked: string[] = [];
-  const info: string[] = [];
-  return {
-    asked, info,
-    io: {
-      ask: async (q: string, def: string) => {
-        asked.push(q);
-        const key = Object.keys(answers).find((k) => q.startsWith(k));
-        return key ? answers[key]! : def;
-      },
-      info: (l: string) => { info.push(l); },
-      secret: async (prompt: string) => { asked.push(`secret:${prompt}`); return secrets.shift() ?? ''; },
-    },
-  };
-}
-
-function fakeRuntime(state = { running: false, imported: false, coordinator: false }) {
-  const calls: string[] = [];
-  const runtime: SetupRuntime = {
-    containerRunning: async () => { calls.push('running?'); return state.running; },
-    start: async () => { calls.push('start'); state.running = true; },
-    repoPresent: async () => { calls.push('repo?'); return state.imported; },
-    importRepo: async () => {
-      calls.push('import'); state.imported = true;
-      return { bundle: '/tmp/b', commit: 'b'.repeat(40), baseBranch: 'main', warnings: [], container: {} };
-    },
-    launchCoordinator: async () => {
-      calls.push('coordinator');
-      const was = state.coordinator; state.coordinator = true;
-      return was ? { action: 'none', reason: 'already running' } : { action: 'started' };
-    },
-    attachCommand: () => 'docker compose exec app minions coordinator',
-  };
-  return { runtime, calls, state };
-}
-
 const repoNamed = (name = 'repo') => makeRepo(env.root, name);
-
-const step = (r: SetupResult, id: string) => r.steps.find((s) => s.id === id)!;
-
-function allFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)).sort();
-}
 
 /** Path -> content + mtime of every file under the roots (excluding the repo's .git internals). */
 function snapshot(...roots: string[]): Record<string, string> {
@@ -108,10 +49,10 @@ const visible = (r: SetupResult, a?: ReturnType<typeof scripted>) =>
   JSON.stringify(r) + formatSetup(r) + (a ? a.asked.join('\n') + a.info.join('\n') : '');
 
 describe('minions setup: idempotent reruns', () => {
-  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry, and does not re-import', async (visibility) => {
+  it.each(['shared', 'private'] as const)('--yes rerun (%s) writes nothing, keeps one registry entry and a stored token', async (visibility) => {
     const repo = repoNamed();
     const rt = fakeRuntime();
-    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime });
+    const first = await runSetup({ mode: 'independent', path: repo, yes: true, visibility, runtime: rt.runtime, ...(visibility === 'private' ? { tokens: { telegram: TG_TOKEN } } : {}) });
     expect(step(first, 'init').status).toBe('done');
     if (visibility === 'shared') expect(existsSync(repoPaths(repo).configJson)).toBe(true);
     else expect(existsSync(repoPaths(repo).dir)).toBe(false);
@@ -122,25 +63,15 @@ describe('minions setup: idempotent reruns', () => {
     expect(again.projectId).toBe(first.projectId);
     expect(again.rerun).toBe(true);
     expect(step(again, 'init').status).toBe('kept');
+    if (visibility === 'private') expect(step(again, 'telegram').status).toBe('kept');
     expect(again.init.applied!.written).toEqual([]);
     expect(again.init.applied!.removed).toEqual([]);
     expect(again.localConfig.changed).toEqual([]);
     expect(snapshot(env.home, repo)).toEqual(before);
     expect(Object.keys((await loadRegistry()).projects)).toEqual([first.projectId]);
-    expect(rt.calls).toEqual(['running?', 'start', 'repo?', 'coordinator']);
+    expect(rt.calls).toEqual(['running?', 'start', 'coordinator']);
     expect(step(again, 'container').status).toBe('kept');
-    expect(step(again, 'import').status).toBe('kept');
     expect(step(again, 'coordinator').status).toBe('kept');
-  });
-
-  it('a --yes rerun after an interactive install with tokens keeps them and changes nothing', async () => {
-    const repo = repoNamed();
-    const rt = fakeRuntime();
-    await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: TG_TOKEN }, runtime: rt.runtime });
-    const before = snapshot(env.home, repo);
-    const again = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
-    expect(step(again, 'telegram').status).toBe('kept');
-    expect(snapshot(env.home, repo)).toEqual(before);
   });
 });
 
@@ -164,20 +95,51 @@ describe('minions setup: --dry-run', () => {
   });
 });
 
-describe('minions setup: declined integrations leave nothing behind', () => {
-  it('declining Telegram writes no credential, secret, local layer, or repo file', async () => {
+describe('minions setup: a run that cannot finish', () => {
+  it('--dry-run says setup would stop on a file minions does not own', async () => {
     const repo = repoNamed();
-    const a = scripted({ 'Set up Telegram': 'n' });
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
-    const paths = projectPaths(r.projectId);
-    expect(a.asked.some((q) => q.startsWith('secret:'))).toBe(false);
-    expect(existsSync(join(paths.dir, 'credentials.json'))).toBe(false);
-    expect(allFiles(paths.secretsDir)).toEqual([]);
-    expect(existsSync(paths.configLocalJson)).toBe(false);
-    expect(fsStatus(repo).join('\n')).toBe('');
-    const eff = JSON.parse(readFileSync(paths.runtimeConfigJson, 'utf8'));
-    expect(eff.communication.channel).toBe('auto'); // the default; terminal while no bot token is stored
-    expect(eff.delivery.merge).toBe('auto-when-eligible');
+    mkdirSync(repoPaths(repo).dir);
+    writeFileSync(repoPaths(repo).readme, 'mine\n');
+    const o = { mode: 'independent', visibility: 'shared', path: repo, runtime: fakeRuntime().runtime } as const;
+    const r = await runSetup({ ...o, yes: false, dryRun: true });
+    const out = formatSetup(r);
+    expect(out).toContain('Setup would stop: files not owned by minions are in the way: ');
+    expect(r.nextSteps[0]).toContain(r.init.plan.writes.find((w) => w.action === 'conflict')!.path);
+    expect(out).not.toContain('Rerun without --dry-run');
+    expect(r.steps.map((s) => s.id)).toEqual(['init']);
+    await expect(runSetup({ ...o, yes: true })).rejects.toMatchObject({ code: 'CONFLICT' }); // the real run does stop
+  });
+
+  it('a shallow clone is refused before anything is written or installed; --dry-run says so', async () => {
+    const repo = repoNamed();
+    writeFileSync(join(repo, '.git', 'shallow'), `${'a'.repeat(40)}\n`);
+    const before = snapshot(env.home, repo);
+    const rt = fakeRuntime();
+    const ensureService = vi.fn();
+    const o = { mode: 'independent', path: repo, runtime: rt.runtime, publisher: { enable: vi.fn(), ensureService } } as const;
+    await expect(runSetup({ ...o, yes: true })).rejects.toMatchObject({ code: 'PRECONDITION', message: expect.stringContaining('git fetch --unshallow') });
+    expect(formatSetup(await runSetup({ ...o, yes: false, dryRun: true }))).toMatch(/Setup would stop: .*this clone is shallow/);
+    expect(snapshot(env.home, repo)).toEqual(before);
+    expect(ensureService).not.toHaveBeenCalled();
+    expect(rt.calls).toEqual([]);
+  });
+
+  it('a rerun goes on in a shallow clone whose repository the runtime already holds', async () => {
+    const repo = repoNamed();
+    const rt = fakeRuntime();
+    const o = { mode: 'independent', path: repo, yes: true, runtime: rt.runtime } as const;
+    const first = await runSetup(o);
+    mkdirSync(hostRuntimePaths(first.projectId).repo, { recursive: true });
+    writeFileSync(join(repo, '.git', 'shallow'), `${'a'.repeat(40)}\n`);
+    expect(step(await runSetup(o), 'container').status).toBe('kept');
+  });
+});
+
+describe('minions export --state', () => {
+  it('prints a restore command with a shell-quoted path', () => {
+    const archive = '/Users/x/Library/Application Support/Minions/state.tar.gz';
+    expect(formatStateBackup({ archive, files: 1, bytes: 1, schemaVersion: 1, skipped: [], activeLeases: 0 } as unknown as Parameters<typeof formatStateBackup>[0]))
+      .toContain(`Restore with: minions import --state '${archive}'`);
   });
 });
 
@@ -186,17 +148,10 @@ describe('minions setup: secrets on error paths', () => {
     const repo = repoNamed();
     const badTg = 'not:a-telegram-secret-value';
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', tokens: { telegram: badTg }, runtime: fakeRuntime().runtime });
-    expect(step(r, 'telegram').status).toBe('failed');
+    expect(step(r, 'telegram')).toMatchObject({ status: 'failed', detail: expect.stringContaining('Create a bot with /newbot') });
+    expect(step(r, 'coordinator').status).toBe('done'); // no retry without a terminal, setup continues
     expect(visible(r)).not.toContain(badTg);
     expect(existsSync(join(projectPaths(r.projectId).dir, 'credentials.json'))).toBe(false);
-  });
-
-  it('interactive prompts never carry a token and the token is read only through io.secret', async () => {
-    const repo = repoNamed();
-    const a = scripted({ 'Set up Telegram': 'y' }, [TG_TOKEN]);
-    const r = await runSetup({ mode: 'independent', path: repo, yes: false, io: a.io, visibility: 'private', runtime: fakeRuntime().runtime });
-    expect(a.asked.filter((q) => q.startsWith('secret:'))).toEqual(['secret:Telegram bot token (input hidden): ']);
-    expect(visible(r, a)).not.toContain(TG_TOKEN);
   });
 });
 
@@ -229,17 +184,8 @@ describe('CLI wiring', () => {
   it('registers setup with stdin-only token flags (no option takes a token value)', () => {
     const cmd = setupCmd();
     const longs = cmd.options.map((o) => o.long).sort();
-    expect(longs).toEqual(['--attach', '--config', '--dry-run', '--mode', '--new-identity', '--no-attach-coordinator', '--private', '--shared', '--telegram-token-stdin', '--yes'].sort());
+    expect(longs).toEqual(['--attach', '--config', '--dry-run', '--hub-project', '--mode', '--new-identity', '--no-attach-coordinator', '--private', '--shared', '--telegram-token-stdin', '--yes'].sort());
     for (const o of cmd.options.filter((x) => /token/.test(x.long ?? ''))) expect(o.required || o.optional).toBe(false);
-  });
-
-  it('accepts the install.sh passthrough `path --private --yes`', () => {
-    const cmd = setupCmd();
-    cmd.exitOverride();
-    cmd.action(() => {});
-    cmd.parse(['/tmp/x', '--private', '--yes'], { from: 'user' });
-    expect(cmd.opts()).toMatchObject({ private: true, yes: true });
-    expect(cmd.args).toEqual(['/tmp/x']);
   });
 
   it('refuses without a terminal unless --yes/--dry-run, and piped tokens require --yes; nothing is written', async () => {
@@ -308,12 +254,6 @@ describe('minions setup: init options (--config, --attach, --new-identity)', () 
     expect(step(again, 'init').status).toBe('changed');
     expect(b.asked.some((x) => x.startsWith('Project configuration'))).toBe(false);
     expect(JSON.parse(readFileSync(projectPaths(r.projectId).configJson, 'utf8')).execution.maxEngineers).toBe(1);
-  });
-
-  it('--yes --config applies the file non-interactively', async () => {
-    const repo = repoNamed();
-    const r = await runSetup({ mode: 'independent', path: repo, yes: true, visibility: 'private', configFile: await writeCfg('cfg.json'), runtime: fakeRuntime().runtime });
-    expect(r.init.plan.mode).toBe('supervised');
   });
 
   it('--new-identity and --attach are forwarded to init for a copied shared identity', async () => {

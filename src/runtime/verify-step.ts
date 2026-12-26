@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { BacklogAdapter } from '../backlog/types.js';
 import type { MinionsConfig } from '../config/schema.js';
 import type { RuntimeDb } from './db.js';
+import type { Gate } from './gate-sandbox.js';
 import { runVerification, type VerifyResult } from './integrator.js';
 import { enqueue } from './outbox.js';
 
@@ -14,10 +15,10 @@ export interface VerifyRun { key: string; head: string; commands: string[]; setu
 export type Verifier = (r: VerifyRun) => Promise<VerifyResult>;
 
 /** The production verifier: runVerification in `dir` (never the integrator's worktree), logs under `logDir`. */
-export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; logDir: string; env?: NodeJS.ProcessEnv }): Verifier => (r) =>
+export const worktreeVerifier = (o: { repo: string; dir: string; runDir: string; logDir: string; env?: NodeJS.ProcessEnv; gate?: Gate }): Verifier => (r) =>
   runVerification({
     repo: o.repo, dir: o.dir, runDir: o.runDir, candidate: r.head, setupCommands: r.setupCommands, commands: r.commands, timeoutMs: r.timeoutMs,
-    logPath: join(o.logDir, `${r.key.replace(/[^A-Za-z0-9._-]/g, '_')}-${r.head.slice(0, 12)}.log`), shouldStop: r.shouldStop, ...(o.env ? { env: o.env } : {}),
+    logPath: join(o.logDir, `${r.key.replace(/[^A-Za-z0-9._-]/g, '_')}-${r.head.slice(0, 12)}.log`), shouldStop: r.shouldStop, ...(o.env ? { env: o.env } : {}), ...(o.gate ? { gate: o.gate } : {}),
   });
 
 // ---------------------------------------------------------------- periodic
@@ -47,9 +48,11 @@ const OPEN = (s: string) => !['done', 'cancelled'].includes(s);
 /**
  * Records a periodic run. Red: one backlog task (label verify:periodic, the failing command and its output tail) unless
  * one is still open, and an owner notice for it. Transient: a notice only; the base counts as not verified yet.
+ * `branch`: what the base is called (default: the configured one).
  */
-export async function settlePeriodic(d: { db: RuntimeDb; backlog: BacklogAdapter; cfg: MinionsConfig; now: Date }, base: string, v: VerifyResult): Promise<string | null> {
+export async function settlePeriodic(d: { db: RuntimeDb; backlog: BacklogAdapter; cfg: MinionsConfig; now: Date; branch?: string }, base: string, v: VerifyResult): Promise<string | null> {
   if (v.state === 'stopped') return null;
+  const branch = d.branch ?? d.cfg.git.baseBranch;
   const prev = periodicRecord(d.db);
   const rec: PeriodicRecord = { base: v.state === 'transient' ? prev?.base ?? null : base, at: d.now.toISOString(), outcome: v.state };
   d.db.setMeta(PERIODIC_META, JSON.stringify(rec));
@@ -59,18 +62,18 @@ export async function settlePeriodic(d: { db: RuntimeDb; backlog: BacklogAdapter
     try { enqueue(d.db, { key, kind, text: text.slice(0, 3_900), ...(taskId ? { taskId } : {}) }, () => d.now); } catch { /* a notice never fails the dispatcher */ }
   };
   if (v.state === 'transient') {
-    notice(`verify-periodic-transient:${base}`, 'blocker', `Periodic verification could not run on ${d.cfg.git.baseBranch} at ${short} (a setup problem, not a code failure): ${v.detail.split('\n')[0]!.slice(0, 400)}`);
+    notice(`verify-periodic-transient:${base}`, 'blocker', `Periodic verification could not run on ${branch} at ${short} (a setup problem, not a code failure): ${v.detail.split('\n')[0]!.slice(0, 400)}`);
     return null;
   }
   if (v.state !== 'red') return null;
   if ((await d.backlog.listTasks()).some((t) => t.labels.includes(PERIODIC_LABEL) && OPEN(t.status))) return null;
   const { task } = await d.backlog.createTask({
     title: `Periodic verification failed on ${short}: ${v.command}`.replace(/[\r\n]+/g, ' ').slice(0, 200),
-    description: `The periodic verification (verification.periodic) failed on ${d.cfg.git.baseBranch} at ${base}: \`${v.command}\`.\n\nOutput tail:\n\n\`\`\`\n${v.detail}\n\`\`\``,
-    acceptanceCriteria: [`\`${v.command}\` passes on ${d.cfg.git.baseBranch}`],
+    description: `The periodic verification (verification.periodic) failed on ${branch} at ${base}: \`${v.command}\`.\n\nOutput tail:\n\n\`\`\`\n${v.detail}\n\`\`\``,
+    acceptanceCriteria: [`\`${v.command}\` passes on ${branch}`],
     labels: [PERIODIC_LABEL], provenance: 'observed-result', idempotencyKey: `verify-periodic:${base}`,
     ...(d.cfg.intake.startReady ? { status: 'ready' as const } : {}),
   });
-  notice(`verify-periodic:${base}`, 'blocker', `Periodic verification failed on ${d.cfg.git.baseBranch} at ${short}: \`${v.command}\`; ${task.id} tracks the fix. ref: #${task.id}`, task.id);
+  notice(`verify-periodic:${base}`, 'blocker', `Periodic verification failed on ${branch} at ${short}: \`${v.command}\`; ${task.id} tracks the fix. ref: #${task.id}`, task.id);
   return task.id;
 }

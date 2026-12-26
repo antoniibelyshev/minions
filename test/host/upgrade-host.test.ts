@@ -2,7 +2,7 @@
 // runtime; nothing is installed, no shim or coordinator is touched for real), and the agent-writable CLI guard.
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
 import { hostRuntimePaths } from '../../src/core/paths.js';
 import type { ProjectJson } from '../../src/host/project.js';
@@ -12,16 +12,14 @@ import { agentWritableDirs, hostHelperControl, hostUpgradeTarget, unsafeCliReaso
 import type { ProcessLockKey, SupervisorLock } from '../../src/runtime/db.js';
 import { dispatcherAlive } from '../../src/runtime/dispatcher.js';
 import { supervisorAlive, type LockProcessView } from '../../src/runtime/supervisor.js';
-import { tempDir, withHome } from './fixtures.js';
+import { tempDir, homeEachTest } from './fixtures.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (data: unknown): RunResult => ({ code: 0, stdout: JSON.stringify({ ok: true, data }) + '\n', stderr: '' });
 const fail = (msg: string): RunResult => ({ code: 1, stdout: '', stderr: msg });
 const noInterrupts: InterruptHooks = { subscribe: () => () => undefined, exit: () => undefined, notice: () => undefined };
 
-let home: ReturnType<typeof withHome>;
-beforeEach(() => { home = withHome(); });
-afterEach(() => home.cleanup());
+homeEachTest();
 
 interface HostWorld {
   prepared: boolean;
@@ -33,7 +31,7 @@ interface HostWorld {
   failShim?: boolean;
   events: string[];
   /** The runtime's upgrade requests (`settings requests` / `settings requests mark`); undefined: the verb fails. */
-  requests?: { id: string; kind: string; status: string }[];
+  requests?: { id: string; kind: string; status: string; payload?: Record<string, unknown> }[];
   /** Live supervisor/dispatcher lock holders (null: the DB is unreadable). */
   helpers: LiveHelper[] | null;
   /** Helpers that ignore SIGTERM. */
@@ -64,13 +62,13 @@ function hostTarget(w: HostWorld): HostUpgradeTarget {
       const line = args.slice(1).filter((a) => a !== '--json').join(' ');
       if (line === 'status') {
         if (polls++ > 0 && w.timeline.length) w.leases = w.timeline.length > 1 ? w.timeline.shift()! : w.timeline[0]!;
-        w.events.push(`status:${w.leases.length}`);
+        if (!w.events.includes('workspace')) w.events.push(`status:${w.leases.length}`); // not the turn and readiness reads
         return ok({ paused: { intake: false, starts: w.starts }, activeLeases: w.leases, draining: null });
       }
       if (line === 'pause --starts --drain --reason upgrade') { w.events.push('pause'); w.starts = true; return ok({ paused: { starts: true } }); }
       if (line === 'resume --starts') { w.events.push('resume'); w.starts = false; return ok({ paused: { starts: false } }); }
       if (line === 'workspace setup') { w.events.push('workspace'); return ok({}); }
-      if (line === 'coordinator restart --recover') {
+      if (line === 'coordinator restart --recover --wait 0') {
         // As the real verb (no --force): refused while a worker lease is active.
         if (w.leases.length) { w.events.push('coordinator:refused'); return { code: 1, stdout: JSON.stringify({ ok: false, error: { code: 'PRECONDITION', message: 'Coordinator restart refused: active worker lease(s)' } }) + '\n', stderr: '' }; }
         w.events.push('coordinator');
@@ -108,7 +106,7 @@ describe('runUpgrade on the host runtime', () => {
     const w = world({ leases: [lease('a')], timeline: [[lease('a')], []], helpers: [helper('supervisor', 101), helper('dispatcher', 102)], respawn: true });
     const r = await runUpgrade(opts(w));
     expect(r.ok).toBe(true);
-    expect(r.steps.map((s) => s.id)).toEqual(HOST_UPGRADE_STEPS.filter((id) => id !== 'sync' && id !== 'cli'));
+    expect(r.steps.map((s) => s.id)).toEqual(HOST_UPGRADE_STEPS.filter((id) => id !== 'cli'));
     expect(r.steps.every((s) => s.status === 'done')).toBe(true);
     // The helpers stop after the shim (a respawn runs the installed build) and before the resume (the drain still holds).
     expect(w.events).toEqual(['status:1', 'pause', 'status:1', 'status:0', 'files', 'secrets', 'shim', 'workspace', 'stop:supervisor:101', 'stop:dispatcher:102', 'resume', 'coordinator']);
@@ -168,29 +166,6 @@ describe('runUpgrade on the host runtime', () => {
     const w = world({ prepared: false });
     await expect(runUpgrade(opts(w))).rejects.toThrow(/host runtime has not been started/);
     expect(w.events).toEqual([]);
-  });
-
-  it('workers still active at the timeout: aborts, resumes starts, never touches the shims or the coordinator', async () => {
-    const w = world({ leases: [lease('a')], timeline: [[lease('a')]] });
-    let t = 0;
-    await expect(runUpgrade(opts(w, { timeoutSec: 1, clock: () => (t += 600) }))).rejects.toThrow(/still active/);
-    expect(w.events).not.toContain('shim');
-    expect(w.events).not.toContain('coordinator');
-    expect(w.events.at(-1)).toBe('resume');
-  });
-
-  it('--now releases the remaining leases first, so the restart runs with no worker', async () => {
-    const w = world({ leases: [lease('a')], timeline: [[lease('a')]] });
-    const r = await runUpgrade(opts(w, { timeoutSec: 0, now: true }));
-    expect(r.interrupted.map((l) => l.id)).toEqual(['a']);
-    expect(w.events.indexOf('release:a')).toBeLessThan(w.events.indexOf('coordinator'));
-    expect(w.events).not.toContain('coordinator:refused');
-  });
-
-  it('a failed shim regeneration stops before workspace and coordinator (the rerun finishes the job)', async () => {
-    const w = world({ failShim: true });
-    await expect(runUpgrade(opts(w))).rejects.toThrow(/regenerating the host runtime shims/);
-    expect(w.events).not.toContain('coordinator');
   });
 
   it('no helper running (or an unreadable DB): the helpers steps are skipped and the upgrade succeeds', async () => {

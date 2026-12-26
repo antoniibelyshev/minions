@@ -4,6 +4,9 @@ Status: **proposed** (task-82 design against main @ 35dd23b, 2026-10-29). Nothin
 before the build starts. The build phases are in [Phases](#phases), and the open points are
 [Decisions for the owner](#decisions-for-the-owner).
 
+**Removed 2026-12 (owner request):** the owner digest described below is gone; every notification goes out at once
+([autonomy.md](autonomy.md) Decision 24).
+
 Build: phases 1-4 are implemented (task-82.1 to 82.4); the surface decisions are recorded in
 [bootstrap.md](autonomy.md#removed-designs).
 
@@ -24,10 +27,11 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   leave a `--no-commit` merge behind.
 - It checks out that candidate in **`/workspace/integration`** (its own worktree, never `/workspace/repo`), runs the
   verification commands with a fixed configuration (2 test workers, 30 min per command, no secrets in env), and on
-  green moves `main` with a **compare-and-swap**, then fast-forwards the coordinator's checkout. Task → `done`.
+  green moves `minions/main` with a **compare-and-swap**, then fast-forwards the owner's `main` when that is safe.
+  Task → `done`.
 - On conflict or red: `main` is unchanged, the task goes to **`changes-requested`** with the failure as a repair
   finding, and the normal repair flow runs. Sensitive paths still need the owner's **signed approval** (task →
-  `awaiting-human`, approve with `--merge` on the host or in the manager bot).
+  `awaiting-human`, approve in the publisher bot, or with `work approve` on the host).
 - No new top-level command. Status shows in `minions status`, the digest and outbox notices. In local mode,
   `minions work publish <task>` becomes "retry the integration".
 
@@ -50,8 +54,8 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   an isolated git dir (`withIsolatedRepo`, `MERGE_TREE_CONFIG`, `allowlistedGit`), and it refuses custom merge
   drivers and `merge=union`. None of it reads the checkout's config, index or attributes.
 - **Approvals exist.** `signApproval`/`verifyAnyApproval` (src/core/approval.ts) bind (scope, task, exact head).
-  Scopes: `publish`, `merge`. `minions work approve <task> --head <sha> --merge` is host-signed, and the manager bot
-  offers the same (src/host/approvals.ts, change-requests.ts ~364). `PUBLICATION_CAPABILITIES`
+  Scopes: `publish`, `merge`. `minions work approve <task> --head <sha> --merge` is host-signed, and the publisher bot
+  offers the same (src/host/approvals.ts, approval-pass.ts; [autonomy.md](autonomy.md) Decision 27). `PUBLICATION_CAPABILITIES`
   (src/config/capabilities.ts) are upgraded allow→ask on a sensitive path. There is no capability for a local merge.
 - **Patterns for lock, records and reaping exist.** The supervisor lock is the meta row `supervisor_lock` {pid,
   start, bootId, at} (src/runtime/supervisor.ts). Process runs keep an O_EXCL record and are reaped by recorded
@@ -114,17 +118,16 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   `conflict | red | refused | awaiting-approval | transient | stopped`.
 - **Recovery** (at integrator start, when the lock is stale): stop the recorded verify process group only while its
   leader still matches the record (task-100 rule), reset `/workspace/integration`, then:
-  - `main` contains C (`merge-base --is-ancestor C main`): the crash came after the swap, and the coordinator or
-    owner may have committed on top since. Finish as `landed` with `integration_base = C`; later commits are adopted
-    as in "Where the merge runs" step 1.
-  - otherwise: re-queue without counting an attempt. `main` was never touched.
+  - `minions/main` contains C (`merge-base --is-ancestor C minions/main`): the crash came after the swap. Finish as
+    `landed` with `integration_base = C`.
+  - otherwise: re-queue without counting an attempt. No ref was touched.
 
 ### Where the merge runs
 
-1. **Base:** B = `refs/heads/main`, which must equal the DB's `integration_base` (the last SHA the integrator landed
-   or adopted). If `main` moved by a fast-forward outside the integrator (for example the owner merged by hand),
-   adopt it with an `integration-base-adopted` event. If it is not a descendant (a reset or rewrite), **halt the
-   queue** with a blocker notice. Fail closed.
+1. **Base:** B = the team base: `minions/main` (`refs/remotes/minions/main`), or `main` when it already contains that.
+   [minions-server.md](minions-server.md#team-base-and-landing) has the table for the ways the two can differ. When the
+   owner reset or rewrote `main`, **halt the queue** with a blocker notice until `work integrate --adopt-base`. Fail
+   closed. There is no landing without a team base (removed in task-316.3).
 2. **Candidate:** in the isolated git dir from base-update.ts: `merge-tree --write-tree B H`. A conflict ends the
    integration as `conflict` (with the conflicted paths). On a clean merge, `commit-tree <tree> -p B -p H` with the
    runtime identity, the subject `Merge branch 'agent/<slug>'` (as today) and the trailers `Minions-Task`,
@@ -132,7 +135,7 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
 3. **Sensitive gate:** `git diff --name-only B C` (isolated) against `sensitivePaths`. A match, or `base.merge: ask`,
    needs a valid signed `merge` approval for (task, H). Without one, the phase is `awaiting-approval`, the task goes
    to `awaiting-human`, and the owner gets a notice with the full head SHA. Approval as in PR mode (host
-   `work approve --merge`, or the manager bot), then `work publish <task>`. The approval binds H, not B, so a moving
+   `work approve`, then `work publish <task>`; or the publisher bot, whose tap does both). The approval binds H, not B, so a moving
    base does not invalidate it.
 4. **Revert-of-revert check:** if `main` contains a revert of an earlier landed integration of this task (`This
    reverts commit <C_prev>`, with C_prev from `integrations`) and H does not contain a revert of that revert, the
@@ -158,17 +161,15 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
 - The gate always runs, even when tree(C) equals tree(H). Worker evidence is self-reported, and the owner asked for
   a deterministic gate.
 
-### Landing on `main` (checked out in `/workspace/repo`)
+### Landing on `minions/main`
 
-1. Re-check that `main == B`. If it differs, the phase is `transient` and the task is re-queued with no attempt
+1. Re-check that `main` and `minions/main` are as they were read for B. If not, the task is re-queued with no attempt
    counted (a new candidate against the new base).
-2. If `/workspace/repo` has `main` checked out: `git merge --ff-only C` there (hardened env). Git refuses this when
-   local changes or untracked files would be overwritten, so the coordinator's own edits are never lost. When the
-   fast-forward is refused, the base is unchanged, the queue pauses with a notice ("checkout not clean"), and the
-   tick retries. If `main` is not checked out anywhere: `git update-ref refs/heads/main C B` (compare-and-swap).
-   A crash **during** `--ff-only` can leave the working tree partly updated while `main` still points at B.
-   Recovery does not touch `/workspace/repo`; the doctor reports it (see below).
-3. Record `integration_base = C`, phase `landed`. The task becomes `done` with the note "merged into main at C".
+2. `git update-ref refs/remotes/minions/main C <old>` (compare-and-swap). No checkout is touched.
+3. Record `integration_base = C`, phase `landed`. The task becomes `done`.
+4. The owner's `main` then follows by a fast-forward (`moveMain()`, which uses `land()`) when that is safe; otherwise it
+   waits with one notice, and landings go on
+   ([minions-server.md](minions-server.md#team-base-and-landing)).
 
 ### Failure and the repair brief
 
@@ -176,7 +177,47 @@ On `conflict`, `red` or `refused`: `main` is unchanged, the task goes to
 **`changes-requested`**, a repair cycle is counted (`maxRepairCyclesBeforeReplan` applies), and an `integration`
 evidence row is written. The next engineer brief gets a `priorFindings` entry with `role: integrator` (the conflicted
 paths or the failing command with its log tail, B and H) and `nextAction` "merge main into the branch, fix,
-re-test". Re-review then runs as for any new head.
+re-test". Re-review then runs as for any new head, except after a conflict (next section).
+
+### Merge stage
+
+Added 2026-12 (task-192). The retrospective of 2026-11-26 found 37 integration retries and a 39% repair rate over 80
+landed tasks, mostly conflicts, and one 7-file conflict cost 17.1M tokens. From the second repair cycle on, the repair
+rule started the deep engineer on the strongest model, and a full review followed, for work that is mostly "merge main and resolve".
+
+- **When.** The task's latest integration ended in `conflict` and no worker result was recorded since. It is a mode of the
+  producer stage the conflict sends the task back to, not a new role, status or workflow stage. The claim event records
+  `merge: true`.
+- **Model.** A conflict does not count as a failed attempt, so the normal engineer runs at its normal effort and model.
+  An explicit `risk:high` label, a stage hint and a role model still win.
+- **Brief.** A `merge` block (`approvedHead`, `conflict` with the paths, `instruction`) limits the work to merging the
+  base, resolving and running the fast checks.
+- **Review.** The gate's brief gets a `merge` block too: review only the commits after `approvedHead`. This needs an
+  approval of `approvedHead` that is valid at the current config revision, `approvedHead` contained in the new head, a
+  first repair claimed as a merge stage, and only `complete` results since. Otherwise the review is a full one.
+- **Fallback.** A failed merge attempt, a red verification or a reviewer finding after it is a normal repair, with the
+  deep-engineer rule. A drained or released merge attempt stays a merge stage. The conflict still counts as a repair
+  cycle, and at the replan limit the next attempt is a normal one, because the coordinator may have rewritten the task.
+- **Measure.** Outcome aggregates have `conflictRepairs`: the count, and the median and max tokens of the leases between a
+  conflict and the task's next integration (repair and re-review). It is computed on read from leases and usage events, so
+  tasks landed before this change give the "before" figure; compare it with the tasks landed after.
+
+**Check before the review** (task-264.1). Finding 0001 showed that about half of the conflicting heads already conflicted
+when the engineer committed them, and still got a verification and a full review first. So when the dispatcher records an
+engineer's `complete` result, it runs the isolated `merge-tree` of the head and the current base (the team base in a
+checkout project), without a worker or a work tree. A conflict starts a merge stage at once and counts a repair cycle,
+with the same limit. A clean head goes on to the verify step. So does an error (git failed, no base now, a custom merge
+driver), with a log line.
+
+- **Record.** The outcome is `conflict-check` evidence for the head (`clean`, `conflict` or `error`), not an
+  `integrations` row: no integration ran, and a row would count as an integration retry. `openConflict` reads both and
+  stays the only place that decides whether a conflict is open. The `merge` block's `source` is `integrator` or `pre-review`.
+- **Review.** A `pre-review` block has no `approvedHead`, because nothing was approved, and a full review follows. When
+  the check finds a new conflict in the result of an integration's merge stage and the next merge is clean, the
+  integration conflict counts again, so that review is still of only the merges.
+- **Measure.** Outcome aggregates count these conflicts as `preReviewConflicts`.
+
+Out of scope: a rebase or merge without a model.
 
 ### Drain, pause and upgrade
 
@@ -193,7 +234,8 @@ re-test". Re-review then runs as for any new head.
   with the changed paths (the first 20, then a count); a flaky landing also gets its flaky follow-up notice. For the minions project
   only, the coordinator instruction from task-99 phase 4 changes from "after you merge" to "after an `integrated`
   notice that touches runtime, CLI or plugin code, request `upgrade --from-container`, unless one is already open"
-  (Decision 4).
+  (Decision 4). **Retired (task-211):** the coordinator requests nothing after a landing; the owner sends `/update`
+  ([guide](../guide.md#update-from-telegram)).
 - **Relation to the host gate:** the two gates are separate and both stay.
   - The integration gate runs in the container on the merged candidate **before** `main` moves. It keeps a bad
     merge off `main`.

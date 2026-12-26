@@ -1,10 +1,10 @@
 // The unit/integration split (task-137.1): the list in test/tiers.ts stays exact, and the unit tier's
 // subprocess guard is really installed (this file runs in the unit tier).
 import cp, { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { INTEGRATION_TESTS } from './tiers.js';
+import { INTEGRATION_TESTS, PROCESS_STATE_TESTS } from './tiers.js';
 
 const ROOT = join(import.meta.dirname, '..');
 // test/ and the in-repo packages' test dirs (packages/*/test, task-181), as the unit project includes them.
@@ -23,7 +23,29 @@ describe('test tiers', () => {
   it('the integration tier stays small (task-137.2.8)', () => {
     // 2026-11-14: 61 entries (60 files, 736 tests, 147 s summed), down from 162 files / 3246 tests / 736 s on
     // 2026-10-30. Raising the cap is a decision: prefer a unit test on a fake (test/host/fs-git.ts, test/runtime/fake-git.ts).
-    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(65);
+    // 66 since 2026-12-24: team-landing.test.ts (task-215) needs real git, and usage-limit-e2e.test.ts landed beside it.
+    // 67: checkout-layout.test.ts (task-217) needs real git worktrees, hooks and a remote.
+    // 68: coordinator-ready-tmux.test.ts (task-261), which the owner asked to run in a real tmux session.
+    // 69: gate-sandbox.test.ts (task-219) runs the verification gate under the real macOS Seatbelt.
+    // 70: new-project.test.ts (task-232) needs real git repositories.
+    expect(INTEGRATION_TESTS.length).toBeLessThanOrEqual(70);
+  });
+
+  it('the unit tier stays within its size budget (task-249)', () => {
+    // 30,700 lines on 2026-12-24. A size, not a time, so a loaded machine cannot fail it. Over budget: first merge or
+    // delete tests that repeat a behaviour (docs/troubleshooting.md, "When a new test is worth adding"); raising it is a decision.
+    // 35,000 since 2026-12-25: 32,583 lines after the task-308 and task-309 prunes (34,895 before).
+    const unit = ALL.filter((f) => !INTEGRATION_TESTS.some((e) => matches(e, f)));
+    const lines = unit.reduce((n, f) => n + readFileSync(join(ROOT, f), 'utf8').split('\n').length - 1, 0);
+    expect(lines, `${unit.length} unit test files`).toBeLessThanOrEqual(35_000);
+  });
+
+  it('every process-state entry names one existing unit-tier file', () => {
+    expect(new Set(PROCESS_STATE_TESTS).size).toBe(PROCESS_STATE_TESTS.length);
+    for (const f of PROCESS_STATE_TESTS) {
+      expect(ALL, f).toContain(f);
+      expect(INTEGRATION_TESTS.some((e) => matches(e, f)), f).toBe(false);
+    }
   });
 
   it('this file is in the unit tier, and the unit tier refuses subprocesses', async () => {

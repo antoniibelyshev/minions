@@ -36,7 +36,7 @@ describe('budget and token parsing', () => {
     expect(parseTokens('1.5M')).toBe(1_500_000);
     expect(parseTokens('2 million tokens')).toBe(2_000_000);
     expect(() => parseTokens('lots')).toThrow(/Not a token count/);
-    expect(() => parseTokens('-5')).toThrow();
+    for (const bad of ['', '-5', 'NaN', '1e5']) expect(() => parseTokens(bad), bad).toThrow();
   });
 
   it('reads budgets in plain language', () => {
@@ -46,10 +46,14 @@ describe('budget and token parsing', () => {
     expect(parseBudget('$50')).toEqual({ limit: 50, unit: 'usd', period: 'since-set' });
     expect(parseBudget('12.50 USD daily')).toEqual({ limit: 12.5, unit: 'usd', period: 'day' });
     expect(parseBudget('$1,000')).toEqual({ limit: 1000, unit: 'usd', period: 'since-set' });
-    expect(parseBudget('20 attempts')).toEqual({ limit: 20, unit: 'attempts', period: 'since-set' });
+    expect(parseBudget('2,000,000')).toEqual({ limit: 2_000_000, unit: 'tokens', period: 'since-set' });
+    expect(parseBudget('  20 Attempts  ')).toEqual({ limit: 20, unit: 'attempts', period: 'since-set' });
     expect(parseBudget('off')).toBeNull();
     expect(() => parseBudget('a lot')).toThrow(/Cannot read the budget/);
     expect(() => parseBudget('0 tokens')).toThrow(/positive/);
+    for (const bad of ['-5M tokens', '-20 attempts', '$-5', '0', '$0', '0 attempts', '', '   ', 'per day', 'tokens', '5 apples', '20 tokens attempts', '1e9']) {
+      expect(() => parseBudget(bad), bad).toThrow();
+    }
   });
 
   it('billing follows MINIONS_AUTH_METHOD; prices are per model family', () => {
@@ -301,7 +305,7 @@ describe('CLI wiring', () => {
 
   it('adds --usage to record and release and a work spend subcommand (no new top-level command)', () => {
     expect(flags('release')).toEqual(['--model', '--reason', '--usage']);
-    expect(flags('spend')).toEqual(['--budget', '--by', '--lease', '--model', '--session', '--tokens']);
+    expect(flags('spend')).toEqual(['--budget', '--by', '--lease', '--model', '--report', '--session', '--since', '--tokens', '--until']);
     expect(program.commands.map((c) => c.name())).not.toContain('spend');
     expect(program.commands.map((c) => c.name())).not.toContain('budget');
   });

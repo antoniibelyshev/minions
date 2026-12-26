@@ -128,6 +128,9 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
   it('host manager state under the data root is denied to Read and Edit (directory rule, task-53.5.5)', () => {
     const mgr = `//${h.hostRoot.slice(1)}/manager`;
     expect(s.deny).toEqual(expect.arrayContaining([`Edit(${mgr})`, `Edit(${mgr}/**)`, `Read(${mgr})`, `Read(${mgr}/**)`]));
+    // update.json names the CLI backup a rollback installs (docs/design/autonomy.md Decision 31).
+    const svc = `//${h.hostRoot.slice(1)}/service`;
+    expect(s.deny).toEqual(expect.arrayContaining([`Edit(${svc})`, `Edit(${svc}/**)`, `Read(${svc})`, `Read(${svc}/**)`]));
     // No safe data root (not explicit, project not under <root>/projects): no manager rule at all.
     const noRoot = C.hostSettings({ ...h, hostRoot: undefined, projectDir: '/srv/p1' });
     expect(noRoot.deny.some((d) => d.includes('/manager'))).toBe(false);
@@ -352,7 +355,8 @@ describe('host runtime environment (M4, L2, L3)', () => {
     expect(minionsShim(project, { node: '/n', cli: '/c' })).toMatch(/unset .*AWS|sed -n -E/);
     const out = execFileSync(shim, [], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin', AWS_SESSION_TOKEN: 'x', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_COUNT: '1', NODE_OPTIONS: '--x', KEEP_ME: '1' } });
     const e = JSON.parse(out) as Record<string, string>;
-    for (const k of ['AWS_SESSION_TOKEN', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_COUNT', 'NODE_OPTIONS']) expect(e).not.toHaveProperty(k);
+    for (const k of ['AWS_SESSION_TOKEN', 'NODE_OPTIONS']) expect(e).not.toHaveProperty(k);
+    expect(e.GIT_CONFIG_KEY_0).toBe('user.name'); // the shim's own settings, not the injected one
     expect(e.KEEP_ME).toBe('1');
     expect(e.MINIONS_RUNTIME).toBe('host');
   });

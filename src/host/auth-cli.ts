@@ -1,5 +1,6 @@
 // `minions auth show|set|refresh` (host only). Plans show what host command runs and what is mounted;
 // key values are never printed, logged, or written anywhere but the 0600 secret file.
+import { isAbsolute, resolve } from 'node:path';
 import { Option, type Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -16,7 +17,7 @@ import {
   type ClaudeHeadlessCredentialStatus, type ClaudeTokenKind, type CredentialStatus,
 } from './credentials.js';
 import { projectJsonBytes, refreshDerived, writeGenerated } from './install.js';
-import { loadEffectiveConfig, loadHostProject } from './project.js';
+import { loadEffectiveConfig, loadHostProject, type ProjectJson } from './project.js';
 import { projectForPath } from './registry.js';
 import { SECRET_FILE_MODE } from './secrets-access.js';
 
@@ -128,7 +129,7 @@ export function authPlan(a: ClaudeAuth, projectId: string | null, headless: Head
     notes.push('Like the other mounted secrets it is readable by processes in the container; the worker hooks refuse tool calls that name the secrets dir.');
   }
   if (isKeyAuth(a)) {
-    notes.push('The key is readable by any process in the container (all agents share it).');
+    notes.push('The key is readable by any process in the runtime (all agents share it).');
     if (a.method === 'helper') notes.push('The helper command runs on the host with your user rights; it is stored only in host-side configuration.');
   }
   if (projectId) notes.push('`minions start` applies the new settings.');
@@ -238,6 +239,26 @@ export async function runAuthSet(method: string, argv: string[], o: AuthSetFlags
   return result;
 }
 
+/**
+ * Records the CLAUDE_CONFIG_DIR of the shell that runs `minions start` or `minions setup` (`login` method only), so the
+ * host service starts the team with it. The first one becomes the host-wide default; a project started with another one
+ * keeps it in its project.json. Returns the project as stored and what changed (null: nothing was written).
+ */
+export async function recordClaudeDir(project: ProjectJson, env: NodeJS.ProcessEnv = process.env): Promise<{ project: ProjectJson; recorded: string | null }> {
+  const raw = env.CLAUDE_CONFIG_DIR;
+  if (!raw || !isAbsolute(raw) || isKeyAuth(authOf(project))) return { project, recorded: null };
+  const dir = resolve(raw);
+  const defaults = await loadDefaults();
+  const first = !defaults.claude?.configDir;
+  if (first) await saveDefaults({ ...defaults, claude: { configDir: dir } });
+  const own = first || defaults.claude?.configDir === dir ? undefined : dir;
+  if (own === project.claudeConfigDir) return { project, recorded: first ? `${dir} (host-wide default)` : null };
+  const { claudeConfigDir: _, ...rest } = project;
+  const next: ProjectJson = own ? { ...rest, claudeConfigDir: own } : rest;
+  await writeGenerated(project.projectId, projectPaths(project.projectId).projectJson, projectJsonBytes(next));
+  return { project: next, recorded: `${dir} (${own ? 'this project' : 'host-wide default'})` };
+}
+
 export interface AuthShowResult {
   scope: 'project' | 'global';
   projectId: string | null;
@@ -294,7 +315,7 @@ export function formatAuthShow(r: AuthShowResult): string {
 export async function runAuthRefresh(deps: AuthDeps): Promise<{ projectId: string; method: string; refreshed: boolean; refreshedAt?: string; secretFile?: string; note?: string }> {
   const { projectId } = await projectForPath(deps.cwd);
   const a = authOf(await loadHostProject(projectId));
-  if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login inside the container)' };
+  if (!isKeyAuth(a)) return { projectId, method: a.method, refreshed: false, note: 'login method: nothing to refresh (log in with /login in Claude Code)' };
   const r = await refreshKey(projectId, a, { runner: deps.runner, env: deps.env });
   return { projectId, method: a.method, refreshed: true, ...r };
 }
@@ -309,7 +330,7 @@ export function registerAuth(program: Command, confirm: (plan: string) => Promis
   const auth = program.command('auth').description('Claude authorization (show/set/refresh), host-held Telegram/Codex credentials for this project, and the host-wide publisher bot');
 
   auth.command('show')
-    .description('Show the method, source, container env (masked) and secret file status; never the key')
+    .description('Show the method, source, runtime env (masked) and secret file status; never the key')
     .option('--global', 'show the global default for new projects')
     .action(action(async (o: { global?: boolean }, cmd: Command) => {
       requireMode('host');
@@ -323,11 +344,10 @@ export function registerAuth(program: Command, confirm: (plan: string) => Promis
     .option('--keychain-account <account>', 'api-key: macOS Keychain generic password account')
     .option('--env-var <name>', 'api-key: read the key from this host environment variable')
     .option('--command <arg...>', 'helper: argv of the host command that prints the key (or pass it after --)')
-    .option('--env <NAME=VALUE>', 'extra container env, e.g. ANTHROPIC_BASE_URL (repeatable)', collect)
-    .option('--base-url <url>', 'ANTHROPIC_BASE_URL for the container (overrides the jbcentral preset lookup)')
+    .option('--env <NAME=VALUE>', 'extra runtime env, e.g. ANTHROPIC_BASE_URL (repeatable)', collect)
+    .option('--base-url <url>', 'ANTHROPIC_BASE_URL for the runtime (overrides the jbcentral preset lookup)')
     .option('--refresh-minutes <n>', 'helper: re-run interval while `minions start` is attached (default 30)')
     .option('--timeout-ms <n>', 'helper: timeout of one helper run (default 120000)')
-    .option('--no-rewrite-loopback', 'keep 127.0.0.1/localhost in env values (default: rewrite to host.docker.internal)')
     .option('--headless-token', 'login: also store a `claude setup-token` token for minions-launched headless runs (prompted without echo)')
     .option('--remove-headless-token', 'login: delete the stored headless token')
     .option('--stdin', 'with --headless-token: read the token from piped stdin (needs --yes)')
@@ -343,10 +363,10 @@ export function registerAuth(program: Command, confirm: (plan: string) => Promis
         d.dryRun ? 'Dry run: nothing was changed.' : 'Saved.',
         ...(d.provisioned ? [`Key provisioned at ${d.provisioned.refreshedAt} (value not shown).`] : []),
         ...(d.removedKeyFile ? ['Removed the previously provisioned key file.'] : []),
-        ...(d.headless?.stored ? [`Stored the headless Claude token (${d.headless.kind}, value not shown) in ${d.headless.backend}; headless runs get it as ${d.headless.envName}. ${d.headless.appliedToRunningContainer ? `Updated ${CONTAINER.claudeHeadlessTokenFile} in the running container.` : d.headless.restartRequired ? 'The running container has no secrets mount; run `minions start` to recreate it.' : `It is mounted at ${CONTAINER.claudeHeadlessTokenFile} on the next \`minions start\`.`}`] : []),
+        ...(d.headless?.stored ? [`Stored the headless Claude token (${d.headless.kind}, value not shown) in ${d.headless.backend}; headless runs get it as ${d.headless.envName}. ${d.headless.appliedToRunningContainer ? `Updated ${CONTAINER.claudeHeadlessTokenFile} in the running runtime.` : d.headless.restartRequired ? 'The running runtime does not have it yet; run `minions start`.' : `It is mounted at ${CONTAINER.claudeHeadlessTokenFile} on the next \`minions start\`.`}`] : []),
         ...(d.headless && !d.headless.stored ? [d.headless.removed ? 'Removed the headless Claude token.' : 'No headless Claude token was stored.'] : []),
         ...d.warnings.map((w) => `warning: ${w}`),
-        ...(!d.dryRun && d.plan.scope === 'project' ? ['Run `minions start` to apply it to the container.'] : []),
+        ...(!d.dryRun && d.plan.scope === 'project' ? ['Run `minions start` to apply it to the runtime.'] : []),
       ].join('\n') });
     }));
 

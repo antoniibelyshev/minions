@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { assertBudgetAllowsStart, dayCapWarning, humanSpend, spendCaps, spendReport } from '../../src/runtime/spend.js';
+import { assertBudgetAllowsStart, dayCapWarning, humanSpend, raiseCapText, spendCaps, spendReport } from '../../src/runtime/spend.js';
 import { defaults } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
@@ -24,6 +24,8 @@ type Budgets = MinionsConfig['budgets'];
 const cfg = (budgets: Budgets, timezone?: string): MinionsConfig => ({ ...defaults(), budgets, ...(timezone ? { routine: { timezone } } : {}) });
 const off: Budgets = { dailyUsd: null, taskUsd: null };
 const ctx = (budgets: Budgets, billing: 'api-key' | 'subscription' = 'api-key', now = NOW, timezone?: string) => ({ db, billing, config: cfg(budgets, timezone), now });
+/** The cap lines of the human status. */
+const line = (budgets: Partial<Budgets>, billing: 'api-key' | 'subscription') => humanSpend(spendReport(ctx({ ...off, ...budgets }, billing))).split('\n').slice(2);
 
 describe('USD caps', () => {
   it('measures today (local day) and per task, and lists tasks at the per-task cap', () => {
@@ -54,12 +56,10 @@ describe('USD caps', () => {
 
   it('status shows the caps and the tasks at the per-task cap', () => {
     usage('task-1', 'l1', 2_000_000);
-    const line = (budgets: Budgets, billing: 'api-key' | 'subscription' = 'api-key') =>
-      humanSpend(spendReport(ctx(budgets, billing))).split('\n').slice(2);
-    expect(line({ dailyUsd: 40, taskUsd: 5 })).toEqual(['spend caps: daily ~$6.00 of $40; per-task $5 (reached: task-1 ~$6.00)']);
-    expect(line({ dailyUsd: 5, taskUsd: null })).toEqual(['spend caps: daily ~$6.00 of $5 (reached: new stages wait); per-task off']);
+    expect(line({ dailyUsd: 40, taskUsd: 5 }, 'api-key')).toEqual(['spend caps: daily ~$6.00 of $40; per-task $5 (reached: task-1 ~$6.00)']);
+    expect(line({ dailyUsd: 5, taskUsd: null }, 'api-key')).toEqual(['spend caps: daily ~$6.00 of $5 (reached: new stages wait); per-task off']);
     expect(line({ dailyUsd: 40, taskUsd: null }, 'subscription')).toEqual(['spend caps: daily ~$6.00 of $40; per-task off (not enforced: subscription billing)']);
-    expect(line(off)).toEqual(['budget: none']);
+    expect(line(off, 'api-key')).toEqual(['budget: none']);
   });
 });
 
@@ -113,23 +113,32 @@ describe('token caps', () => {
     };
     expect(warn(4_900_000)).toBeNull();
     expect(warn(5_000_000)).toMatchObject({ threshold: 50, key: 'tokens:10000000:50', text: expect.stringMatching(/^Daily spend cap 50% reached: 5M of 10M tokens today \(Europe\/Berlin\)/) });
-    expect(warn(8_100_000)).toMatchObject({ threshold: 80, key: 'tokens:10000000:80' });
+    expect(warn(8_100_000)).toMatchObject({ threshold: 80, key: 'tokens:10000000:80', text: expect.stringMatching(/change it with e\.g\. \/budget day 20M\.$/) });
     expect(warn(10_000_000)).toBeNull();
     // A USD cap warns only where it is enforced; the higher share wins.
     expect(warn(2_000_000, { dailyUsd: 10 }, 'subscription')).toBeNull();
-    expect(warn(2_000_000, { dailyUsd: 10 }, 'api-key')).toMatchObject({ threshold: 50, key: 'usd:10:50' });
+    expect(warn(2_000_000, { dailyUsd: 10 }, 'api-key')).toMatchObject({ threshold: 50, key: 'usd:10:50', text: expect.stringMatching(/change it with \/budget day \$<amount>\.$/) });
     expect(warn(2_000_000, { dailyUsd: 7, dailyTokens: 3_000_000 }, 'api-key')).toMatchObject({ threshold: 80, key: 'usd:7:80' });
+  });
+
+  it('the raise commands carry the unit of the reached cap and suggest more tokens than already spent', () => {
+    usage('task-1', 'l1', 9_000_000); // ~$27
+    const raise = (b: Partial<Budgets>, taskId?: string, billing: 'api-key' | 'subscription' = 'subscription') => raiseCapText(spendCaps(ctx({ ...off, ...b }, billing)), taskId);
+    expect(raise({ dailyTokens: 8_000_000 })).toBe('e.g. /budget day 16M');
+    expect(raise({ taskTokens: 2_000_000, taskUsd: 5 }, 'task-1')).toBe('e.g. /budget task 16M');
+    expect(raise({ dailyUsd: 5, dailyTokens: 10_000_000 }, undefined, 'api-key')).toBe('/budget day $<amount>');
+    expect(raise({ taskUsd: 5, taskTokens: 8_000_000 }, 'task-1', 'api-key')).toBe('e.g. /budget task 16M and /budget task $<amount>');
+    usage('task-2', 'l2', 400);
+    expect(raise({ taskTokens: 400 }, 'task-2')).toBe('e.g. /budget task 800 tokens');
   });
 
   it('status says enforced when token caps are set and keeps the USD display', () => {
     usage('task-9', 'l9', 6_100_000);
     usage('task-2', 'l2', 1_000_000);
-    const line = (budgets: Partial<Budgets>, billing: 'api-key' | 'subscription' = 'subscription') =>
-      humanSpend(spendReport(ctx({ ...off, ...budgets }, billing))).split('\n').slice(2);
-    expect(line({ dailyUsd: 40, taskUsd: 25, dailyTokens: 20_000_000, taskTokens: 4_000_000 })).toEqual([
+    expect(line({ dailyUsd: 40, taskUsd: 25, dailyTokens: 20_000_000, taskTokens: 4_000_000 }, 'subscription')).toEqual([
       'spend caps (day from Europe/Berlin midnight): daily 7.1M of 20M tokens, ~$21.30 of $40; per-task 4M tokens, $25 (reached: task-9 6.1M tokens ~$18.30) (token caps enforced; USD not enforced: subscription billing)',
     ]);
-    expect(line({ dailyTokens: 5_000_000 })).toEqual(['spend caps (day from Europe/Berlin midnight): daily 7.1M of 5M tokens (reached: new stages wait); per-task off (enforced)']);
+    expect(line({ dailyTokens: 5_000_000 }, 'subscription')).toEqual(['spend caps (day from Europe/Berlin midnight): daily 7.1M of 5M tokens (reached: new stages wait); per-task off (enforced)']);
     expect(line({ taskTokens: 4_000_000, taskUsd: 25 }, 'api-key')).toEqual(['spend caps (day from Europe/Berlin midnight): daily off; per-task 4M tokens, $25 (reached: task-9 6.1M tokens ~$18.30) (enforced)']);
     const json = spendReport(ctx({ ...off, dailyTokens: 20_000_000 }, 'subscription')).caps!;
     expect(json).toMatchObject({ enforced: false, timezone: 'Europe/Berlin', day: { capTokens: 20_000_000, tokens: 7_100_000, exhausted: false } });

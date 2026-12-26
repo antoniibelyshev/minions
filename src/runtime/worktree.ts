@@ -29,13 +29,13 @@ export function taskSlug(id: string, title: string): string {
 export const branchFor = (slug: string) => `${BRANCH_PREFIX}${slug}`;
 
 /** git in the workspace. The host runtime adds the hardening of ./git-hardening.ts (the container is unchanged). */
-export const git = (cwd: string, args: string[], allowFailure = false) =>
+export const git = (cwd: string, args: string[], allowFailure = false, timeoutMs = 120_000) =>
   isHostRuntime()
-    ? hardenedGit(cwd, args, allowFailure)
-    : run('git', args, { cwd, allowFailure, timeoutMs: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+    ? hardenedGit(cwd, args, allowFailure, { timeoutMs })
+    : run('git', args, { cwd, allowFailure, timeoutMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 
 /** Ref -> commit. Read with the gate git: the heads and bases the gates bind to ignore replace objects (task-71). */
-async function revParse(repo: string, ref: string): Promise<string | null> {
+export async function revParse(repo: string, ref: string): Promise<string | null> {
   const r = await gateGit(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true);
   return r.code === 0 ? r.stdout.trim() : null;
 }
@@ -53,7 +53,7 @@ export async function resolveBaseBranch(repo: string, configured: string): Promi
     if (sha) return { branch: configured, ref, sha };
   }
   throw new MinionsError('PRECONDITION', `Base branch "${configured}" does not exist in ${repo}.`,
-    'Run `minions import` on the host to seed the workspace, or fix git.baseBranch in the configuration.');
+    'Run `minions start` on the host to prepare the workspace, or fix git.baseBranch in the configuration.');
 }
 
 export interface WorktreeEntry { path: string; head: string | null; branch: string | null; detached: boolean }
@@ -79,7 +79,7 @@ export function parseWorktreeList(stdout: string): WorktreeEntry[] {
   return out;
 }
 
-async function findWorktree(repo: string, path: string): Promise<WorktreeEntry | undefined> {
+export async function findWorktree(repo: string, path: string): Promise<WorktreeEntry | undefined> {
   const target = real(path);
   return (await listWorktrees(repo)).find((w) => real(w.path) === target);
 }
@@ -109,12 +109,12 @@ export async function ensureGitWorktreesDir(repo: string): Promise<void> {
   }
 }
 
-/** Creates or reuses branch agent/<slug> (from the base) and its worktree under worktrees/<slug>. */
-export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, baseBranch: string): Promise<BranchWorktree> {
+/** Creates or reuses branch agent/<slug> (from the base; `teamSha`: the team base of a checkout project) and its worktree under worktrees/<slug>. */
+export async function ensureBranchWorktree(layout: WorkspaceLayout, slug: string, baseBranch: string, teamSha?: string | null): Promise<BranchWorktree> {
   const { repo } = layout;
   const branch = branchFor(slug);
   const worktree = join(layout.worktrees, slug);
-  const base = await resolveBaseBranch(repo, baseBranch);
+  const base = teamSha ? { branch: baseBranch, sha: teamSha } : await resolveBaseBranch(repo, baseBranch);
   let created = false;
   if (!(await headOf(repo, branch))) {
     await git(repo, ['branch', '--no-track', branch, base.sha]);

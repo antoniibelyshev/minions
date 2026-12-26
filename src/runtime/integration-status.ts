@@ -17,6 +17,7 @@
 import type { Task } from '../backlog/types.js';
 import { autoMergeConfigReasons, localIntegrationEnabled } from '../config/delivery.js';
 import type { MinionsConfig } from '../config/schema.js';
+import { truncateCodePoints } from '../core/control-chars.js';
 import { gateGit } from './git-hardening.js';
 import { withEmptyHome } from './isolated-git.js';
 import type { RuntimeDb } from './db.js';
@@ -50,7 +51,7 @@ export interface IntegrationStatus {
   /** Queued integrations, oldest first, with why each waits (null: next in line). */
   queue: { taskId: string; head: string; queuedAt: string; attempt: number; waiting: string | null; lastOutcome: string | null }[];
   /** Integrations waiting for a host-signed merge approval (task awaiting-human). */
-  awaitingApproval: { taskId: string; head: string; detail: string | null }[];
+  awaitingApproval: { taskId: string; head: string; title?: string | null; detail: string | null }[];
   /** The latest terminal integration. */
   last: { taskId: string; phase: string; outcome: string | null; endedAt: string | null; detail: string | null } | null;
   /** The last base SHA the integrator landed or adopted. */
@@ -62,6 +63,24 @@ export interface IntegrationStatus {
 
 const inList = (xs: readonly string[]) => xs.map((x) => `'${x}'`).join(', ');
 const firstLine = (s: string | null) => (s ? s.split('\n')[0]!.slice(0, 300) : null);
+
+const APPROVAL_DETAIL_MAX = 300;
+/**
+ * The reason of a waiting merge approval (`<phrase with the full SHA>: <path>, <path>, ...`) in at most
+ * APPROVAL_DETAIL_MAX characters. The owner approves on this text, so a cut is always marked: whole paths and
+ * "... and N more", or an ellipsis when not even the first path fits. Newlines (a path may have one) become spaces.
+ */
+function approvalDetail(error: string | null): string | null {
+  if (!error) return null;
+  const text = error.replace(/\s*\n\s*/g, ' ');
+  if (text.length <= APPROVAL_DETAIL_MAX) return text;
+  const parts = text.split(', ');
+  for (let shown = parts.length - 1; shown > 0; shown--) {
+    const cut = `${parts.slice(0, shown).join(', ')}, ... and ${parts.length - shown} more`;
+    if (cut.length <= APPROVAL_DETAIL_MAX) return cut;
+  }
+  return `${truncateCodePoints(text, APPROVAL_DETAIL_MAX - 3)}...`;
+}
 
 /** Where the base branch is checked out in `repo`'s worktrees, and whether that checkout has tracked changes. Never throws. */
 export async function inspectBaseCheckout(repo: string, baseBranch: string): Promise<BaseCheckout> {
@@ -86,8 +105,10 @@ export interface IntegrationStatusDeps {
   config: MinionsConfig;
   /** The repository the integrator lands on (/workspace/repo). */
   repo: string;
-  /** The backlog (dependency waits); null when it could not be read. */
-  tasks?: Pick<Task, 'id' | 'status' | 'dependencies'>[] | null;
+  /** `layout: "checkout"`: landings swap minions/<base> and never touch the owner's checkout. */
+  checkoutProject?: boolean;
+  /** The backlog (dependency waits, tasks awaiting a merge approval); null when it could not be read. */
+  tasks?: (Pick<Task, 'id' | 'status' | 'dependencies'> & { title?: string })[] | null;
   now?: Date;
   lockView?: LockProcessView;
   /** Default inspectBaseCheckout. */
@@ -121,8 +142,11 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
       : n > 0 ? 'in line' : null;
     return { taskId: q.task_id, head: q.head_sha, queuedAt: q.queued_at, attempt: q.attempt, waiting, lastOutcome: q.outcome };
   });
+  // Nothing clears the publication row when its task is cancelled or blocked, so the task's status decides (task-212.2).
+  // An unread backlog lists nothing: the next status asks.
   const awaitingApproval = d.db.all<{ task_id: string; head_sha: string; error: string | null }>("SELECT task_id, head_sha, error FROM publications WHERE mode = 'local' AND state = 'awaiting-approval' ORDER BY task_id")
-    .map((p) => ({ taskId: p.task_id, head: p.head_sha, detail: firstLine(p.error) }));
+    .filter((p) => statusOf.get(p.task_id)?.status === 'awaiting-human')
+    .map((p) => ({ taskId: p.task_id, head: p.head_sha, title: statusOf.get(p.task_id)?.title ?? null, detail: approvalDetail(p.error) }));
   const lastRow = d.db.get<IntegrationRow>(`SELECT * FROM integrations WHERE phase NOT IN (${inList(OPEN_PHASES)}) ORDER BY COALESCE(ended_at, queued_at) DESC, id DESC LIMIT 1`) ?? null;
   const checkout = await (d.inspect ?? inspectBaseCheckout)(d.repo, base).catch((): BaseCheckout => ({ path: null, state: 'unknown' }));
   const status: IntegrationStatus = {
@@ -141,15 +165,16 @@ export async function collectIntegrationStatus(d: IntegrationStatusDeps): Promis
     checkout,
     problems: [],
   };
-  status.problems = integrationProblems(status, base, running);
+  status.problems = integrationProblems(status, base, running, d.checkoutProject);
   return status;
 }
 
 /** What `minions doctor` reports from the block (see the header). */
-export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase' | 'base_sha' | 'candidate_sha'>[] = []): IntegrationProblem[] {
+export function integrationProblems(s: IntegrationStatus, base: string, running: Pick<IntegrationRow, 'task_id' | 'phase' | 'base_sha' | 'candidate_sha'>[] = [], checkoutProject = false): IntegrationProblem[] {
   const out: IntegrationProblem[] = [];
   const holderDead = s.lock.state !== 'live';
-  const landing = holderDead ? running.find((r) => r.phase === 'landing') : undefined;
+  // In a checkout project a landing never writes to the checkout: its changes are the owner's own edits.
+  const landing = holderDead && !checkoutProject ? running.find((r) => r.phase === 'landing') : undefined;
   const repo = s.checkout?.path ?? 'the base checkout';
   if (landing && s.checkout?.state === 'dirty') {
     out.push({ name: 'integration.checkout', status: 'fail',
@@ -181,7 +206,7 @@ export function humanIntegration(s: IntegrationStatus): string[] {
   const out = [`integration: ${s.enabled ? 'on' : `off (${s.reasons.join('; ') || 'not configured'})`}; ${lock}; base ${s.base ? s.base.slice(0, 12) : '-'}`];
   if (s.current) out.push(`  current: ${s.current.taskId} ${s.current.phase} for ${dur(s.current.elapsedSeconds)} (attempt ${s.current.attempt}, head ${s.current.head.slice(0, 12)})`);
   if (s.queue.length) out.push(`  queue: ${s.queue.map((q) => `${q.taskId}${q.waiting ? ` (${q.waiting})` : ''}`).join(', ')}`);
-  for (const a of s.awaitingApproval) out.push(`  awaiting approval: ${a.taskId} at ${a.head} (on the host: minions work approve ${a.taskId} --head ${a.head})`);
+  for (const a of s.awaitingApproval) out.push(`  awaiting approval: ${a.taskId} at ${a.head} (the publisher bot asks in Telegram; or on the host: minions work approve ${a.taskId} --head ${a.head})`);
   if (s.last) out.push(`  last: ${s.last.taskId} ${s.last.outcome === 'landed-flaky' ? 'landed (flaky)' : s.last.phase}${s.last.endedAt ? ` at ${s.last.endedAt}` : ''}${s.last.detail ? `: ${s.last.detail}` : ''}`);
   if (s.halted) out.push(`  halted: ${s.halted.reason}`);
   for (const p of s.problems) out.push(`  ${p.status === 'fail' ? 'FAIL' : 'warn'} ${p.name}: ${p.detail}`);
@@ -199,6 +224,8 @@ export interface KickInputs {
   halted: boolean;
   draining: boolean;
   startsPaused: boolean;
+  /** Checkout project: minions/<base> or the base branch needs a check (team-base.ts teamDue). */
+  teamDue?: boolean;
 }
 
 /** Whether a backstop starts the integrator now (see the header). Pure. */
@@ -208,8 +235,8 @@ export function integratorKickDecision(i: KickInputs): { start: boolean; why: st
   if (i.halted) return { start: false, why: 'the integration queue is halted' };
   if (i.draining) return { start: false, why: 'a drain is active' };
   if (i.startsPaused) return { start: false, why: 'starts are paused' };
-  if (i.queued === 0 && !(i.lock === 'stale' && i.running > 0)) return { start: false, why: 'nothing queued' };
-  return { start: true, why: i.queued ? `${i.queued} queued integration(s) and no integrator running` : 'a stopped integrator left a run to recover' };
+  if (i.queued === 0 && !i.teamDue && !(i.lock === 'stale' && i.running > 0)) return { start: false, why: 'nothing queued' };
+  return { start: true, why: i.queued ? `${i.queued} queued integration(s) and no integrator running` : i.teamDue ? 'the team base needs a check' : 'a stopped integrator left a run to recover' };
 }
 
 /** The decision inputs from the runtime DB and config. */

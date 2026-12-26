@@ -3,8 +3,8 @@
 // - The selection lives only in host-side files (project.json, <MINIONS_HOME>/defaults.json). The
 //   strict MinionsConfig schema has no such field, so a repository's .minions/config.json cannot
 //   downgrade isolation.
-// - Agents never work in the user's checkout: they get their own clone and state under
-//   <project>/host/{workspace,state}, seeded from a Git bundle of the base branch.
+// - Agents never work in the user's checkout: they get worktrees of its repository (docs/design/minions-server.md)
+//   and their own state under <project>/host/{workspace,state}.
 // - Every runtime process (coordinator, hooks, helpers, git credential helper) gets the same environment
 //   from the `minions` shim in <project>/host/bin, which pins MINIONS_RUNTIME=host and the paths.
 // - The coordinator runs in a dedicated tmux server (`tmux -L minions-<id>`), never the user's default one.
@@ -22,7 +22,7 @@ import { hostRoot, hostRuntimePaths, projectPaths } from '../core/paths.js';
 import { shQuote } from '../runtime/coordinator.js';
 import { hardenedGitArgs, hardenedGitEnv } from '../runtime/git-hardening.js';
 import { moveKeychainTokensToFileStore, type MovedToken } from './credentials.js';
-import { KEY_HELPER_TTL_MS, authOf, isKeyAuth } from './auth.js';
+import { KEY_HELPER_TTL_MS, authOf, isKeyAuth, recordedClaudeDir } from './auth.js';
 import type { Runner } from '../core/exec.js';
 import { packageRoot } from '../core/paths.js';
 import type { ProjectJson } from './project.js';
@@ -39,14 +39,14 @@ export const HOST_RUNTIME_SHORT = 'agents run as your macOS user with access to 
  * Variables of the user's shell that reach host-runtime processes (allowlist). Everything else (cloud
  * and registry tokens, ANTHROPIC_API_KEY, SSH_AUTH_SOCK, GIT_SSH_COMMAND, NODE_OPTIONS, DYLD_*, ...)
  * is dropped. Proxy and CA variables stay so Claude Code and git work behind a corporate proxy;
- * CLAUDE_CONFIG_DIR stays so the `login` method finds the user's own Claude Code login.
+ * CLAUDE_CONFIG_DIR stays so the `login` method finds the user's own Claude Code login; a recorded one wins (hostRuntimeEnv).
  */
 export const PASS_ENV = new Set([
   'HOME', 'USER', 'LOGNAME', 'LANG', 'TERM', 'TERMINFO', 'TMPDIR', 'SHELL', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
   '__CF_USER_TEXT_ENCODING', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
   'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CLAUDE_CONFIG_DIR',
 ]);
-const passEnv = (k: string) => PASS_ENV.has(k) || k.startsWith('LC_');
+export const passEnv = (k: string) => PASS_ENV.has(k) || k.startsWith('LC_');
 
 /**
  * Unset by the shim, which also runs from environments minions did not build (a user's shell). The
@@ -65,7 +65,7 @@ export const defaultShimTarget = (): ShimTarget => ({ node: process.execPath, cl
 /**
  * MINIONS_* and tool variables of the host runtime (non-secret; also written into the shim). Claude
  * key methods use the apiKeyHelper reading <project>/secrets/anthropic-api-key; `login` reuses the
- * user's own Claude Code login (no CLAUDE_CONFIG_DIR override). claudeAuth.env is passed as is
+ * user's own Claude Code login (its CLAUDE_CONFIG_DIR is not here but in hostRuntimeEnv: workers call the shim with their own). claudeAuth.env is passed as is
  * (no loopback rewrite: the host reaches 127.0.0.1 directly).
  */
 export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
@@ -88,11 +88,21 @@ export function hostRuntimeVars(project: ProjectJson): Record<string, string> {
     MINIONS_TMUX_SOCKET: hp.tmuxSocket,
     MINIONS_AUTH_METHOD: auth.method,
     GIT_TERMINAL_PROMPT: '0',
+    ...gitConfigVars({
+      'user.name': project.gitIdentity.name, 'user.email': project.gitIdentity.email, 'core.hooksPath': hp.gitHooks,
+      'core.fsmonitor': 'false', 'commit.gpgSign': 'false', 'gc.auto': '0', 'maintenance.auto': 'false',
+    }),
     // Tool caches live in the agent state, so sandboxed commands never write ~/.npm or ~/.cache (cache poisoning).
     ...cacheVars(hp.cache),
     ...(isKeyAuth(auth) ? { CLAUDE_CODE_API_KEY_HELPER_TTL_MS: String(KEY_HELPER_TTL_MS) } : {}),
   };
 }
+
+/** Git settings in the environment: they override the repository's config, which is the owner's in a checkout project and never written. */
+const gitConfigVars = (config: Record<string, string>): Record<string, string> => Object.fromEntries([
+  ['GIT_CONFIG_COUNT', String(Object.keys(config).length)],
+  ...Object.entries(config).flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]]),
+]) as Record<string, string>;
 
 /** Cache locations of common toolchains, all under <state>/cache. */
 export const cacheVars = (cache: string): Record<string, string> => ({
@@ -110,12 +120,15 @@ export const cacheVars = (cache: string): Record<string, string> => ({
 /**
  * Full environment of host-runtime processes: an allowlist of the user's environment (PASS_ENV, LC_*),
  * the runtime variables, and PATH with the shim dir first and only absolute entries (a relative entry
- * would resolve inside the agent-writable workspace).
+ * would resolve inside the agent-writable workspace). The recorded Claude config dir replaces the caller's, so a team
+ * started by the host service (which has none) finds the same login as one started from the owner's shell.
  */
 export function hostRuntimeEnv(project: ProjectJson, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) if (passEnv(k) && v !== undefined) env[k] = v;
   if (env.CLAUDE_CONFIG_DIR && !isAbsolute(env.CLAUDE_CONFIG_DIR)) delete env.CLAUDE_CONFIG_DIR;
+  const claudeDir = recordedClaudeDir(project);
+  if (claudeDir) env.CLAUDE_CONFIG_DIR = claudeDir;
   Object.assign(env, hostRuntimeVars(project));
   const bin = hostRuntimePaths(project.projectId).bin;
   env.PATH = [bin, ...(base.PATH ?? '').split(':').filter((d) => d && d !== bin && isAbsolute(d))].join(':');
@@ -182,6 +195,7 @@ export async function prepareHostRuntime(project: ProjectJson, opts: { target?: 
   assertShimTargetSafe(project.projectId, target); // before any write: a refused target leaves the shim as it was
   const hp = hostRuntimePaths(project.projectId);
   for (const d of [hp.root, hp.bin, hp.workspace, hp.state, hp.cache, hp.logs, hp.transfer, hp.import, hp.exports]) { await ensureRealDir(d, 0o700); await chmod(d, 0o700); }
+  await ensureRealDir(hp.gitHooks, 0o500);
   await ensureDir(projectPaths(project.projectId).secretsDir, 0o700);
   const moved = await moveKeychainTokensToFileStore(opts.runner ?? run);
   await atomicWrite(hp.minionsShim, minionsShim(project, target), { mode: 0o755 });
@@ -213,7 +227,7 @@ export async function hostWorktreesDirState(repo: string): Promise<WorktreesDirS
  * deny that also refuses creating the missing ancestors of the denied path, so a sandboxed `git worktree add`
  * could never create `.git/worktrees` itself. Once the directory exists, `.git/worktrees/<name>/` can be created
  * (the glob only matches the `config.worktree` file). Never follows a symlinked `.git`; an invalid layout is
- * left alone and reported (doctor `workspace.worktrees`).
+ * left alone and reported.
  */
 export async function ensureHostWorktreesDir(repo: string): Promise<WorktreesDirState> {
   const state = await hostWorktreesDirState(repo);
@@ -223,6 +237,9 @@ export async function ensureHostWorktreesDir(repo: string): Promise<WorktreesDir
 }
 
 // ---------------------------------------------------------------- lifecycle
+
+/** Whether the coordinator's session exists; `unknown`: the check itself could not run (`reason`, for the owner). */
+export type RunState = { state: 'running' | 'stopped' } | { state: 'unknown'; reason: string };
 
 /** Host-runtime counterpart of `Compose` for the operations the host CLI needs. */
 export class HostRuntime {
@@ -260,11 +277,16 @@ export class HostRuntime {
     });
   }
 
-  /** True when the coordinator's tmux session exists on the dedicated server. */
-  async isRunning(): Promise<boolean> {
+  /** Asks the dedicated tmux server for the coordinator's session. */
+  async runState(): Promise<RunState> {
     const r = await this.runner('tmux', ['-L', this.paths.tmuxSocket, 'has-session', '-t', 'coordinator'], { allowFailure: true, timeoutMs: 10_000, env: this.env() });
-    return r.code === 0;
+    // 127: tmux is missing (`run` maps a failed spawn to it). tmux itself exits 1 without a server or session.
+    if (r.code === 127) return { state: 'unknown', reason: 'the running check could not run: tmux was not found on PATH; run `minions setup` from a shell where `tmux` and `claude` are on PATH' };
+    return { state: r.code === 0 ? 'running' : 'stopped' };
   }
+
+  /** True when the coordinator's session is known to exist; a check that could not run is false (runState tells them apart). */
+  async isRunning(): Promise<boolean> { return (await this.runState()).state === 'running'; }
 
   /** Stops the coordinator: kills the dedicated tmux server (only minions sessions live there). */
   async down(): Promise<boolean> {
@@ -278,7 +300,7 @@ export class HostRuntime {
   async prepared(): Promise<boolean> { return exists(this.paths.minionsShim); }
 
   /**
-   * Transfer target: bundles go through <project>/host/transfer/{import,exports}, which only the host
+   * Transfer target: state backups go through <project>/host/transfer/{import,exports}, which only the host
    * CLI writes (the sandbox may write the workspace and state only). Copies never follow symlinks: the
    * dirs must be real 0700 dirs, sources are opened O_NOFOLLOW and fstat-checked, targets created O_EXCL.
    */
@@ -288,7 +310,7 @@ export class HostRuntime {
     return {
       dirs: { import: hp.import, exports: hp.exports },
       hostFs: true,
-      // After every transfer command (e.g. the first `workspace import` clones the repo): .git/worktrees, see ensureHostWorktreesDir.
+      // After every transfer command: .git/worktrees, see ensureHostWorktreesDir.
       exec: async (args: string[], opts?: RunOptions) => { await dirs(hp.exports); try { return await this.exec(args, opts); } finally { await ensureHostWorktreesDir(hp.repo).catch(() => undefined); } },
       putFile: async (local: string, remote: string) => { await dirs(hp.import); await rm(remote, { force: true }); await copyRegularFileNoFollow(local, remote); },
       getFile: async (remote: string, local: string) => { await copyRegularFileNoFollow(remote, local); },

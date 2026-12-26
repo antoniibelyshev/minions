@@ -1,6 +1,6 @@
 // Task outcome records (docs/design/autonomy.md Decision 19): one row per task that reached a terminal backlog status
 // (done/delivered = landed, cancelled, blocked), with what it cost and how often the owner had to step in. The
-// dispatcher pass records new ones; `minions status`, `backlog goals` (the retrospective) and the digest read them.
+// dispatcher pass records new ones; `minions status` and `backlog goals` (the retrospective) read them.
 //
 // Architecture decisions:
 // - The record is pure (`outcomeOf`) over facts gathered from the runtime DB (`outcomeFacts`); the dispatcher passes
@@ -10,9 +10,19 @@
 // - Tokens: the latest figure per lease (as the spend tally counts it), summed over the task's leases.
 // - Wall time: from the first lease start (else the first event) to the last activity on the task (lease end, event,
 //   integration end), at most the time it is recorded.
-// - Aggregates are computed on read over rows recorded since a time (the last retrospective, the previous digest).
+// - Regressions (PROVISIONAL, Decision 29 point 4): the backlog tasks whose `regressionOf` names the task, counted on
+//   each read and never stored, so a fix filed weeks later still counts on its cause.
+// - Conflict repairs (docs/design/local-auto-integration.md, the merge stage): the tokens of the leases between an
+//   integration conflict and the task's next integration, also computed on read, so older tasks have the figure too.
+// - Conflict counts (task-264.3), computed on read from the integration rows and reviewer results: why each integration
+//   retry happened, and the conflicts with the base that a reviewer reported (these never become a retry). The reviewer
+//   count reads free text, so its rule is narrow (`namesBaseConflict`): it misses a conflict rather than invent one.
+// - Aggregates are computed on read over rows recorded since a time (the last retrospective).
+import type { Task } from '../backlog/types.js';
 import type { RuntimeDb } from './db.js';
 import { formatMinutes } from './idle.js';
+import { CONFLICT_CHECK_EVIDENCE } from './integrator.js';
+import type { WorkerResult } from './results.js';
 
 export const OUTCOMES = ['landed', 'cancelled', 'blocked'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
@@ -41,7 +51,12 @@ export interface OutcomeRecord {
   taskId: string; outcome: Outcome; recordedAt: string; startedAt: string | null; endedAt: string; wallMs: number;
   tokens: number; attempts: number; repairCycles: number; holds: number; questions: number; integrationRetries: number;
   model: string | null; data: { status: string; leases: number };
+  /** Tasks that name this one as `regressionOf`, counted when read; absent when the backlog was not read. */
+  regressions?: number;
 }
+
+/** The backlog's part of an outcome read (null or absent: not read, so no regression numbers). */
+export type RegressionLinks = readonly Pick<Task, 'regressionOf'>[] | null;
 
 const maxIso = (...xs: (string | null | undefined)[]) => xs.filter((x): x is string => !!x).reduce<string | null>((a, b) => (a && a > b ? a : b), null);
 
@@ -68,13 +83,8 @@ export function outcomeOf(f: OutcomeFacts, now: Date): OutcomeRecord | null {
   };
 }
 
-/** The facts for one task from the runtime DB. */
-export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
-  const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
-    'SELECT id, role, attempt, started_at, ended_at FROM leases WHERE task_id = ? ORDER BY started_at', taskId);
-  const roleOf = new Map(leases.map((l) => [`lease:${l.id}`, l.role]));
-  const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
-  // Latest figure per lease key (the figure is cumulative for the lease), never the sum of every usage event.
+/** Latest usage figure per lease key (the figure is cumulative for the lease), never the sum of every usage event. */
+function leaseUsage(db: RuntimeDb, taskId: string): Map<string, { tokens: number; model: string | null }> {
   const latest = new Map<string, { tokens: number; model: string | null }>();
   for (const r of db.all<{ data_json: string | null }>("SELECT data_json FROM events WHERE kind = 'usage' AND task_id = ? ORDER BY id", taskId)) {
     try {
@@ -82,6 +92,16 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
       if (d && d.scope === 'lease' && typeof d.key === 'string' && typeof d.tokens === 'number') latest.set(d.key, { tokens: d.tokens, model: typeof d.model === 'string' ? d.model : null });
     } catch { /* not a usage payload */ }
   }
+  return latest;
+}
+
+/** The facts for one task from the runtime DB. */
+export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): OutcomeFacts {
+  const leases = db.all<{ id: string; role: string; attempt: number; started_at: string; ended_at: string | null }>(
+    'SELECT id, role, attempt, started_at, ended_at FROM leases WHERE task_id = ? ORDER BY started_at', taskId);
+  const roleOf = new Map(leases.map((l) => [`lease:${l.id}`, l.role]));
+  const ev = db.get<{ first: string | null; last: string | null }>('SELECT MIN(at) AS first, MAX(at) AS last FROM events WHERE task_id = ?', taskId);
+  const latest = leaseUsage(db, taskId);
   const count = (q: string) => db.get<{ n: number }>(q, taskId)?.n ?? 0;
   const integ = db.get<{ n: number; last: string | null }>('SELECT COUNT(*) AS n, MAX(COALESCE(ended_at, started_at, queued_at)) AS last FROM integrations WHERE task_id = ?', taskId);
   return {
@@ -90,8 +110,8 @@ export function outcomeFacts(db: RuntimeDb, taskId: string, status: string): Out
     firstEventAt: ev?.first ?? null, lastEventAt: ev?.last ?? null,
     usage: [...latest].map(([key, u]) => ({ key, ...u, role: roleOf.get(key) ?? null })),
     repairCycles: db.get<{ cycles: number }>('SELECT cycles FROM repairs WHERE task_id = ?', taskId)?.cycles ?? 0,
-    // A job-finished hold only hands a finished job to the coordinator: not an intervention.
-    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') <> 'job-finished'"),
+    // A job-finished or experiment-finished hold only hands a result to the coordinator: not an intervention.
+    holds: count("SELECT COUNT(*) AS n FROM events WHERE kind = 'dispatch-decision' AND task_id = ? AND COALESCE(json_extract(data_json, '$.kind'), '') NOT IN ('job-finished', 'experiment-finished')"),
     questions: count("SELECT COUNT(*) AS n FROM outbox WHERE kind = 'question' AND task_id = ?"),
     integrations: integ?.n ?? 0, lastIntegrationAt: integ?.last ?? null,
   };
@@ -138,6 +158,83 @@ const toRecord = (r: OutcomeRow): OutcomeRecord => {
   };
 };
 
+/** Adds the regression count to each record. */
+function withRegressions(rows: OutcomeRecord[], tasks: RegressionLinks): OutcomeRecord[] {
+  if (!tasks) return rows;
+  const n = new Map<string, number>();
+  for (const { regressionOf } of tasks) if (regressionOf) n.set(regressionOf, (n.get(regressionOf) ?? 0) + 1);
+  return rows.map((r) => ({ ...r, regressions: n.get(r.taskId) ?? 0 }));
+}
+
+/**
+ * Periodic-tier failures since a time: the `verify:periodic` tasks created in it. settlePeriodic (verify-step.ts) logs
+ * each red run and creates the task under the key `verify-periodic:<base>`; a red run while a task is open creates none.
+ */
+function periodicFailures(db: RuntimeDb, since: string): number {
+  return db.get<{ n: number }>(`SELECT COUNT(DISTINCT i.task_id) AS n FROM events e
+    JOIN idempotency i ON i.key = 'verify-periodic:' || json_extract(e.data_json, '$.base')
+    WHERE e.kind = 'verify-periodic' AND e.at >= ? AND json_extract(e.data_json, '$.outcome') = 'red'`, since)?.n ?? 0;
+}
+
+/** Tokens of each repaired integration conflict of a task: its leases (repair and re-review) up to the next integration. */
+function conflictRepairTokens(db: RuntimeDb, taskId: string): number[] {
+  const rows = db.all<{ outcome: string | null; queued_at: string; ended_at: string | null }>('SELECT outcome, queued_at, ended_at FROM integrations WHERE task_id = ? ORDER BY id', taskId);
+  if (!rows.some((r) => r.outcome === 'conflict')) return [];
+  const leases = db.all<{ id: string; started_at: string }>('SELECT id, started_at FROM leases WHERE task_id = ?', taskId);
+  const usage = leaseUsage(db, taskId);
+  return rows.flatMap((r, i) => {
+    if (r.outcome !== 'conflict' || !r.ended_at) return [];
+    const until = rows[i + 1]?.queued_at;
+    const repair = leases.filter((l) => l.started_at >= r.ended_at! && (!until || l.started_at < until));
+    return repair.length ? [repair.reduce((a, l) => a + (usage.get(`lease:${l.id}`)?.tokens ?? 0), 0)] : [];
+  });
+}
+
+// How a finding names the base: `main`, `minions/main`, "main branch", or "base" as a noun of its own (not "the main reason", "main.ts"
+// or "base class").
+const BASE = String.raw`(?:(?<!\bthe )(?<![\w./-])(?:origin/|minions/)?main(?![\w'’/-]|\.\w)|\bmain branch\b|\bbase(?: branch\b| [0-9a-f]{7,40}\b|(?=\W*$|[,:)\x60]| \(| (?:in|at|and|now|moved|conflicts?)\b)))`;
+const BASE_CONFLICT = [
+  // "conflicts with main", "a merge conflict in two files with the current base"
+  String.raw`\bconflict(?:s|ed|ing)?\b(?:(?!\bwith\b).){0,60}\bwith\s+(?:(?:the|its|current|latest|new|moved|brief['’]s|task['’]s)\s+)*\x60?${BASE}`,
+  // "the base 299918b3 conflicts with this branch", "the base moved: the head conflicts with it"
+  String.raw`(?<!\w)(?=base\b)${BASE}.{0,60}?\bconflicts?\s+with\s+(?:it|(?:this|the)\s+(?:branch|head))\b`,
+  // "merging main conflicts in docs/cli.md", "merge main and resolve the conflict"
+  String.raw`\bmerg(?:e|es|ing)\s+(?:\S+\s+){0,3}?\x60?${BASE}.{0,80}?\bconflicts?\b`,
+  String.raw`\bconflict markers?\b`,
+].map((p) => new RegExp(p, 'i'));
+/** "no conflict", "does not conflict", "the conflict was resolved" (but not "must be resolved"). */
+const NO_CONFLICT = /\b(?:no|not|never|without)\s+(?:\w+\s+){0,2}conflict|n['’]t\s+conflict|(?<!\bbe )\bresolved\b/i;
+
+/**
+ * Whether a finding reports a merge conflict with the base: a conflict marker, or one sentence that says the branch
+ * conflicts with `main` or the base, or that merging it conflicts. A sentence about an absent or resolved conflict does
+ * not count. Narrow on purpose: a wrong hit is worse than a miss. A base branch of another name is found only as "base".
+ */
+export const namesBaseConflict = (text: string): boolean => /<{7}|>{7}/.test(text)
+  || text.split(/(?<=[.;!?])\s+|\n/).some((s) => !NO_CONFLICT.test(s) && BASE_CONFLICT.some((r) => r.test(s)));
+
+/** Why a task's integrations were retried, and the conflicts its reviewers reported. */
+export interface ConflictCounts { conflict: number; approvalRequeue: number; reviewer: number }
+
+/**
+ * The conflict counts of a recorded task. A retry is an integration row that another one followed: `conflict` when it
+ * ended in a conflict, `approvalRequeue` when it waited for the owner's approval and the same head was queued again.
+ * Other causes (red, refused, transient) stay in `integrationRetries` only. `reviewer`: request-changes results with a
+ * finding that names a conflict with the base, one per result.
+ */
+export function conflictCounts(db: RuntimeDb, taskId: string, integrationRetries: number): ConflictCounts {
+  // Only the rows the recorded count covers, so the causes never add up to more than it.
+  const rows = integrationRetries ? db.all<{ phase: string; head_sha: string }>('SELECT phase, head_sha FROM integrations WHERE task_id = ? ORDER BY id LIMIT ?', taskId, integrationRetries + 1) : [];
+  const retried = rows.slice(0, -1);
+  const reviews = db.all<{ result_json: string }>("SELECT result_json FROM leases WHERE task_id = ? AND status = 'completed' AND result_valid = 1 AND result_json IS NOT NULL", taskId)
+    .map((l) => JSON.parse(l.result_json) as Partial<WorkerResult>);
+  return {
+    conflict: retried.filter((r) => r.phase === 'conflict').length,
+    approvalRequeue: retried.filter((r, i) => r.phase === 'awaiting-approval' && rows[i + 1]!.head_sha === r.head_sha).length,
+    reviewer: reviews.filter((r) => r.verdict === 'request-changes' && r.findings?.some((f) => namesBaseConflict(typeof f === 'string' ? f : f.text))).length,
+  };
+}
+
 export interface OutcomeAggregate {
   since: string;
   count: number;
@@ -147,11 +244,23 @@ export interface OutcomeAggregate {
   /** Repair cycles in total, and the share of tasks with at least one. */
   repairs: number; repairRate: number;
   holds: number; questions: number; integrationRetries: number;
+  /** Why integrations were retried (`conflictCounts`); other causes are the rest of integrationRetries. Absent from an older runtime. */
+  retryCauses?: { conflict: number; approvalRequeue: number };
+  /** Request-changes results that report a merge conflict with the base (never a retry); absent from an older runtime. */
+  reviewerConflicts?: number;
+  /** Conflicts found by the check before the review (never a retry nor a reviewer conflict); absent from an older runtime. */
+  preReviewConflicts?: number;
+  /** Integration conflicts that got a repair, and the tokens each cost (repair and re-review); absent from an older runtime (status-all). */
+  conflictRepairs?: { count: number; medianTokens: number; maxTokens: number };
   /** Share of tasks with at least one owner intervention (a hold or a question). */
   interventionRate: number;
+  /** Regressions of these tasks in total, and landed tasks with at least one / landed; absent when the backlog was not read. */
+  regressions?: number; regressionRate?: number;
+  /** Periodic-tier failures: `verify:periodic` tasks created since. */
+  periodicFailures: number;
 }
 
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   if (!xs.length) return 0;
   const s = [...xs].sort((a, b) => a - b);
   const m = s.length >> 1;
@@ -160,30 +269,38 @@ const median = (xs: number[]) => {
 const rate = (n: number, of: number) => (of ? Math.round((n / of) * 100) / 100 : 0);
 
 /** Aggregates over the records written at or after `since` (an ISO time). */
-export function outcomeAggregate(db: RuntimeDb, since: string): OutcomeAggregate {
-  const rows = db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord);
+export function outcomeAggregate(db: RuntimeDb, since: string, tasks: RegressionLinks = null): OutcomeAggregate {
+  const rows = withRegressions(db.all<OutcomeRow>('SELECT * FROM task_outcomes WHERE recorded_at >= ?', since).map(toRecord), tasks);
   const byOutcome = Object.fromEntries(OUTCOMES.map((o) => [o, rows.filter((r) => r.outcome === o).length])) as Record<Outcome, number>;
+  const conflicts = rows.flatMap((r) => conflictRepairTokens(db, r.taskId));
   const sum = (f: (r: OutcomeRecord) => number) => rows.reduce((a, r) => a + f(r), 0);
+  const counts = rows.map((r) => conflictCounts(db, r.taskId, r.integrationRetries));
+  const total = (k: keyof ConflictCounts) => counts.reduce((a, c) => a + c[k], 0);
   return {
     since, count: rows.length, byOutcome,
     tokens: { median: median(rows.map((r) => r.tokens)), max: Math.max(0, ...rows.map((r) => r.tokens)) },
     wallMs: { median: median(rows.map((r) => r.wallMs)), max: Math.max(0, ...rows.map((r) => r.wallMs)) },
     repairs: sum((r) => r.repairCycles), repairRate: rate(rows.filter((r) => r.repairCycles > 0).length, rows.length),
     holds: sum((r) => r.holds), questions: sum((r) => r.questions), integrationRetries: sum((r) => r.integrationRetries),
+    retryCauses: { conflict: total('conflict'), approvalRequeue: total('approvalRequeue') }, reviewerConflicts: total('reviewer'),
+    preReviewConflicts: sum((r) => db.evidenceOfKind(r.taskId, CONFLICT_CHECK_EVIDENCE).filter((e) => e.outcome === 'conflict').length),
+    conflictRepairs: { count: conflicts.length, medianTokens: median(conflicts), maxTokens: Math.max(0, ...conflicts) },
     interventionRate: rate(rows.filter((r) => r.holds + r.questions > 0).length, rows.length),
+    ...(tasks ? { regressions: sum((r) => r.regressions ?? 0), regressionRate: rate(rows.filter((r) => r.outcome === 'landed' && r.regressions).length, byOutcome.landed) } : {}),
+    periodicFailures: periodicFailures(db, since),
   };
 }
 
 /** The last records, newest first. */
-export function recentOutcomes(db: RuntimeDb, limit = OUTCOMES_SHOWN): OutcomeRecord[] {
-  return db.all<OutcomeRow>('SELECT * FROM task_outcomes ORDER BY recorded_at DESC, task_id DESC LIMIT ?', limit).map(toRecord);
+export function recentOutcomes(db: RuntimeDb, limit = OUTCOMES_SHOWN, tasks: RegressionLinks = null): OutcomeRecord[] {
+  return withRegressions(db.all<OutcomeRow>('SELECT * FROM task_outcomes ORDER BY recorded_at DESC, task_id DESC LIMIT ?', limit).map(toRecord), tasks);
 }
 
 export interface OutcomesStatus { recent: OutcomeRecord[]; sinceRetro: OutcomeAggregate }
 
 /** `minions status`: the last records and the aggregates since the last retrospective (`retroAt`; null: since the start). */
-export function outcomesStatus(db: RuntimeDb, retroAt: string | null): OutcomesStatus {
-  return { recent: recentOutcomes(db), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString()) };
+export function outcomesStatus(db: RuntimeDb, retroAt: string | null, tasks: RegressionLinks = null): OutcomesStatus {
+  return { recent: recentOutcomes(db, OUTCOMES_SHOWN, tasks), sinceRetro: outcomeAggregate(db, retroAt ?? new Date(0).toISOString(), tasks) };
 }
 
 /** Compact token count, thousands below 1M and millions to one decimal from 1M: 950, 45k, 150k, 1M, 2.1M. */
@@ -198,8 +315,11 @@ export function outcomeLine(a: OutcomeAggregate): string | null {
     `median ${mTok(a.tokens.median)} tokens`,
     `median ${a.wallMs.median < 60_000 ? `${Math.floor(a.wallMs.median / 1000)}s` : formatMinutes(Math.round(a.wallMs.median / 60_000))}`,
     plural(a.repairs, 'repair'),
+    ...(a.conflictRepairs?.count ? [`${plural(a.conflictRepairs.count, 'conflict repair')} (median ${mTok(a.conflictRepairs.medianTokens)} tokens)`] : []),
     plural(a.questions, 'owner question'),
     ...(a.holds ? [plural(a.holds, 'hold')] : []),
+    ...(a.regressions ? [plural(a.regressions, 'regression')] : []),
+    ...(a.periodicFailures ? [plural(a.periodicFailures, 'periodic failure')] : []),
   ].join(', ');
 }
 

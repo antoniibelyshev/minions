@@ -175,7 +175,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     s.open(key);
     enqueueInbox(s.db, key, 'router', 'hello');
     const sup = start(s);
-    await until('first message', () => events(s.log).some((e) => e.ev === 'msg' && e.text === 'hello'));
+    await until('first message', () => events(s.log).some((e) => e.ev === 'msg' && e.text?.startsWith('hello')));
     const startEv = events(s.log).find((e) => e.ev === 'start')!;
     // The run record names the process; it leads its own process group (supervise.ts).
     const rec = (await readSessionRecord(s.state, key))!;
@@ -187,7 +187,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     expect(pendingInbox(s.db, key)).toEqual([]);
     // Resident: a later message goes to the same process, no second start.
     enqueueInbox(s.db, key, 'router', 'second');
-    await until('second message', () => events(s.log).some((e) => e.ev === 'msg' && e.text === 'second'));
+    await until('second message', () => events(s.log).some((e) => e.ev === 'msg' && e.text?.startsWith('second')));
     expect(events(s.log).filter((e) => e.ev === 'start')).toHaveLength(1);
     expect(s.launches).toEqual([{ key, resume: null }]);
 
@@ -213,9 +213,28 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     await until('resume notice', () => events(s.log).some((e) => e.ev === 'msg' && /ended unexpectedly/.test(e.text ?? '')));
     const starts = events(s.log).filter((e) => e.ev === 'start');
     expect(starts[1]?.argv).toEqual(expect.arrayContaining(['--resume', 'sess-1']));
+    // Every message names the session, so a resumed (or compacted) one still knows its task (task-290.1).
+    expect(events(s.log).filter((e) => e.ev === 'msg').every((e) => e.text?.endsWith(`(this session: ${key})`))).toBe(true);
     // The notice's turn completed (a stream-json result): the count is back to 0.
     await until('count reset', () => getSession(s.db, key)?.resumes === 0);
     expect(getSession(s.db, key)?.status).toBe('open');
+    await sup.stop();
+  });
+
+  it('messages answered together are answered: a usage limit on a later one requeues only that one', async () => {
+    const turns = tmp('minions-turns-');
+    const s = setup({ FAKE_LIMIT_DIR: turns });
+    writeFileSync(join(turns, 'general.json'), JSON.stringify([{ how: 'queued' }, { how: 'message', text: 'both done' }, { how: 'message', text: "You've hit your weekly limit" }]));
+    s.open('general');
+    enqueueInbox(s.db, 'general', 'router', 'first');
+    enqueueInbox(s.db, 'general', 'router', 'second');
+    const sup = start(s, { timing: { ...FAST, quietMs: 100 } });
+    const turnsDone = () => events(s.log).filter((e) => e.ev === 'turn').length;
+    await until('one answer for both', () => turnsDone() === 2);
+    await settle();
+    enqueueInbox(s.db, 'general', 'router', 'third');
+    await until('the limit', () => sup.lines.some((l) => /hit the usage limit/.test(l)));
+    expect(pendingInbox(s.db, 'general').map((m) => m.text)).toEqual(['third']);
     await sup.stop();
   });
 
@@ -248,7 +267,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     s.open(key);
     enqueueInbox(s.db, key, 'router', 'hello');
     const sup = start(s);
-    await until('first message', () => events(s.log).some((e) => e.ev === 'msg' && e.text === 'hello'));
+    await until('first message', () => events(s.log).some((e) => e.ev === 'msg' && e.text?.startsWith('hello')));
     const flag = { drainFlag: join(s.state, 'run', 'drain') };
     requestDrain(s.db, flag, 'upgrade to 0.2');
     enqueueInbox(s.db, key, 'router', 'not during a drain');
@@ -259,7 +278,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     await until('record removed', () => !existsSync(sessionRunRecordPath(s.state, key)));
     await settle();
     expect(s.launches).toHaveLength(1);
-    expect(events(s.log).some((e) => e.text === 'not during a drain')).toBe(false);
+    expect(events(s.log).some((e) => e.text?.startsWith('not during a drain'))).toBe(false);
     expect(getSession(s.db, key)).toMatchObject({ status: 'open', resumes: 0 });
 
     // The drain kept starts paused (drain.ts); the upgrade behind it lifts both.
@@ -267,7 +286,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     s.db.setPaused({ starts: false });
     await until('resumed after the drain', () => s.launches.length === 2);
     expect(s.launches[1]).toEqual({ key, resume: 'sess-1' });
-    await until('held message delivered', () => events(s.log).some((e) => e.text === 'not during a drain'));
+    await until('held message delivered', () => events(s.log).some((e) => e.text?.startsWith('not during a drain')));
     await sup.stop();
   });
 
@@ -277,7 +296,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     s.open(key);
     enqueueInbox(s.db, key, 'router', 'hello');
     const sup = start(s);
-    await until('first message', () => events(s.log).some((e) => e.text === 'hello'));
+    await until('first message', () => events(s.log).some((e) => e.text?.startsWith('hello')));
     requestDrain(s.db, { drainFlag: join(s.state, 'run', 'drain') }, 'upgrade');
     await until('stopped after the grace', () => events(s.log).some((e) => e.ev === 'signal' && e.name === 'SIGINT'));
     await until('record removed', () => !existsSync(sessionRunRecordPath(s.state, key)));
@@ -292,7 +311,7 @@ describe('session processes (fake claude)', { timeout: 30_000 }, () => {
     s.open(key);
     enqueueInbox(s.db, key, 'router', 'hello');
     const sup = start(s);
-    await until('first message', () => events(s.log).some((e) => e.text === 'hello'));
+    await until('first message', () => events(s.log).some((e) => e.text?.startsWith('hello')));
     updateSession(s.db, key, { status: 'closed', closed_at: new Date().toISOString() });
     await until('eof', () => events(s.log).some((e) => e.ev === 'eof'));
     await until('record removed', () => !existsSync(sessionRunRecordPath(s.state, key)));
@@ -435,7 +454,7 @@ describe('a session started through buildSessionCommand', { timeout: 30_000 }, (
     enqueueInbox(s.db, key, 'router', 'hello');
     const launch: SessionLauncher = (c, k, o) => buildSessionCommand(c, k, { method: 'api-key', paths, env, host: null, hostRuntime: false, ...(o.resume ? { resume: o.resume } : {}) });
     const sup = start(s, { launch });
-    await until('message', () => events(s.log).some((e) => e.text === 'hello')).catch((e: Error) => { throw new Error(`${e.message}\n${sup.lines.join('\n')}`); });
+    await until('message', () => events(s.log).some((e) => e.text?.startsWith('hello'))).catch((e: Error) => { throw new Error(`${e.message}\n${sup.lines.join('\n')}`); });
     const ev = events(s.log).find((e) => e.ev === 'start')!;
     expect(ev.env).toMatchObject({ MINIONS_SESSION: key, CLAUDE_CONFIG_DIR: sessionConfigDir(paths, key), telegram: [], secrets: [] });
     // Off /tmp, unless the whole test root is there (Linux CI's tmpdir): then the scratch root is under /tmp too.

@@ -2,7 +2,7 @@
 // trigger and the woken flag of the coordinator usage tracking, the last owner message time the Stop hook records,
 // the baseline's wake count, the routine.* settings and the status routine line. Temp dirs and fakes only: no
 // tmux, no claude, no child processes.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { KEY_CLASSES } from '../../src/config/setting-classes.js';
@@ -14,10 +14,10 @@ import {
   completeOpenSessions, LAST_OWNER_MESSAGE_META, lastOwnerMessageAt, noteResetRequest, readSessionState, trackCoordinatorUsage,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
-import { runtimePaths } from '../../src/runtime/paths.js';
 import { ROUTINE_EVENT } from '../../src/runtime/routine.js';
 import { humanBaseline, spendReport } from '../../src/runtime/spend.js';
 import { defaults } from '../helpers.js';
+import { layout } from './launch-fixtures.js';
 import { makeEnv, tmp } from './fixtures.js';
 // Unit tier: git and (on macOS) process liveness run on fakes (./fake-git.ts, ./fake-process-facts.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -32,16 +32,6 @@ const WAKE_PROMPT = '/minions:orchestrate wake';
 const terminalCfg = () => { const c = defaults(); c.communication.channel = 'terminal'; return c; };
 const autoModes = async () => ['acceptEdits', 'auto'];
 const noSignals = { on() { return this; }, removeListener() { return this; } };
-
-function layout() {
-  const root = tmp('minions-clock-');
-  for (const d of ['plugin', 'secrets', 'state']) mkdirSync(join(root, d), { recursive: true });
-  writeFileSync(join(root, 'plugin', 'coordinator.md'), 'You are the coordinator.');
-  return {
-    ...runtimePaths({ MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_SECRETS_DIR: join(root, 'secrets') }),
-    pluginDir: join(root, 'plugin'), coordinatorPrompt: join(root, 'plugin', 'coordinator.md'),
-  };
-}
 
 function fakeSpawn(order: string[], during?: () => void) {
   const calls: string[][] = [];
@@ -74,29 +64,19 @@ describe('coordinatorWrapper: the routine clock hook', () => {
     expect(order).toEqual(['startup', 'clock-start', 'claude', 'claude-exit', 'clock-stop']);
   });
 
-  it('a clock that fails to start is logged and never keeps claude from starting', async () => {
-    const paths = layout();
+  it.each([
+    ['a clock that fails to start is logged and never keeps claude from starting', false],
+    ['the clock is stopped even when claude cannot be spawned', true],
+  ])('%s', async (_what, noClaude) => {
     const order: string[] = [];
     const logs: string[] = [];
-    const { spawn, calls } = fakeSpawn(order);
+    const { spawn } = fakeSpawn(order);
     const code = await coordinatorWrapper(async () => terminalCfg(), {
-      paths, spawn, permissionModes: autoModes, env: {}, log: (l) => logs.push(l), signals: noSignals,
-      routineClock: () => { throw new Error('timer broke'); },
-    });
-    expect(code).toBe(0);
-    expect(calls).toHaveLength(1);
-    expect(logs.join('\n')).toMatch(/the routine clock did not start: timer broke/);
-  });
-
-  it('the clock is stopped even when claude cannot be spawned', async () => {
-    const paths = layout();
-    const order: string[] = [];
-    const spawn: SpawnLike = () => { throw new Error('no claude binary'); };
-    await coordinatorWrapper(async () => terminalCfg(), {
-      paths, spawn, permissionModes: autoModes, env: {}, log: () => {}, signals: noSignals,
-      routineClock: () => { order.push('clock-start'); return () => { order.push('clock-stop'); }; },
-    }).catch(() => undefined);
-    expect(order).toEqual(['clock-start', 'clock-stop']);
+      paths: layout(), spawn: noClaude ? () => { throw new Error('no claude binary'); } : spawn, permissionModes: autoModes, env: {}, log: (l) => logs.push(l), signals: noSignals,
+      routineClock: () => { if (!noClaude) throw new Error('timer broke'); order.push('clock-start'); return () => { order.push('clock-stop'); }; },
+    }).catch(() => null);
+    expect(order).toEqual(noClaude ? ['clock-start', 'clock-stop'] : ['claude']);
+    if (!noClaude) expect([code, logs.join('\n')]).toEqual([0, expect.stringMatching(/the routine clock did not start: timer broke/)]);
   });
 });
 
@@ -222,18 +202,12 @@ describe('routine.* settings', () => {
   });
 });
 
-describe('routine.digestAt and routine.timezone settings (task-68.5)', () => {
-  it('declared live and not host-owned; parsed as a list and a text; more digests loosen', () => {
-    const at = settingDef('routine.digestAt')!;
+describe('routine.timezone setting (task-68.5)', () => {
+  it('declared live and not host-owned; parsed as a text', () => {
     const tz = settingDef('routine.timezone')!;
-    expect(viewSetting(at, settingsCtx())).toMatchObject({ type: 'list', class: 'live', hostOwned: false, value: undefined });
     expect(viewSetting(tz, settingsCtx())).toMatchObject({ type: 'text', class: 'live', hostOwned: false, value: undefined });
-    expect(parseSettingValue(at, '08:00, 18:00')).toEqual(['08:00', '18:00']);
-    expect(parseSettingValue(at, 'default')).toBeUndefined();
     expect(parseSettingValue(tz, 'Europe/Berlin')).toBe('Europe/Berlin');
     expect(parseSettingValue(tz, '  ')).toBeUndefined(); // optional: empty = default; an unknown zone fails the config schema
-    expect(at.loosens!(undefined, ['08:00', '18:00'])).toMatch(/more digests a day \(2/);
-    expect(at.loosens!(['08:00', '18:00'], ['09:00'])).toBeNull();
   });
 });
 

@@ -59,15 +59,12 @@ describe('goals propose', () => {
     expect(pending(db, { includeWaiting: true })).toEqual([]);
   });
 
-  it('refuses an unknown --replaces and a draft that repeats a goal unless it replaces it', async () => {
+  it('refuses a worker, an unknown --replaces and a draft that repeats a goal unless it replaces it', async () => {
+    await expect(propose(undefined, { worker: true })).rejects.toThrow(/Workers cannot propose goals/);
     await expect(propose(undefined, { replaces: 'nope' })).rejects.toThrow(/No goal "nope" to replace/);
     await expect(propose([draft('Elo gain'), draft('B two')])).rejects.toThrow(/A goal "elo-gain" already exists/);
     const r = await propose([draft('Elo gain'), draft('Elo gain fast')], { replaces: 'elo-gain' });
     expect(r.replaces).toBe('elo-gain');
-  });
-
-  it('refuses a worker', async () => {
-    await expect(propose(undefined, { worker: true })).rejects.toThrow(/Workers cannot propose goals/);
   });
 
   it('stores the proposal and enqueues the numbered drafts and one poll whose last option is None of these', async () => {
@@ -205,14 +202,11 @@ describe('the goals view with adopted goals', () => {
     // A replacement with the replaced goal's own id shows the adopted text until it is exported.
     await writeAdoptedGoals(state, [rec('elo-gain', 'Elo gain', { replaces: 'elo-gain', text: 'new\ntext' })]);
     expect(view().goals.map((g) => [g.id, g.source])).toEqual([['faster-search', 'file'], ['elo-gain', 'adopted']]);
-  });
-
-  it('goals set marks apply to adopted goals (fileStatus open)', async () => {
-    await writeAdoptedGoals(state, [rec('opening-book', 'Opening book')]);
+    // A `goals set` mark applies to an adopted goal (fileStatus open).
     const s = readGoalsState(state);
-    s.marks['opening-book'] = { status: 'done', fileStatus: 'open', at: T0.toISOString(), reason: 'met' };
+    s.marks['elo-gain'] = { status: 'done', fileStatus: 'open', at: T0.toISOString(), reason: 'met' };
     await writeGoalsState(state, s);
-    expect(view().goals.find((g) => g.id === 'opening-book')).toMatchObject({ status: 'done', fileStatus: 'open', source: 'adopted' });
+    expect(view().goals[1]).toMatchObject({ id: 'elo-gain', status: 'done', fileStatus: 'open', source: 'adopted' });
   });
 
   it('an adoption changes the hash, so the exhausted record lifts', async () => {

@@ -1,11 +1,10 @@
-// `minions upgrade --all` (task-169): the fleet loop over the per-project upgrade, with faked per-project steps.
+// `minions upgrade` outside a repository (task-169): the fleet loop over the per-project upgrade, with faked per-project steps.
 import { describe, expect, it } from 'vitest';
 import { MinionsError } from '../../src/core/errors.js';
 import type { StatusAllProject } from '../../src/host/status-all.js';
 import {
   formatFleetUpgrade, refuseFleetFlags, runFleetUpgrade, type FleetUpgradeOps, type UpgradeResult, type UpgradeStep,
 } from '../../src/host/upgrade.js';
-import type { SourcePhase } from '../../src/host/upgrade-source.js';
 
 const proj = (projectId: string, name: string, extra: Partial<StatusAllProject> = {}): StatusAllProject =>
   ({ projectId, name, repoPath: `/repos/${name}`, runtime: 'docker', ...extra });
@@ -21,16 +20,13 @@ const busyError = () => new MinionsError('PRECONDITION', 'Upgrade aborted at dra
 });
 
 type Plan = UpgradeResult | Error | (() => UpgradeResult);
-function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { current?: string; stopped?: string[]; upToDate?: string[]; gone?: string[]; source?: SourcePhase<unknown> | null } = {}) {
+function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { stopped?: string[]; upToDate?: string[]; gone?: string[] } = {}) {
   const calls: string[] = [];
   const log: string[] = [];
-  let sources = 0;
   let inFlight = 0;
   const f: FleetUpgradeOps = {
     projects: async () => list,
     exists: async (p) => !(o.gone ?? []).includes(p),
-    currentProjectId: async () => o.current ?? null,
-    source: async () => { sources++; return o.source ?? null; },
     running: async (p) => !(o.stopped ?? []).includes(p.projectId),
     current: async (p) => (o.upToDate ?? []).includes(p.projectId),
     upgrade: async (p) => {
@@ -45,27 +41,25 @@ function ops(list: StatusAllProject[], plans: Record<string, Plan>, o: { current
     },
     log: (m) => log.push(m),
   };
-  return { f, calls, log, sources: () => sources };
+  return { f, calls, log };
 }
 
-describe('upgrade --all', () => {
-  it('refuses the source-phase flags with --all (they belong to one checkout)', () => {
-    expect(() => refuseFleetFlags({ fromContainer: true })).toThrow(/--from-container: not available with --all \(they belong to one checkout\)/);
-    expect(() => refuseFleetFlags({ fromContainer: 'main', rebuildCli: true })).toThrow(/--from-container, --rebuild-cli: not available with --all/);
+describe('upgrade of every project', () => {
+  it('refuses --rebuild-cli (it belongs to one checkout)', () => {
+    expect(() => refuseFleetFlags({ rebuildCli: true })).toThrow(/--rebuild-cli: not available for every project at once \(it belongs to one checkout\)/);
     expect(() => refuseFleetFlags({})).not.toThrow();
   });
 
-  it('upgrades every project in turn, sorted by name with the current directory project first, source phase once', async () => {
-    const { f, calls, log, sources } = ops([proj('c', 'zeta'), proj('a', 'alpha'), proj('b', 'beta')],
-      { a: result('a'), b: result('b'), c: result('c', { requestsApplied: ['req-1'] }) }, { current: 'c' });
+  it('upgrades every project in turn, sorted by name', async () => {
+    const { f, calls, log } = ops([proj('c', 'zeta'), proj('a', 'alpha'), proj('b', 'beta')],
+      { a: result('a'), b: result('b'), c: result('c', { requestsApplied: ['req-1'] }) });
     const r = await runFleetUpgrade(f);
-    expect(sources()).toBe(1);
-    expect(calls).toEqual(['c', 'a', 'b']);
+    expect(calls).toEqual(['a', 'b', 'c']);
     expect(r.ok).toBe(true);
-    expect(r.projects.map((p) => [p.name, p.outcome])).toEqual([['zeta', 'upgraded'], ['alpha', 'upgraded'], ['beta', 'upgraded']]);
-    expect(r.projects[0]).toMatchObject({ requestsApplied: ['req-1'], detail: 'request(s) req-1 marked applied' });
-    expect(log).toEqual(['== zeta (c) ==', '== alpha (a) ==', '== beta (b) ==']);
-    expect(formatFleetUpgrade(r)).toContain('Upgrade --all: 3 upgraded.');
+    expect(r.projects.map((p) => [p.name, p.outcome])).toEqual([['alpha', 'upgraded'], ['beta', 'upgraded'], ['zeta', 'upgraded']]);
+    expect(r.projects[2]).toMatchObject({ requestsApplied: ['req-1'], detail: 'request(s) req-1 marked applied' });
+    expect(log).toEqual(['== alpha (a) ==', '== beta (b) ==', '== zeta (c) ==']);
+    expect(formatFleetUpgrade(r)).toContain('Upgrade: 3 upgraded.');
   });
 
   it('one failure does not stop the rest; failed carries the step and message; exit is failure', async () => {
@@ -133,36 +127,5 @@ describe('upgrade --all', () => {
     const text = formatFleetUpgrade(r);
     expect(text).toMatch(/alpha \(a\): planned[^]*\[plan\] pause: pause new starts[^]*beta \(b\): planned[^]*\[plan\] shim: regenerate the shims/);
     expect(text).toContain('Upgrade plan (dry run; nothing changed): 2 planned, 1 skipped.');
-  });
-
-  it('a source phase that stops (installed CLI differs from the checkout) touches no project and fails the run', async () => {
-    const source: SourcePhase<unknown> = {
-      steps: [{ id: 'cli', status: 'failed', detail: 'installed CLI differs' }], ok: false, sync: null, cli: null, continued: null,
-      stop: { reason: 'installed CLI differs', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all' },
-    };
-    const { f, calls } = ops([proj('a', 'alpha')], { a: result('a') }, { source });
-    const r = await runFleetUpgrade(f);
-    expect(calls).toEqual([]);
-    expect(r).toMatchObject({ ok: false, projects: [], stopped: { rerun: 'minions upgrade --all' } });
-    expect(formatFleetUpgrade(r)).toContain('Stopped before any project (nothing changed): installed CLI differs.');
-  });
-
-  it('a source stop asking for --rebuild-cli never suggests it together with --all', async () => {
-    const source: SourcePhase<unknown> = {
-      steps: [{ id: 'cli', status: 'failed', detail: 'checkout ahead' }], ok: false, sync: null, cli: null, continued: null,
-      stop: { reason: 'checkout ahead', command: 'npm install -g ./minions.tgz', rerun: 'minions upgrade --all --timeout 60 --now --rebuild-cli' },
-    };
-    const r = await runFleetUpgrade(ops([proj('a', 'alpha')], { a: result('a') }, { source }).f);
-    expect(r.stopped?.rerun).toBe('minions upgrade --rebuild-cli (in the minions checkout), then minions upgrade --all --timeout 60 --now');
-    const text = formatFleetUpgrade(r);
-    expect(text).not.toMatch(/--all[^\n]*--rebuild-cli/);
-    expect(text).toContain('then minions upgrade --all --timeout 60 --now');
-  });
-
-  it('--json carries the same per-project outcomes', async () => {
-    const r = await runFleetUpgrade(ops([proj('a', 'alpha'), proj('b', 'beta')], { a: busyError() }, { stopped: ['b'] }).f);
-    const json = JSON.parse(JSON.stringify(r)) as typeof r;
-    expect(json.projects.map((p) => ({ projectId: p.projectId, name: p.name, outcome: p.outcome }))).toEqual([
-      { projectId: 'a', name: 'alpha', outcome: 'busy' }, { projectId: 'b', name: 'beta', outcome: 'skipped' }]);
   });
 });

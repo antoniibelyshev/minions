@@ -1,4 +1,4 @@
-// `minions status --all` (docs/design/autonomy.md Decision 19, host view): the task outcome aggregates, spend and queue
+// `minions status` outside a repository (docs/design/autonomy.md Decision 19, host view): the task outcome aggregates, spend and queue
 // of every project registered on this machine, one row each.
 //
 // Architecture decisions:
@@ -15,13 +15,15 @@ import type { RunResult } from '../core/exec.js';
 import { MinionsError } from '../core/errors.js';
 import { displayText } from '../core/control-chars.js';
 import type { TaskStatus } from '../backlog/types.js';
+import { FleetFactsSchema, type FleetFacts } from '../runtime/fleet.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
+import type { IntegrationStatus } from '../runtime/integration-status.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
 import { runtimeHandle } from './publisher.js';
 import { loadRegistry } from './registry.js';
-import { runtimeOf } from './runtime.js';
+import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
 import { parseEnvelope } from './transfer.js';
 
 export interface StatusAllProject {
@@ -29,9 +31,11 @@ export interface StatusAllProject {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; error?: string;
   /** The loaded project.json (real ops), reused by status() so it is read once per project. */
   project?: ProjectJson;
+  /** The registry's mark; `asleep` never for a Docker project. */
+  sleep?: 'awake' | 'falling asleep' | 'asleep';
 }
 
-/** Per-project answer limit and parallelism of `status --all`. */
+/** Per-project answer limit and parallelism. */
 export const STATUS_ALL_TIMEOUT_MS = 15_000;
 export const STATUS_ALL_CONCURRENCY = 8;
 
@@ -39,6 +43,8 @@ export interface StatusAllOps {
   projects(): Promise<StatusAllProject[]>;
   /** The runtime's `minions status --json` run, or null when the runtime is not running. */
   status(p: StatusAllProject): Promise<RunResult | null>;
+  /** The coordinator's session. */
+  runState?(p: StatusAllProject): Promise<RunState>;
 }
 
 export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 'tokens' | 'estimatedUsd'>; total: Pick<SpendFigures, 'tokens' | 'estimatedUsd'> }
@@ -46,10 +52,17 @@ export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 't
 export interface StatusAllRow {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; reachable: boolean;
   outcomes: OutcomesStatus | null;
+  /** The project's facts for the fleet snapshot, when its status had well-formed ones. */
+  fleet?: FleetFacts;
   spend: StatusAllSpend | null;
   /** Queued tasks (the runtime's queue counts of the QUEUED_STATUSES: ready through merging) and active leases, when the status had them. */
   queue?: number;
   activeWorkers?: number;
+  /** The integration base and what holds landings up, when local integration is or was used. */
+  base?: string;
+  sleep?: StatusAllProject['sleep'];
+  /** Why the check of the coordinator's session could not run: whether the team runs is then unknown. */
+  unchecked?: string;
   error?: string;
 }
 
@@ -68,7 +81,7 @@ function figures(f: unknown): Pick<SpendFigures, 'tokens' | 'estimatedUsd'> {
 
 /** One row from the runtime's status run (null run: not running). */
 export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRow {
-  const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime };
+  const base = { projectId: p.projectId, name: p.name, repoPath: p.repoPath, runtime: p.runtime, ...(p.sleep ? { sleep: p.sleep } : {}) };
   const down = (error: string): StatusAllRow => ({ ...base, reachable: false, outcomes: null, spend: null, error: shortError(error) });
   if (p.error) return down(p.error);
   if (!r) return down('not running (the host runtime has not been started)');
@@ -80,13 +93,16 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   } catch (e) { return down(e instanceof Error ? e.message : String(e)); }
   const out = s.outcomes as OutcomesStatus | undefined;
   const outcomes = out && typeof out === 'object' && out.sinceRetro && typeof out.sinceRetro === 'object' ? out : null;
+  const fleet = FleetFactsSchema.safeParse(s.fleet).data;
   const sp = s.spend as { billing?: unknown; today?: unknown; total?: unknown } | undefined;
   const spend = sp && typeof sp === 'object'
     ? { ...(typeof sp.billing === 'string' ? { billing: sp.billing } : {}), today: figures(sp.today), total: figures(sp.total) } : null;
   const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
     .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
-  return { ...base, reachable: true, outcomes, spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
+  const it = s.integration as Partial<IntegrationStatus> | undefined;
+  const held = it?.halted ? ' (halted)' : it?.problems?.length ? ` (${it.problems.map((x) => x.name).join(', ')})` : '';
+  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
 }
 
 /** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
@@ -113,10 +129,16 @@ export async function collectStatusAll(
       const p = list[i]!;
       let r: RunResult | null = null;
       let error: string | undefined;
+      let unchecked: string | undefined;
       if (!p.error) {
+        const state = ops.runState?.(p).catch(() => null);
         try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
+        const s = await state;
+        if (s?.state === 'unknown') unchecked = s.reason;
+        if (!r) error ??= unchecked;
       }
-      projects[i] = statusRow(error ? { ...p, error } : p, r);
+      const row = statusRow(error ? { ...p, error } : p, r);
+      projects[i] = row.reachable && unchecked ? { ...row, unchecked } : row;
     }
   };
   const n = Math.max(1, Math.min(opts.concurrency ?? STATUS_ALL_CONCURRENCY, list.length));
@@ -153,8 +175,9 @@ export function realStatusAllOps(): StatusAllOps {
           out.push({ projectId: id, name: basename(e.repoPath), repoPath: e.repoPath, runtime: 'unknown', error: projectJsonError(err) });
           continue;
         }
-        const docker = runtimeOf(pj) !== 'host'; // the removed Docker runtime: listed, never asked (host-only-runtime.md H3)
-        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(docker ? { error: DOCKER_MIGRATE } : {}) });
+        const docker = runtimeOf(pj) !== 'host'; // set up for Docker: listed, never asked (host-only-runtime.md H3)
+        const sleep = e.sleeping ? 'falling asleep' : e.autostart ? 'awake' : docker ? undefined : 'asleep';
+        out.push({ projectId: id, name: basename(pj.repoPath), repoPath: pj.repoPath, runtime: docker ? 'docker' : 'host', project: pj, ...(sleep ? { sleep } : {}), ...(docker ? { error: DOCKER_MIGRATE } : {}) });
       }
       return out;
     },
@@ -162,13 +185,14 @@ export function realStatusAllOps(): StatusAllOps {
       const h = await runtimeHandle(p.project ?? await loadProjectJson(p.projectId), { timeoutMs: STATUS_ALL_TIMEOUT_MS });
       return h ? h.exec(['minions', 'status', '--json']) : null;
     },
+    runState: async (p) => new HostRuntime(p.project ?? await loadProjectJson(p.projectId)).runState(),
   };
 }
 
 const tok = (n: number) => (n >= 1e5 ? `${Math.round(n / 1e5) / 10}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
-/** The row error of a project set up for the removed Docker runtime. */
-export const DOCKER_MIGRATE = 'uses the Docker runtime, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
+/** The row error of a project set up for Docker. */
+export const DOCKER_MIGRATE = 'was set up for Docker, which this minions version no longer supports; `minions doctor` in its repository shows the migration steps';
 
 /** The runtime column: a Docker project shows `docker (migrate)`. */
 const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (migrate)' : r);
@@ -176,13 +200,15 @@ const runtimeLabel = (r: StatusAllRow['runtime']) => (r === 'docker' ? 'docker (
 export function humanStatusAll(r: StatusAllReport): string {
   if (!r.projects.length) return 'No projects registered on this machine (`minions init` in a repository registers one).';
   const lines = r.projects.map((p) => {
-    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})`;
+    const head = `${displayText(p.name)} (${runtimeLabel(p.runtime)})${p.sleep ? `: ${p.sleep}` : ''}`;
     if (!p.reachable) return `${head}: ${p.error ?? 'not running'}`;
     const parts = [
+      ...(p.unchecked ? [p.unchecked] : []),
       `outcomes since the last retrospective: ${(p.outcomes && outcomeLine(p.outcomes.sinceRetro)) ?? 'none'}`,
       ...(p.spend ? [`tokens today ${tok(p.spend.today.tokens)}, total ${tok(p.spend.total.tokens)}`] : []),
       ...(p.queue !== undefined ? [`queue ${p.queue}`] : []),
       ...(p.activeWorkers !== undefined ? [`${p.activeWorkers} active worker${p.activeWorkers === 1 ? '' : 's'}`] : []),
+      ...(p.base ? [`base ${displayText(p.base)}`] : []),
     ];
     return `${head}: ${parts.join('; ')}`;
   });

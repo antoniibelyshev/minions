@@ -1,6 +1,6 @@
 // `minions uninstall`: removes only manifest files unchanged since generation; keeps the host runtime data
-// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project of the removed
-// Docker runtime is not stopped; its data volume names are printed (host-only-runtime.md H3).
+// (<project>/host: workspace clone, backlog, runtime DB) unless --delete-data is confirmed. A project set up for
+// Docker is not stopped; its data volume names are printed (host-only-runtime.md H3).
 import { readdir, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
@@ -9,8 +9,9 @@ import { projectPaths, volumeNames } from '../core/paths.js';
 import { clearSecrets, loadCredentialRefs } from './credentials.js';
 import { removeApprovalKeys } from './approvals.js';
 import type { Runner } from '../core/exec.js';
+import { FLEET_FILE } from '../runtime/fleet.js';
 import { loadManifest } from './install.js';
-import { loadRegistry, projectForPath, saveRegistry } from './registry.js';
+import { projectForPath, updateRegistry } from './registry.js';
 import { readJsonIfExists } from '../core/fsutil.js';
 import { ProjectJsonSchema } from './project.js';
 import { HostRuntime, runtimeOf } from './runtime.js';
@@ -28,7 +29,7 @@ export interface UninstallResult {
   dryRun: boolean;
   removed: string[];
   kept: { path: string; reason: string }[];
-  /** Docker volumes of a project of the removed Docker runtime (never deleted here; printed for `docker volume rm`). */
+  /** Docker volumes of a project set up for Docker (never deleted here; printed for `docker volume rm`). */
   volumesKept: string[];
   runtime: 'docker' | 'host';
   /** Host runtime workspace/state (<project>/host): kept unless --delete-data. */
@@ -79,6 +80,7 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
     if (project && runtime === 'host') await new HostRuntime(project, opts.runner).down().catch(() => false);
     if (opts.deleteData && hasHostData) { await rm(hostDir, { recursive: true, force: true }); hostDeleted = true; }
     else if (hasHostData) await rm(join(hostDir, 'bin'), { recursive: true, force: true }); // shims are generated; data stays
+    await rm(join(paths.runtimeDir, FLEET_FILE), { force: true }); // host service snapshot, not in the manifest; first, so its dir can be pruned
     for (const p of toRemove) { await rm(p, { force: true }); removed.push(p); await pruneEmptyDirs(dirname(p), p.startsWith(paths.dir) ? paths.dir : entry.repoPath); }
     await rm(paths.manifestJson, { force: true });
     await rm(paths.journalJson, { force: true });
@@ -91,8 +93,11 @@ export async function runUninstall(opts: UninstallOptions): Promise<UninstallRes
     await rm(paths.logsDir, { recursive: true, force: true });
     await rm(join(paths.dir, 'assistant-plugin'), { recursive: true, force: true }); // left by the removed setup assistant
     await pruneEmptyDirs(paths.dir, dirname(paths.dir));
-    const reg = await loadRegistry();
-    if (reg.projects[projectId]) { delete reg.projects[projectId]; await saveRegistry(reg); }
+    await updateRegistry((reg) => {
+      if (!reg.projects[projectId]) return undefined;
+      delete reg.projects[projectId];
+      return reg;
+    });
   } else {
     removed.push(...toRemove);
   }

@@ -10,26 +10,12 @@ import { suggestModel } from '../src/config/models.js';
 import { resolve, validateConfig } from '../src/config/resolve.js';
 import { harnessConfigIssues, harnessRoleEffort, roleRegistry, workerRole } from '../src/config/roles.js';
 import { MODES, configJsonSchema, type MinionsConfig } from '../src/config/schema.js';
-import { MinionsError } from '../src/core/errors.js';
+import { CODEX, cfgWith, gate, issues, paths, raw } from './harness-fixtures.js';
 import { defaults } from './helpers.js';
 
-const CODEX = { models: { default: 'gpt-6.1-sol', allowed: ['gpt-6.1-sol', 'gpt-6.1-mini'] } };
-const gate = (over: Record<string, unknown> = {}) => ({ description: 'Second-opinion review.', promptText: 'Review the head.', contract: 'gate', ...over });
 const PILOT = { 'codex-reviewer': gate({ harness: 'codex' }) };
 
-const cfgWith = (patch: Record<string, unknown>): Record<string, unknown> => ({ ...defaults(), ...patch });
 const valid = (patch: Record<string, unknown>): MinionsConfig => validateConfig(cfgWith(patch), 'test');
-/** A config object that skips validateConfig (e.g. a later phase's assignment), as the runtime would hold it. */
-const raw = (patch: Record<string, unknown>): MinionsConfig => cfgWith(patch) as unknown as MinionsConfig;
-
-function issues(patch: Record<string, unknown>): { path: string; message: string }[] {
-  try { validateConfig(cfgWith(patch), 'test'); } catch (e) {
-    if (e instanceof MinionsError) return (e.details as { issues: { path: string; message: string }[] }).issues;
-    throw e;
-  }
-  return [];
-}
-const paths = (patch: Record<string, unknown>) => issues(patch).map((i) => i.path);
 
 describe('back-compat: no harnesses block', () => {
   it('every profile default validates unchanged and runs every worker on claude', () => {
@@ -74,23 +60,24 @@ describe('harnesses schema', () => {
     expect(workerRole(cfg, 'reviewer')?.harness).toBe('claude');
   });
 
-  it('is strict: no unknown harness keys, no claude block, no unknown ids', () => {
-    expect(paths({ harnesses: { claude: CODEX } })).toEqual(['harnesses.claude']);
-    expect(paths({ harnesses: { codex: { ...CODEX, sandbox: 'none' } } })).toEqual(['harnesses.codex.sandbox']);
-    expect(paths({ harnesses: { codex: { models: { ...CODEX.models, extra: 1 } } } })).toEqual(['harnesses.codex.models.extra']);
-    expect(paths({ harnesses: { default: 'fake' } })).toEqual(['harnesses.default']);
-    expect(paths({ roles: { 'codex-reviewer': gate({ harness: 'gemini' }) } })).toEqual(['roles.codex-reviewer.harness']);
-    expect(paths({ harnesses: { codex: { models: { default: 'gpt', allowed: [] } } } })).toEqual(['harnesses.codex.models.allowed']);
-    expect(paths({ harnesses: { codex: { ...CODEX, timeoutMinutes: 0 } } })).toEqual(['harnesses.codex.timeoutMinutes']);
-  });
+  it.each<[string, Record<string, unknown>, string]>([
+    ['a claude block', { harnesses: { claude: CODEX } }, 'harnesses.claude'],
+    ['an unknown harness key', { harnesses: { codex: { ...CODEX, sandbox: 'none' } } }, 'harnesses.codex.sandbox'],
+    ['an unknown models key', { harnesses: { codex: { models: { ...CODEX.models, extra: 1 } } } }, 'harnesses.codex.models.extra'],
+    ['an unknown default id', { harnesses: { default: 'fake' } }, 'harnesses.default'],
+    ['an unknown role harness id', { roles: { 'codex-reviewer': gate({ harness: 'gemini' }) } }, 'roles.codex-reviewer.harness'],
+    ['no allowed model', { harnesses: { codex: { models: { default: 'gpt', allowed: [] } } } }, 'harnesses.codex.models.allowed'],
+    ['a default model that is not allowed', { harnesses: { codex: { models: { default: 'gpt-7', allowed: ['gpt-6.1-sol'] } } } }, 'harnesses.codex.models.default'],
+    ['a zero timeout', { harnesses: { codex: { ...CODEX, timeoutMinutes: 0 } } }, 'harnesses.codex.timeoutMinutes'],
+    ['an empty port list', { harnesses: { network: { tcpConnectPorts: [] } } }, 'harnesses.network.tcpConnectPorts'],
+    ['no port list', { harnesses: { network: {} } }, 'harnesses.network.tcpConnectPorts'],
+    ['port 0', { harnesses: { network: { tcpConnectPorts: [0] } } }, 'harnesses.network.tcpConnectPorts.0'],
+    ['port 65536', { harnesses: { network: { tcpConnectPorts: [443, 65536] } } }, 'harnesses.network.tcpConnectPorts.1'],
+    ['a fractional port', { harnesses: { network: { tcpConnectPorts: [44.3] } } }, 'harnesses.network.tcpConnectPorts.0'],
+  ])('refuses %s', (_what, patch, path) => { expect(paths(patch)).toEqual([path]); });
 
-  it('network.tcpConnectPorts: ports 1 to 65535, never empty', () => {
-    expect(paths({ harnesses: { network: { tcpConnectPorts: [] } } })).toEqual(['harnesses.network.tcpConnectPorts']);
+  it('network.tcpConnectPorts: ports 1 to 65535; the empty list says why it is refused', () => {
     expect(issues({ harnesses: { network: { tcpConnectPorts: [] } } })[0]!.message).toMatch(/at least one port/);
-    expect(paths({ harnesses: { network: { tcpConnectPorts: [0] } } })).toEqual(['harnesses.network.tcpConnectPorts.0']);
-    expect(paths({ harnesses: { network: { tcpConnectPorts: [443, 65536] } } })).toEqual(['harnesses.network.tcpConnectPorts.1']);
-    expect(paths({ harnesses: { network: { tcpConnectPorts: [44.3] } } })).toEqual(['harnesses.network.tcpConnectPorts.0']);
-    expect(paths({ harnesses: { network: {} } })).toEqual(['harnesses.network.tcpConnectPorts']);
     expect(valid({ harnesses: { network: { tcpConnectPorts: [1, 443, 65535] } } }).harnesses?.network?.tcpConnectPorts).toEqual([1, 443, 65535]);
   });
 
@@ -113,10 +100,6 @@ describe('cross-field harness checks (validateConfig)', () => {
   it('the coordinator cannot be assigned a harness', () => {
     const got = issues({ roles: { coordinator: { harness: 'codex', description: 'x', promptText: 'x', contract: 'gate' } }, harnesses: { codex: CODEX } });
     expect(got).toContainEqual({ path: 'roles.coordinator.harness', message: expect.stringMatching(/coordinator always runs on Claude Code/) });
-  });
-
-  it('a harness default model must be one of its allowed models', () => {
-    expect(paths({ harnesses: { codex: { models: { default: 'gpt-7', allowed: ['gpt-6.1-sol'] } } } })).toEqual(['harnesses.codex.models.default']);
   });
 
   it('role models are validated against the role harness', () => {
@@ -143,10 +126,7 @@ describe('cross-field harness checks (validateConfig)', () => {
 describe('phase rules (D9)', () => {
   it('this build enforces phase 1 option (b) with the producer cap of one ready for option (a)', () => {
     expect(CURRENT_PHASE).toBe(PHASE_RULES['1b']);
-    expect(PHASE1_PROCESS_PRODUCER_CAP).toBe(1);
-    expect(PHASE_RULES['1b'].processProducerCap).toBe(1);
-    expect(PHASE_RULES['1a'].processProducerCap).toBe(1);
-    expect(PHASE_RULES['2'].processProducerCap).toBeNull();
+    expect([PHASE1_PROCESS_PRODUCER_CAP, ...(['1b', '1a', '2'] as const).map((p) => PHASE_RULES[p].processProducerCap)]).toEqual([1, 1, 1, null]);
   });
 
   it('phase 1 (b): a process harness only for project gate roles', () => {

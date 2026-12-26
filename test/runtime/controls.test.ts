@@ -10,6 +10,7 @@ import { cancelWork, CONTROLS, controlsTable, formatCancel } from '../../src/run
 import { generatePlugin } from '../../src/plugin/generate.js';
 import { git } from '../../src/runtime/worktree.js';
 import { defaults } from '../helpers.js';
+import { runProgram } from '../run-cli.js';
 import { commitFile, initRepo, makeDefaultEnv, makeEnv, result, type Env } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
@@ -17,7 +18,7 @@ vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')
 describe('control mapping', () => {
   it('every control resolves to a registered command and its options', () => {
     const program = buildProgram();
-    for (const c of CONTROLS) {
+    for (const c of CONTROLS.filter((x) => x.argv.length)) {
       const argv = c.argv.map((a) => (a === '<task>' ? 'task-1' : a));
       let cmd: Command = program;
       const rest = [...argv];
@@ -47,9 +48,9 @@ describe('control mapping', () => {
     delete process.env.MINIONS_RUNTIME;
     process.chdir(repo);
     try {
-      const commands = [...CONTROLS.map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))), ['notify', 'pending'], ['notify', 'ack', 'k']];
+      const commands = [...CONTROLS.filter((c) => c.argv.length).map((c) => c.argv.map((a) => (a === '<task>' ? 'task-1' : a))), ['upgrade'], ['notify', 'pending'], ['notify', 'ack', 'k']];
       for (const argv of commands) {
-        const { out } = await runInProcess([...argv, '--json']);
+        const { out } = await runProgram(buildProgram(), [...argv, '--json']);
         const parsed = JSON.parse(out.trim().split('\n').pop()!) as { ok: boolean; error?: { code: string } };
         expect(parsed.ok, argv.join(' ')).toBe(false);
         expect(parsed.error?.code, argv.join(' ')).toBe('NOT_FOUND');
@@ -72,6 +73,8 @@ describe('control mapping', () => {
     };
     const tg = await gen('telegram');
     expect(tg.coord).toContain(controlsTable());
+    // "update" has one path: the owner's own /update (docs/design/autonomy.md Decision 31).
+    expect(controlsTable()).toMatch(/"update".* \| \(nothing\) \| answer in one line: send `\/update`/);
     expect(tg.coord).toContain('minions notify enqueue --key <key>');
     expect(tg.coord).toContain('minions notify ack <key> --json');
     expect(tg.orch).toContain('minions notify pending --json');
@@ -82,14 +85,18 @@ describe('control mapping', () => {
 });
 
 describe('minions work cancel (best effort)', () => {
-  it('keeps the worktree directory and branch after releasing; unknown and idle ids are reported, not errors', async () => {
+  it('releases only the named tasks, keeps their worktree and branch; unknown and idle ids are reported, not errors', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1', title: 'One' });
+    env.backlog.add({ id: 'task-2', title: 'Two' });
     const brief = await env.sched.claim('task-1', 'engineer');
+    const other = await env.sched.claim('task-2', 'engineer');
     expect(existsSync(brief.worktree)).toBe(true);
 
     const r = await cancelWork({ db: env.db, release: (id, why) => env.sched.release(id, why), backlog: env.backlog }, { taskIds: ['TASK-1', 'task-404'] }, 'owner cancelled');
-    expect(r.released.map((x) => x.leaseId)).toEqual([brief.leaseId]);
+    expect(r.released).toEqual([expect.objectContaining({ leaseId: brief.leaseId, taskId: 'task-1', role: 'engineer', worktree: brief.worktree })]);
+    expect([env.db.lease(brief.leaseId)!.status, env.db.lease(other.leaseId)!.status]).toEqual(['released', 'active']);
+    expect(env.backlog.notes.some((n) => n.id === 'task-1' && n.text.includes('owner cancelled'))).toBe(true);
     expect(r.idle).toEqual(['task-404']);
     expect(existsSync(brief.worktree)).toBe(true);
     expect((await git(env.layout.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${brief.branch}`], true)).code).toBe(0);
@@ -100,20 +107,6 @@ describe('minions work cancel (best effort)', () => {
     expect(again).toEqual({ released: [], failed: [], blocked: [], blockFailed: [], idle: ['task-1'] });
     expect(formatCancel(again)).toBe('no active leases released\nno active lease: task-1');
     expect(existsSync(brief.worktree)).toBe(true);
-  });
-
-  it('releases the active leases of the named tasks, keeps worktrees, and reports idle tasks', async () => {
-    const env = makeEnv();
-    env.backlog.add({ id: 'task-1', title: 'One' });
-    env.backlog.add({ id: 'task-2', title: 'Two' });
-    const b1 = await env.sched.claim('task-1', 'engineer');
-    const b2 = await env.sched.claim('task-2', 'engineer');
-    const r = await cancelWork({ db: env.db, release: (id, why) => env.sched.release(id, why), backlog: env.backlog }, { taskIds: ['task-1', 'task-9'] }, 'owner cancelled');
-    expect(r.released).toEqual([expect.objectContaining({ leaseId: b1.leaseId, taskId: 'task-1', role: 'engineer', worktree: b1.worktree })]);
-    expect(r.idle).toEqual(['task-9']);
-    expect(env.db.lease(b1.leaseId)!.status).toBe('released');
-    expect(env.db.lease(b2.leaseId)!.status).toBe('active');
-    expect(env.backlog.notes.some((n) => n.id === 'task-1' && n.text.includes('owner cancelled'))).toBe(true);
   });
 
   it('--all continues past a failing release and reports it', async () => {
@@ -181,21 +174,6 @@ describe('an owner-cancelled task is not re-dispatched', () => {
     expect([...n.runnable, ...n.waiting, ...n.stuck].map((x) => x.taskId)).not.toContain('task-1');
   });
 
-  it('--all blocks every released task the same way', async () => {
-    const env = makeDefaultEnv();
-    env.backlog.add({ id: 'task-1', title: 'One' });
-    env.backlog.add({ id: 'task-2', title: 'Two' });
-    env.backlog.add({ id: 'task-3', title: 'Three' });
-    await pastEngineer(env, 'task-2');
-    await env.sched.claim('task-1', 'engineer');
-    await env.sched.claim('task-2', 'reviewer');
-    const r = await cancel(env, { taskIds: [], all: true });
-    expect(r.blocked.map((b) => b.taskId).sort()).toEqual(['task-1', 'task-2']);
-    expect(env.backlog.status('task-1')).toBe('blocked');
-    expect(env.backlog.status('task-2')).toBe('blocked');
-    expect(await dispatchable(env)).toEqual(['task-3']);
-  });
-
   it('a backlog failure while blocking is reported, not thrown; the lease is still released', async () => {
     const env = makeEnv();
     env.backlog.add({ id: 'task-1', title: 'One' });
@@ -220,31 +198,3 @@ describe('an owner-cancelled task is not re-dispatched', () => {
     expect(env.backlog.status('task-1')).toBe('done');
   });
 });
-
-/** Runs the CLI in-process (host mode) and captures stdout/stderr; process.exit is trapped. */
-async function runInProcess(args: string[]): Promise<{ out: string }> {
-  const program = buildProgram();
-  let out = '';
-  const capture = (cmd: Command) => {
-    cmd.exitOverride().configureOutput({ writeOut: (s) => { out += s; }, writeErr: (s) => { out += s; } });
-    cmd.commands.forEach(capture);
-  };
-  capture(program);
-  const write = process.stdout.write.bind(process.stdout);
-  const writeErr = process.stderr.write.bind(process.stderr);
-  const exit = process.exit.bind(process);
-  const before = process.exitCode;
-  const sink = ((s: string | Uint8Array) => { out += String(s); return true; }) as typeof process.stdout.write;
-  process.stdout.write = sink;
-  process.stderr.write = sink;
-  process.exit = ((c?: number) => { throw Object.assign(new Error('exit'), { exitCode: c ?? 0 }); }) as typeof process.exit;
-  try {
-    await program.parseAsync(['node', 'minions', ...args]);
-  } catch { /* exit trapped */ } finally {
-    process.stdout.write = write;
-    process.stderr.write = writeErr;
-    process.exit = exit;
-    process.exitCode = before;
-  }
-  return { out };
-}

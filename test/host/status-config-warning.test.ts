@@ -2,28 +2,16 @@
 // last start, so it warns (stderr) when the project config fails the strict loader that doctor and settings use.
 // Temp MINIONS_HOME; no Docker, no runtime.
 import { readFileSync, writeFileSync } from 'node:fs';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { loadEffectiveConfig, loadProjectJson, projectConfigPath } = await import('../../src/host/project.js');
 const { invalidConfigWarning } = await import('../../src/host/delegate.js');
-const { initFromTemplate, withHome } = await import('./fixtures.js');
+const { initFromTemplate, homeEachTest } = await import('./fixtures.js');
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 describe('status: invalid project config warning', () => {
   it('is null for a valid config, and names the unknown key the strict loader rejects', async () => {

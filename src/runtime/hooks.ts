@@ -8,11 +8,12 @@ import { hangGuarded } from './hook-guard.js';
 import { redact } from '../core/output.js';
 import type { BuiltinLeaseRole, DrainNoticeVia, LeaseRole, RuntimeDb } from './db.js';
 import { TELEGRAM_TOOL_PREFIXES } from './coordinator.js';
+import { markReady, markTurnEnd, markTurnStart } from './coordinator-ready.js';
 import { runtimePaths } from './paths.js';
 import { noteTranscript } from './context-reset.js';
-import { reholdExpired } from './digest.js';
 import { ack, pending } from './outbox.js';
 import { trackCoordinatorUsage } from './coordinator-usage.js';
+import { answersPrompt, recordReadBlockPrompt, relativeReadAfterCd, relativeReadHint } from './read-block.js';
 import type { DispatchHold } from './dispatch-state.js';
 import { hookScope } from './session-scope.js';
 import { sessionStopGuard } from './session-stop.js';
@@ -91,12 +92,11 @@ export const PROMPT_NOTICES_MAX = 20;
 
 /**
  * UserPromptSubmit hook of the terminal session without Telegram (`minions hook prompt`): shows the due outbox items
- * (the `notify pending` list, after the digest hold-back) to the owner and to claude, then acks them as delivered
+ * (the `notify pending` list) to the owner and to claude, then acks them as delivered
  * via `terminal`. Nothing due: no output.
  */
 export async function promptNoticesHook(load: NoticesLoader, now: () => Date = () => new Date()): Promise<HookOutput> {
-  const { db, config } = await load();
-  try { reholdExpired(db, config, now()); } catch { /* listing never fails on the hold-back */ }
+  const { db } = await load();
   const items = pending(db, { limit: PROMPT_NOTICES_MAX }, now);
   if (!items.length) return { reason: 'allow: no due notifications' };
   const text = `minions notifications (${items.length}):\n${items.map((i) => `- [${i.kind}${i.taskId ? ` ${i.taskId}` : ''}] ${i.text}`).join('\n')}`;
@@ -329,7 +329,7 @@ export function coordinatorOnlyWorkCommand(command: string): string | null {
  */
 export const MINIONS_COMMANDS: readonly string[] = [
   'auth', 'backlog', 'channel', 'config', 'control', 'coordinator', 'defaults', 'doctor', 'down', 'export', 'help', 'hook',
-  'import', 'init', 'mode', 'notify', 'pause', 'pull', 'resume', 'runtime', 'secrets', 'settings', 'setup', 'start',
+  'import', 'init', 'mode', 'notify', 'pause', 'resume', 'runtime', 'secrets', 'settings', 'setup', 'start',
   'status', 'stop', 'sync', 'telegram', 'tools', 'uninstall', 'upgrade', 'work', 'workspace',
 ];
 
@@ -497,6 +497,35 @@ export function preSshHook(input: unknown, hosts: readonly string[]): HookOutput
   return deny(`This SSH call would run inside the sandbox, where it fails with "Operation not permitted". The owner allows ${host} outside the sandbox only in exact forms: ${problem}. `
     + `For example: \`ssh ${host} 'nvidia-smi 2>&1 | head -20'\`. Rewrite the call and run it again.`);
 }
+
+// ---------------------------------------------------------------- the read block (PreToolUse and PermissionRequest, Bash)
+
+const bashCommand = (input: unknown): string | null =>
+  (isObj(input) && isObj(input.tool_input) && typeof input.tool_input.command === 'string' ? input.tool_input.command : null);
+
+/** Sandboxed headless sessions and workers: a relative path read after `cd` is denied with a hint instead of refused without one (read-block.ts). */
+export function preReadHook(input: unknown): HookOutput {
+  const command = bashCommand(input);
+  if (command === null) return deny('minions pre-read hook got no Bash command; refusing the call.');
+  const hit = relativeReadAfterCd(command);
+  return hit ? deny(relativeReadHint(hit)) : { reason: 'allow: no relative read after a directory change' };
+}
+
+/** The sandboxed terminal session is about to ask about a Bash call: answers Yes when the sandbox is the boundary, and counts it. Never denies. */
+export async function permissionRequestHook(input: unknown, load: PermissionRequestLoader): Promise<HookOutput> {
+  const command = bashCommand(input);
+  if (command === null || (input as { tool_name?: unknown }).tool_name !== 'Bash') return { reason: 'prompt: not a Bash call' };
+  const { db, sandbox } = await load();
+  const answered = answersPrompt(command, sandbox);
+  recordReadBlockPrompt(db, answered);
+  if (!answered) return { reason: `prompt: left waiting: ${command.slice(0, 500)}` };
+  return {
+    stdout: JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }),
+    reason: `allow: the prompt is answered, the command stays in the sandbox: ${command.slice(0, 500)}`,
+  };
+}
+/** `sandbox`: the hook's `--sandbox` value (permissionRequestHookCommand). */
+export type PermissionRequestLoader = () => Promise<{ db: RuntimeDb; sandbox?: string }>;
 
 // ---------------------------------------------------------------- pre-file (PreToolUse, file tools)
 
@@ -912,7 +941,7 @@ async function readStdin(timeoutMs = 5000): Promise<string> {
   });
 }
 
-export type HookKind = 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'drain' | 'prompt';
+export type HookKind = 'session-start' | 'turn-start' | 'turn-end' | 'stop' | 'pre-agent' | 'pre-telegram' | 'pre-bash' | 'pre-file' | 'pre-ssh' | 'pre-read' | 'permission-request' | 'drain' | 'prompt';
 
 /** Set by the dispatcher in a headless worker's environment (docs/design/autonomy.md Decision 1). */
 export const WORKER_LEASE_ENV = 'MINIONS_WORKER_LEASE';
@@ -931,10 +960,10 @@ export function asWorkerInput(input: unknown, env: NodeJS.ProcessEnv = process.e
 }
 
 /** Hooks that allow on unreadable input or an internal error (the others fail closed). */
-const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt';
+const failsOpen = (kind: HookKind) => kind === 'stop' || kind === 'drain' || kind === 'pre-ssh' || kind === 'prompt' || kind === 'session-start' || kind === 'turn-start' || kind === 'turn-end' || kind === 'permission-request';
 
 /** Entry point for `minions hook stop|pre-agent|pre-telegram|drain`: reads stdin, prints the decision, never throws, exits 0. */
-export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader, stdinText?: string): Promise<HookOutput> {
+export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | SshLoader | NoticesLoader | PermissionRequestLoader, stdinText?: string): Promise<HookOutput> {
   let out: HookOutput;
   try {
     const text = stdinText ?? (await readStdin());
@@ -945,7 +974,11 @@ export async function runHook(kind: HookKind, load: HookLoader | DrainLoader | S
       out = failsOpen(kind) ? { reason: `allow: unreadable hook input (${parseError})` } : deny(`minions could not parse the hook input (${parseError}).`);
     } else {
       if (kind !== 'stop') input = asWorkerInput(input);
-      out = kind === 'prompt' ? await promptNoticesHook(load as NoticesLoader) : kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
+      out = kind === 'session-start' ? { reason: `allow: ${await markReady(runtimePaths()) ? 'coordinator ready' : 'not a coordinator launch'}` }
+        : kind === 'turn-start' ? { reason: `allow: ${await markTurnStart(runtimePaths()) ? 'turn started' : 'not a coordinator launch'}` }
+        : kind === 'turn-end' ? { reason: `allow: ${await markTurnEnd(runtimePaths()) ? 'turn ended' : 'no turn of this launch'}` }
+        : kind === 'prompt' ? await promptNoticesHook(load as NoticesLoader) : kind === 'drain' ? await drainHook(input, load as DrainLoader) : kind === 'pre-telegram' ? preTelegramHook(input) : kind === 'pre-bash' ? preBashHook(input) : kind === 'pre-file' ? preFileHook(input)
+        : kind === 'pre-read' ? preReadHook(input) : kind === 'permission-request' ? await permissionRequestHook(input, load as PermissionRequestLoader)
         : kind === 'pre-ssh' ? preSshHook(input, (await (load as SshLoader)()).sshHosts)
         : kind === 'stop' ? await stopHook(input, load as HookLoader) : preAgentHook(input);
     }

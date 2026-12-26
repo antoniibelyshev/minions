@@ -10,17 +10,23 @@ import { readJson } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
 import { scrubCredentials } from '../core/redact.js';
 import { containerPaths } from '../core/paths.js';
-import { TASK_STATUSES } from './backlogmd.js';
+import { normalizeId, TASK_STATUSES } from './backlogmd.js';
 import { JOB_LABEL, parseJobSpec } from './job-spec.js';
 import { MemoryIdempotencyStore, openBacklog } from './factory.js';
 import { assertIntakeOpen } from './intake.js';
 import type { BacklogAdapter, IdempotencyStore, Provenance, ScopeFilter, Task, TaskStatus } from './types.js';
 import { withControl } from '../runtime/control.js';
 import { runtimePaths } from '../runtime/paths.js';
+import { runtimeProjectFacts } from '../runtime/change-requests.js';
+import { maturityReport } from '../runtime/maturity.js';
+import { teamRecord } from '../runtime/team-base.js';
+import { BRANCH_PREFIX, workspaceLayout } from '../runtime/worktree.js';
 import { openDb, type RuntimeDb } from '../runtime/db.js';
 import { formatMinutes, IDLE_REASONS, idleSummary, type IdleSummary } from '../runtime/idle.js';
 import { outcomeAggregate, outcomeLine, type OutcomeAggregate } from '../runtime/outcomes.js';
+import { readFleet, type FleetSnapshot } from '../runtime/fleet.js';
 import { answerCompute, blockContext, recordBlocked } from '../runtime/goal-blocks.js';
+import { humanReview, reviewStatus, routineSettings, type ReviewStatus } from '../runtime/routine.js';
 import { adoptGoal, markAdoptedExported, proposeGoal } from '../runtime/goal-intake.js';
 import {
   BLOCK_REASONS, COMPUTE_CHOICES, GOAL_STATUSES, goalsView, readAdoptedGoals, readGoalsState, readGoalsText, runtimeGoalsPath, withGoalsLock, writeGoalsState,
@@ -87,6 +93,7 @@ function oneOf<T extends string>(name: string, v: string | undefined, allowed: r
 }
 
 const collect = (v: string, prev: string[] = []) => [...prev, v];
+const REGRESSION_HELP = 'the landed task (done or merging) that caused the bug this task fixes; adds label regression';
 const OWNER_APPROVED_HELP = 'no-op, accepted for compatibility (there are no auto-promotion caps any more)';
 
 /**
@@ -100,6 +107,19 @@ export function checkWorkflowName(cfg: MinionsConfig, name: string): string {
       'Use a workflow configured under "workflows" in the project config; the owner adds new ones on the host.');
   }
   return name;
+}
+
+/** Label added with --regression-of, for listings. */
+export const REGRESSION_LABEL = 'regression';
+
+/** --regression-of: the cause's normalized id. It must exist, have landed (or be landing) and not be the task itself. */
+async function checkRegressionOf(backlog: BacklogAdapter, cause: string, self?: string): Promise<string> {
+  if (self !== undefined && normalizeId(cause) === normalizeId(self)) throw new MinionsError('PRECONDITION', `Task ${normalizeId(self)} cannot be a regression of itself.`);
+  const t = await backlog.getTask(cause);
+  if (t.status !== 'done' && t.status !== 'merging') {
+    throw new MinionsError('PRECONDITION', `Task ${t.id} is ${t.status}: --regression-of names a task that is done or merging.`);
+  }
+  return t.id;
 }
 
 async function readStdin(): Promise<string> {
@@ -143,6 +163,7 @@ function detail(t: Task): string {
     `labels: ${t.labels.join(', ') || '-'}  deps: ${t.dependencies.join(', ') || '-'}  parent: ${t.parent ?? '-'}`,
     `branch: ${t.branch ?? '-'}  provenance: ${t.provenance}  workflow: ${t.workflow ?? 'default'}`, `version: ${t.version}`];
   if (t.job !== undefined) out.push(t.job ? `job: ${t.job.command} (ref ${t.job.ref}, ${t.job.wallMinutes} min${t.job.exclusive ? ', exclusive' : ''})` : 'job: (invalid spec in the meta block)');
+  if (t.regressionOf) out.push(`regression of: ${t.regressionOf}`);
   if (t.description) out.push('', t.description);
   if (t.acceptanceCriteria.length) out.push('', ...t.acceptanceCriteria.map((a, i) => `[${a.done ? 'x' : ' '}] #${i + 1} ${a.text}`));
   if (t.notes) out.push('', 'notes:', t.notes);
@@ -176,15 +197,21 @@ function retroIdle(v: GoalsView): Omit<IdleSummary, 'current'> | null {
 }
 
 /** Task outcome aggregates since the last retrospective (Decision 19); null without the runtime DB. */
-function retroOutcomes(v: GoalsView): OutcomeAggregate | null {
+function retroOutcomes(v: GoalsView, tasks: Task[] | null): OutcomeAggregate | null {
   let db: ReturnType<typeof openDb> | null = null;
   try {
     db = openDb(runtimePaths().db);
-    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString());
+    return outcomeAggregate(db, v.retro?.last?.at ?? new Date(0).toISOString(), tasks);
   } catch { return null; } finally { db?.close(); }
 }
 
-type GoalsListView = Omit<GoalsView, 'retro'> & { retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
+/** The weekly review (Decision 29) with the outcomes since the last one; null without the runtime DB. */
+async function reviewView(tasks: Task[] | null): Promise<ReviewStatus | null> {
+  const s = routineSettings(await loadRuntimeConfig());
+  try { return reviewStatus(requireGoalsDb(), s, readGoalsState(runtimePaths().state).review, new Date(), tasks); } catch { return null; }
+}
+
+type GoalsListView = Omit<GoalsView, 'retro'> & { fleet?: FleetSnapshot | null; review?: ReviewStatus | null; retro: (NonNullable<GoalsView['retro']> & { outcomes?: OutcomeAggregate | null }) | null; idle?: Omit<IdleSummary, 'current'> | null };
 
 export function humanGoalsList(v: GoalsListView): string {
   if (!v.present) return 'No goals file (the owner writes goals.md next to the project config; `minions start` copies it in).';
@@ -198,6 +225,8 @@ export function humanGoalsList(v: GoalsListView): string {
   if (idle.length) out.push(`idle with open goals since the last retrospective: ${idle.join(', ')}`);
   const outcomes = v.retro?.outcomes ? outcomeLine(v.retro.outcomes) : null;
   if (outcomes) out.push(`task outcomes since the last retrospective: ${outcomes}`);
+  const review = v.review ? humanReview(v.review) : null;
+  if (review) out.push(review);
   return out.join('\n') || '(no goals)';
 }
 
@@ -206,7 +235,7 @@ export function humanGoalsList(v: GoalsListView): string {
 /** Fields `--compact` keeps for `backlog list|ready` (coordinator reads without full descriptions). */
 export const COMPACT_FIELDS = ['id', 'title', 'status', 'priority', 'dependencies'] as const;
 export const TASK_FIELDS: readonly (keyof Task)[] = ['id', 'locator', 'title', 'description', 'acceptanceCriteria', 'status', 'priority',
-  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow', 'job'];
+  'dependencies', 'parent', 'externalLinks', 'labels', 'authorized', 'branch', 'commits', 'provenance', 'version', 'milestone', 'workflow', 'job', 'regressionOf'];
 
 /** Resolves `--fields a,b` / `--compact` into a field list (undefined = full tasks). Unknown fields are an error. */
 export function selectFields(o: { fields?: string; compact?: boolean }): (keyof Task)[] | undefined {
@@ -230,7 +259,7 @@ export function projectTasks(tasks: Task[], fields?: readonly (keyof Task)[]): P
 
 /** Registers backlog commands on the root program. */
 export function register(program: Command): void {
-  const bl = program.command('backlog').description('Query and edit the task backlog (container only)');
+  const bl = program.command('backlog').description('Query and edit the task backlog (runtime only)');
 
   const FIELDS_HELP = `JSON output keeps only these task fields (comma-separated; e.g. ${COMPACT_FIELDS.join(',')})`;
   const COMPACT_HELP = `same as --fields ${COMPACT_FIELDS.join(',')}`;
@@ -281,10 +310,11 @@ export function register(program: Command): void {
     .option('--provenance <p>', PROVENANCES.join(' | '))
     .option('--workflow <name>', 'named workflow from config (default: the default workflow)')
     .option('--job <json>', 'make it a job task: a command the runtime runs detached (no worker), e.g. \'{"command":"npm run bench","ref":"base","wallMinutes":120,"exclusive":true}\'; adds label job; queue it with `minions work job start <id>`')
+    .option('--regression-of <taskId>', REGRESSION_HELP)
     .option('--owner-approved', OWNER_APPROVED_HELP)
     .requiredOption('--key <idempotencyKey>', 'idempotency key; repeating it returns the existing task')
     .action(action(async (o: { title: string; description?: string; descriptionFile?: string; ac?: string[]; priority?: string;
-      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; job?: string; key: string }, cmd: Command) => {
+      dep?: string[]; parent?: string; label?: string[]; status?: string; provenance?: string; workflow?: string; job?: string; regressionOf?: string; key: string }, cmd: Command) => {
       requireMode('runtime');
       const job = o.job !== undefined ? parseJobSpec(o.job) : undefined;
       if (job && o.workflow !== undefined) throw new MinionsError('PRECONDITION', 'A job task has no workflow: use --job or --workflow, not both.');
@@ -294,14 +324,16 @@ export function register(program: Command): void {
       const input = {
         title: scrub.text(o.title), description: description === undefined ? undefined : scrub.text(description),
         acceptanceCriteria: o.ac?.map(scrub.text), dependencies: o.dep, parent: o.parent,
-        labels: job ? [...new Set([...(o.label ?? []), JOB_LABEL])] : o.label,
+        labels: job || o.regressionOf !== undefined
+          ? [...new Set([...(o.label ?? []), ...(job ? [JOB_LABEL] : []), ...(o.regressionOf !== undefined ? [REGRESSION_LABEL] : [])])] : o.label,
         priority: oneOf('priority', o.priority, PRIORITIES), status: oneOf<TaskStatus>('status', o.status, TASK_STATUSES),
         provenance: oneOf('provenance', o.provenance, PROVENANCES), idempotencyKey: o.key,
       };
       assertIntakeOpen(input, await intakePaused());
       const { cfg, backlog } = await open();
       const workflow = o.workflow !== undefined ? { workflow: checkWorkflowName(cfg, o.workflow) } : {};
-      const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}) });
+      const regression = o.regressionOf !== undefined ? { regressionOf: await checkRegressionOf(backlog, o.regressionOf) } : {};
+      const r = await backlog.createTask({ ...input, ...workflow, ...(job ? { job } : {}), ...regression });
       emit({ ...r, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `${d.created ? 'Created' : 'Exists'} ${d.task.id}: ${d.task.title}` });
     }));
 
@@ -314,9 +346,10 @@ export function register(program: Command): void {
     .option('--description-file <file>', 'replace the description from a file ("-" = stdin)')
     .option('--branch <branch>', 'record the task branch')
     .option('--workflow <name>', 'assign a named workflow from config (only between stages)')
+    .option('--regression-of <taskId>', REGRESSION_HELP)
     .option('--owner-approved', OWNER_APPROVED_HELP)
     .action(action(async (id: string, o: { expectedVersion: string; status?: string; title?: string; priority?: string;
-      label?: string[]; descriptionFile?: string; branch?: string; workflow?: string }, cmd: Command) => {
+      label?: string[]; descriptionFile?: string; branch?: string; workflow?: string; regressionOf?: string }, cmd: Command) => {
       requireMode('runtime');
       const patch: Parameters<BacklogAdapter['updateTask']>[2] = {};
       const scrub = secretScrub();
@@ -337,6 +370,10 @@ export function register(program: Command): void {
           throw new MinionsError('CONFLICT', `Task ${task.id} has an active stage; change its workflow between stages.`, 'Wait for the running stage to be recorded or released.');
         }
       }
+      if (o.regressionOf !== undefined) {
+        patch.regressionOf = await checkRegressionOf(backlog, o.regressionOf, id);
+        patch.labels = [...new Set([...(patch.labels ?? (await backlog.getTask(id)).labels), REGRESSION_LABEL])];
+      }
       const t = await backlog.updateTask(id, o.expectedVersion, patch);
       emit({ ...t, ...redactedFlag(scrub) }, { json: globalOpts(cmd).json, human: (d) => `Updated ${d.id} (version ${d.version.slice(0, 12)})` });
     }));
@@ -356,8 +393,9 @@ export function register(program: Command): void {
   const goals = bl.command('goals').description('The owner\'s standing goals (goals.md next to the project config, copied in by the host) with your marks, and whether a retrospective is due')
     .action(action(async (_opts: unknown, cmd: Command) => {
       requireMode('runtime');
-      const g = await loadGoals();
-      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g) } : null, idle: g.present ? retroIdle(g) : null };
+      const tasks = await (await open()).backlog.listTasks().catch(() => null); // unreadable: loadGoals reports it when it needs the backlog
+      const g = await loadGoals(tasks);
+      const v: GoalsListView = { ...g, retro: g.retro ? { ...g.retro, outcomes: retroOutcomes(g, tasks) } : null, idle: g.present ? retroIdle(g) : null, review: await reviewView(tasks), fleet: readFleet(runtimePaths().configJson) };
       emit(v, { json: globalOpts(cmd).json, human: humanGoalsList });
     }));
   goals.command('set <id> <status>').description(`Mark a goal ${GOAL_STATUSES.join(' | ')} (the owner's own Status line wins once they change it)`)
@@ -377,26 +415,42 @@ export function register(program: Command): void {
       emit({ id, status: st, fileStatus: g.fileStatus }, { json: globalOpts(cmd).json, human: () => `Goal ${id}: ${st}${st !== g.fileStatus ? ` (the goals file says ${g.fileStatus}; tell the owner)` : ''}` });
       });
     }));
-  goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip) or `retro` (a retrospective ran)')
-    .requiredOption('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other')
+  goals.command('record <what> [goalId]').description('Record `idle` (nothing worthwhile left for the open goals that are not blocked: no planning wake for them until the goals change), `blocked <goalId>` (a worthwhile next step exists but cannot start: --reason compute|owner|other; compute asks the owner Run now / Schedule overnight / Skip), `retro` (a retrospective ran) or `review` (the weekly review ran)')
+    .option('--reason <text>', 'idle: why nothing is left; retro: a one-line summary; blocked: compute | owner | other (required for these); review: an optional summary')
+    .option('--finding <path>', 'review: the finding file the review filed (repository path)')
     .option('--detail <text>', 'blocked: what the step is and why it cannot start')
     .option('--job <json>', 'blocked compute: the job spec {command, ref: base|task:<id>, wallMinutes, exclusive, resultFile?, restartable?}')
     .option('--job-title <text>', 'blocked compute: the job in a few words (shown to the owner)')
     .option('--question <key>', 'blocked owner: the outbox key of the question you asked (the block lapses once it is answered)')
-    .action(action(async (what: string, goalId: string | undefined, o: { reason: string; detail?: string; job?: string; jobTitle?: string; question?: string }, cmd: Command) => {
+    .action(action(async (what: string, goalId: string | undefined, o: { reason?: string; finding?: string; detail?: string; job?: string; jobTitle?: string; question?: string }, cmd: Command) => {
       requireMode('runtime');
-      const kind = oneOf('record', what, ['idle', 'retro', 'blocked'] as const)!;
+      const kind = oneOf('record', what, ['idle', 'retro', 'blocked', 'review'] as const)!;
+      if (kind !== 'review' && o.finding !== undefined) throw new MinionsError('PRECONDITION', '--finding is only used with `record review`.');
+      if (kind !== 'review' && o.reason === undefined) throw new MinionsError('PRECONDITION', `\`record ${kind}\` needs --reason <text>.`);
+      const given = o.reason ?? '';
       if (kind === 'blocked') {
         if (!goalId) throw new MinionsError('PRECONDITION', 'Name the goal: `minions backlog goals record blocked <goalId> --reason compute|owner|other --detail <text>`.');
-        const reason = oneOf<BlockReason>('reason', o.reason, BLOCK_REASONS)!;
+        const reason = oneOf<BlockReason>('reason', given, BLOCK_REASONS)!;
         if (!o.detail?.trim()) throw new MinionsError('PRECONDITION', 'A block needs --detail: the next step and why it cannot start.');
         const paths = runtimePaths();
         const r = await recordBlocked({ db: requireGoalsDb(), cfg: await loadRuntimeConfig(), state: paths.state, text: readGoalsText(runtimeGoalsPath(paths.configJson)) },
           { goalId, reason, detail: o.detail, job: o.job, jobTitle: o.jobTitle, question: o.question, session: process.env.MINIONS_SESSION?.trim() || null });
-        emit(r, { json: globalOpts(cmd).json, human: (d) => `Recorded: goal ${d.goalId} blocked (${d.reason}).${d.skipped ? ' The owner already skipped this job for the goal as it is: find another step, or record the goal exhausted.' : d.poll ? (d.poll.created ? ` Asked the owner (${d.poll.key}${d.poll.heldUntil ? `, held for the digest at ${d.poll.heldUntil}` : ''}).` : ` The owner was already asked (${d.poll.key}).`) : ''}` });
+        emit(r, { json: globalOpts(cmd).json, human: (d) => `Recorded: goal ${d.goalId} blocked (${d.reason}).${d.skipped ? ' The owner already skipped this job for the goal as it is: find another step, or record the goal exhausted.' : d.poll ? (d.poll.created ? ` Asked the owner (${d.poll.key}).` : ` The owner was already asked (${d.poll.key}).`) : ''}` });
         return;
       }
       if (goalId) throw new MinionsError('PRECONDITION', `\`record ${kind}\` takes no goal id.`);
+      if (kind === 'review') {
+        await withGoalsLock(runtimePaths().state, async () => {
+          const state = readGoalsState(runtimePaths().state);
+          const now = new Date();
+          const { landedSince } = reviewStatus(requireGoalsDb(), routineSettings(await loadRuntimeConfig()), state.review, now);
+          state.review = { at: now.toISOString(), landed: landedSince, finding: o.finding?.trim().slice(0, 500) || null };
+          state.log.push({ at: state.review.at, what: 'record review', reason: given.slice(0, 500) });
+          await writeGoalsState(runtimePaths().state, state);
+          emit({ recorded: kind, ...state.review }, { json: globalOpts(cmd).json, human: (d) => `Recorded the review (${d.landed} task(s) landed since the one before).` });
+        });
+        return;
+      }
       const { backlog } = await open();
       const tasks = kind === 'retro' ? await backlog.listTasks() : null;
       // Under the goals lock: an adoption meanwhile changes the hash, so `idle` never covers a goal it did not see.
@@ -404,7 +458,7 @@ export function register(program: Command): void {
       const v = await loadGoals(tasks);
       const state = readGoalsState(runtimePaths().state);
       const at = new Date().toISOString();
-      const reason = o.reason.slice(0, 500);
+      const reason = given.slice(0, 500);
       const blocked = v.blocked.map((b) => b.goalId);
       if (kind === 'idle') {
         if (!v.hash) throw new MinionsError('PRECONDITION', 'There is no goals file: nothing to plan for.', 'The owner adds goals.md next to the project config and runs `minions start`.');
@@ -468,6 +522,18 @@ export function register(program: Command): void {
       }
       const adopted = readAdoptedGoals(state);
       emit({ adopted }, { json: globalOpts(cmd).json, human: () => adopted.map((a) => `${a.id.padEnd(24)} ${a.exportedAt ? `exported ${a.exportedAt}` : 'not exported'} ${a.title}${a.replaces ? ` (replaces ${a.replaces})` : ''}`).join('\n') || '(no adopted goals)' });
+    }));
+
+  bl.command('maturity').description('Test maturity per component (src/<dir>, src root, packages/<name>): the landed tasks that touched it in the window, and active or stable (config testing.maturity)')
+    .action(action(async (_opts: unknown, cmd: Command) => {
+      requireMode('runtime');
+      const { cfg, backlog } = await open();
+      const report = await maturityReport(workspaceLayout().repo, cfg, new Date(), runtimeProjectFacts().checkout ? teamRecord(requireGoalsDb()) : null);
+      // Branch -> task id from the backlog; a branch no task records keeps its name.
+      const ids = new Map((await backlog.listTasks()).map((t) => [t.branch, t.id]));
+      const components = report.components.map((c) => ({ ...c, tasks: c.tasks.map((b) => ids.get(BRANCH_PREFIX + b) ?? b) }));
+      emit({ ...report, components }, { json: globalOpts(cmd).json, human: (d: typeof report) =>
+        d.components.map((c) => `${c.name.padEnd(28)} ${c.class.padEnd(7)} ${c.source.padEnd(7)} ${c.tasks.length} task(s) in ${d.windowDays} days`).join('\n') || '(no components)' });
     }));
 
   bl.command('export').description('Export all tasks as JSON')

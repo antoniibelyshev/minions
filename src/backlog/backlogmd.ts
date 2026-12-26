@@ -201,6 +201,7 @@ export function toTask(raw: RawTask, opts: { startReady?: boolean; notes?: boole
     milestone: raw.milestone ?? null,
     ...(typeof meta.workflow === 'string' && meta.workflow ? { workflow: meta.workflow } : {}),
     ...(meta.job !== undefined ? { job: jobSpecOf(meta.job) } : {}),
+    ...(typeof meta.regressionOf === 'string' && meta.regressionOf ? { regressionOf: normalizeId(meta.regressionOf) } : {}),
     ...(opts.notes ? { notes: boundNotes(raw.implementationNotes) } : {}),
   };
 }
@@ -396,6 +397,7 @@ export class BacklogMdAdapter implements BacklogAdapter {
     if (input.externalLinks?.length) meta.externalLinks = [...input.externalLinks];
     if (input.workflow) meta.workflow = input.workflow;
     if (input.job) meta.job = input.job;
+    if (input.regressionOf) meta.regressionOf = input.regressionOf;
     const args = ['task', 'create', `--description=${composeDescription(scrub(input.description ?? ''), meta)}`];
     for (const ac of input.acceptanceCriteria ?? []) args.push(`--ac=${scrub(ac)}`);
     if (input.priority) args.push(`--priority=${input.priority}`);
@@ -445,11 +447,13 @@ export class BacklogMdAdapter implements BacklogAdapter {
     const descChanged = patch.description !== undefined && patch.description.trim() !== cur.description;
     const branchChanged = 'branch' in patch && patch.branch !== undefined && patch.branch !== cur.branch;
     const workflowChanged = patch.workflow !== undefined && (patch.workflow ?? undefined) !== cur.workflow;
-    if (descChanged || branchChanged || workflowChanged) {
+    const regressionChanged = patch.regressionOf !== undefined && patch.regressionOf !== cur.regressionOf;
+    if (descChanged || branchChanged || workflowChanged || regressionChanged) {
       const parsed = parseDescription(raw.description);
       const meta: MinionsMeta = { provenance: cur.provenance, ...parsed.meta };
       if (branchChanged) meta.branch = patch.branch ?? null;
       if (workflowChanged) { if (patch.workflow) meta.workflow = patch.workflow; else delete meta.workflow; }
+      if (regressionChanged) meta.regressionOf = patch.regressionOf;
       const desc = descChanged ? composeDescription(patch.description!, meta) : replaceMeta(raw.description ?? '', meta);
       args.push(`--description=${desc}`);
     }

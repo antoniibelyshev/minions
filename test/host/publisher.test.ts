@@ -1,11 +1,14 @@
 // The host publisher's decisions (docs/design/autonomy.md Decision 17), with a fake bot, fake per-project operations and
 // an in-memory state: who may press, what a press is bound to, and what the owner is told. The git side
 // (planPublish / publishCommit) is test/host/publish-git.test.ts.
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import type { ChangeRequestView } from '../../src/runtime/change-requests.js';
 import type { PublishMode, PublishPlan, PublishResult } from '../../src/host/publish.js';
 import {
-  callbackData, parseCallback, promptText, PROJECT_PASSES, publishPass, PublisherCore, runProjectPasses, type ProjectPass, type PublisherOps, type PublisherProject, type PublisherState, type StateStore,
+  applyFromTerminal, callbackData, fileStateStore, parseCallback, promptText, PROJECT_PASSES, publishPass, PublisherCore, runProjectPasses, type ProjectPass, type PublisherOps, type PublisherProject, type PublisherState, type StateStore,
 } from '../../src/host/publisher.js';
 import type { TelegramUpdate } from '../../packages/telegram-channel/src/index.js';
 
@@ -45,7 +48,8 @@ function harness(o: { requests?: ChangeRequestView[] | null; plan?: (sha: string
     publish: async (_p, pl, mode): Promise<PublishResult> => {
       published.push({ sha: pl.sha, mode });
       return { mode, base: 'main', sha: pl.sha, ref: mode === 'direct' ? 'refs/heads/main' : `refs/heads/minions/publish-${pl.sha.slice(0, 12)}`, prUrl: mode === 'direct' ? null : 'https://github.com/o/shop/pull/9',
-        checkout: mode === 'direct' ? { action: 'fast-forward', reason: 'ok', base: 'main', from: null, to: pl.sha, applied: true } : null };
+        checkout: mode === 'direct' ? { action: 'fast-forward', reason: 'ok', base: 'main', from: null, to: pl.sha, applied: true } : null,
+        ...(mode === 'direct' ? {} : { note: 'still open and not updated: https://github.com/o/shop/pull/8' }) };
     },
   };
   const bot = {
@@ -56,7 +60,7 @@ function harness(o: { requests?: ChangeRequestView[] | null; plan?: (sha: string
   let n = 0;
   const core = new PublisherCore({ bot, ownerId: OWNER, ops, state, nonce: () => (++n).toString(16).padStart(24, '0') });
   return {
-    core, sent, edits, answers, marks, published, prepared,
+    core, bot, sent, edits, answers, marks, published, prepared,
     state: () => st,
     setRequests: (r: ChangeRequestView[] | null) => { requests = r; },
   };
@@ -158,7 +162,8 @@ describe('publisher: who may press, and what a press publishes', () => {
     mode = 'direct';
     await h.core.handleUpdate(press(callbackData('pub', nonce)));
     expect(h.published).toEqual([{ sha: SHA, mode: 'pull-request' }]);
-    expect(h.marks.at(-1)![2]).toMatch(/pull request https:\/\/github.com\/o\/shop\/pull\/9/);
+    expect(h.marks.at(-1)![2]).toMatch(/pull request https:\/\/github.com\/o\/shop\/pull\/9; still open and not updated/);
+    expect(h.edits.at(-1)!.text).toMatch(/pull\/9; still open and not updated: .*pull\/8/);
   });
 
   it('a second press while publishing does nothing; "Not now" rejects the request', async () => {
@@ -196,6 +201,137 @@ describe('publisher: who may press, and what a press publishes', () => {
     await h.core.handleUpdate(press(callbackData('pub', nonce)));
     expect(h.published).toEqual([]);
     expect(h.marks).toEqual([['cr_0000000a', 'rejected', 'the request was superseded or closed before the press']]);
+  });
+});
+
+describe('publisher: upgrade requests (one approval path for both kinds)', () => {
+  const upgrade = (over: Partial<ChangeRequestView> = {}): ChangeRequestView => request({ id: 'cr_0000000u', kind: 'upgrade', payload: {}, reason: 'new minions release', summary: 'upgrade', ...over });
+  const nonceOf = (h: ReturnType<typeof harness>, kind: string) => h.state().prompts.find((p) => (p.kind ?? 'publish') === kind)!.nonce;
+
+  it('asks about an open upgrade request next to a publish request, with the same poll; neither replaces the other', async () => {
+    const h = harness({ requests: [request(), upgrade()] });
+    await h.core.scan();
+    await h.core.scan();
+    expect(h.sent).toHaveLength(2);
+    const up = h.sent.find((s) => s.text.startsWith('Upgrade shop?'))!;
+    expect(up.text).toContain('(upgrade)');
+    expect(up.text).toContain('Coordinator\'s reason: "new minions release"');
+    const n = nonceOf(h, 'upgrade');
+    expect(up.keyboard).toEqual([[{ text: 'Approve', callback_data: callbackData('pub', n) }, { text: 'Not now', callback_data: callbackData('not', n) }]]);
+    expect(h.state().prompts.map((p) => p.kind)).toEqual(['upgrade', 'publish']);
+    expect(h.prepared).toEqual([SHA]); // an upgrade request plans no push
+  });
+
+  it.each([['publish', request()], ['upgrade', upgrade()]] as const)('a %s question whose send failed is asked again on the next pass, exactly once', async (kind, r) => {
+    const h = harness({ requests: [r] });
+    const send = vi.spyOn(h.bot, 'sendMessage').mockRejectedValueOnce(new Error('hub is down'));
+    await h.core.scan();
+    expect(h.state().prompts).toEqual([]);
+    expect(h.core.lastErrors.get(project.projectId)).toBe('hub is down');
+    for (let i = 0; i < 3; i++) await h.core.scan();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(h.sent).toHaveLength(1);
+    expect(h.state().prompts).toMatchObject([{ kind, requestId: r.id, status: 'asked', messageId: 101 }]);
+  });
+
+  it('/publish whose re-ask failed to send leaves the question to the next pass', async () => {
+    const h = harness();
+    await h.core.scan();
+    vi.spyOn(h.bot, 'sendMessage').mockRejectedValueOnce(new Error('hub is down'));
+    await expect(h.core.handleUpdate(message('/publish shop'))).rejects.toThrow('hub is down');
+    await h.core.scan();
+    expect(h.sent).toHaveLength(2);
+    expect(h.state().prompts).toMatchObject([{ requestId: 'cr_0000000a', status: 'asked', messageId: 102 }]);
+  });
+
+  it('approve marks the upgrade request confirmed by the owner and runs nothing else', async () => {
+    const h = harness({ requests: [upgrade()] });
+    await h.core.scan();
+    await h.core.handleUpdate(press(callbackData('pub', nonceOf(h, 'upgrade'))));
+    expect(h.marks).toEqual([['cr_0000000u', 'confirmed', expect.stringMatching(/^approved by the owner in Telegram/)]]);
+    expect(h.published).toEqual([]);
+    expect(h.prepared).toEqual([]);
+    expect(h.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u approved\. The host service applies it once no worker runs/);
+    expect(h.state().prompts).toEqual([]);
+    expect(h.state().handled).toContain(`${project.projectId}/cr_0000000u`);
+    await h.core.scan(); // confirmed: not asked again
+    expect(h.sent).toHaveLength(1);
+  });
+
+  it('"Not now" rejects it; a request taken or superseded meanwhile loses its buttons and is not marked', async () => {
+    const n = harness({ requests: [upgrade()] });
+    await n.core.scan();
+    await n.core.handleUpdate(press(callbackData('not', nonceOf(n, 'upgrade'))));
+    expect(n.marks).toEqual([['cr_0000000u', 'rejected', 'the owner chose "Not now" in Telegram']]);
+
+    const t = harness({ requests: [upgrade()] });
+    await t.core.scan();
+    const nonce = nonceOf(t, 'upgrade');
+    t.setRequests([upgrade({ status: 'confirmed', detail: 'the host service is applying it' })]);
+    await t.core.handleUpdate(press(callbackData('pub', nonce)));
+    expect(t.marks).toEqual([]);
+    expect(t.edits.at(-1)!.text).toMatch(/superseded, taken or closed before the press/);
+    // The update pass applied it while the question was open: "Not now" must not claim it was cancelled.
+    const late = harness({ requests: [upgrade()] });
+    await late.core.scan();
+    expect(late.sent[0]!.text).toContain('The host service applies it once no worker runs');
+    late.setRequests([]);
+    await late.core.handleUpdate(press(callbackData('not', nonceOf(late, 'upgrade'))));
+    expect(late.marks).toEqual([]);
+    expect(late.edits.at(-1)!.text).toMatch(/taken or closed before the press; nothing changed/);
+    const r = harness({ requests: [upgrade()] });
+    await r.core.scan();
+    r.setRequests([upgrade({ status: 'applied' })]);
+    await r.core.scan();
+    expect(r.edits.at(-1)!.text).toMatch(/upgrade request cr_0000000u was superseded, taken or closed on the host/);
+    expect(r.state().prompts).toEqual([]);
+  });
+
+  it('/publish re-asks only the publish prompt', async () => {
+    const h = harness({ requests: [upgrade()] });
+    await h.core.scan();
+    await h.core.handleUpdate(message('/publish shop'));
+    expect(h.prepared).toEqual([null]);
+    expect(h.state().prompts.map((p) => p.kind)).toEqual(['upgrade', 'publish']);
+  });
+
+  it('a state.json saved before upgrade prompts (no kind) still loads', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'publisher-state-'));
+    vi.stubEnv('MINIONS_HOME', home);
+    try {
+      const old = { nonce: '1'.padStart(24, '0'), projectId: project.projectId, requestId: 'cr_0000000a', base: 'main', sha: SHA, mode: 'direct', commits: 3, tasks: [], summary: null, messageId: 7, askedAt: '2026-11-14T10:00:00Z', status: 'asked' };
+      const { publisherPaths } = await import('../../src/core/paths.js');
+      mkdirSync(publisherPaths().dir, { recursive: true });
+      writeFileSync(publisherPaths().stateJson, JSON.stringify({ version: 1, prompts: [old], handled: ['x/cr_00000001'] }));
+      const st = await fileStateStore.load();
+      expect(st.prompts).toEqual([old]);
+      expect(st.handled).toEqual(['x/cr_00000001']);
+    } finally { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); }
+  });
+
+  it('`settings requests apply <id>` from the terminal: an upgrade request is marked confirmed (dry run: nothing)', async () => {
+    const h = harness({ requests: [upgrade()] });
+    const ops = (h.core as unknown as { o: { ops: PublisherOps } }).o.ops;
+    const pj = { projectId: project.projectId, repoPath: project.repoPath, baseBranch: 'main' } as Parameters<typeof applyFromTerminal>[0];
+    const confirm = async () => { throw new Error('an upgrade approval asks nothing'); };
+    expect(await applyFromTerminal(pj, 'cr_0000000u', { confirm, dryRun: true, ops })).toMatchObject({ kind: 'upgrade', approved: false });
+    expect(h.marks).toEqual([]);
+    expect(await applyFromTerminal(pj, 'cr_0000000u', { confirm, ops })).toMatchObject({ kind: 'upgrade', approved: true });
+    expect(h.marks).toEqual([['cr_0000000u', 'confirmed', expect.stringMatching(/^approved by the owner in the host terminal/)]]);
+    await expect(applyFromTerminal(pj, 'cr_0000000u', { confirm, ops })).rejects.toThrow(/is confirmed, not waiting for an approval/);
+    await expect(applyFromTerminal(pj, 'cr_00000009', { confirm, ops })).rejects.toThrow(/No open request cr_00000009/);
+  });
+
+  it('`settings requests apply <id>` on a publish request keeps the terminal confirmation', async () => {
+    const h = harness();
+    const ops = (h.core as unknown as { o: { ops: PublisherOps } }).o.ops;
+    const pj = { projectId: project.projectId, repoPath: project.repoPath, baseBranch: 'main' } as Parameters<typeof applyFromTerminal>[0];
+    await expect(applyFromTerminal(pj, 'cr_0000000a', { confirm: async () => null, ops })).rejects.toThrow(/needs a confirmation in a terminal/);
+    await expect(applyFromTerminal(pj, 'cr_0000000a', { confirm: async () => false, ops })).rejects.toThrow(/Not confirmed/);
+    expect(h.published).toEqual([]);
+    const r = await applyFromTerminal(pj, 'cr_0000000a', { confirm: async () => true, ops });
+    expect(r).toMatchObject({ kind: 'publish', result: { sha: SHA } });
+    expect(h.marks.map((m) => m[1])).toEqual(['confirmed', 'applied']);
   });
 });
 

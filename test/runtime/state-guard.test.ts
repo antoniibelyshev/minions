@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { buildProgram } from '../../src/program.js';
 import {
-  MINIONS_COMMANDS, PRE_BASH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND, preBashHook, preFileHook, runHook,
+  COORDINATOR_ONLY_WORK_VERBS, MINIONS_COMMANDS, PRE_BASH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND, preBashHook, preFileHook, runHook,
   withoutSubmitBodies, workerMinionsCommand,
 } from '../../src/runtime/hooks.js';
 import { scanShell } from '../../src/runtime/shell-scan.js';
@@ -49,6 +49,7 @@ describe('protectedStatePath', () => {
       expect(protectedStatePath(p, worktree, host)).toBe(true);
     }
     expect(protectedStatePath('../../../state/minions.db', worktree, host)).toBe(true);
+    expect(protectedStatePath('state/minions.db', '/', container)).toBe(true);
   });
 
   it('leaves the worktree, the scratch dir and the host tool caches open', () => {
@@ -87,6 +88,14 @@ describe('bashStateReference', () => {
     'ls ${MINIONS_STATE_DIR}',
     'MINIONS_STATE_DIR=/state node dist/cli.js backlog update task-1',
     'grep -r "/state" src',
+    "bash -c 'echo x > /state/x'",
+    'sqlite3 /state/cache/../minions.db .tables',
+    // Links to the state, also through <state>/cache (no exempt dir in the container) and into the scratch dir.
+    'ln -s /state LINK',
+    'mkdir -p /state/cache && ln -s ../minions.db /state/cache/db',
+    'ln /state/minions.db /state/cache/db',
+    'ln -s /state/minions.db /home/node/.cache/tmp/leases/l/db',
+    'ln /state/minions.db /home/node/.cache/tmp/leases/l/db',
   ])('container: refers to the state in %s', (cmd) => {
     expect(bashStateReference(cmd, container)).not.toBeNull();
   });
@@ -168,6 +177,10 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     `cd /workspace/worktrees/task-88_x.y && minions work submit lease-1 --role tester --json <<'RESULT'\n${finding}\nRESULT`,
     // Body lines that only resemble the delimiter do not end it.
     `minions work submit lease-1 --json <<'RESULT'\n${finding}\n RESULT\nRESULT \nRESULT\\\nRESULT`,
+    `minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT\r\nnot a command /state\nRESULT`,
+    `minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT\u000b\nnot a command /state\nRESULT`,
+    // With a quoted delimiter bash joins no backslash-newlines, so `R\` + empty line stays body (verified with bash).
+    `minions work submit lease-1 --json <<'R'\n${finding}\nR\\\n\nnot a command /state\nR`,
   ])('allows %s', (cmd) => {
     expect(withoutSubmitBodies(cmd)).not.toContain('/state');
     expect(denied(preBashHook(bash(cmd, sub), container))).toBe(false);
@@ -188,6 +201,14 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     // An unquoted body runs its substitutions.
     'minions work submit lease-1 --role tester --json <<RESULT\n$(sqlite3 /state/minions.db .dump)\nRESULT',
     'minions work submit lease-1 --role tester --json <<RESULT\n`cat /state/briefs/x`\nRESULT',
+    'minions work submit lease-1 --json <<RESULT\n${X:=/state/minions.db}\nRESULT',
+    // bash joins backslash-newline in an unquoted heredoc before it compares the delimiter: `R\` + empty line ends the body.
+    `minions work submit lease-1 --json <<R\n{}\nR\\\n\nsqlite3 /state/minions.db .tables\nR`,
+    `minions work submit lease-1 --json <<-R\n{}\n\tR\nsqlite3 /state/minions.db .tables\nR`,
+    // CRLF, a delimiter with mismatched or partial quotes.
+    `minions work submit lease-1 --json <<'RESULT'\r\nsqlite3 /state/minions.db .tables\r\nRESULT\r\n`,
+    `minions work submit lease-1 --json <<'RESULT"\n${finding}\nRESULT`,
+    `minions work submit lease-1 --json <<R'ESULT'\n${finding}\nRESULT`,
     // Anything before the command: cd, assignments, env/command/exec/builtin prefixes, launchers, functions, aliases, subshells.
     // Only one plain `cd /<absolute path> && `: no relative, quoted, expanded or globbed target, options, `;`, `||` or second cd.
     `cd worktrees/task-1 && minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT`,
@@ -213,6 +234,8 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     `minions(){ sh; }; minions work submit lease-1 --json <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT`,
     `function minions { sh; }\nminions work submit lease-1 --json <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT`,
     `alias minions=sh; minions work submit lease-1 --json <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT`,
+    `alias minions=sh\nminions work submit lease-1 --json <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT`,
+    `{ minions work submit lease-1 --json; } <<'RESULT'\n${finding}\nRESULT`,
     `(minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT\n)`,
     ` minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT`,
     // Anything after the heredoc operator or the terminator.
@@ -220,6 +243,9 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     `minions work submit lease-1 --json <<'RESULT' | sh\nsqlite3 /state/minions.db .tables\nRESULT`,
     `minions work submit lease-1 --json <<'RESULT'; sqlite3 /state/minions.db .tables\n{}\nRESULT`,
     `minions work submit lease-1 --json <<'RESULT' && sqlite3 /state/minions.db .tables\n{}\nRESULT`,
+    `minions work submit lease-1 --json <<'R'; sh <<'S'\n{}\nR\nsqlite3 /state/minions.db .tables\nS`,
+    `minions work submit lease-1 --json <<'R' && sh <<'S'\n{}\nR\nsqlite3 /state/minions.db .tables\nS`,
+    `minions work submit x;sh <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT`,
     `minions work submit lease-1 --json <<'RESULT' <<'S'\n{}\nRESULT\nsqlite3 /state/minions.db .tables\nS`,
     `minions work submit lease-1 --json <<'RESULT'\n{}\nRESULT\nsqlite3 /state/minions.db .dump`,
     `minions work submit lease-1 --json <<'RESULT'\n${finding}\nRESULT\n\n`,
@@ -230,6 +256,7 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     `minions work submit lease-1 --json <<'RESULT'\n${finding}\nresult`,
     // Words that are not plain: quotes, expansions, globs, double spaces, tabs.
     `minions work submit "$(sqlite3 /state/minions.db .dump)" --json <<'RESULT'\n${finding}\nRESULT`,
+    "minions work submit `id` --json <<'RESULT'\nsqlite3 /state/minions.db .tables\nRESULT",
     `minions work submit lease-1  --json <<'RESULT'\n${finding}\nRESULT`,
     `minions work submit lease-1\t--json <<'RESULT'\n${finding}\nRESULT`,
     `minions work submit lease-* --json <<'RESULT'\n${finding}\nRESULT`,
@@ -265,7 +292,7 @@ describe('heredoc bodies of minions work submit are data (allowlist, fails close
     const out = preBashHook(bash(`cd "/x" && minions work submit lease-1 --json <<'RESULT'\n{"f":"/state/minions.db"}\nRESULT`, sub), container);
     const reason = JSON.parse(out.stdout!).hookSpecificOutput.permissionDecisionReason as string;
     expect(reason).toContain("<<'RESULT'");
-    expect(reason).toContain('< <file>');
+    expect(reason).toContain('--json < <file>');
   });
 
   it('scanShell reports heredoc body positions and quoting', () => {
@@ -293,6 +320,9 @@ describe('workerMinionsCommand (worker allowlist of minions commands)', () => {
     ['node /opt/minions/pkg/dist/cli.js hook pre-bash', 'minions hook pre-bash'],
     ["bash -c 'minions settings set x y'", 'minions settings set'],
     ['MINIONS_STATE_DIR=/x minions work claim t', 'minions work claim'],
+    ['MINIONS_STATE_DIR=/home/node/.cache/tmp/s true; minions work record lease-1', 'minions work record'], // counts only for its own command
+    ['/usr/local/bin/minions work record lease-1', 'minions work record'],
+    ['npx minions backlog update task-1 --status done', 'minions backlog update'],
   ])('refuses %s', (cmd, hit) => {
     expect(workerMinionsCommand(cmd, container)).toBe(hit);
   });
@@ -325,6 +355,25 @@ describe('workerMinionsCommand (worker allowlist of minions commands)', () => {
   });
 });
 
+// The allowlist must cover every `work` subcommand the program has, so a new one is refused to workers by default.
+describe("every work subcommand but brief and submit is the coordinator's", () => {
+  const work = buildProgram().commands.find((c) => c.name() === 'work')!;
+  const subs = work.commands.flatMap((c) => [c.name(), ...c.aliases()]);
+
+  it('the program has every coordinator-only verb', () => {
+    for (const v of COORDINATOR_ONLY_WORK_VERBS) expect(subs).toContain(v);
+  });
+
+  it('a subagent is refused each of them (bare, by full path with a leading option, after cd); the coordinator is not', () => {
+    for (const s of subs.filter((n) => n !== 'brief' && n !== 'submit')) {
+      for (const cmd of [`minions work ${s} lease-1`, `/usr/local/bin/minions --json work ${s} lease-1`, `cd /w && minions work ${s}`]) {
+        expect(denied(preBashHook(bash(cmd, sub), container)), cmd).toBe(true);
+        expect(denied(preBashHook(bash(cmd), container)), `coordinator: ${cmd}`).toBe(false);
+      }
+    }
+  });
+});
+
 describe('preBashHook: a relative MINIONS_STATE_DIR resolves against the input cwd (task-92)', () => {
   it('a relative link in the worktree to the state dir is no redirect; an absolute scratch dir still is', () => {
     symlinkSync(state, join(worktree, 'state-link'));
@@ -347,7 +396,8 @@ describe('preBashHook (task-72 additions)', () => {
   });
 
   it('keeps the worker\'s own brief and submit, and ordinary commands', () => {
-    for (const cmd of ['minions work brief lease-1 --role engineer --json', 'minions work submit lease-1 --role engineer --json', 'npm test', 'git status']) {
+    for (const cmd of ['minions work brief lease-1 --role engineer --json', 'minions work submit lease-1 --role engineer --json',
+      'cd /w && minions work submit lease-1 --role engineer --json < /home/node/.cache/tmp/leases/l/result.json', 'npm test', 'git status']) {
       expect(preBashHook(bash(cmd, sub), container).stdout).toBeUndefined();
     }
   });

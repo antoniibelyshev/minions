@@ -25,6 +25,9 @@
 //   id>`, prompted by a supervisor notice in its inbox) at most MAX_SESSION_RESUMES times in a row; a completed turn
 //   (a stream-json `result`) resets the count. One more crash marks it `failed` and queues an outbox `blocker`.
 //   Processes stopped by a drain or a supervisor stop, and orphans, get a notice too but do not count.
+// - Usage limit (docs/design/autonomy.md Decision 30, ./usage-limit.ts): a turn that ends with the Claude plan's limit
+//   notice was not answered. Its messages go back to the inbox, nothing is delivered or started until the limit resets,
+//   and an exit after it is no crash.
 // - Orphans: a resident process's stdin and stdout are pipes of the supervisor that started it, so a new supervisor
 //   cannot take one over in place. At start it reaps every record: a live process whose identity matches the record
 //   (same boot and container, pid and start time) is stopped by its process group, remaining group members started
@@ -53,9 +56,12 @@ import { enqueue } from './outbox.js';
 import { ancestorsOf, hasEnvEntry } from './runner/escapees.js';
 import { groupMembers, hostIdentity, isAlive, procIdentity, procStat, sameHost, type HostIdentity, type ProcIdentity } from './runner/record.js';
 import { supervise, type StopReason, type SuperviseOutcome } from './runner/supervise.js';
-import { enqueueInbox, getSession, keysWithPendingInbox, markInboxDelivered, openSession, pendingInbox, updateSession } from './session-store.js';
+import { withSessionKey } from './router-prompt.js';
+import { enqueueInbox, getSession, keysWithPendingInbox, markInboxDelivered, openSession, pendingInbox, requeueInbox, updateSession } from './session-store.js';
 import { NOEXEC_ROOTS, parseSessionKey, sessionConfigDir, sessionDir, sessionsSettings } from './sessions.js';
 import { recoverNotice, type RecoverOutcome, type TaskSessionPass } from './task-sessions.js';
+import { noteUsageLimit, TurnWatch, usageLimitPause } from './usage-limit.js';
+import { routineSettings } from './routine.js';
 
 /** Resumes in a row (without a completed turn) before a session is marked failed. */
 export const MAX_SESSION_RESUMES = 2;
@@ -85,12 +91,14 @@ export interface SupervisorTiming {
   drainGraceMs: number;
   /** Orphan stop: SIGTERM -> SIGKILL. */
   reapGraceMs: number;
+  /** No output this long after a turn ended: the session is idle, so every message it was given is answered. */
+  quietMs: number;
   /** Task session pass: closes task and thread sessions (phase 7). */
   openMs: number;
 }
 export const DEFAULT_SUPERVISOR_TIMING: SupervisorTiming = {
   tickMs: 2_000, pollMs: 1_000, configMs: 15_000, timeoutMs: 24 * 3_600_000, interruptGraceMs: 5_000, killGraceMs: 15_000,
-  drainGraceMs: 10 * 60_000, reapGraceMs: 5_000, openMs: 30_000,
+  drainGraceMs: 10 * 60_000, reapGraceMs: 5_000, quietMs: 10_000, openMs: 30_000,
 };
 
 // ---------------------------------------------------------------- lock
@@ -364,6 +372,15 @@ interface Live {
   busy: boolean;
   /** When its last turn ended (ms): the least recently used idle process yields its slot first. */
   idleSince: number;
+  /** Handed-over messages whose turn has not ended yet, oldest first (requeued when the usage limit ends it). */
+  unanswered: number[];
+  /** Its last event ended a turn, or came after one without starting the next (claude at work on a queued message). */
+  betweenTurns: boolean;
+  /** When its last event came (ms, real time). */
+  lastEventAt: number;
+  turn: TurnWatch;
+  /** The usage limit ended its last turn: an exit now is no crash. */
+  limited: boolean;
   record: SessionRunRecord;
   done: Promise<void>;
 }
@@ -409,13 +426,30 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     enqueueInbox(db, key, source, text, { now: now() });
   };
   const deliver = (l: Live, sources?: readonly string[]) => {
+    // Claude may answer several messages in one turn: once it is idle, none of them waits for an answer.
+    if (l.betweenTurns && Date.now() - l.lastEventAt >= t.quietMs) l.unanswered = [];
+    if (usageLimitPause(db, now())) return;
     for (const m of pendingInbox(db, l.key, sources ? { sources } : {})) {
       const s = l.stdin;
       if (!s || s.writableEnded || s.destroyed) return;
-      s.write(userMessageLine(m.text));
+      s.write(userMessageLine(withSessionKey(l.key, m.text)));
+      if (!l.busy) l.turn = new TurnWatch();
       l.busy = true;
+      l.betweenTurns = false;
+      l.limited = false;
       markInboxDelivered(db, m.id, now());
+      if (m.source !== DRAIN_SOURCE) l.unanswered.push(m.id);
     }
+  };
+  /** The usage limit ended the turn: the session continues with the same messages after the reset. */
+  const hitLimit = (l: Live, text: string) => {
+    const again = l.limited; // a second message of the same delivery hit it too: already requeued
+    l.limited = true;
+    const p = noteUsageLimit(db, text, { source: 'session', key: l.key, taskId: l.taskId }, now(), routineSettings(cfg).timezone);
+    if (l.unanswered.length) requeueInbox(db, l.unanswered);
+    else if (!again) notice(l.key, SUPERVISOR_SOURCE, 'minions supervisor: the Claude usage limit ended your last turn and has now reset. Continue where you left off.');
+    l.unanswered = [];
+    log(`minions supervisor: ${l.key} hit the usage limit; its messages are delivered again after ${p.until}`);
   };
   const end = (l: Live, why: EndReason) => {
     l.ending ??= why;
@@ -451,7 +485,18 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     const row = getSession(db, l.key);
     if (!row) return;
     if (typeof ev.session_id === 'string' && SESSION_ID.test(ev.session_id) && ev.session_id !== row.claude_session_id) updateSession(db, l.key, { claude_session_id: ev.session_id });
-    if (ev.type === 'result') { l.busy = false; l.idleSince = now().getTime(); }
+    l.turn.event(ev);
+    l.lastEventAt = Date.now();
+    if (ev.type === 'result') l.betweenTurns = true;
+    else if (ev.type === 'assistant' || ev.type === 'user' || (ev.type === 'system' && ev.subtype === 'init')) l.betweenTurns = false;
+    if (ev.type === 'result') {
+      l.busy = false;
+      l.idleSince = now().getTime();
+      const limit = l.turn.limit();
+      if (limit) { hitLimit(l, limit); return; }
+      // One message per turn. Claude may answer several in one: the rest stays here until it is idle (deliver).
+      l.unanswered.shift();
+    }
     if (ev.type === 'result' && row.resumes > 0) updateSession(db, l.key, { resumes: 0, failure: null });
   };
 
@@ -462,7 +507,8 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
     const drain = db.drain();
     if (drain) {
       if (!l.ending) {
-        notice(l.key, DRAIN_SOURCE, `minions drain in progress (${drain.reason}): do not claim or start new stages. Your running workers commit their work in progress (wip:) and return partial results; record them, then end your turn. This process stops after that; the supervisor resumes the session once the drain is over.`);
+        // With the usage limit in force no turn can wind anything down: it just stops.
+        if (!usageLimitPause(db, now())) notice(l.key, DRAIN_SOURCE, `minions drain in progress (${drain.reason}): do not claim or start new stages. Your running workers commit their work in progress (wip:) and return partial results; record them, then end your turn. This process stops after that; the supervisor resumes the session once the drain is over.`);
         deliver(l, [DRAIN_SOURCE]);
         end(l, 'drain');
       }
@@ -474,6 +520,8 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
 
   const onExit = async (l: Live, out: SuperviseOutcome) => {
     try { await removeSessionRecord(d.state, l.key); } catch (e) { log(`minions supervisor: could not remove the run record of ${l.key}: ${(e as Error).message}`); }
+    const limit = l.busy ? l.turn.limit() : null;
+    if (limit) hitLimit(l, limit); // it ended without a `result` event
     const ours = l.ending ?? (l.stopNow ? 'shutdown' : null);
     db.addEvent('session-exit', l.taskId, { key: l.key, code: out.code, signal: out.signal, stopped: out.stopped, ending: ours });
     const row = getSession(db, l.key);
@@ -486,6 +534,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
       notice(l.key, SUPERVISOR_SOURCE, `minions supervisor: this session's process was stopped (${ours === 'drain' ? 'a drain' : 'the supervisor stopped'}) and is now resumed. Continue where you left off; check \`minions work list\` for leases you held.`);
       return;
     }
+    if (l.limited) return;
     crashed(l.key, describeExit(out, t.timeoutMs));
   };
 
@@ -517,7 +566,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
         }
       } catch (e) { log(`minions supervisor: ${key}: recovery failed: ${(e as Error).message}`); }
     }
-    const l: Live = { key, taskId: parseSessionKey(key).taskId, stdin: null, ending: null, stopNow: false, busy: false, idleSince: now().getTime(), record, done: Promise.resolve() };
+    const l: Live = { key, taskId: parseSessionKey(key).taskId, stdin: null, ending: null, stopNow: false, busy: false, idleSince: now().getTime(), unanswered: [], betweenTurns: false, lastEventAt: 0, turn: new TurnWatch(), limited: false, record, done: Promise.resolve() };
     live.set(key, l);
     updateSession(db, key, { last_wake_at: at });
     db.addEvent('session-start', l.taskId, { key, resume: resume ?? null });
@@ -543,7 +592,7 @@ export async function runSupervisor(d: SupervisorDeps): Promise<SupervisorReport
   };
 
   const startDue = async () => {
-    if (db.drain()) return;
+    if (db.drain() || usageLimitPause(db, now())) return;
     const { max } = sessionsSettings(cfg);
     const paused = db.paused().starts;
     const keys = keysWithPendingInbox(db);

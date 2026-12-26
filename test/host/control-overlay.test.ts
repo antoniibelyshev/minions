@@ -3,20 +3,10 @@
 // delivery.merge), instead of reporting the host config alone. Temp MINIONS_HOME; no Docker.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
-vi.mock('../../src/plugin/generate.js', async () => {
-  const { mkdir, writeFile } = await import('node:fs/promises');
-  const { join: j } = await import('node:path');
-  return {
-    generatePlugin: async (_cfg: unknown, outDir: string) => {
-      await mkdir(j(outDir, '.claude-plugin'), { recursive: true });
-      await writeFile(j(outDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'minions' }) + '\n');
-      return [];
-    },
-  };
-});
+vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { hostRuntimePaths } = await import('../../src/core/paths.js');
 const { overlayPath } = await import('../../src/runtime/control.js');
@@ -24,11 +14,9 @@ const { loadEffectiveConfig, loadProjectJson, projectConfigPath } = await import
 const { mergeOverlay, projectOverlayText } = await import('../../src/host/control-overlay.js');
 const { mergeReadiness, setupGapsCheck } = await import('../../src/host/doctor.js');
 const S = await import('../../src/host/settings.js');
-const { initFromTemplate, withHome } = await import('./fixtures.js');
+const { initFromTemplate, homeEachTest } = await import('./fixtures.js');
 
-let env: ReturnType<typeof withHome>;
-beforeEach(() => { env = withHome(); });
-afterEach(() => env.cleanup());
+const env = homeEachTest();
 
 const OVERLAY = JSON.stringify({ revision: 3, updatedAt: '2026-11-01T00:00:00.000Z', config: { verification: { commands: ['npm test'] }, delivery: { merge: 'auto-when-eligible' } } });
 

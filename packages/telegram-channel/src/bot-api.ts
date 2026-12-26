@@ -83,6 +83,10 @@ export interface TelegramMessage {
   video?: { file_id: string; file_name?: string; mime_type?: string; file_size?: number };
   sticker?: { file_id: string; emoji?: string };
   poll?: { id?: string };
+  /** Set when an anonymous admin or a linked channel wrote it. */
+  sender_chat?: TelegramChat;
+  /** Only `is_topic_message` proves a forum topic: an ordinary group reply can carry a thread id too. */
+  message_thread_id?: number; is_topic_message?: boolean; forum_topic_created?: unknown;
 }
 /** A vote in a non-anonymous poll (Bot API PollAnswer; empty option_ids: the vote was retracted). */
 export interface TelegramPollAnswer { poll_id?: string; user?: TelegramUser; voter_chat?: TelegramChat; option_ids?: number[] }
@@ -134,6 +138,10 @@ export interface BotApiOptions {
   token: string;
   fetch?: Fetch;
   errors: BotApiErrorText;
+  /** The forum topic messages, polls and files are sent to; absent: none (General, a private chat). */
+  threadId?: number;
+  /** The timeout of a JSON call (default 15 s): a transport that queues sends needs more. */
+  timeoutMs?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -161,13 +169,15 @@ export class BotApi {
     this.sleep = opts.sleep ?? defaultSleep;
   }
 
+  private get thread() { return this.opts.threadId === undefined ? {} : { message_thread_id: this.opts.threadId }; }
+
   /** Redacts the token (literally and by shape) from any text. */
   redact(text: string): string {
     return redact(this.opts.token ? text.split(this.opts.token).join('[REDACTED_BOT_TOKEN]') : text);
   }
 
   /** One Bot API call. Errors are ChannelErrors without the token; `details.retryAfterMs` on 429. */
-  async call(method: string, body: Record<string, unknown>, timeoutMs = 15_000, signal?: AbortSignal): Promise<unknown> {
+  async call(method: string, body: Record<string, unknown>, timeoutMs = this.opts.timeoutMs ?? 15_000, signal?: AbortSignal): Promise<unknown> {
     return this.post(method, { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, timeoutMs, signal);
   }
 
@@ -240,7 +250,7 @@ export class BotApi {
    */
   async sendMessage(chatId: number | string, text: string, o: { keyboard?: InlineKeyboard; replyTo?: number; html?: boolean } = {}): Promise<number | null> {
     const r = await this.callRetry('sendMessage', {
-      chat_id: chatId, text: truncateCodePoints(text, TELEGRAM_MAX_CHARS), disable_web_page_preview: true,
+      chat_id: chatId, ...this.thread, text: truncateCodePoints(text, TELEGRAM_MAX_CHARS), disable_web_page_preview: true,
       ...(o.html ? { parse_mode: 'HTML' } : {}),
       ...(o.replyTo !== undefined ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
       ...(o.keyboard ? { reply_markup: { inline_keyboard: o.keyboard } } : {}),
@@ -251,7 +261,7 @@ export class BotApi {
   /** sendPoll (non-anonymous, so answers arrive as poll_answer updates); the message and poll ids, or null when Telegram sent none. */
   async sendPoll(chatId: number | string, question: string, options: string[], o: { multiple?: boolean; replyTo?: number } = {}): Promise<{ messageId: number; pollId: string } | null> {
     const r = await this.callRetry('sendPoll', {
-      chat_id: chatId, question, options: options.map((text) => ({ text })), is_anonymous: false, allows_multiple_answers: o.multiple === true,
+      chat_id: chatId, ...this.thread, question, options: options.map((text) => ({ text })), is_anonymous: false, allows_multiple_answers: o.multiple === true,
       ...(o.replyTo !== undefined ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
     }) as TelegramMessage | null;
     return typeof r?.message_id === 'number' && typeof r.poll?.id === 'string' ? { messageId: r.message_id, pollId: r.poll.id } : null;
@@ -270,6 +280,7 @@ export class BotApi {
   private async sendFile(method: string, field: string, chatId: number | string, path: string, o: { replyTo?: number; caption?: string }): Promise<number | null> {
     const fields: Record<string, string> = {
       chat_id: String(chatId),
+      ...(this.opts.threadId === undefined ? {} : { message_thread_id: String(this.opts.threadId) }),
       ...(o.caption ? { caption: truncateCodePoints(o.caption, CAPTION_MAX_CHARS) } : {}),
       ...(o.replyTo !== undefined ? { reply_parameters: JSON.stringify({ message_id: o.replyTo, allow_sending_without_reply: true }) } : {}),
     };

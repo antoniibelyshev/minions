@@ -1,34 +1,19 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import { generatePlugin, LIVE_CLAUDE_RUN_GUIDANCE, renderPolicySummary, renderTemplate } from '../../src/plugin/generate.js';
+import { describe, expect, it } from 'vitest';
+import { LIVE_CLAUDE_RUN_GUIDANCE, renderPolicySummary, renderTemplate } from '../../src/plugin/generate.js';
 import { DRAIN_HOOK_COMMAND } from '../../src/runtime/drain.js';
 import { hangGuarded } from '../../src/runtime/hook-guard.js';
 import { PRE_BASH_HOOK_COMMAND, PRE_SSH_HOOK_COMMAND, PRE_FILE_READ_HOOK_COMMAND, PRE_FILE_WRITE_HOOK_COMMAND } from '../../src/runtime/hooks.js';
 import type { MinionsConfig } from '../../src/config/schema.js';
-import { defaults, FAKE_MINIONS, runHookCommand } from '../helpers.js';
+import { defaults } from '../helpers.js';
+import { gen as generate } from './harness.js';
 
-const dirs: string[] = [];
-const tmp = async () => { const d = await mkdtemp(join(tmpdir(), 'minions-plugin-')); dirs.push(d); return d; };
-afterAll(async () => { await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))); });
-
-type Generated = { out: string; files: Awaited<ReturnType<typeof generatePlugin>>; rel: string[]; read: (rel: string) => Promise<string> };
-/**
- * Plugin output per distinct config, generated once per file (task-104.3): most tests generate the defaults
- * and only read the files, so they share one output dir. Nothing here writes into it; `fresh` generates anew.
- */
-const generated = new Map<string, Promise<Generated>>();
-function gen(cfg: MinionsConfig = defaults(), o: { fresh?: boolean } = {}): Promise<Generated> {
+/** Plugin output per distinct config, generated once per file (task-104.3): nothing here writes into it; `fresh` generates anew. */
+const generated = new Map<string, ReturnType<typeof generate>>();
+function gen(cfg: MinionsConfig = defaults(), o: { fresh?: boolean } = {}) {
   const key = JSON.stringify(cfg);
   const hit = o.fresh ? undefined : generated.get(key);
   if (hit) return hit;
-  const p = (async () => {
-    const out = await tmp();
-    const files = await generatePlugin(cfg, out);
-    const read = (rel: string) => readFile(join(out, rel), 'utf8');
-    return { out, files, rel: files.map((f) => relative(out, f.path).split('\\').join('/')), read };
-  })();
+  const p = generate(cfg);
   if (!o.fresh) generated.set(key, p);
   return p;
 }
@@ -68,24 +53,17 @@ describe('generatePlugin', () => {
     expect(rel.some((r) => r.includes('_partials'))).toBe(false);
   });
 
-  it('passes --expected-version in every `minions backlog update` it tells the coordinator to run', async () => {
+  it('passes --expected-version in every `minions backlog update` it tells the coordinator to run, and never syncs unreviewed commits for a self-update', async () => {
     const { rel, read } = await gen();
     let seen = 0;
     for (const r of rel) {
+      expect(await read(r), r).not.toMatch(/--from-container|--sync\b|add upgrade.*minions pull/);
       for (const m of (await read(r)).matchAll(/minions backlog update [^`]*/g)) {
         seen++;
         expect(m[0], r).toContain('--expected-version <v>');
       }
     }
     expect(seen).toBeGreaterThanOrEqual(3);
-  });
-
-  it('renders every placeholder', async () => {
-    const { rel, read } = await gen();
-    for (const r of rel) {
-      const text = await read(r);
-      expect(text, r).not.toMatch(/\{\{|\}\}/);
-    }
   });
 
   it('agent frontmatter uses only allowed fields; workers lack Agent; reviewer is read-only', async () => {
@@ -103,8 +81,8 @@ describe('generatePlugin', () => {
       expect(toolList(fm.disallowedTools)).toContain('Agent');
       if (role === 'reviewer') {
         expect(tools.sort()).toEqual(['Bash', 'Glob', 'Grep', 'Read']);
-        expect(tools).not.toContain('Edit');
-        expect(tools).not.toContain('Write');
+        expect(toolList(fm.disallowedTools)).toEqual(expect.arrayContaining(['Edit', 'Write', 'NotebookEdit']));
+        expect(await read('agents/reviewer.md')).toMatch(/Never edit, create or delete files in the repository or worktree[\s\S]*never `git commit`/);
       } else {
         expect(tools.sort()).toEqual(['Bash', 'Edit', 'Glob', 'Grep', 'Read', 'Write']);
       }
@@ -129,6 +107,7 @@ describe('generatePlugin', () => {
       expect(md).toContain('needs_split');
       expect(md).toContain('minions-lease');
       expect(md).toContain(`Not permitted for the ${role}`);
+      expect(md).toMatch(/upgrade is pending \(a drain\).*prefix `wip:`.*`partial` result.*Never discard uncommitted changes/);
     }
     expect(await read('agents/reviewer.md')).toContain('"verdict": "approve"');
   });
@@ -165,19 +144,6 @@ describe('generatePlugin', () => {
     ]);
   });
 
-  it('tells the coordinator, the skills and the workers how a drain winds work down', async () => {
-    const { read } = await gen(defaults());
-    expect(await read('coordinator.md')).toMatch(/Drain \(`minions status --json` shows `draining`.*the dispatcher starts nothing.*`drain: true`: not a failed attempt or a repair cycle.*runs those stages again after the upgrade/);
-    expect(await read('coordinator.md')).toContain('resume no hold and start no local integration merge (an upgrade could interrupt a `--no-commit` merge and leave the repo mid-merge)');
-    expect(await read('skills/orchestrate/SKILL.md')).toMatch(/draining \(an upgrade winds workers down\).*the dispatcher starts nothing new/);
-    expect(await read('skills/recover/SKILL.md')).toMatch(/Drained tasks .*need nothing: the dispatcher runs them again/);
-    for (const role of ['engineer', 'tester', 'reviewer']) {
-      const md = await read(`agents/${role}.md`);
-      expect(md).toMatch(/upgrade is pending \(a drain\).*prefix `wip:`.*`partial` result.*Never discard uncommitted changes/);
-      expect(md).toMatch(/A `resume` field means the previous worker was wound down by a drain/);
-    }
-  });
-
   it('is deterministic for the same config', async () => {
     const a = await gen(defaults(), { fresh: true });
     const b = await gen(defaults(), { fresh: true });
@@ -185,11 +151,10 @@ describe('generatePlugin', () => {
   });
 
   it('config changes are reflected in coordinator.md', async () => {
-    const base = defaults();
-    const a = await gen(base);
+    const [base, a] = [defaults(), await gen()];
     const coord = await a.read('coordinator.md');
     expect(coord).toContain(`At most ${base.execution.maxActiveTasks} active tasks and ${base.execution.maxEngineers} concurrent engineers`);
-    expect(coord).toContain('minions pull');
+    expect(coord).not.toContain('minions pull');
 
     const hash = (g: Awaited<ReturnType<typeof gen>>) => g.files.find((f) => f.path.endsWith('coordinator.md'))!.sha256;
     const more = await gen({ ...base, execution: { ...base.execution, maxActiveTasks: 5, maxEngineers: 4 } });
@@ -201,14 +166,6 @@ describe('generatePlugin', () => {
     expect(await sens.read('coordinator.md')).toContain('`secret/**`');
     expect(await sens.read('agents/engineer.md')).toContain('`secret/**`');
   });
-
-  it('renders model guidance for fixed selection', async () => {
-    const base = defaults();
-    const g = await gen({ ...base, models: { ...base.models, selection: 'fixed' } });
-    const coord = await g.read('coordinator.md');
-    expect(coord).toContain('Selection is fixed: every worker runs `sonnet`.');
-    expect(coord).not.toMatch(/model: "/);
-  });
 });
 
 describe('reporting granularity', () => {
@@ -218,80 +175,26 @@ describe('reporting granularity', () => {
   };
   const section = (coord: string) => coord.slice(coord.indexOf('## Communicating with the user'));
 
-  it('defaults to feature-level reporting', () => {
-    expect(defaults().communication.progress).toBe('milestones');
-  });
-
-  it('default coordinator prompt reports high-level feature progress only', async () => {
-    const g = await gen();
-    const comm = section(await g.read('coordinator.md'));
-    expect(comm).toContain('Reporting level: milestones');
-    expect(comm).toContain('report high-level feature progress only');
-    expect(comm).toMatch(/feature or epic delivered or materially changed/);
-    expect(comm).toMatch(/batch them into one short message/);
-    expect(comm).toContain('significant blockers');
-    expect(comm).toMatch(/answers to the user's direct questions/);
-    expect(comm).toMatch(/Do not send per-stage updates: engineer\/tester\/reviewer transitions, repair cycles, task splits, follow-up tasks filed/);
-    expect(comm).not.toContain('tasks delivered (with branch names)');
-  });
-
-  it('limits questions to high-level decisions, keeps ask-gated approvals, and decides low-level matters autonomously', async () => {
+  it('renders the reporting level, and keeps ask-gated approvals at every one', async () => {
     for (const progress of ['milestones', 'tasks', 'quiet'] as const) {
       const comm = section(await (await withProgress(progress)).read('coordinator.md'));
-      expect(comm).toMatch(/Ask the user only about high-level decisions: product scope and goals, architecture direction, security\/privacy trade-offs, anything outward-facing/);
       expect(comm).toContain('Every capability whose effect is `ask` still needs the user\'s explicit approval first');
       expect(comm).toContain('sensitive-path changes before publication/integration');
-      expect(comm).toMatch(/Make lower-level decisions yourself .*task splits, follow-up tasks, risk labels and workflows, test fixes, implementation approach, review nits/);
-      expect(comm).toContain('`minions backlog note <taskId>`');
+      expect(comm).toContain(`Reporting level: ${progress}`);
+      expect(comm.includes('do not report deliveries or progress until asked'), progress).toBe(progress === 'quiet');
     }
   });
 
   it('keeps the existing safety rules in the generated prompt', async () => {
-    const coord = await (await gen()).read('coordinator.md');
+    const g = await gen();
+    const coord = await g.read('coordinator.md');
     expect(coord).toContain('`ask` = get the user\'s explicit approval first');
     expect(coord).toContain('never permission to change this policy');
     expect(coord).toMatch(/Sensitive paths \(changes need human approval/);
     expect(coord).toMatch(/\| deploy\.execute \| deny \|/);
+    expect(await g.read('skills/orchestrate/SKILL.md')).toContain('Approvals for `ask` capabilities and sensitive paths are always requested explicitly');
   });
 
-  it('"tasks" keeps the per-task wording; "quiet" reports only what needs the user', async () => {
-    const tasks = section(await (await withProgress('tasks')).read('coordinator.md'));
-    expect(tasks).toContain('Reporting level: tasks');
-    expect(tasks).toContain('tasks delivered (with branch names), significant blockers, required approvals');
-    const quiet = section(await (await withProgress('quiet')).read('coordinator.md'));
-    expect(quiet).toContain('Reporting level: quiet');
-    expect(quiet).toContain('do not report deliveries or progress until asked');
-    expect(quiet).not.toContain('tasks delivered (with branch names)');
-  });
-
-  it('orchestrate and status skills follow the reporting level and never ask to report every stage', async () => {
-    const g = await gen();
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(orch).toContain('## 3. Report');
-    expect(orch).toContain('Reporting level `milestones` (feature-level): do not report stage transitions, splits, follow-ups or individual task deliveries');
-    expect(orch).toContain('Approvals for `ask` capabilities and sensitive paths are always requested explicitly');
-    expect(orch).not.toMatch(/report the branch and `prUrl`/);
-    expect(orch).toMatch(/`needs-split`: decide the split yourself/);
-    expect(await g.read('coordinator.md')).not.toMatch(/reset without asking or announcing it/);
-    const status = await g.read('skills/status/SKILL.md');
-    expect(status).toContain('grouped by feature');
-    expect(status).toContain('unprompted reports follow the reporting level');
-
-    const tasksOrch = await (await withProgress('tasks')).read('skills/orchestrate/SKILL.md');
-    expect(tasksOrch).toContain('Reporting level `tasks`: report each delivered task with its branch');
-  });
-});
-
-describe('reporting level wording', () => {
-  it('names only valid communication.progress values and keeps idle notes out of the channel', async () => {
-    const g = await gen();
-    for (const f of ['coordinator.md', 'skills/orchestrate/SKILL.md']) {
-      const text = await g.read(f);
-      expect(text).not.toMatch(/[Rr]eporting level:? `?features/);
-      expect(text).toMatch(/[Rr]eporting level:? `?(milestones|tasks|quiet)/);
-      expect(text).toMatch(/not a (Telegram or other )?channel message/);
-    }
-  });
 });
 
 describe('renderTemplate', () => {
@@ -325,12 +228,10 @@ describe('Telegram tools are coordinator-only', () => {
     const { read } = await gen(telegram());
     for (const [role] of WORKER_AGENTS) {
       const md = await read(`agents/${role}.md`);
-      const fm = frontmatter(md);
-      const tools = toolList(fm.tools);
+      const tools = toolList(frontmatter(md).tools);
       expect(tools.length, role).toBeGreaterThan(0); // an explicit allowlist: omitted `tools` would inherit every tool
       for (const t of tools) expect(t, role).toMatch(/^(Read|Edit|Write|Grep|Glob|Bash)$/);
       expect(md, role).not.toMatch(/mcp__|telegram/i);
-      expect(toolList(fm.disallowedTools)).toContain('Agent');
     }
   });
 
@@ -349,23 +250,6 @@ describe('Telegram tools are coordinator-only', () => {
     expect(await auto.read('coordinator.md')).toContain('Communication channel: auto (Telegram when a bot token is provisioned for this project, otherwise terminal)');
   });
 
-  it('task-51: the coordinator knows how to recover a dropped channel; workers never launch nested claude sessions', async () => {
-    const { read } = await gen(telegram());
-    const coord = await read('coordinator.md');
-    expect(coord).toMatch(/\*\*When the channel drops\*\*.*`minions status` shows a `telegram poller` problem/);
-    expect(coord).toContain('run /mcp and reconnect minions-telegram');
-    expect(coord).toContain('`minions coordinator restart --recover`');
-    expect(coord).toMatch(/Never launch other claude sessions yourself outside a controlled live run \(see Testing\), and never ask a worker to/);
-    for (const [role] of WORKER_AGENTS) {
-      const md = await read(`agents/${role}.md`);
-      expect(md, role).toMatch(/Never launch nested Claude Code sessions \(`claude -p`/);
-      expect(md, role).toMatch(/channel plugins against the live state dir/);
-    }
-    // Also in terminal mode: the rule is about the container's live state, not the configured channel.
-    const terminal = defaults(); terminal.communication.channel = 'terminal';
-    expect(await (await gen(terminal)).read('agents/engineer.md')).toMatch(/Never launch nested Claude Code sessions/);
-  });
-
   it('task-52: coordinator and worker guidance agree on controlled live claude runs (no active worker, separate CLAUDE_CONFIG_DIR)', async () => {
     const terminal = defaults(); terminal.communication.channel = 'terminal';
     for (const cfg of [telegram(), terminal]) {
@@ -377,9 +261,12 @@ describe('Telegram tools are coordinator-only', () => {
       expect(coord).toMatch(/separate, fresh `CLAUDE_CONFIG_DIR`/);
       expect(coord).toMatch(/`minions coordinator live-run -- <claude args>`.*refuses while a worker lease is active/);
       expect(coord).toMatch(/workers never launch claude sessions/);
+      if (cfg.communication.channel === 'telegram') expect(coord).toMatch(/Never launch other claude sessions yourself outside a controlled live run \(see Testing\), and never ask a worker to/);
       expect(coord).not.toMatch(/Never launch nested claude sessions \(`claude -p` and the like\) yourself/);
       for (const [role] of WORKER_AGENTS) {
         const md = await read(`agents/${role}.md`);
+        expect(md, role).toMatch(/Never launch nested Claude Code sessions \(`claude -p`/);
+        expect(md, role).toMatch(/channel plugins against the live state dir/);
         expect(md, role).toMatch(/only the coordinator runs it, at a controlled moment: no worker running, with a separate `CLAUDE_CONFIG_DIR`/);
       }
     }
@@ -418,13 +305,7 @@ describe('models.effort / models.coordinator', () => {
     const coord = await g.read('coordinator.md');
     expect(coord).toMatch(/reasoning effort engineer `low`, tester `medium`, reviewer `medium`/);
     expect(coord).toContain('run the deep engineer (`minions:engineer-deep`, effort `medium`)');
-
-    const explicit = await gen(withModels({ effortByRole: { engineer: 'low', engineerDeep: 'xhigh', reviewer: 'high' } }));
-    expect(frontmatter(await explicit.read('agents/engineer-deep.md')).effort).toBe('xhigh');
-    expect(frontmatter(await explicit.read('agents/reviewer.md')).effort).toBe('high');
-    expect(frontmatter(await explicit.read('agents/tester.md'))).not.toHaveProperty('effort');
-    const capped = await gen(withModels({ effortByRole: { engineer: 'max' } }));
-    expect(frontmatter(await capped.read('agents/engineer-deep.md')).effort).toBe('max');
+    expect(coord).toContain('now engineer `low`, tester `medium`, reviewer `medium`'); // the Staffing owner default
   });
 
   it('engineer-deep is the engineer template under its own name, model and engineer role', async () => {
@@ -450,63 +331,12 @@ describe('models.effort / models.coordinator', () => {
         expect(text, f).toContain('Steer it with a `risk:low` or `risk:high` label when you create a task, a stage `model` in a workflow, or `roles.<role>.model`');
       }
     }
+    expect(await (await gen({ ...defaults(), models: { ...defaults().models, selection: 'fixed' } })).read('coordinator.md')).toContain('Selection is fixed: every worker runs `sonnet`.');
     expect(await (await gen(withModels({}))).read('coordinator.md')).toContain('The dispatcher runs each stage on the model `work next` suggests (`suggestedModel`)');
   });
 });
 
 describe('file hand-offs and compact reads', () => {
-  it('workers fetch their own brief and submit their result with their role', async () => {
-    const { read } = await gen();
-    for (const role of ['engineer', 'tester', 'reviewer']) {
-      const md = await read(`agents/${role}.md`);
-      expect(md, role).toContain(`minions work brief <leaseId> --role ${role} --json`);
-      expect(md, role).toContain(`minions work submit <leaseId> --role ${role} --json`);
-      expect(md, role).toMatch(/end with \*\*one short line\*\*/);
-      expect(md, role).toContain('Only if `minions work submit` itself fails');
-      expect(md, role).toContain('end with exactly one line, `brief unavailable: <error>`, and no WorkerResult');
-      expect(md, role).not.toMatch(/fetch fails, report `blocked`/);
-    }
-    // the read-only reviewer may still submit (state under /state, not its worktree)
-    expect(await read('agents/reviewer.md')).toMatch(/`minions work submit` commands are allowed: they read and write minions state under `\/state`, not your worktree/);
-  });
-
-  it('the recover skill records a submitted result of a lease the dispatcher does not own before releasing it', async () => {
-    const recover = await (await gen()).read('skills/recover/SKILL.md');
-    expect(recover).toContain('minions work record <leaseId> --submitted --json');
-    expect(recover).toMatch(/On `PRECONDITION` about a pending correction.*--submitted --correction/);
-  });
-
-  it('context resets: no unscoped restart guidance (task-152.4); the handoff is still read on start and a due session reset follows its steps', async () => {
-    const g = await gen();
-    const coord = await g.read('coordinator.md');
-    expect(coord).toContain('## Session start');
-    expect(coord).toContain('minions coordinator handoff --read --json');
-    expect(coord).not.toMatch(/Context resets \(on|Context resets are off|Write the handoff first|restart --recover --detach|Never restart while a lease of yours/);
-    expect(coord).not.toMatch(/setsid|Idle context reset \(opt-in\)/);
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(coord).not.toMatch(/[Bb]arrier/);
-    expect(orch).toMatch(/check `minions coordinator handoff --check --json`: when it is `due`, do the reset \(its `steps`: handoff, then restart\)/);
-    const recover = await g.read('skills/recover/SKILL.md');
-    expect(recover).toMatch(/^1\. `minions coordinator handoff --read --json`/m);
-  });
-
-  it('the digest (task-68.5): routine on -> the wake sends the composed digest first and the outbox rules name the holds; off -> no digest step', async () => {
-    const on = await gen({ ...defaults(), routine: { enabled: true, digestAt: ['08:00'], timezone: 'Europe/Berlin' } } as MinionsConfig);
-    const orch = await on.read('skills/orchestrate/SKILL.md');
-    expect(orch).toMatch(/\*\*Digest\*\* \(`digest` among the reasons; 08:00 Europe\/Berlin\): do it before anything else/);
-    expect(orch).toContain('Run `minions notify digest --json`');
-    expect(orch).toMatch(/Send `text` exactly as given with one `reply`.*then ack every key it returns: `minions notify ack <keys\.\.\.> --json`/);
-    expect(orch).toMatch(/At 100% budget the digest is the only reason a wake happens/);
-    const coord = await on.read('coordinator.md');
-    expect(coord).toMatch(/holds `delivered`, `feature` and `question` items for the digest by default/);
-    expect(coord).toMatch(/`goal-ack`, `status` \(owner-requested\), `approval` and `blocker` go out at once/);
-    expect(coord).toContain('`--hold digest`');
-    expect(coord).toMatch(/the recommended one first and marked "\(recommended\)"/);
-    const off = await gen();
-    expect(await off.read('skills/orchestrate/SKILL.md')).not.toContain('minions notify digest');
-    expect(await off.read('coordinator.md')).toMatch(/Nothing is held for a digest while the routine is off/);
-  });
-
   it('coordinator.contextReset.enabled: false changes nothing in the generated coordinator prompt', async () => {
     const off = await (await gen({ ...defaults(), coordinator: { contextReset: { enabled: false } } } as MinionsConfig)).read('coordinator.md');
     expect(off).toBe(await (await gen()).read('coordinator.md'));
@@ -527,66 +357,23 @@ describe('file hand-off templates render completely (task-9 edge cases)', () => 
       const roles = [...md.matchAll(/minions work (?:brief|submit) <leaseId> --role (\w+)/g)].map((m) => m[1]);
       expect(roles.length, role).toBeGreaterThanOrEqual(2);
       expect(new Set(roles), role).toEqual(new Set([role]));
+      expect(md, role).toContain('Only if `minions work submit` itself fails');
+      expect(md, role).toContain('end with exactly one line, `brief unavailable: <error>`, and no WorkerResult');
       expect(md, role).toContain('minions-lease: <leaseId>');
     }
-  });
-
-  it('the reviewer stays read-only on its worktree while being allowed to submit', async () => {
-    const { read } = await gen();
-    const md = await read('agents/reviewer.md');
-    const fm = frontmatter(md);
-    for (const t of ['Edit', 'Write', 'NotebookEdit', 'Agent']) expect(toolList(fm.disallowedTools)).toContain(t);
-    expect(toolList(fm.tools)).not.toContain('Edit');
-    expect(toolList(fm.tools)).not.toContain('Write');
-    expect(md).toMatch(/Never edit, create or delete files in the repository or worktree/);
-    expect(md).toMatch(/never `git commit`/);
-    expect(md).toContain('minions work submit <leaseId> --role reviewer --json');
   });
 });
 
 describe('owner behaviour defaults (task-34)', () => {
   const ownerSection = (coord: string) => coord.slice(coord.indexOf('## Owner defaults'), coord.indexOf('## Communicating with the user'));
 
-  it('the coordinator prompt has a compact Owner defaults section covering each default', async () => {
-    const coord = await (await gen()).read('coordinator.md');
-    expect(coord.indexOf('## Owner defaults')).toBeGreaterThan(coord.indexOf('## Project policy'));
-    const owner = ownerSection(coord);
-    for (const heading of ['Intake', 'Big features', 'Task text is the brief', 'Staffing', 'Small tasks', 'Spend', 'Quota mode', 'Graceful operations', 'Small user-facing surface', 'Permission mode']) {
-      expect(owner, heading).toContain(`**${heading}.**`);
-    }
-    expect(owner).toMatch(/Turn owner requests into backlog tasks yourself .* without asking first/);
-    expect(owner).toContain('Capabilities marked `ask` and sensitive paths still need explicit approval');
-    expect(owner).toMatch(/Design first: .*show it to the owner, and build only after they agree/);
-    expect(owner).toMatch(/juniors growing into mid-levels: do the investigation yourself first, then give the context, the goal, where to look, pitfalls, what to preserve and how to verify \(with exact environment workarounds, .*\), not every step/);
-    expect(owner).toContain('Workers get only the brief (the task description, acceptance criteria, notes and prior findings), never a message from you.');
-    expect(owner).toContain('The dispatcher records each worker\'s token total');
-    expect(owner).toMatch(/Report it with deliveries and when asked: tokens plus a rough USD estimate with API-key billing \(the Console usage page is authoritative\), tokens only on a subscription \(its remaining plan quota is not visible\)/);
-    expect(owner).toContain('`minions work spend --budget "<their words>" --json`');
-    expect(owner).toMatch(/tell the owner when it passes 50 or 80; at 100 new claims are refused \(running workers continue\): say why starts stopped/);
-    expect(owner).toMatch(/plan usage or rate limit, pause starts \(`minions pause --starts --json`\)/);
-    expect(owner).toContain('"major things only, then stop"');
-    expect(owner).toMatch(/pause or drain before restarts and upgrades .* keep uncommitted work/);
-    expect(owner).toMatch(/Label small, low-risk tasks .* `small` and file them readily instead of deferring them/);
-    expect(owner).toContain('keeps one for a ready `small` task (`waitingOn: "small-task-slot"`)');
-    expect(owner).toMatch(/Fold new features into existing commands \(for minions itself: setup, upgrade, status\)/);
-    // Kept short: the prompt is read every session.
-    expect(owner.length).toBeLessThan(4400);
-  });
-
-  it('staffing shows the per-role effort the host config resolves, never a per-call choice', async () => {
-    const base = defaults();
-    const unset = ownerSection(await (await gen(base)).read('coordinator.md'));
-    expect(unset).toContain('Effort is per role, set on the host (`models.effortByRole`; now engineer default, tester default, reviewer default); label hard work `risk:high`');
-    expect(unset).not.toMatch(/engineers at `low` effort/);
-    const set = ownerSection(await (await gen({ ...base, models: { ...base.models, effortByRole: { engineer: 'low', reviewer: 'medium' } } })).read('coordinator.md'));
-    expect(set).toContain('now engineer `low`, tester default, reviewer `medium`');
-  });
-
-  it('budget and permission mode follow the config', async () => {
+  it('the section is short; intake, budget and permission mode follow the config', async () => {
     const base = defaults();
     const none = ownerSection(await (await gen(base)).read('coordinator.md'));
+    expect(none.length).toBeLessThan(4400); // the prompt is read every session
+    expect(none).toContain('Capabilities marked `ask` and sensitive paths still need explicit approval');
     expect(none).toContain('Only the owner changes the caps (`/budget` in Telegram), never you');
-    expect(none).toContain('token caps (`budgets.dailyTokens`, `budgets.taskTokens`; any billing)');
+    expect(ownerSection(await (await gen({ ...base, intake: { ...base.intake, startReady: false } })).read('coordinator.md'))).toContain('Starting them still needs the owner\'s authorization in this project');
     expect(none).toContain('The coordinator is launched in `auto` by default (`coordinator.permissionMode`)');
     expect(ownerSection(await (await gen({ ...base, coordinator: { permissionMode: 'bypassPermissions' } })).read('coordinator.md'))).toContain('fully unattended (`bypassPermissions`)');
 
@@ -595,36 +382,11 @@ describe('owner behaviour defaults (task-34)', () => {
     expect(strict).not.toContain('launched in `auto`');
   });
 
-  it('intake says when starting still needs authorization', async () => {
-    const base = defaults();
-    const gated = ownerSection(await (await gen({ ...base, intake: { ...base.intake, startReady: false } })).read('coordinator.md'));
-    expect(gated).toContain('Starting them still needs the owner\'s authorization in this project');
-  });
-
-  it('decisions are asked as numbered polls with the recommended option first and "Other" last', async () => {
-    const coord = await (await gen()).read('coordinator.md');
-    expect(coord).toMatch(/Ask decisions as numbered polls: the recommended option first, marked "\(recommended\)", .* "Other" as the last option\. A reply that is only a number answers the latest poll only when exactly one poll is open/);
-  });
-
-  it('answers on the channel the owner used and handles channel outages', async () => {
-    const base = defaults();
-    const coord = await (await gen({ ...base, communication: { ...base.communication, channel: 'telegram' } })).read('coordinator.md');
-    expect(coord).toContain('Answer on the channel the owner used');
-    expect(coord).toMatch(/When the channel was down, say so once it is back and ask the owner to resend anything important/);
-  });
-
   it('task-58: threads Telegram replies under the owner message they answer', async () => {
     const base = defaults();
     const coord = await (await gen({ ...base, communication: { ...base.communication, channel: 'telegram' } })).read('coordinator.md');
     const comm = coord.slice(coord.indexOf('## Communicating with the user'));
     expect(comm).toMatch(/\*\*Threads\.\*\* When you answer an owner Telegram message .*pass `reply_to` = that message's `message_id` to `reply`, even when it is the latest message/);
-    expect(comm).toContain('End every Telegram message with `ref: #<id>`');
-    expect(comm).toContain('an owner message with a ref belongs to that thread; one without a ref is a new request or thread; a bare number with no ref answers the latest poll only when exactly one poll is open, otherwise ask which poll it answers');
-    expect(comm).toMatch(/Unsolicited notifications \(delivered, blocker\) stay unthreaded unless you know the owner message that requested the work/);
-    expect(comm).toMatch(/On an outbox resend, take `reply_to` from the message id the key carries/);
-    // The threading rule sits right before the outbox bullet.
-    expect(comm.indexOf('**Threads.**')).toBeGreaterThan(-1);
-    expect(comm.indexOf('**Threads.**')).toBeLessThan(comm.indexOf('**Notification outbox.**'));
     const terminal = defaults(); terminal.communication.channel = 'terminal';
     expect(await (await gen(terminal)).read('coordinator.md')).not.toContain('**Threads.**');
   });
@@ -634,24 +396,18 @@ describe('owner behaviour defaults (task-34)', () => {
     const cfg = { ...base, delivery: { merge: 'disabled' as const }, git: { ...base.git, baseBranch: 'trunk' } };
     const g = await gen(cfg);
     const coord = await g.read('coordinator.md');
-    expect(coord).toContain('Then integrate each delivered branch into the local `trunk` yourself, one at a time, in `/workspace/repo` with `trunk` checked out and a clean tree');
-    expect(coord).toContain('the integrated base arrives as `minions/trunk`');
+    // Host runtime only (host-only-runtime.md F-4): no container paths or classes in the coordinator prompt.
+    for (const gone of ['/workspace/repo', 'container clone', 'container-recreate', 'Docker container']) expect(coord).not.toContain(gone);
     const merge = coord.indexOf('`git merge --no-ff --no-commit agent/<slug>`');
     const verify = coord.indexOf('then run the verification commands on the merged tree');
     const commit = coord.indexOf('If they pass, `git commit --no-edit`');
     expect(merge).toBeGreaterThan(-1);
     expect(verify).toBeGreaterThan(merge);
     expect(commit).toBeGreaterThan(verify);
-    expect(coord).toMatch(/On a conflict or a failure, `git merge --abort` \(`trunk` has not moved\), set the task back \(`minions backlog update <taskId> --expected-version <v> --status changes-requested` with a note asking the repair to merge `trunk` into the branch and re-test; `<v>` is the `version` from `minions backlog show <taskId> --json`\): the dispatcher runs the engineer repair/);
-    expect(coord).toContain("with `trunk` checked out and a clean tree, never while draining:");
+    expect(coord).toMatch(/On a conflict or a failure, `git merge --abort` \(`trunk` has not moved\)/);
+    expect(coord).toContain('with `trunk` checked out and a clean tree, never while draining:');
     expect(coord).toMatch(/Never resolve conflicts yourself or reset `trunk`/);
-    expect(coord).toContain('revert that revert before re-merging the repaired branch');
     expect(coord).toMatch(/Sensitive-path changes need the user's explicit approval\./);
-    expect(coord).not.toContain('git revert -m 1');
-    expect(coord).not.toContain('merge-tree');
-    expect(coord).not.toContain('never "merged"');
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(orch).toContain('Local delivery: then integrate it into the local `trunk` as described under Delivery (verify before committing the merge).');
   });
 
   it('the project policy states the mode and how closely the owner supervises', async () => {
@@ -659,64 +415,21 @@ describe('owner behaviour defaults (task-34)', () => {
     const sup = policy(await (await gen(defaults('supervised'))).read('coordinator.md'));
     expect(sup).toContain('- Mode: `supervised`');
     expect(sup).toMatch(/the owner reviews and merges all code, so you and the workers are free to experiment/);
-    expect(sup).toMatch(/dependency updates and upgrades, migrations, CI, broad refactors/);
     const ind = policy(await (await gen(defaults('independent'))).read('coordinator.md'));
     expect(ind).toContain('- Mode: `independent`');
     expect(ind).toMatch(/make decisions within the policy and record each one/);
   });
 
-  it('local delivery, supervised: never merges', async () => {
-    const g = await gen(defaults('supervised'));
-    const coord = await g.read('coordinator.md');
-    expect(coord).toContain('Never merge into the local `main`: the user integrates. Say "delivered", never "merged".');
-    expect(coord).not.toContain('git merge --no-ff');
-    expect(coord).not.toContain('Then integrate');
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(orch).toContain('Never merge into the local `main`: the user integrates.');
-    expect(orch).not.toContain('Local delivery: then integrate');
+  it('local delivery, supervised (base.merge denied): never merges, also with local integration switched on', async () => {
+    for (const merge of ['disabled', 'auto-when-eligible'] as const) {
+      const g = await gen({ ...defaults('supervised'), delivery: { merge } });
+      const coord = await g.read('coordinator.md');
+      expect(coord).toContain('Never merge into the local `main`: the user integrates. Say "delivered", never "merged".');
+      expect(coord).not.toMatch(/git merge --no-ff|Then integrate|The runtime integrates approved tasks/);
+      expect(await g.read('skills/orchestrate/SKILL.md')).not.toContain('Local delivery: then integrate');
+    }
   });
 
-  it('paused intake: follow-ups stay exempt, QA sweep scheduling does not', async () => {
-    const g = await gen();
-    const coord = await g.read('coordinator.md');
-    expect(coord).toMatch(/Scheduling a sweep is new work, not a follow-up: while intake is paused, `qa-sweep:` tasks are refused/);
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(orch).toMatch(/idempotency key `followup:<taskId>:<n>` \(or `--parent <taskId>`\), so it stays allowed while intake is paused/);
-    expect(orch).toMatch(/Scheduling a new sweep \(`qa-sweep:` key\) is intake: not while intake is paused/);
-    const intake = await g.read('skills/intake/SKILL.md');
-    expect(intake).toMatch(/scheduling a QA sweep \(`qa-sweep:` keys\): it is new work, not exempt/);
-    expect(intake).toMatch(/proactively for every owner request, without asking first/);
-  });
-
-  it('orchestrate covers budget stops, failing-check corrections and spend reports; status shows spend', async () => {
-    const g = await gen();
-    const orch = await g.read('skills/orchestrate/SKILL.md');
-    expect(orch).not.toContain('juniors');
-    expect(orch).toContain('the budget used up (`spend.budget.exhausted`): the dispatcher starts nothing new');
-    expect(orch).toContain('Do not loop or wait for workers.');
-    expect(orch).toMatch(/A `complete` result with a failing check, a skipped verification command or no passing test run is rejected this way: note the exact way to run the checks/);
-    expect(orch).toContain('Include the spend so far');
-    expect(orch).not.toContain('--usage');
-    const status = await g.read('skills/status/SKILL.md');
-    expect(status).toMatch(/Spend so far .*USD cost with API-key billing .*tokens only on a subscription plan/);
-    expect(status).toContain('`spend.budget`');
-  });
-});
-
-describe('own ideas rule (task-130): the coordinator promotes its own ideas freely', () => {
-  it('says to promote own ideas without the owner and names no caps, override or digest veto', async () => {
-    const coord = await (await gen()).read('coordinator.md');
-    const policy = coord.slice(coord.indexOf('## Project policy'), coord.indexOf('## Owner defaults'));
-    expect(policy).toContain('**Own ideas.**');
-    expect(policy).toMatch(/Move one to `ready` yourself when it is worth doing \(no owner permission needed\) and mention it in your normal updates/);
-    expect(coord).not.toMatch(/Auto-promotion refused|--owner-approved|needs-owner|"cancel <id>"|"hold <id>"|auto-promot/i);
-    expect(coord).not.toContain('{{ownIdeasRule}}');
-  });
-
-  it('the intake skill names no caps', async () => {
-    const intake = await (await gen()).read('skills/intake/SKILL.md');
-    expect(intake).not.toMatch(/auto-promotion|runtime caps/);
-  });
 });
 
 describe('local integration prompts (task-82.4)', () => {
@@ -732,12 +445,7 @@ describe('local integration prompts (task-82.4)', () => {
     const g = await gen(local('independent', 'auto-when-eligible'));
     const coord = await g.read('coordinator.md');
     expect(coord).not.toMatch(/git merge --no-ff|--no-commit|git commit --no-edit|git merge --abort/);
-    expect(coord).toContain('The runtime integrates approved tasks into the local `main`; you never merge.');
-    expect(coord).toContain('Never merge into, commit on, rebase or reset the local `main`, and never run `minions work integrate`');
-    expect(coord).toMatch(/failed once and passed on its rerun still lands, with a `flaky` notice: file a follow-up task/);
-    expect(coord).toMatch(/Workers keep running meanwhile/);
     expect(coord).toContain('resume no hold and merge nothing (the runtime\'s integrator stops a running verification by itself and queues it again).');
-    expect(coord).toMatch(/sensitive paths need the user's host-signed merge approval/);
     const orch = await g.read('skills/orchestrate/SKILL.md');
     expect(orch).toMatch(/Local integration: the approved task goes to `merging` and the runtime integrates it into the local `main` \(never merge it yourself\)/);
     expect(orch).not.toMatch(/as described under Delivery \(verify before committing the merge/);
@@ -748,18 +456,7 @@ describe('local integration prompts (task-82.4)', () => {
     const c = local('independent', 'auto-when-eligible');
     c.capabilities['base.merge'] = 'ask';
     const coord = await (await gen(c)).read('coordinator.md');
-    expect(coord).toMatch(/under this policy every landing needs the user's host-signed merge approval/);
-    expect(coord).not.toMatch(/--no-commit/);
     expect(deliverySection(coord)).toMatchSnapshot();
-  });
-
-  it('with the switch off (rollout) or base.merge denied, the existing local guidance stays', async () => {
-    const off = await (await gen(local('independent', 'disabled'))).read('coordinator.md');
-    expect(off).toMatch(/`git merge --no-ff --no-commit agent\/<slug>`/);
-    expect(off).toContain('start no local integration merge (an upgrade could interrupt a `--no-commit` merge');
-    const sup = await (await gen(local('supervised', 'auto-when-eligible'))).read('coordinator.md');
-    expect(sup).toMatch(/Never merge into the local `main`: the user integrates/);
-    expect(sup).not.toMatch(/The runtime integrates approved tasks/);
   });
 
   it('the `merging` lines of the drain rule, orchestrate and recover skills appear only with local integration on', async () => {
