@@ -440,7 +440,7 @@ After both, the goal's measure needs a live run: a real breach in another projec
 
 ## Size
 
-All parts together add about 1,020 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level
+All parts together add about 1,015 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level
 command. Parts 1 and 4 are the cheapest per owner hour saved; part 2 is the most sensitive (a cap), part 3 the most
 optional. Against the shrink goal: parts 3 and 5 reuse the publisher's loop and bot instead of adding a second
 service or bot.
