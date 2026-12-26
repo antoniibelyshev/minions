@@ -726,7 +726,7 @@ that checkout. No other self-update flow is needed. And it runs with `coordinato
 The bundle import and export of the clone, `minions pull`, `upgrade --from-container`, the per-project bot tokens, `auth
 telegram`, pairing, `channel set`, the bot guard, `--server` and the two old branches of the switches. The owner deletes the
 old bots in BotFather and, when satisfied, the retired workspaces with the command `minions doctor` prints.
-(Not built: `doctor` does not check for retired workspaces, so it prints no command and sends no reminder.)
+(`doctor` lists them with their size and the command, in its footprint section; it sends no reminder.)
 
 **Rejected.** (a) *Migrate all three at once in `minions upgrade`*: no proof, and a fault would stop every team.
 (b) *Convert the clone in place*: its worktree metadata and config belong to another repository.
