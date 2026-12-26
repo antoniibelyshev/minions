@@ -181,7 +181,7 @@ export function promptText(p: { project: string; base: string; sha: string; comm
     '',
     `Project: ${displayText(p.project)}`,
     `Remote: ${displayText(p.remoteUrl ?? '(none)')}`,
-    `How: ${p.mode === 'direct' ? `push to ${p.base} (fast-forward)` : 'push a branch and open a pull request'}`,
+    `How: ${p.mode === 'direct' ? `push to ${p.base} (fast-forward)` : 'push a branch and open a pull request, or update the publish pull request that is still open'}`,
     `Commit: ${p.sha}`,
     ...(p.summary ? ['', `Coordinator's summary: ${quotedReason(p.summary)}`] : []),
     ...(p.subjects.length ? ['', 'Newest commits:', ...p.subjects.slice(0, 10).map((s) => `- ${oneLine(s, 120)}`), ...(p.commits > 10 ? [`… and ${p.commits - 10} more`] : [])] : []),
@@ -439,7 +439,7 @@ export class PublisherCore {
       const title = `${prompt.summary ? oneLine(prompt.summary, 100) : `Publish ${plural(prepared.plan.commits, 'commit')} to ${prompt.base}`}`;
       const body = [prompt.summary ?? '', prompt.tasks.length ? `Tasks: ${prompt.tasks.join(', ')}` : '', '', ...prepared.plan.subjects.map((s) => `- ${s}`), '', `Approved by the owner in Telegram; published by minions at ${prompt.sha}.`].join('\n').trim();
       const res = await this.o.ops.publish(project, prepared.plan, prompt.mode, { title, body });
-      const detail = res.mode === 'direct' ? `pushed ${prompt.sha} to origin/${prompt.base}` : `pushed ${res.ref.replace(/^refs\/heads\//, '')}; pull request ${res.prUrl ?? '(no URL reported)'}`;
+      const detail = res.mode === 'direct' ? `pushed ${prompt.sha} to origin/${prompt.base}` : `pushed ${res.ref.replace(/^refs\/heads\//, '')}; pull request ${res.prUrl ?? '(no URL reported)'}${res.note ? `; ${res.note}` : ''}`;
       if (prompt.requestId) await this.o.ops.mark(project, prompt.requestId, 'applied', detail).catch(() => undefined);
       const checkout = res.checkout ? (res.checkout.applied ? ` Your checkout was fast-forwarded to it.` : ` Your checkout was not moved: ${res.checkout.reason}.`) : '';
       await done(`${name}: published. ${detail}.${checkout}`);
@@ -1058,7 +1058,7 @@ export async function applyFromTerminal(project: ProjectJson, requestId: string,
   await ops.mark(p, requestId, 'confirmed', `approved by the owner in the host terminal for ${plan.sha}`);
   try {
     const result = await ops.publish(p, plan, mode, { title: request.reason ? oneLine(request.reason, 100) : `Publish ${plural(plan.commits, 'commit')} to ${plan.base}`, body: request.reason ?? '' });
-    const detail = result.mode === 'direct' ? `pushed ${plan.sha} to origin/${plan.base}` : `pushed ${result.ref.replace(/^refs\/heads\//, '')}; pull request ${result.prUrl ?? '(no URL reported)'}`;
+    const detail = result.mode === 'direct' ? `pushed ${plan.sha} to origin/${plan.base}` : `pushed ${result.ref.replace(/^refs\/heads\//, '')}; pull request ${result.prUrl ?? '(no URL reported)'}${result.note ? `; ${result.note}` : ''}`;
     await ops.mark(p, requestId, 'applied', detail).catch(() => undefined);
     return { kind: 'publish', request, plan, mode, result, checkout: result.checkout ? (result.checkout.applied ? 'fast-forwarded' : result.checkout.reason) : null };
   } catch (e) {

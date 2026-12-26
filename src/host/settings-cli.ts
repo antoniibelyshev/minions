@@ -453,7 +453,7 @@ function formatTerminalApply(r: TerminalApply): string {
   }
   if (!r.result) return `dry run: ${r.plan.commits} commit(s) to ${r.plan.base} at ${r.plan.sha.slice(0, 12)} pass the checks (${r.mode}); nothing was pushed.`;
   return [
-    r.result.mode === 'direct' ? `Published ${r.plan.sha} to origin/${r.plan.base}.` : `Pushed ${r.result.ref.replace(/^refs\/heads\//, '')}; pull request: ${r.result.prUrl ?? '(no URL reported)'}`,
+    r.result.mode === 'direct' ? `Published ${r.plan.sha} to origin/${r.plan.base}.` : `Pushed ${r.result.ref.replace(/^refs\/heads\//, '')}; pull request: ${r.result.prUrl ?? '(no URL reported)'}${r.result.note ? `; ${r.result.note}` : ''}`,
     ...(r.checkout ? [`Your checkout: ${r.checkout}`] : []),
     `Request ${r.request.id} marked applied.`,
   ].join('\n');
