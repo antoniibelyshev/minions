@@ -106,7 +106,7 @@ Every command supports `--json`, and mutating commands support `--dry-run`. Exit
 - the task worktrees;
 - the state without the gate homes.
 
-Then the leftovers, each with its `rm` command: `host/retired-workspace` of a registered project, the folders of projects that are no longer registered, and stale caches (folders in `host/state/cache`, except `tmp`, in which no file was written or read for 30 days). Check a folder before you remove it: ignored files there may be the only copy, and the folder of an unregistered project also holds its backlog and notes.
+Then the leftovers, each with its `rm` command: `host/retired-workspace` of a registered project, the folders of projects that are no longer registered, and stale caches (folders in `host/state/cache`, except `tmp`, in which no file was written or added for 30 days). A cache that is only read may still be in use; after removal its files are downloaded again. Check a folder before you remove it: ignored files there may be the only copy, and the folder of an unregistered project also holds its backlog and notes.
 
 Symlinks are not followed and your own checkouts are not counted. A folder that takes longer than 5 seconds shows `more than N files, still counting when the time limit ended it`; a folder that cannot be read shows `unreadable`. When the registry is missing or unreadable, doctor says so and lists no leftovers.
 

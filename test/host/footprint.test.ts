@@ -80,6 +80,8 @@ describe('footprint', () => {
     ]);
     const text = formatFootprint(f);
     for (const l of f.leftovers) expect(text).toContain(`: 1 file, ${l.bytes} B\n    ${l.remove}`);
+    // Reads are not reliably recorded (macOS), so the label does not call the cache unused.
+    expect(text).toContain(`  cache with nothing written for 30 days, may still be in use (${REGISTERED}): 1 file`);
     expect(f.warning).toBe(LEFTOVER_WARNING);
     expect(text).toContain('may be the only copy');
     for (const l of f.leftovers) expect(existsSync(l.path)).toBe(true);

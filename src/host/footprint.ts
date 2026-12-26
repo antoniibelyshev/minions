@@ -45,7 +45,10 @@ export interface FootprintOptions {
 }
 
 export const LEFTOVER_WARNING = 'Check a folder before you remove it: files that git ignores (such as .env, local data) and uncommitted work there may be the only copy. The folder of an unregistered project also holds its backlog and notes.';
-/** A cache in which no file was written, added or read for this long is stale. */
+/**
+ * A cache in which no file was written or added for this long is stale. One that is only read may still be in use: a
+ * recent access time keeps it off the list, but macOS does not update that time on every read.
+ */
 export const STALE_CACHE_DAYS = 30;
 const CAP_MS = 5000;
 
@@ -203,7 +206,7 @@ export function formatFootprint(f: Footprint): string {
   }
   for (const p of f.problems) L.push(`  [warn] ${p}`);
   if (!f.leftovers.length) { if (!f.problems.length) L.push('  No leftovers found.'); return L.join('\n'); }
-  const names = { 'retired-workspace': 'retired workspace', 'unregistered-project': 'folder of an unregistered project', 'stale-cache': `cache unused for ${STALE_CACHE_DAYS} days` };
+  const names = { 'retired-workspace': 'retired workspace', 'unregistered-project': 'folder of an unregistered project', 'stale-cache': `cache with nothing written for ${STALE_CACHE_DAYS} days, may still be in use` };
   L.push('', 'Leftovers (doctor deletes nothing):', `  ${f.warning}`);
   for (const l of f.leftovers) L.push(`  ${names[l.kind]} (${l.projectId}): ${usageText(l)}`, `    ${l.remove}`);
   return L.join('\n');
