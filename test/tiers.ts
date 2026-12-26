@@ -68,8 +68,5 @@ export const INTEGRATION_TESTS: readonly string[] = [
 /** Unit-tier files that call process.umask() or process.chdir(), which worker threads refuse: they run on forks. */
 export const PROCESS_STATE_TESTS: readonly string[] = [
   'test/host/credentials.test.ts',
-  'test/host/general.test.ts',
-  'test/host/topic-hub.test.ts',
   'test/runtime/controls.test.ts',
-  'test/telegram/topic-gateway.test.ts',
 ];

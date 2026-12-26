@@ -1,5 +1,4 @@
 import { hubAccess } from '../telegram/hub-client.js';
-import { projectTopic, topicAccess } from '../telegram/topic.js';
 import { readFile } from 'node:fs/promises';
 import { staleConfigGuard } from './helper-staleness.js';
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -35,7 +34,7 @@ import { formatAccessResult, runAccessCommand, type AccessAction } from '../../p
 import { createInterface } from 'node:readline/promises';
 import type { PollerCheck } from '../../packages/telegram-channel/src/index.js';
 import {
-  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, channelToken, RECOVERY_PROMPT,
+  buildCoordinatorCommand, buildTerminalCommand, hostChannelReport, telegramPollerStatus, claudePermissionModes, coordinatorWrapper, launchCoordinator, permissionModesNeeded, probeRuntime, readLaunchRecord, readMountedToken, RECOVERY_PROMPT,
   restartCoordinator, runtimeChannelFacts, scheduleDetachedRestart, syncCoordinator, coordinatorLaunchStatus, type LaunchStatus,
   coordinatorPidAlive, procStartTime, readExitRecord, runtimeAuthMethod, systemProcessControl, TELEGRAM_TOKEN_ENV,
 } from './coordinator.js';
@@ -470,7 +469,7 @@ export async function runtimeChannelStatus(cfg: MinionsConfig, paths = runtimePa
       ...(rec.channel !== cfg.communication.channel ? { restartRequired: true } : {}),
     };
   }
-  const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, await channelToken(cfg.projectId, paths.telegramTokenFile), undefined));
+  const r = resolveChannel(cfg.communication.channel, runtimeChannelFacts(cfg, await readMountedToken(paths.telegramTokenFile), undefined));
   return { configured: r.configured, effective: r.effective, reason: r.reason, source: 'predicted' };
 }
 
@@ -1382,7 +1381,7 @@ export function register(program: Command): void {
       if (runtimeMode() === 'host') return delegate(cmd);
       // The token file is only checked for format here; its content never leaves this process.
       const paths = runtimePaths();
-      emit(await hostChannelReport(await channelToken((await getConfig()).projectId, paths.telegramTokenFile), paths), { json: globalOpts(cmd).json, human: formatTelegramProbe });
+      emit(await hostChannelReport(await readMountedToken(paths.telegramTokenFile), paths), { json: globalOpts(cmd).json, human: formatTelegramProbe });
     }));
   // The minions-owned channel server (task-67.2, docs/design/telegram-channel.md). The host runtime launch loads it (task-6).
   const tgChannel = tg.command('channel').description('The minions-owned Telegram channel server (MCP over stdio; started by the coordinator launch only)');
@@ -1404,7 +1403,6 @@ export function register(program: Command): void {
       const stop = new AbortController();
       for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(sig, () => stop.abort());
       await runGateway({
-        topic: await projectTopic((await getConfig()).projectId),
         env: process.env, telegramStateDir: paths.telegramStateDir, logFile: join(paths.logs, 'telegram-gateway.log'), proc: systemProcessControl,
         readLaunch: () => readLaunchRecord(paths), signal: stop.signal, echo: (l) => process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${l}\n`),
         db: getDb(), state: paths.state, config: getConfig,
@@ -1426,7 +1424,7 @@ export function register(program: Command): void {
     .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host') return delegate(cmd);
       const paths = runtimePaths();
-      const hub = await topicAccess((await getConfig()).projectId) ?? await hubAccess(paths.telegramTokenFile);
+      const hub = await hubAccess(paths.telegramTokenFile);
       const r = { access: hub ?? await readTelegramAccess(paths.telegramStateDir, undefined, { host: runtimeMode() === 'host-runtime' }), coordinator: await readLaunchRecord(paths), poller: await telegramPollerStatus({ paths }) };
       emit(r, { json: globalOpts(cmd).json, human: (d: typeof r) => [
         `access: ${d.access.state} - ${d.access.detail}${d.access.hint ? `\n  hint: ${d.access.hint}` : ''}`,

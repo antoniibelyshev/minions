@@ -23,7 +23,7 @@ import { collectFootprint, formatFootprint } from './footprint.js';
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
-import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
+import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
 import { realStatusAllOps } from './status-all.js';
@@ -108,7 +108,7 @@ function setupRuntime(json: boolean, cwd: string): SetupRuntime {
     async launchCoordinator() {
       // Without a topic the session starts when the user attaches (`minions start`).
       const { projectId } = up().project;
-      const topic = await topicIdOf(projectId) !== undefined || await projectOnHub(projectId);
+      const topic = await projectOnHub(projectId);
       const r = await up().host.exec(['minions', 'coordinator', 'sync', '--json', ...(topic ? ['--start-detached'] : [])], turnWaitExec(60_000, (m) => say(json, m)));
       try { return ((JSON.parse(r.stdout) as { data?: { action?: string; reason?: string } }).data ?? null); } catch {
         say(json, `warning: coordinator sync failed: ${lastLine(r.stdout, r.stderr)}`);
@@ -127,6 +127,9 @@ const runtimeOfProject = async (projectId: string) => { requireHostProject(await
  */
 async function ensureHost(json: boolean, opts: { provision?: boolean; cwd?: string } = {}) {
   const p = await openProject(json, opts.cwd);
+  if ((await loadRegistry()).projects[p.project.projectId]?.topicId !== undefined) {
+    throw new MinionsError('PRECONDITION', 'Not started: this project uses a topic of a Telegram group, which minions no longer supports; telegram-hub is the only channel.', 'Run `minions auth telegram --hub` in this repository, then start again.');
+  }
   const bad = await ownerRepoProblem(p.project);
   if (bad) throw new MinionsError('PRECONDITION', `Not started: ${bad.message}.`, bad.hint);
   await requireHostTools();

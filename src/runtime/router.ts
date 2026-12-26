@@ -62,18 +62,11 @@ export function sessionKeyOf(raw: string): string | null {
 
 const sessionOrGeneral = (s: string | null | undefined): string => (s && sessionKeyOf(s)) || 'general';
 
-/**
- * Added to a topic message's id in its thread key, so it never names a session of the old chat. Not 10^12: with
- * telegram-hub the ids themselves are that much higher (HUB_ID_BASE).
- */
-export const TOPIC_KEY_BASE = 2_000_000_000_000;
-export const threadKeyOf = (db: RuntimeDb, messageId: number): string => `thread:${db.telegramChat() === null ? messageId : messageId + TOPIC_KEY_BASE}`;
-
 /** Sessions recorded for a sent message id (`tg_messages`), distinct; [] when the message is unknown. */
 export function sessionsOfMessage(db: RuntimeDb, o: { messageId?: number; ref?: string }): string[] {
   const rows = o.messageId !== undefined
-    ? db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE message_id = ? AND chat_id IS ? ORDER BY id', o.messageId, db.telegramChat())
-    : db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE (ref = ? OR message_id = ?) AND chat_id IS ? ORDER BY id', o.ref ?? '', Number(o.ref ?? -1), db.telegramChat());
+    ? db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE message_id = ? ORDER BY id', o.messageId)
+    : db.all<{ session: string | null }>('SELECT session FROM tg_messages WHERE ref = ? OR message_id = ? ORDER BY id', o.ref ?? '', Number(o.ref ?? -1));
   return [...new Set(rows.map((r) => sessionOrGeneral(r.session)))];
 }
 
@@ -133,7 +126,7 @@ export function resolveRoute(db: RuntimeDb, input: RouteInput, o: { knownTasks?:
   }
   // Rule 4: a new topic. With thread sessions (docs/design/autonomy.md Decision 6) it opens its own thread session.
   if (input.threads && input.messageId && Number.isSafeInteger(input.messageId) && input.messageId > 0) {
-    return result(threadKeyOf(db, input.messageId), 'thread', `a top-level message: a new thread (${input.messageId})`, text);
+    return result(`thread:${input.messageId}`, 'thread', `a top-level message: a new thread (${input.messageId})`, text);
   }
   return result('general', 'general', 'no reply, session, ref, task or open question matched: a new topic', text);
 }
@@ -156,7 +149,7 @@ export function withReplyContext(text: string, reply: ReplyContext | null | unde
  */
 export function threadReplyTarget(db: RuntimeDb, session: string | null): number | null {
   if (!session) return null;
-  return db.get<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE session = ? AND chat_id IS ? ORDER BY id DESC LIMIT 1', session, db.telegramChat())?.message_id ?? null;
+  return db.get<{ message_id: number }>('SELECT message_id FROM tg_messages WHERE session = ? ORDER BY id DESC LIMIT 1', session)?.message_id ?? null;
 }
 
 export interface SendResult { key: string; inboxId: number; reopened: boolean; answered: string | null }
@@ -183,7 +176,7 @@ export function sendToSession(db: RuntimeDb, cfg: Pick<MinionsConfig, 'coordinat
     if (fresh && taskId !== null) enqueueInbox(db, key, OWNER_INBOX_SOURCE, taskKickoff(taskId, 'the owner wrote to this task; their message follows.'), { now });
     // The owner's message joins the session's thread: a reply to it routes back here (rule 1), and replies go under it.
     if (o.messageId && Number.isSafeInteger(o.messageId) && o.messageId > 0) {
-      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at, chat_id) VALUES (?, NULL, NULL, ?, ?, ?, ?)', o.messageId, `owner: ${text.slice(0, 112)}`, key, now.toISOString(), db.telegramChat());
+      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at) VALUES (?, NULL, NULL, ?, ?, ?)', o.messageId, `owner: ${text.slice(0, 112)}`, key, now.toISOString());
     }
     const inboxId = enqueueInbox(db, key, ROUTER_INBOX_SOURCE, withReplyContext(text, o.reply), { meta: { ...(o.meta as object ?? {}), ...(o.messageId ? { messageId: o.messageId } : {}) }, now });
     let answered: string | null = null;
@@ -206,8 +199,8 @@ export function recordSent(db: RuntimeDb, o: { messageId: number; keys: readonly
   db.transaction(() => {
     for (const key of o.keys) {
       const item = db.get<{ session: string | null; text: string }>('SELECT session, text FROM outbox WHERE dedup_key = ?', key);
-      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at, chat_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        o.messageId, o.ref ?? null, key, item ? item.text.slice(0, 120) : null, item?.session ?? null, at, db.telegramChat());
+      db.exec('INSERT INTO tg_messages (message_id, ref, outbox_key, text_head, session, sent_at) VALUES (?, ?, ?, ?, ?, ?)',
+        o.messageId, o.ref ?? null, key, item ? item.text.slice(0, 120) : null, item?.session ?? null, at);
       n++;
     }
   });

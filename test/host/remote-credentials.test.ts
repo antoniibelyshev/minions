@@ -7,6 +7,7 @@ vi.mock('../../src/host/publisher-service.js', async (orig) => (await import('./
 vi.mock('../../src/plugin/generate.js', async () => (await import('./setup-fakes.js')).pluginMock());
 
 const { saveDefaults } = await import('../../src/host/auth.js');
+const { provisionPublisherToken } = await import('../../src/host/credentials.js');
 const { realFleetDoctorOps, runDoctor, runFleetDoctor } = await import('../../src/host/doctor.js');
 const { runInit } = await import('../../src/host/install.js');
 const { newProject } = await import('../../src/host/new-project.js');
@@ -26,12 +27,13 @@ afterEach(() => { vi.unstubAllEnvs(); env.cleanup(); });
 const unused = async (): Promise<never> => { throw new Error('unused'); };
 const send = async (args: string) => {
   let queued = 0;
-  const answer = await newProject(args, { queue: { add: () => { queued++; }, busy: () => false }, tell: unused, api: null, deps: { start: unused, handle: unused } });
+  const answer = await newProject(args, { queue: { add: () => { queued++; }, busy: () => false }, tell: unused, deps: { start: unused, handle: unused } });
   return { answer, queued };
 };
 
 it('new project <name> <path> refuses it, names the remote and the fix, and accepts the repository without it', async () => {
-  await saveDefaults({ claudeAuth: { method: 'login' }, git: { name: 'Owner', email: 'o@example.test' }, telegram: { owner: '42', group: '-1001234567890' } });
+  await saveDefaults({ claudeAuth: { method: 'login' }, git: { name: 'Owner', email: 'o@example.test' } });
+  await provisionPublisherToken({ token: `thub_${'s'.repeat(32)}` });
   const bad = makeRepo(env.root, 'bad'), good = makeRepo(env.root, 'good');
   addOrigin(bad, URL_WITH_TOKEN);
   addOrigin(good, 'ssh://git@example.com/o/r.git');
