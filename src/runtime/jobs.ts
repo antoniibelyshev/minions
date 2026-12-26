@@ -26,7 +26,7 @@ import { appendFile, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { jobSpecOf, type JobSpec } from '../backlog/job-spec.js';
 import type { Task, TaskStatus } from '../backlog/types.js';
 import { dependencyDoneStatuses } from '../config/delivery.js';
@@ -35,7 +35,10 @@ import { MinionsError } from '../core/errors.js';
 import { atomicWrite } from '../core/fsutil.js';
 import { redact } from '../core/output.js';
 import type { RuntimeDb } from './db.js';
+import { storeGuard } from './gate-sandbox.js';
 import { integrationLockState, prepareIntegrationWorktree, verifyEnv } from './integrator.js';
+import { runtimePaths } from './paths.js';
+import { ensureRustToolchain, rustProblem } from './rust-toolchain.js';
 import { hostIdentity, isAlive, procIdentity } from './runner/record.js';
 import { supervise as realSupervise, type SuperviseOutcome } from './runner/supervise.js';
 import type { Scheduler } from './scheduler.js';
@@ -180,6 +183,8 @@ export function exclusiveJobBlock(db: RuntimeDb, tasks: Task[], cfg: MinionsConf
 // ---------------------------------------------------------------- the shim
 
 export interface ShimDeps {
+  /** The shared Rust toolchain store (rust-toolchain.ts): filled before the command, read-only for it. */
+  rustStore: string;
   supervise?: typeof realSupervise;
   /** Poll interval of the cancel mark (default 2 s) and the kill grace (default 15 s). */
   pollMs?: number; killGraceMs?: number;
@@ -191,24 +196,34 @@ export interface ShimDeps {
  * `minions work job exec <jobId>` (hidden): runs the command of <jobDir>/spec.json in its own process group with the
  * wall-time limit and the cancel mark, appends its output to the log and writes exit.json. Touches nothing else.
  */
-export async function runJobShim(state: string, jobId: string, d: ShimDeps = {}): Promise<JobExit> {
+export async function runJobShim(state: string, jobId: string, d: ShimDeps): Promise<JobExit> {
   const p = jobPaths(state, jobId);
   const input = await readJsonFile<ShimInput>(p.input);
   if (!input || input.jobId !== jobId) throw new MinionsError('PRECONDITION', `Job ${jobId} has no readable input (${p.input}).`);
   const log = createWriteStream(p.log, { flags: 'a', mode: 0o600 });
   const sup = d.supervise ?? realSupervise;
   const procStart = d.procStart ?? (async (pid: number) => (await procIdentity(pid))?.startTime ?? null);
+  const onSpawn = async (pid: number) => { await atomicWrite(p.child, JSON.stringify({ pid, startTime: await procStart(pid).catch(() => null) }) + '\n', { mode: 0o600 }); };
+  const cancelled = () => stat(p.cancel).then(() => true, () => false);
+  const tail: string[] = [];
   let out: SuperviseOutcome;
   try {
-    out = await sup(
-      { argv: ['sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
-      { timeoutMs: input.wallMinutes * 60_000, pollMs: d.pollMs ?? 2_000, killGraceMs: d.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
+    const begin = Date.now();
+    // process.env: agents can write the state directory, so the job's own env must not choose the `rustup` that fills the store.
+    const rust = await ensureRustToolchain({ store: d.rustStore, dir: input.cwd, env: process.env, timing: d, shouldStop: cancelled, onSpawn, onLine: (line) => { log.write(line + '\n'); }, supervise: sup })
+      .catch((e: unknown) => ({ problem: `the Rust toolchain could not be installed: ${(e as Error).message}` }));
+    if (rust && 'problem' in rust) log.write(`minions job: ${rust.problem}\n`);
+    out = rust ? { code: null, signal: null, stopped: 'stopped' in rust ? 'cancel' : null, stderrTail: '', spawnError: null } : await sup(
+      { argv: [...(existsSync(d.rustStore) ? storeGuard(d.rustStore) : []), 'sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
+      { timeoutMs: Math.max(1_000, input.wallMinutes * 60_000 - Math.floor((Date.now() - begin) / 1_000) * 1_000), pollMs: d.pollMs ?? 2_000, killGraceMs: d.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
       {
-        onSpawn: async (pid) => { await atomicWrite(p.child, JSON.stringify({ pid, startTime: await procStart(pid).catch(() => null) }) + '\n', { mode: 0o600 }); },
-        onLine: (line) => { log.write(line + '\n'); },
-        poll: async () => (await stat(p.cancel).then(() => true, () => false)) ? 'cancel' : null,
+        onSpawn,
+        onLine: (line) => { log.write(line + '\n'); tail.push(line); if (tail.length > 30) tail.shift(); },
+        poll: async () => (await cancelled()) ? 'cancel' : null,
       },
     );
+    const missing = !rust && out.code ? await rustProblem(tail, d.rustStore, input.cwd) : null;
+    if (missing) log.write(`minions job: ${missing}\n`);
   } finally {
     await new Promise<void>((r) => log.end(r));
   }
@@ -432,7 +447,7 @@ export class JobRunner {
     await mkdir(join(p.dir, 'tmp'), { recursive: true, mode: 0o700 });
     const problem = await this.d.host.prepare(sha, p.tree).catch((e: unknown) => (e as Error).message);
     if (problem) return fail(`worktree at ${sha.slice(0, 12)}: ${problem}`);
-    const env = { ...(this.d.baseEnv ?? ((dir: string) => verifyEnv(process.env, dir)))(p.dir), ...(cfg.env ?? {}), MINIONS_JOB_ID: row.id, MINIONS_JOB_RESULT: p.result };
+    const env = { ...(this.d.baseEnv ?? ((dir: string) => verifyEnv(process.env, dir, runtimePaths().rustStore)))(p.dir), ...(cfg.env ?? {}), MINIONS_JOB_ID: row.id, MINIONS_JOB_RESULT: p.result };
     const input: ShimInput = { jobId: row.id, taskId: row.task_id, command: spec.command, wallMinutes: spec.wallMinutes, cwd: p.tree, env };
     await atomicWrite(p.input, JSON.stringify(input) + '\n', { mode: 0o600 });
     let pid: number;

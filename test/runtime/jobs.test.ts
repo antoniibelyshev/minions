@@ -17,7 +17,7 @@ import type { SuperviseOutcome } from '../../src/runtime/runner/supervise.js';
 import { capacityOf, Scheduler } from '../../src/runtime/scheduler.js';
 import { saveTeam } from '../../src/runtime/team-base.js';
 import type { Task } from '../../src/backlog/types.js';
-import { commitFile, gitSync, makeDefaultEnv } from './fixtures.js';
+import { commitFile, gitSync, makeDefaultEnv, tmp } from './fixtures.js';
 // Unit tier: git runs on the in-memory fake (./fake-git.ts); the job shim is never spawned (FakeHost).
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fake-git.js')).mockExec(await orig()));
 
@@ -377,26 +377,29 @@ describe('jobs: surface and boundaries', () => {
 });
 
 describe('job shim', () => {
-  async function shim(outcome: Partial<SuperviseOutcome>, o: { cancel?: boolean } = {}) {
+  async function shim(outcome: Partial<SuperviseOutcome>, o: { cancel?: boolean; store?: boolean; toolchain?: string; output?: string[] } = {}) {
     const s = setup();
+    const rustStore = join(s.env.root, 'rust');
+    if (o.store) mkdirSync(rustStore);
     const id = 'job-0123456789ab';
     const p = jobPaths(s.state, id);
     mkdirSync(p.dir, { recursive: true });
     writeFileSync(p.input, JSON.stringify({ jobId: id, taskId: 'task-1', command: 'make sprt', wallMinutes: 7, cwd: p.tree, env: { PATH: '/bin' } } satisfies ShimInput));
     if (o.cancel) writeFileSync(p.cancel, '{}');
+    if (o.toolchain) { mkdirSync(p.tree); writeFileSync(join(p.tree, 'rust-toolchain'), o.toolchain); }
     const calls: { argv: string[]; cwd: string; timeoutMs: number; poll: string | null }[] = [];
     const exit = await runJobShim(s.state, id, {
+      rustStore,
       procStart: async () => 'st',
       now: () => new Date('2026-11-14T12:00:00Z'),
       supervise: async (spec, timing, hooks) => {
         await hooks.onSpawn(4321, null);
-        hooks.onLine('line 1');
-        hooks.onLine('line 2');
+        for (const l of o.output ?? ['line 1', 'line 2']) hooks.onLine(l);
         calls.push({ argv: spec.argv, cwd: spec.cwd, timeoutMs: timing.timeoutMs, poll: await hooks.poll() });
         return { code: 0, signal: null, stopped: null, stderrTail: '', spawnError: null, ...outcome };
       },
     });
-    return { exit, calls, p };
+    return { exit, calls, p, rustStore };
   }
 
   it('runs the command as sh -c in the job tree with the wall limit, logs its output and writes exit.json', async () => {
@@ -406,6 +409,27 @@ describe('job shim', () => {
     expect(JSON.parse(readFileSync(p.child, 'utf8'))).toEqual({ pid: 4321, startTime: 'st' });
     expect(exit).toEqual({ code: 0, signal: null, stopReason: null, endedAt: '2026-11-14T12:00:00.000Z' });
     expect(JSON.parse(readFileSync(p.exit, 'utf8'))).toEqual(exit);
+  });
+
+  it('runs under a profile that denies writes to an existing Rust store, and names the install command when a toolchain is missing', async () => {
+    const { calls, p, rustStore } = await shim({ code: 1 }, { store: true, output: ["error: toolchain '1.70.0' is not installed"] });
+    expect(calls[0]!.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-p']);
+    expect(calls[0]!.argv[2]).toMatch(/\(deny file-write\* \(subpath ".*\/rust"\)\)$/);
+    expect(calls[0]!.argv.slice(3)).toEqual(['sh', '-c', 'exec 2>&1\nmake sprt']);
+    expect(readFileSync(p.log, 'utf8')).toContain(`install it with \`RUSTUP_HOME='${rustStore}' rustup toolchain install 1.70.0 --profile minimal`);
+  });
+
+  it('does not run the command when the Rust toolchain cannot be installed', async () => {
+    const bin = join(tmp('minions-job-bin-'), 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'rustup'), '');
+    vi.stubEnv('PATH', bin);
+    try {
+      const { exit, calls, p } = await shim({ code: 1 }, { toolchain: '1.70.0\n' });
+      expect(calls.map((c) => c.argv.slice(4))).toEqual([[join(bin, 'rustup'), 'toolchain', 'install', '1.70.0', '--profile', 'minimal', '--no-self-update']]);
+      expect(exit).toMatchObject({ code: null, stopReason: null });
+      expect(readFileSync(p.log, 'utf8')).toMatch(/minions job: the Rust toolchain could not be installed \(a setup problem/);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('records a timeout and honours the cancel mark', async () => {

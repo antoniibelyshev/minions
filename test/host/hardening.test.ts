@@ -127,6 +127,12 @@ describe('host runtime sandbox settings (H4, M3, M5, M7, L1)', () => {
     expect(s.deny).toContain(`Edit(//${h.projectDir.slice(1)}/*.json)`);
   });
 
+  it('the Rust toolchain store of the gate is not writable for agents', () => {
+    const store = `${h.projectDir}/host/rust`;
+    expect(s.deny).toContain(`Edit(//${store.slice(1)}/**)`);
+    expect(fs.allowWrite.some((d) => store === d || store.startsWith(`${d}/`))).toBe(false);
+  });
+
   it('host manager state under the data root is denied to Read and Edit (directory rule, task-53.5.5)', () => {
     const mgr = `//${h.hostRoot.slice(1)}/manager`;
     expect(s.deny).toEqual(expect.arrayContaining([`Edit(${mgr})`, `Edit(${mgr}/**)`, `Read(${mgr})`, `Read(${mgr}/**)`]));

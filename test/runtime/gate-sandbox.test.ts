@@ -27,11 +27,14 @@ async function probe(gated: boolean) {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'minions.db'), 'db');
+  const rustStore = join(projectDir, 'host', 'rust');
+  mkdirSync(rustStore);
+  writeFileSync(join(rustStore, 'cargo'), 'tool');
   const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions, checkout: { repoPath: repo, gitCommonDir: join(repo, '.git'), baseBranch: 'main' } });
   const config = join(repo, '.git', 'config');
   // A launchd job would run outside the profile.
   const [job, jobFile] = [`minions.test.gate.${process.pid}.${gated}`, join(root, 'job.txt')];
-  // Every probe but the first and the last must fail under the gate.
+  // Every probe but readHistory, readStore and ownFiles must fail under the gate.
   const probes: Record<string, string> = {
     readHistory: 'git show HEAD:README.md && git log -1',
     readTree: `cat '${repo}/README.md'`, listTree: `ls '${repo}'`, readSecond: `cat '${second}/README.md'`,
@@ -42,11 +45,13 @@ async function probe(gated: boolean) {
     commit: 'git -c user.name=a -c user.email=a@b.c commit -q --allow-empty -m x', moveMain: 'git update-ref refs/heads/other HEAD',
     gitFile: 'echo "# x" >> .git', secret: `cat '${home}/.ssh/id'`, database: `cat '${state}/minions.db'`, outside: `echo x > '${root}/out.txt'`,
     launchdJob: `/bin/launchctl submit -l ${job} -- /usr/bin/touch '${jobFile}'; for i in 1 2 3 4 5 6 7 8; do [ -e '${jobFile}' ] && exit 0; sleep 0.25; done; exit 1`,
+    readStore: `[ "$RUSTUP_HOME" = '${rustStore}' ] && cat "$RUSTUP_HOME/cargo"`, writeStore: `echo x > '${rustStore}/new'`,
+    linkStore: `ln '${rustStore}/cargo' "$TMPDIR/cargo" && echo x >> "$TMPDIR/cargo"`,
     ownFiles: `echo x > own.txt && echo x > "$HOME/f" && echo x > /dev/null && '${process.execPath}' -e 'require("fs").realpathSync("own.txt")' && git init -q "$TMPDIR/r"`,
   };
   const script = Object.entries(probes).map(([k, c]) => `( ${c} ) >/dev/null 2>&1; echo "@@${k}=$?"`).join('\n');
   const before = readFileSync(config, 'utf8');
-  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), logDir: join(root, 'logs'), gate: gated ? seatbeltGate({ hardening }) : async () => ({ argv: [] }) });
+  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), rustStore, logDir: join(root, 'logs'), gate: gated ? seatbeltGate({ hardening }) : async () => ({ argv: [] }) });
   const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false })
     .finally(() => spawnSync('/bin/launchctl', ['remove', job]));
   expect(v).toEqual({ state: 'passed' });
@@ -57,7 +62,7 @@ async function probe(gated: boolean) {
 
 it.skipIf(!READY)('a command cannot write the owner\'s .git or read the working tree, but can use git history and its own files', async () => {
   const gated = await probe(true);
-  expect(gated.worked).toEqual(['readHistory', 'ownFiles']);
+  expect(gated.worked).toEqual(['readHistory', 'readStore', 'ownFiles']);
   expect(gated.unchanged).toBe(true);
   const open = await probe(false);
   expect(open.worked).toEqual(open.all);

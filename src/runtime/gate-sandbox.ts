@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { run } from '../core/exec.js';
 import { hostHardeningFromEnv, hostSettings, type HostHardening } from './coordinator.js';
 import { gateGit } from './git-hardening.js';
+import { rustStoreDir } from './rust-toolchain.js';
 import { parseWorktreeList } from './worktree.js';
 
 export interface GateDirs {
@@ -34,7 +35,8 @@ export function gateProfile(h: HostHardening, d: GateDirs, gitDir: string, owner
   const paths = (kind: string, ps: string[]) => [...new Set(ps.map(real))].map((p) => `(${kind} ${JSON.stringify(p)})`).join(' ');
   const { denyRead } = (hostSettings(h).sandbox as { filesystem: { denyRead: string[] } }).filesystem;
   const own = [d.dir, ...GATE_RUN_DIRS.map((s) => join(d.runDir, s))];
-  const readable = [...(h.readable ?? []), gitDir, ...own];
+  const rust = rustStoreDir(h.projectDir);
+  const readable = [...(h.readable ?? []), rust, gitDir, ...own];
   const parents = new Set<string>();
   for (const p of readable.map(real)) for (let up = dirname(p); up !== dirname(up); up = dirname(up)) parents.add(up);
   return [
@@ -46,7 +48,8 @@ export function gateProfile(h: HostHardening, d: GateDirs, gitDir: string, owner
     '(deny file-write*)',
     `(allow file-write* (regex #"^/dev/(null|zero|tty.*|ptmx|fd/.*|stdout|stderr|dtracehelper)$") ${paths('subpath', own)})`,
     // minions runs git in the gate's worktree afterwards, so its .git file must stay the one git wrote.
-    `(deny file-write* ${paths('subpath', [gitDir, join(d.dir, '.git')])})`,
+    // What a gate could write to the toolchain store would reach the next candidate's run.
+    `(deny file-write* ${paths('subpath', [gitDir, join(d.dir, '.git'), rust])})`,
     `(deny file-write-unlink ${paths('literal', [d.dir])})`,
     `(deny file-read* ${paths('subpath', denyRead.map((p) => p.replace(/^~(?=\/)/, h.home)))})`,
     `(allow file-read* ${paths('subpath', readable)})`,
@@ -70,5 +73,12 @@ export const seatbeltGate = (o: { hardening?: () => HostHardening; exec?: typeof
     return r.code === 0 ? { argv } : { problem: r.stderr.trim().slice(-300) || `sandbox-exec exited with ${r.code}`, nested: !!process.env.SANDBOX_RUNTIME };
   } catch (e) { return { problem: String((e as Error)?.message ?? e).slice(0, 300) }; }
 };
+
+/**
+ * The argv prefix of a job's command, which runs outside the gate profile: it may do what it did, except write the
+ * toolchain store.
+ */
+export const storeGuard = (store: string): string[] =>
+  ['/usr/bin/sandbox-exec', '-p', `(version 1)\n(allow default)\n(deny job-creation)\n(deny file-write* (subpath ${JSON.stringify(real(store))}))`];
 
 export const gateRefusal = (problem: string): string => `the sandbox profile of the verification commands cannot be applied: ${problem}`;

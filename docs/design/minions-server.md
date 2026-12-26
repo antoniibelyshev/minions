@@ -432,6 +432,31 @@ directory. The new rules, with `G` the owner's git common directory:
   write to `G`; no read of the owner's working tree; the same secret denies as worker Bash. If the profile cannot be
   applied, the gate refuses to run.
 
+#### The Rust toolchain store
+
+Every gate run starts with an empty `HOME`, so rustup installed the toolchain again on every run
+([file footprint](../qa/2026-12-file-footprint.md)). Now verify, integration and job commands get
+`RUSTUP_HOME=<project>/host/rust` (task-323.3, `rust-toolchain.ts`).
+
+- **One store per project.** Projects stay isolated from each other. It is outside `workspace` and `state`, the only
+  places workers may write, and has an `Edit` deny like `host/bin`.
+- **One writer.** Before the first command, minions installs what the checkout names in its root `rust-toolchain.toml`
+  or `rust-toolchain`: `rustup toolchain install <channel> --profile minimal` plus its components and targets. The step
+  runs outside the gate, in the store, and takes only validated names from the candidate, never through a link. A Cargo
+  project without the file gets `stable`, rustup's own default. Without `rustup` on `PATH` nothing is installed.
+- **Read-only for commands.** The gate profile opens the store for reading and denies writing. Anything a command could
+  write there would reach the next candidate's run. A job has no gate profile; once the store exists its command runs
+  under a profile that denies only writes to the store and launchd jobs. As under any Seatbelt profile, `ps` and a nested
+  `sandbox-exec` fail there.
+- **Present means untouched.** `minions-installed.json` in the store lists what was installed. When it covers the
+  checkout, rustup is not called, so no file is created. A present `stable` or `nightly` is therefore never updated;
+  pin a version, or run the install command by hand while no gate runs. A lock file allows one install at a time.
+- **A missing toolchain is a setup problem.** A failed install, or rustup's error for a toolchain or component that is
+  not in the store (a file in a subdirectory, `cargo +nightly`, `clippy` that the file does not name), ends `transient`
+  with the install command, never `red`. A candidate can print the same error; that only blocks its own task.
+- **`CARGO_HOME` is not shared.** cargo writes its registry and locks there, so a shared one would carry changes between
+  candidates. It stays in the fresh `HOME`. The `cargo` and `rustup` binaries come from `PATH`, the tools from the store.
+
 #### Sandbox probes (task 1)
 
 2026-12-23, macOS, git 2.39.5. Method: throwaway repositories; `hostSettings()` plus the table's rows; each command run from

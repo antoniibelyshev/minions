@@ -1,6 +1,6 @@
 // Local integrator (task-82.2, docs/design/local-auto-integration.md phase 2): queue, lock, verify runner and
 // recovery, on temp repositories with fake verification commands (never the workspace checkout, never npm test).
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -43,7 +43,7 @@ function setup(o: { commands?: string[]; setupCommands?: string[] } = {}) {
   cfg.verification.commands = o.commands ?? ['true'];
   cfg.verification.setupCommands = o.setupCommands ?? [];
   const deps: IntegratorDeps = {
-    db, repo, integrationDir: join(root, 'integration'), runDir: join(root, 'run', 'integration'), logDir: join(root, 'logs', 'integration'),
+    db, repo, integrationDir: join(root, 'integration'), runDir: join(root, 'run', 'integration'), rustStore: join(root, 'rust'), logDir: join(root, 'logs', 'integration'),
     team: { agentsDir: root, gate: async () => ({ argv: [] }) },
     config: () => cfg, env: { PATH: process.env.PATH, TELEGRAM_BOT_TOKEN: 'secret-token', ANTHROPIC_API_KEY: 'secret-key' },
     timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 },
@@ -274,7 +274,7 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const e = setup();
     const long = 'i=0; while [ $i -lt 30 ]; do printf "%0300d\\n" $i; i=$((i+1)); done';
     const verify = (setupCommands: string[], commands: string[]) => runVerification({
-      repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
+      repo: e.repo, dir: e.deps.integrationDir, runDir: e.deps.runDir, rustStore: e.deps.rustStore, candidate: e.B, setupCommands, commands, timeoutMs: 1_000,
       logPath: join(e.root, 'verify.log'), env: e.deps.env, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
     });
     const hang = `${long}; exec sleep 30`;
@@ -289,6 +289,32 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     if (s.state !== 'transient') throw new Error(s.state);
     expect(s.timeout).toBeUndefined();
     expect(s.detail.split('\n')[0]).toBe(`setup command \`${long}; exit 3\` failed (exit 3)`);
+  });
+
+  it('Rust: installs the named toolchain once into the shared store, then reads it; a missing one is a setup problem, not red', async () => {
+    const s = setup();
+    const bin = join(s.root, 'bin');
+    mkdirSync(bin);
+    const store = s.deps.rustStore;
+    // The stub installs a toolchain only while it is asked to; `cargo` fails as rustup does on a read-only store.
+    writeFileSync(join(bin, 'rustup'), `#!/bin/sh\necho "$PWD|$*" >> '${s.root}/calls'\nmkdir -p "$RUSTUP_HOME/toolchains/$3" && echo x > "$RUSTUP_HOME/toolchains/$3/cargo"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'cargo'), '#!/bin/sh\n[ -f "$RUSTUP_HOME/toolchains/$1/cargo" ] && exit 0\necho "info: syncing channel updates for $1-aarch64-apple-darwin"\necho "error: could not create temp file $RUSTUP_HOME/tmp/x: Operation not permitted (os error 1)" >&2\nexit 1\n', { mode: 0o755 });
+    const candidate = commit(s.repo, 'rust-toolchain.toml', '[toolchain]\nchannel = "1.80.0"\ncomponents = ["clippy"]\n');
+    const verify = (commands: string[]) => runVerification({
+      repo: s.repo, dir: s.deps.integrationDir, runDir: s.deps.runDir, rustStore: store, candidate, setupCommands: [], commands, timeoutMs: 10_000,
+      logPath: join(s.root, 'verify.log'), env: { PATH: `${bin}:${process.env.PATH}` }, timing: { pollMs: 50, killGraceMs: 500 }, shouldStop: () => false, gate: async () => ({ argv: [] }),
+    });
+    const calls = () => readFileSync(join(s.root, 'calls'), 'utf8').trim().split('\n');
+    expect(await verify(['cargo 1.80.0', 'test -z "$(ls -A "$HOME")" && touch "$HOME/dirty"'])).toEqual({ state: 'passed' });
+    expect(calls()).toEqual([expect.stringMatching(/\/rust\|toolchain install 1\.80\.0 --profile minimal --no-self-update --component clippy$/)]);
+    const files = readdirSync(store, { recursive: true }).sort();
+    expect(await verify(['cargo 1.80.0', 'test -z "$(ls -A "$HOME")"'])).toEqual({ state: 'passed' });
+    expect(readdirSync(store, { recursive: true }).sort()).toEqual(files);
+    expect(calls()).toHaveLength(1);
+
+    const missing = await verify(['cargo 1.70.0']);
+    if (missing.state !== 'transient') throw new Error(missing.state);
+    expect(missing.detail.split('\n')[0]).toMatch(/setup problem, not a code failure.*rustup toolchain install 1\.70\.0-aarch64-apple-darwin --profile minimal/);
   });
 
   it('refuses to land anything without verification commands (transient at once: the task is blocked with the hint)', async () => {
