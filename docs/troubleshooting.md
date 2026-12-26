@@ -77,9 +77,8 @@ Docker runtime is refused with `INCOMPATIBLE_RUNTIME` and the migration steps
 
 ## A team does not stay up
 
-The host service keeps the coordinator of every awake project on the minions server (it has a Telegram topic or
-`layout: "checkout"`) running. When the coordinator is gone, the service runs `minions start --no-attach` after 1, 5 and
-15 minutes. After the third failure it sends one message in General ("shop does not stay up: ...") with the last error,
+The host service keeps the coordinator of every awake project running, also after a reboot. When the
+coordinator is gone, the service runs `minions start --no-attach` after 1, 5 and 15 minutes. After the third failure it sends one message in General ("shop does not stay up: ...") with the last error,
 and stops trying. Fix the cause (`minions doctor` in that repository), then run `minions start` there; a reboot or an
 update of minions also makes the service try again. `minions down` marks a project asleep, so it is never started for you.
 A project without Telegram is not started for you either (the log says so once): run `minions start` in a terminal there.
@@ -89,7 +88,7 @@ When the service's PATH has no `tmux`, it cannot tell whether a team runs: `stat
 say that the running check could not run, and nothing is started. The service gets the PATH of the shell that ran
 `minions setup`: run it again from a shell where `tmux`, `claude`, `git` and `node` are on PATH. From a shell without
 one of them, `minions setup` keeps the existing service file and warns.
-Other projects are started once after a reboot. The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
+The log is `<MINIONS_HOME>/publisher/publisher.log` on macOS.
 
 ## Claude authorization expired
 
