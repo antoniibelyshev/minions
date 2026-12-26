@@ -329,7 +329,7 @@ export function coordinatorOnlyWorkCommand(command: string): string | null {
  */
 export const MINIONS_COMMANDS: readonly string[] = [
   'auth', 'backlog', 'channel', 'config', 'control', 'coordinator', 'defaults', 'doctor', 'down', 'export', 'help', 'hook',
-  'import', 'init', 'mode', 'notify', 'pause', 'resume', 'runtime', 'secrets', 'settings', 'setup', 'start',
+  'import', 'init', 'notify', 'pause', 'resume', 'runtime', 'secrets', 'settings', 'setup', 'start',
   'status', 'stop', 'sync', 'telegram', 'tools', 'uninstall', 'upgrade', 'work', 'workspace',
 ];
 

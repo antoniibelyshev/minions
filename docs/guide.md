@@ -166,7 +166,7 @@ Everything else (pausing intake, credentials, channels, the agent runtime, and t
 
 ## Modes
 
-The mode is the one choice `minions init` asks for. Its values are written into explicit configuration; `minions mode set <mode>` rewrites them (`--dry-run` shows the change), and your `config.local.json` overrides stay.
+The mode is the one choice `minions init` asks for. Its values are written into explicit configuration; to change one later, use `minions settings set <key> <value>` (see [Changing settings](#changing-settings)). Two of them, `sensitivePaths` and `coordinator.sessions`, are not in `minions settings`: edit them in the project config.
 
 | Setting | `independent` | `supervised` |
 | - | - | - |

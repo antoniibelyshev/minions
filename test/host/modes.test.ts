@@ -1,4 +1,4 @@
-// The two modes (docs/design/autonomy.md Decision 11): `minions mode set`, `minions defaults`, project.json written
+// The two modes (docs/design/autonomy.md Decision 11): `init --mode`, `minions defaults`, project.json written
 // before the modes, and the owner's Telegram id pre-approved on a new bot. Temp MINIONS_HOME; no Docker.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,8 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../src/core/exec.js', async (orig) => (await import('./fs-git.js')).withFsGit(await orig()));
 
 const { projectPaths } = await import('../../src/core/paths.js');
-const { loadProjectJson, loadEffectiveConfig, projectConfigPath } = await import('../../src/host/project.js');
-const { runModeSet } = await import('../../src/host/mode-cli.js');
+const { loadProjectJson, projectConfigPath } = await import('../../src/host/project.js');
 const { runDefaultsSet } = await import('../../src/host/defaults-cli.js');
 const { loadDefaults } = await import('../../src/host/auth.js');
 const { runInit } = await import('../../src/host/install.js');
@@ -20,44 +19,22 @@ const env = homeEachTest();
 
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'));
 
-describe('minions mode set', () => {
-  it('--dry-run lists the mode-owned changes and writes nothing; applying rewrites them and keeps config.local.json', async () => {
-    const { repo, projectId } = await initFromTemplate(env.root);
+describe('init --mode', () => {
+  it('writes the keys of the chosen mode', async () => {
+    const { projectId } = (await runInit({ mode: 'supervised', path: makeRepo(env.root), yes: true, visibility: 'private' })).plan;
     const project = await loadProjectJson(projectId);
-    const file = projectConfigPath(project);
-    const local = projectPaths(projectId).configLocalJson;
-    writeFileSync(local, JSON.stringify({ execution: { maxActiveTasks: 3 } }));
-    const before = readFileSync(file, 'utf8');
-
-    const dry = await runModeSet('supervised', { dryRun: true }, { cwd: repo });
-    expect(dry).toMatchObject({ from: 'independent', to: 'supervised', dryRun: true, applied: false });
-    expect(dry.changes.map((c) => c.key)).toEqual(expect.arrayContaining(['mode', 'delivery.merge', 'capabilities', 'sensitivePaths', 'coordinator.sessions', 'routine']));
-    expect(dry.changes.find((c) => c.key === 'delivery.merge')).toEqual({ key: 'delivery.merge', from: 'auto-when-eligible', to: 'disabled' });
-    expect(readFileSync(file, 'utf8')).toBe(before);
-
-    const r = await runModeSet('supervised', {}, { cwd: repo });
-    expect(r.applied).toBe(true);
-    const raw = readJson(file);
-    expect(raw).toMatchObject({ mode: 'supervised', delivery: { merge: 'disabled' }, architecture: 'propose', capabilities: { 'base.merge': 'deny' } });
-    expect(raw).not.toHaveProperty('routine');
-    expect(raw.coordinator?.sessions).toBeUndefined();
-    expect(raw.configRevision).toBe(r.configRevision);
-    expect((await loadProjectJson(projectId)).mode).toBe('supervised');
-    expect(readJson(local)).toEqual({ execution: { maxActiveTasks: 3 } });
-    const eff = (await loadEffectiveConfig(await loadProjectJson(projectId))).config;
-    expect(eff.execution.maxActiveTasks).toBe(3); // the local override wins over the mode's 2
-
-    expect((await runModeSet('supervised', {}, { cwd: repo })).changes).toEqual([]);
+    expect(project.mode).toBe('supervised');
+    expect(readJson(projectConfigPath(project))).toMatchObject({ mode: 'supervised', delivery: { merge: 'disabled' }, architecture: 'propose', capabilities: { 'base.merge': 'deny' } });
   });
 
-  it('rewrites the USD caps but keeps the owner\'s token caps in the project layer', async () => {
+  it('a rerun with another mode keeps the configuration and points to `settings set`', async () => {
     const { repo, projectId } = await initFromTemplate(env.root);
     const file = projectConfigPath(await loadProjectJson(projectId));
-    const raw = readJson(file);
-    writeFileSync(file, JSON.stringify({ ...raw, budgets: { ...raw.budgets, dailyTokens: 20_000_000, taskTokens: 4_000_000 } }, null, 2));
-    const r = await runModeSet('supervised', {}, { cwd: repo });
-    expect(r.changes.filter((c) => c.key.startsWith('budgets')).map((c) => c.key)).toEqual(['budgets.taskUsd', 'budgets.dailyUsd']);
-    expect(readJson(file).budgets).toEqual({ taskUsd: null, dailyUsd: null, dailyTokens: 20_000_000, taskTokens: 4_000_000 });
+    const before = readFileSync(file, 'utf8');
+    const r = await runInit({ mode: 'supervised', path: repo, yes: true });
+    expect(r.plan.warnings.filter((w) => w.startsWith('--mode'))).toEqual([
+      '--mode supervised ignored: the existing configuration uses independent; change the keys it decides one by one with `minions settings set`.']);
+    expect(readFileSync(file, 'utf8')).toBe(before);
   });
 });
 

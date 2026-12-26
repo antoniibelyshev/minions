@@ -252,8 +252,9 @@ modes, `independent` and `supervised`, and the mode is a required choice (no def
   experiment; the prompt asks them to raise hard-to-review changes (dependencies, migrations, CI, broad refactors) and
   anything unclear with the owner. Host runtime, terminal, one coordinator, `architecture: propose`, no budget.
 
-`minions mode set` rewrites the keys a mode decides in the project config; `config.local.json` stays, being the owner's
-own layer. Answers that are the same for every project (Claude auth, the git identity of agent commits, the owner's
+The mode is chosen at `init --mode`; the keys it decides can be changed one by one with `minions settings set`
+(`minions mode set`, which rewrote them all, was removed: [smaller-minions.md](smaller-minions.md#removals-round-2), R9).
+Answers that are the same for every project (Claude auth, the git identity of agent commits, the owner's
 Telegram id, which pre-allowlists a new bot) live in `minions defaults`, so init asks none of them. The mode only
 chooses the runtime of a new project; an installed project keeps its runtime. `external.*` capabilities existed only
 for the removed GitHub intake (Decision 8) and are dropped from old configs, like `profile`, which becomes `mode`
@@ -351,7 +352,7 @@ runtime already uses the owner's machine.
 On a Claude subscription the USD caps of Decision 13 are shown, not enforced, so an unattended team had no real stop.
 
 - **`budgets.dailyTokens` and `budgets.taskTokens`**, optional whole token counts next to the USD caps, off when
-  unset or null. No mode sets them (`minions mode set` rewrites only the USD caps), so a mode change keeps the owner's.
+  unset or null. No mode sets them (a mode decides only the USD caps).
   The owner sets them with `minions settings set budgets.<key> <n|off>` or `/budget day|task <n>M|<n>k|<n> tokens`
   (`/budget ... off` clears both caps of that kind); the coordinator never can (Decision 13's owner-only keys).
 - **Token caps are enforced whatever the billing**: tokens are what minions records for every agent, and the plan
