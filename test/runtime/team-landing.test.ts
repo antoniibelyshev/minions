@@ -1,5 +1,5 @@
 // Landing through minions/main for `layout: "checkout"` projects (docs/design/minions-server.md, "Team base and
-// landing") on real temporary repositories (integration tier: runs git). The old path is integrator.test.ts.
+// landing") on real temporary repositories (integration tier: runs git). The queue, lock and verify runner are in integrator.test.ts.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -50,7 +50,7 @@ function setup(commands = ['true']) {
   const backlog = new FakeBacklog();
   const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout: { root: agents, repo, worktrees: join(agents, 'worktrees'), review: join(agents, 'review') } });
   const claim = (id: string) => { backlog.add({ id }); return sched.claim(id, 'engineer'); };
-  const adopt = () => adoptIntegrationBase(db, repo, 'main', undefined, true);
+  const adopt = () => adoptIntegrationBase(db, repo, 'main');
   return { root, repo, init, db, deps, ref, main, minions, has, queue, row, notices, due, dirty, claim, adopt, backlog, sched };
 }
 
@@ -72,7 +72,7 @@ describe('landing on minions/main', () => {
     const s = setup([command]);
     const head = s.queue('task-1');
     s.db.addEvidence({ task_id: 'task-1', head_sha: head, kind: VERIFY_EVIDENCE, config_revision: 1, outcome: 'pass', details_json: JSON.stringify({ tree: s.ref(`${head}^{tree}`), commands: [command] }) });
-    const team = (over: object) => ({ ...s.deps, team: { ...s.deps.team!, gate: async () => ({ problem: 'no sandbox-exec', ...over }) } });
+    const team = (over: object) => ({ ...s.deps, team: { ...s.deps.team, gate: async () => ({ problem: 'no sandbox-exec', ...over }) } });
     expect(await runIntegrator(team({ nested: true }))).toMatchObject({ exit: 'held', settled: [] });
     expect(s.notices('gate')).toEqual([]); // a sandboxed shell started it: not the owner's problem
     for (let i = 0; i < 2; i++) expect(await runIntegrator(team({}))).toMatchObject({ exit: 'held', settled: [] });

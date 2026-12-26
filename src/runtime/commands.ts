@@ -975,8 +975,8 @@ export function register(program: Command): void {
       const paths = runtimePaths();
       const { config: cfg, db: d, backlog: b } = await context();
       if (o.adoptBase) {
-        const r = await adoptIntegrationBase(d, paths.repo, cfg.git.baseBranch, undefined, runtimeProjectFacts().checkout);
-        emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => x.pending ? `accepted ${x.base}: the integrator finishes the adoption within a minute` : `integration base: ${x.base}${x.clearedHalt ? ` (halt cleared: ${x.clearedHalt.reason})` : ''}` });
+        const r = await adoptIntegrationBase(d, paths.repo, cfg.git.baseBranch);
+        emit(r, { json: globalOpts(cmd).json, human: (x: typeof r) => `accepted ${x.base}: the integrator finishes the adoption within a minute` });
         return;
       }
       const stop = new AbortController();
@@ -985,7 +985,7 @@ export function register(program: Command): void {
         db: d, repo: paths.repo, integrationDir: paths.integration,
         runDir: join(paths.state, 'run', 'integration'), logDir: join(paths.logs, 'integration'),
         config: () => loadRuntimeConfig(), signal: stop.signal,
-        ...(runtimeProjectFacts().checkout ? { team: { agentsDir: paths.workspace, gate: seatbeltGate() } } : {}),
+        team: { agentsDir: paths.workspace, gate: seatbeltGate() },
         unmetDependencies: async (taskId) => {
           const t = await b.getTask(taskId);
           const out: string[] = [];

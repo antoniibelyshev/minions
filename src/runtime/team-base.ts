@@ -154,13 +154,16 @@ export async function teamDue(repo: string, o: TeamState & Pick<TeamRecord, 'ado
   return !minions || o.shared !== minions || !(await isAncestor(repo, minions, main));
 }
 
+/** A swap touches no checkout. */
+type TeamLandResult = Exclude<LandResult, { state: 'dirty' | 'refused' }>;
+
 /**
  * Steps 1 to 3 of a landing: `to` must contain what `read` saw, the owner's branch must not have moved since, and
  * minions/<branch> is swapped from the value read. The caller finishes the record (finishSwap).
  */
-export async function swapTeamRef(repo: string, db: RuntimeDb, o: { branch: string; read: TeamBase; to: string }): Promise<LandResult> {
+export async function swapTeamRef(repo: string, db: RuntimeDb, o: { branch: string; read: TeamBase; to: string }): Promise<TeamLandResult> {
   const { base, main, minions } = o.read;
-  const error = (message: string): LandResult => ({ state: 'error', message, baseUnchanged: true });
+  const error = (message: string): TeamLandResult => ({ state: 'error', message, baseUnchanged: true });
   if (!minions) return error(`minions/${o.branch} does not exist`);
   for (const sha of [base ?? main, minions]) if (!(await isAncestor(repo, sha, o.to))) return error(`${short(o.to)} does not contain ${short(sha)}`);
   const now = await readRefs(repo, o.branch);

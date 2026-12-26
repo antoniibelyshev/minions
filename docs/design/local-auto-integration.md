@@ -27,7 +27,8 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   leave a `--no-commit` merge behind.
 - It checks out that candidate in **`/workspace/integration`** (its own worktree, never `/workspace/repo`), runs the
   verification commands with a fixed configuration (2 test workers, 30 min per command, no secrets in env), and on
-  green moves `main` with a **compare-and-swap**, then fast-forwards the coordinator's checkout. Task → `done`.
+  green moves `minions/main` with a **compare-and-swap**, then fast-forwards the owner's `main` when that is safe.
+  Task → `done`.
 - On conflict or red: `main` is unchanged, the task goes to **`changes-requested`** with the failure as a repair
   finding, and the normal repair flow runs. Sensitive paths still need the owner's **signed approval** (task →
   `awaiting-human`, approve in the publisher bot, or with `work approve` on the host).
@@ -117,17 +118,16 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
   `conflict | red | refused | awaiting-approval | transient | stopped`.
 - **Recovery** (at integrator start, when the lock is stale): stop the recorded verify process group only while its
   leader still matches the record (task-100 rule), reset `/workspace/integration`, then:
-  - `main` contains C (`merge-base --is-ancestor C main`): the crash came after the swap, and the coordinator or
-    owner may have committed on top since. Finish as `landed` with `integration_base = C`; later commits are adopted
-    as in "Where the merge runs" step 1.
-  - otherwise: re-queue without counting an attempt. `main` was never touched.
+  - `minions/main` contains C (`merge-base --is-ancestor C minions/main`): the crash came after the swap. Finish as
+    `landed` with `integration_base = C`.
+  - otherwise: re-queue without counting an attempt. No ref was touched.
 
 ### Where the merge runs
 
-1. **Base:** B = `refs/heads/main`, which must equal the DB's `integration_base` (the last SHA the integrator landed
-   or adopted). If `main` moved by a fast-forward outside the integrator (for example the owner merged by hand),
-   adopt it with an `integration-base-adopted` event. If it is not a descendant (a reset or rewrite), **halt the
-   queue** with a blocker notice. Fail closed.
+1. **Base:** B = the team base: `minions/main` (`refs/remotes/minions/main`), or `main` when it already contains that.
+   [minions-server.md](minions-server.md#team-base-and-landing) has the table for the ways the two can differ. When the
+   owner reset or rewrote `main`, **halt the queue** with a blocker notice until `work integrate --adopt-base`. Fail
+   closed. There is no landing without a team base (removed in task-316.3).
 2. **Candidate:** in the isolated git dir from base-update.ts: `merge-tree --write-tree B H`. A conflict ends the
    integration as `conflict` (with the conflicted paths). On a clean merge, `commit-tree <tree> -p B -p H` with the
    runtime identity, the subject `Merge branch 'agent/<slug>'` (as today) and the trailers `Minions-Task`,
@@ -161,17 +161,15 @@ Related: [coordinator-self-update.md](coordinator-self-update.md) (task-99: host
 - The gate always runs, even when tree(C) equals tree(H). Worker evidence is self-reported, and the owner asked for
   a deterministic gate.
 
-### Landing on `main` (checked out in `/workspace/repo`)
+### Landing on `minions/main`
 
-1. Re-check that `main == B`. If it differs, the phase is `transient` and the task is re-queued with no attempt
+1. Re-check that `main` and `minions/main` are as they were read for B. If not, the task is re-queued with no attempt
    counted (a new candidate against the new base).
-2. If `/workspace/repo` has `main` checked out: `git merge --ff-only C` there (hardened env). Git refuses this when
-   local changes or untracked files would be overwritten, so the coordinator's own edits are never lost. When the
-   fast-forward is refused, the base is unchanged, the queue pauses with a notice ("checkout not clean"), and the
-   tick retries. If `main` is not checked out anywhere: `git update-ref refs/heads/main C B` (compare-and-swap).
-   A crash **during** `--ff-only` can leave the working tree partly updated while `main` still points at B.
-   Recovery does not touch `/workspace/repo`; the doctor reports it (see below).
-3. Record `integration_base = C`, phase `landed`. The task becomes `done` with the note "merged into main at C".
+2. `git update-ref refs/remotes/minions/main C <old>` (compare-and-swap). No checkout is touched.
+3. Record `integration_base = C`, phase `landed`. The task becomes `done`.
+4. The owner's `main` then follows by a fast-forward (`moveMain()`, which uses `land()`) when that is safe; otherwise it
+   waits with one notice, and landings go on
+   ([minions-server.md](minions-server.md#team-base-and-landing)).
 
 ### Failure and the repair brief
 
