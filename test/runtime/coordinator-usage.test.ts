@@ -1,13 +1,13 @@
 // Coordinator token tracking (task-57.1, docs/design/coordinator-sessions.md "Step 1"): the Stop hook reads the
 // main session's transcript incrementally and records its usage per Claude session id; the baseline in
 // `work spend`. Fixture transcripts only (temp files); no live Claude run.
-import { appendFileSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStatus, currentSessionKey, humanStatus, spendCommand } from '../../src/runtime/commands.js';
 import { noteTranscript } from '../../src/runtime/context-reset.js';
 import {
-  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, sessionFirstCalls, trackCoordinatorUsage, USAGE_META_PREFIX,
+  completeOpenSessions, foldTranscriptLines, newSessionState, noteResetRequest, readIncrement, readSessionState, trackCoordinatorUsage, USAGE_META_PREFIX,
 } from '../../src/runtime/coordinator-usage.js';
 import { RuntimeDb } from '../../src/runtime/db.js';
 import { writeHolds } from '../../src/runtime/dispatch-state.js';
@@ -49,26 +49,14 @@ const track = (db: RuntimeDb, sessionId: string, path: string, extra: Record<str
 
 const usageEvents = (db: RuntimeDb) => db.all<{ data_json: string }>("SELECT data_json FROM events WHERE kind = 'usage' ORDER BY id").map((r) => JSON.parse(r.data_json));
 
-it('first call per headless session (task-290.1): the first call, totals and start of the last written transcripts', () => {
-  const state = tmp('minions-first-call-');
-  const put = (key: string, start: string, mtime: number, xs: unknown[]) => {
-    const dir = join(state, 'run', 'sessions', key, 'config', 'projects', '-repo');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 's.jsonl'), lines([{ type: 'queue-operation', timestamp: start }, ...xs]));
-    utimesSync(join(dir, 's.jsonl'), mtime, mtime);
-  };
-  // Resumed: started first, written last. Its first call takes two lines, after a subagent's.
-  put('task:task-7', '2026-12-24', 4_000, [asst('side', usage(9, 9, 9, 9), { sidechain: true }), asst('m1', usage(3, 5_810, 23_900, 1)), asst('m1', usage(3, 5_810, 23_900, 40)), asst('m2', usage(2, 29_710, 500, 10))]);
-  put('thread:100', '2026-12-25', 3_000, [asst('m1', usage(3, 20_000, 9_000, 7))]);
-  put('thread:200', '2026-12-26', 2_000, [user('no call yet')]);
-  expect(sessionFirstCalls(state, 1).map((c) => c.key)).toEqual(['task:task-7']);
-  expect(sessionFirstCalls(state, 20)).toMatchObject([
-    { key: 'thread:100', startedAt: '2026-12-25', calls: 1, first: { cacheRead: 20_000, cacheWrite: 9_000 } },
-    { key: 'task:task-7', startedAt: '2026-12-24', model: 'claude-opus-4-5', calls: 2, first: { input: 3, cacheRead: 5_810, cacheWrite: 23_900, output: 40 }, total: { input: 5, cacheRead: 35_520, cacheWrite: 24_400, output: 50 } },
-  ]);
-});
-
 describe('transcript folding', () => {
+  it('keeps the first call of the main session apart, across reads (task-290.1)', () => {
+    const s = newSessionState('s1', '/x.jsonl', new Date());
+    foldTranscriptLines(s, lines([asst('side', usage(9, 9, 9, 9), { sidechain: true }), asst('m1', usage(3, 5_810, 23_900, 1)), asst('m1', usage(3, 5_810, 23_900, 40))]));
+    foldTranscriptLines(s, lines([asst('m2', usage(2, 29_710, 500, 10))]));
+    expect(s.first).toEqual({ input: 3, cacheRead: 5_810, cacheWrite: 23_900, output: 40 });
+  });
+
   it('counts a message id once (one line per content block), keeps the components apart and skips sidechain lines', () => {
     const s = newSessionState('s1', '/x.jsonl', new Date());
     foldTranscriptLines(s, lines([

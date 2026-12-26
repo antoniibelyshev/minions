@@ -24,7 +24,6 @@ import { outsideRepo, projectForPath } from '../host/registry.js';
 import { collectStatusAll, humanStatusAll } from '../host/status-all.js';
 import { listChangeRequests, runtimeProjectFacts } from './change-requests.js';
 import { startReadBlockCount } from './read-block.js';
-import { collectDashboard, renderDashboard, type DashboardModel } from './dashboard.js';
 import { fleetFacts, readFleet, type FleetFacts } from './fleet.js';
 import { readTelegramAccess } from '../../packages/telegram-channel/src/index.js';
 import { formatTelegramProbe } from '../telegram/probe.js';
@@ -56,7 +55,7 @@ import { claimWithBrief, compactClaim, fetchBrief, recordSubmitted, requireWorke
 import { grantedEnvValues, knownSecretValues, secretManifestPath } from './secrets.js';
 import { runHook } from './hooks.js';
 import { coordinatorReady, humanReady, isReady, parseTurnWait, startReadyWatch, waitingNotice, attachCommand, type CoordinatorReady } from './coordinator-ready.js';
-import { completeOpenSessions, noteResetRequest, sessionFirstCalls } from './coordinator-usage.js';
+import { completeOpenSessions, noteResetRequest } from './coordinator-usage.js';
 import { costReport, costReportMarkdown, reportBound, type CostReport } from './cost-report.js';
 import { budgetNotice, humanBaseline, humanSpend, parseTokens, recordLeaseUsage, recordSessionUsage, setBudget, spendReport, type SpendReport } from './spend.js';
 import { runtimePaths, type RuntimePaths } from './paths.js';
@@ -616,13 +615,6 @@ export function pauseControl(d: RuntimeDb, paths: { drainFlag: string }, name: '
     if (starts === false) { clearDrain(d, paths, 'resume --starts'); clearUsageLimit(d); }
   }
   return { paused, pauseChanges: d.pauseChanges(), draining: d.drain() };
-}
-
-/** A numeric flag of at least `min`; undefined when it was not given. */
-function wholeNumber(flag: string, value: string | undefined, min: number): number | undefined {
-  if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value) || Number(value) < min) throw new MinionsError('PRECONDITION', `${flag} must be a whole number of at least ${min} (got ${value}).`);
-  return Number(value);
 }
 
 /** Host CLI: run the same command in the project's host runtime and exit with its code. */
@@ -1518,17 +1510,8 @@ export function register(program: Command): void {
 
   // status / pause / resume (host mode delegates to the runtime)
   program.command('status').description('Show queue, workers, pause state, config revision and channel (configured vs effective); outside a repository: every project on this machine, one row each')
-    .option('--dashboard', 'the started tasks and the last finished ones: tokens and time per stage, what runs, what waits')
-    .option('--recent <n>', 'with --dashboard: finished tasks shown (default: 5)')
-    .option('--sessions <n>', 'with --dashboard: also the prompt-cache tokens of the first call of the last <n> headless coordinator sessions, from their transcripts')
-    .option('--width <n>', 'with --dashboard: output width (default: the terminal, else 100); 60 or less stacks each task')
-    .action(action(async (o: { dashboard?: boolean; recent?: string; sessions?: string; width?: string }, cmd: Command) => {
-      if (!o.dashboard && (o.recent !== undefined || o.sessions !== undefined || o.width !== undefined)) throw new MinionsError('PRECONDITION', '--recent, --sessions and --width are only used with --dashboard.');
-      const recent = wholeNumber('--recent', o.recent, 0);
-      const sessions = wholeNumber('--sessions', o.sessions, 1);
-      const width = wholeNumber('--width', o.width, 20);
+    .action(action(async (_o: unknown, cmd: Command) => {
       if (runtimeMode() === 'host' && await outsideRepo()) {
-        if (o.dashboard) throw new MinionsError('PRECONDITION', '--dashboard shows one project.', 'Run it inside that project\'s repository.');
         emit(await collectStatusAll(), { json: globalOpts(cmd).json, human: humanStatusAll });
         return;
       }
@@ -1537,13 +1520,6 @@ export function register(program: Command): void {
         if (warning) process.stderr.write(warning + '\n');
         if ((await projectForPath(process.cwd()).catch(() => null))?.entry.sleeping) process.stderr.write('falling asleep: the team stops when its workers and jobs have finished\n');
         return delegate(cmd);
-      }
-      if (o.dashboard) {
-        const now = new Date();
-        const model: DashboardModel = { ...collectDashboard({ db: getDb(), tasks: await (await getBacklog()).listTasks(), now, recent }),
-          ...(sessions ? { sessionFirstCalls: sessionFirstCalls(runtimePaths().state, sessions) } : {}) };
-        emit(model, { json: globalOpts(cmd).json, human: (m: DashboardModel) => renderDashboard(m, { width: width ?? (process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : 100), now }) });
-        return;
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), ready: () => runtimeCoordinatorReady(getDb()), poller: () => telegramPollerStatus(),

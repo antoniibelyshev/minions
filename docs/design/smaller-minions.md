@@ -488,10 +488,11 @@ Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the differe
 | R2 | Removed the Codex choices after the owner's vote of 2026-12-26 (task-324.5): the setup step, the doctor checks, `auth codex`, `work run`, `work probe`, the launch kind `run`, the Codex settings items and 7 settings keys (`harnesses.*`, `roles.engineer.harness`), which `REMOVED_KEYS` drops from an old config. New: `auth remove codex` deletes a stored OpenAI key. The runner code waits for R1. Command 1: 47,061 before, 46,212 after (180 -> 178 files), on top of R9; command 3: 26 before and after; command 6: 110 before, 103 after. All three measured on the merge base `148cac98e` and on this branch, each after a build | host/harness-setup.ts, host/harness-checks.ts, host/{credentials,commands,auth-cli,settings,setup,doctor}.ts, config/{harnesses,launch,roles,schema,models,workflows,resolve}.ts, plugin/generate.ts, runtime/{commands,scheduler,dispatch-launch}.ts | -849 |
 | R1 | Deleted the process-harness runner and its sandbox code, unreachable after R2 (task-324.6): the runner and the Codex adapter, the `minions-sandbox` rules, self-test and probe (with `harnessView`, which doctor no longer read), the escapee sweep, and the run records with the hooks that read them in `work claim`, `work release`, restarts, context resets and `state-import`, and `runnerGit`, which only the runner used. Kept: supervise.ts and the process lookups in record.ts and escapees.ts, with tests of their own. Command 1: 46,212 before (`aae0ed9ed`), 43,870 after (178 -> 170 files) | runtime/runner/{run,repo,codex,adapter,adapters,record,escapees}.ts, runtime/sandbox/, runtime/{commands,scheduler,context-reset,handoff,state-backup,git-hardening}.ts, config/harnesses.ts | -2,342 |
 | R5 | Deleted the Docker migration steps (`dockerMigrationHint`, `LAST_DOCKER_COMMIT`), the `docker` runtime kind in host/project.ts, the Docker volume names and their listing in `minions uninstall`; a project that is not a host project is still refused, with one sentence (task-324.7; the owner confirmed on 2026-12-26 that no Docker project is left). Command 1: 47,061 before, 47,040 after (180 files), on top of R9 | core/paths.ts, host/project.ts, host/uninstall.ts, host/doctor.ts, host/channel-cli.ts, host/install.ts, host/status-all.ts | -21 |
+| R11 | Deleted the dashboard after the owner's vote of 2026-12-26 (task-324.11, [autonomy.md](autonomy.md) Decision 35): `status --dashboard` with `--recent`, `--sessions` and `--width`, `/dashboard` in the chat, the renderer, and the two readers only it used (`sessionFirstCalls`, `readBlockPrompts`). Kept: everything it read (leases, evidence, usage events, `read-block-prompt` events, transcripts) and `status --json`. Finding 0003 now measures from the transcripts. Command 1: 43,992 before (`9aa6b8bb9`), 43,514 after (171 -> 170 files) | runtime/{dashboard,commands,gateway,coordinator-usage,read-block}.ts | -478 |
 
 ## Inventory round 2 (2026-12)
 
-Status: **R1, R2, R3, R4, R5, R8 and R9 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
+Status: **R1, R2, R3, R4, R5, R8, R9 and R11 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
 Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6 above, after `npm ci` (it also builds).
 
 | Measure | Command | Now | Limit for 2027-04-01 | Gap |
@@ -522,7 +523,7 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 | R8 | `minions channel set` | 165 | channel (201); guide.md, cli.md, troubleshooting.md, telegram.md | Twin of `settings set communication.channel` | top-level `channel` | low | owner vote needed |
 | R9 | `minions mode set` | 78 | modes (113); guide.md, cli.md, autonomy.md | Not a twin: `mode` is not in the settings catalog. Use: unknown, ask the owner | top-level `mode` | low | owner vote needed |
 | R10 | State backup and restore | 754 | state-backup(-qa), state-restore(-command, -qa), state-transfer (1,117); troubleshooting.md, guide.md, cli.md | No caller but the commands; `upgrade` does not use it. Use: unknown, ask the owner | top-level `import` and `export`; `workspace state-export`, `state-import` | **high** | owner vote needed |
-| R11 | Dashboard | 384 | dashboard, gateway (811); guide.md, cli.md | **Used:** finding 0003 measures with it. `/dashboard` in the chat: unknown, ask the owner | `status --dashboard`, `/dashboard` | medium | owner vote needed |
+| R11 | Dashboard | 384 | dashboard, gateway (811); guide.md, cli.md | Finding 0003 measured with it. The owner voted on 2026-12-26 to remove it: the finding can measure another way | `status --dashboard`, `/dashboard` | medium | **removed** (task-324.11). `git diff --stat 9aa6b8bb9`: `src` +7, -485 (net -478), `test` +14, -371 (net -357) |
 | R12 | Cost report | 339 | cost-report (172); cli.md | Used once in the repository, for the report of 2026-12-24 | `work spend --report` | low | owner vote needed |
 | R13 | Process experiments | 353 | experiments, commands-control (326 without the shared one); autonomy.md Decision 29 | **Used:** finding 0002 records experiment `h1` | `--experiment` on `control set` and `apply`, `control experiments` | medium | owner vote needed |
 | R14 | Long-running jobs and compute polls | 905 | jobs, goal-blocks (736); autonomy.md Decision 18 | Called by the dispatcher, scheduler and `sleep`; the prompts offer it. Runs so far: unknown, ask the owner | `dispatch.maxJobs`; `work job`, `backlog goals answer` | **high** | owner vote needed |
@@ -564,7 +565,7 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 - **R9** host/mode-cli.ts. The keys the mode decides could still be set one by one; `init --mode` stays.
 - **R10** runtime/state-backup.ts without `stopHelperProcess`, `helperAlive` and `DB_NAME` (575), host/transfer.ts (89), the
   commands (90). Risk: no supported way is left to save or move a project's backlog, notes and runtime DB.
-- **R11** runtime/dashboard.ts (348), gateway.ts (36). **R12** runtime/cost-report.ts. **R13** runtime/experiments.ts; without it a
+- **R11** (removed in task-324.11, see [Removals (round 2)](#removals-round-2)) runtime/dashboard.ts (348), gateway.ts (36). **R12** runtime/cost-report.ts. **R13** runtime/experiments.ts; without it a
   process change has no automatic rollback.
 - **R14** runtime/jobs.ts (580), backlog/job-spec.ts (55), runtime/goal-blocks.ts (270; its record of a blocked goal must
   stay in some form). Risk: a run longer than a worker's limits has no other home.
@@ -586,7 +587,7 @@ on macOS, telegram-hub (Decision 33), the minions server and a Claude subscripti
 - **`REMOVED_KEYS`** (config/resolve.ts): this repository's own `.minions/config.json` still holds `backlog`, `container`,
   `intake.sources`, `intake.scope.externalAssignee` and `execution.oneActiveStagePerTask`. It fails to load without the list.
 - **Status views:** `status` (runtime/commands.ts), the fleet table (host/status-all.ts, also `status` in the chat) and the
-  dashboard (R11) show different data and share no copied renderer. The digest is gone (Decision 24).
+  dashboard (R11, removed since) show different data and share no copied renderer. The digest is gone (Decision 24).
 - **Settings keys never read:** none. Every key's last name segment occurs outside the schema, the classes, the mode defaults
   and the settings catalog.
 
