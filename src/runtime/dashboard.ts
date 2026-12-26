@@ -229,8 +229,7 @@ export function collectDashboard(deps: { db: RuntimeDb; tasks: Pick<Task, 'id' |
   const rows = [...inFlight, ...recent];
   const sum = (f: (r: DashboardRow) => number) => rows.reduce((a, r) => a + f(r), 0);
   const since = utcDayStart(deps.now);
-  // Tokens and attempts do not depend on the billing; naming one keeps the auth env variable unread.
-  const today = spendSince({ db, billing: 'subscription' }, since);
+  const today = spendSince({ db }, since);
   return {
     running: db.activeLeases().length, holds: Object.keys(holds).length,
     ready: tasks.filter((t) => t.status === 'ready').length, idea: tasks.filter((t) => t.status === 'idea').length,

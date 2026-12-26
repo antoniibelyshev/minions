@@ -475,7 +475,7 @@ describe('coordinator settings (container): Edit denies for the state only minio
     const deny = containerStateDenies('/state');
     expect(deny).toEqual(expect.arrayContaining(['Edit(//state/minions.db)', 'Edit(//state/minions.db-*)', 'Edit(//state/backlog/**)', 'Edit(//state/briefs/**)', 'Edit(//state/results/**)', 'Edit(//state/run/**)']));
     expect(deny.some((r) => r.includes('notes'))).toBe(false);
-    const s = coordinatorSettings(defaults(), { host: null, auth: 'login' }) as { permissions: { deny: string[] } };
+    const s = coordinatorSettings(defaults(), { host: null }) as { permissions: { deny: string[] } };
     expect(s.permissions.deny).toEqual(expect.arrayContaining(containerStateDenies(runtimePaths().state)));
   });
 });

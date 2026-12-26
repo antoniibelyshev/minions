@@ -210,14 +210,13 @@ describe('minions setup: scripted onboarding walkthrough', () => {
 
     // Promise 1: each step prints a plain-words explanation before its first prompt.
     expect(explanationBefore(w.transcript, 'Mode')).toMatch(/supervised/);
-    expect(explanationBefore(w.transcript, 'Claude authorization')).toMatch(/login/i);
     explanationBefore(w.transcript, 'Apply this plan?');
     expect(explanationBefore(w.transcript, 'Publish approved work')).toMatch(/only after you tap OK in Telegram/);
     expect(explanationBefore(w.transcript, 'secret:Publisher bot token')).toMatch(/\/start/);
     expect(explanationBefore(w.transcript, 'Prepare the host runtime')).toMatch(/run on this Mac as your user.* coordinator is the Claude session you talk to/);
 
     // The mode comes first; it answers the visibility, channel and integration questions.
-    const idx = ['Mode', 'Claude authorization', 'Apply this plan?', 'Publish approved work', 'secret:Publisher bot token', 'Prepare the host runtime']
+    const idx = ['Mode', 'Apply this plan?', 'Publish approved work', 'secret:Publisher bot token', 'Prepare the host runtime']
       .map((q) => w.asked().findIndex((x) => x.startsWith(q)));
     expect([...idx].sort((x, y) => x - y)).toEqual(idx);
     expect(w.asked().some((q) => /^(Installation visibility|Communication channel|Set up Telegram|secret:Telegram|Store the Telegram|Integrate approved|Which agent)/.test(q))).toBe(false);

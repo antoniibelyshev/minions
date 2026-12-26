@@ -48,7 +48,7 @@ it.each(['message', 'error-exit'])('a worker and a decision session hit the limi
     .map((l) => JSON.parse(l) as { ev: string; id?: string; how: string }).filter((e) => e.ev === 'turn' && e.id!.startsWith(who)).map((e) => e.how);
   const status = () => { const p = usageLimitPause(db, now); return p ? usageLimitText(p, now) : 'no usage limit'; };
 
-  const launch = launchWorker(db, { paths, env: { PATH: process.env.PATH }, method: 'login', readText: async () => `sk-ant-oat01-${'t'.repeat(40)}`, host: null, hostRuntime: false, pluginDir: async () => env.root, claudeBin });
+  const launch = launchWorker(db, { paths, env: { PATH: process.env.PATH }, readText: async () => `sk-ant-oat01-${'t'.repeat(40)}`, host: null, hostRuntime: false, pluginDir: async () => env.root, claudeBin });
   const dispatcher = () => new Dispatcher({
     db, paths, config: async () => structuredClone(env.config), now: clock, log: show,
     scheduler: async (cfg) => new Scheduler({ db, backlog, config: cfg, layout: env.layout, handoff: paths, now: clock }),

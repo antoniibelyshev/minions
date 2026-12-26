@@ -77,7 +77,7 @@ const host = { home: '/Users/u', workspace: '/r/projects/p/host/workspace', stat
 type Settings = { permissions: { deny: string[]; blockReadsOutsideWorkingDirectories?: boolean }; hooks?: Record<string, { matcher?: string; hooks: { command: string }[] }[]> };
 const settings = (o: { coordinator?: MinionsConfig['coordinator']; host?: null; readySignal?: boolean; telegram?: boolean }) => {
   const cfg: MinionsConfig = { ...defaults(), coordinator: { ...defaults().coordinator, ...o.coordinator } };
-  return coordinatorSettings(cfg, { auth: 'login', host: o.host === null ? null : host, readySignal: o.readySignal, telegram: o.telegram }) as Settings;
+  return coordinatorSettings(cfg, { host: o.host === null ? null : host, readySignal: o.readySignal, telegram: o.telegram }) as Settings;
 };
 const commands = (s: Settings, event: string) => (s.hooks?.[event] ?? []).map((e) => e.hooks[0]!.command);
 

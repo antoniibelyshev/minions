@@ -39,7 +39,7 @@ describe('init --mode', () => {
 });
 
 describe('minions defaults', () => {
-  it('sets and unsets git.name, git.email and telegram.owner; refuses bad values; auth reuses the auth methods', async () => {
+  it('sets and unsets git.name, git.email and telegram.owner; refuses bad values; auth takes only the login', async () => {
     await runDefaultsSet('git.name', 'Minion Bot');
     await runDefaultsSet('git.email', 'bot@example.com');
     const v = await runDefaultsSet('telegram.owner', '123456789');
@@ -47,7 +47,7 @@ describe('minions defaults', () => {
     await expect(runDefaultsSet('telegram.owner', '@me')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     await expect(runDefaultsSet('mode', 'independent')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });
     expect((await runDefaultsSet('auth', 'login')).auth).toMatch(/^login/);
-    await expect(runDefaultsSet('auth', 'api-key')).rejects.toMatchObject({ code: 'INVALID_CONFIG', hint: expect.stringMatching(/minions auth set <method> --global/) });
+    await expect(runDefaultsSet('auth', 'api-key')).rejects.toMatchObject({ code: 'INVALID_CONFIG', hint: expect.stringMatching(/minions auth set login/) });
     await runDefaultsSet('git.email', undefined);
     expect(await loadDefaults()).toEqual({ claudeAuth: { method: 'login' }, git: { name: 'Minion Bot' }, telegram: { owner: '123456789' } });
   });

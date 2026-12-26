@@ -471,7 +471,7 @@ export class Dispatcher {
 
   /**
    * Tells the owner once per cap value when a spend cap stops work (the daily caps per local day, the per-task caps per
-   * task), and once per threshold, cap value and day at 50% and 80% of an enforced daily cap. A task at its per-task cap
+   * task), and once per threshold, cap value and day at 50% and 80% of the daily cap. A task at its per-task cap
    * is also held for the coordinator (once per cap value): it decides whether to block, split or narrow the task, or to
    * ask the owner for a higher cap; the stage waits until the cap is raised whatever it decides.
    */
@@ -492,8 +492,7 @@ export class Dispatcher {
     };
     const day = localStamp(this.now(), caps.timezone).slice(0, 10);
     if (caps.day.exhausted) {
-      const which = [...(caps.day.tokensReached ? [`tokens:${caps.day.capTokens}`] : []), ...(caps.enforced && caps.day.usdReached ? [String(caps.day.capUsd)] : [])].join(':');
-      notice(`budget-cap:day:${day}:${which}`, null,
+      notice(`budget-cap:day:${day}:tokens:${caps.day.capTokens}`, null,
         `Daily spend cap reached: ${dayCapText(caps)}. New stages wait; running workers finish. Raise it with ${raiseCapText(caps)} (or off).`);
       return cleared;
     }
@@ -502,7 +501,7 @@ export class Dispatcher {
     const capped = [...new Map(next.waiting.filter((w) => w.waitingOn === 'budget').map((w) => [w.taskId, w])).values()];
     for (const w of capped) {
       const text = `${w.taskId} reached the per-task spend cap: ${taskCapText(caps, w.taskId)}. Its ${w.role} stage waits (verification still runs). Raise it with ${raiseCapText(caps, w.taskId)} (or off).`;
-      const key = `budget-cap:task:${w.taskId}:${[...(caps.task.capTokens !== null ? [`tokens:${caps.task.capTokens}`] : []), ...(caps.task.capUsd !== null ? [String(caps.task.capUsd)] : [])].join(':')}`;
+      const key = `budget-cap:task:${w.taskId}:tokens:${caps.task.capTokens}`;
       if (notice(key, w.taskId, text) && !readHolds(this.d.db)[w.taskId]) {
         await this.hold(cfg, sched, { taskId: w.taskId, kind: 'budget-cap', leaseId: null,
           message: `${text} Decide: block, split or narrow the task, or ask the owner for a higher cap. The stage stays held back until the cap is raised; \`minions work autopilot resume ${w.taskId}\` only clears this hold.` });

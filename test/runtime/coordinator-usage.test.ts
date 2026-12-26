@@ -159,7 +159,7 @@ describe('Stop hook tracking', () => {
     expect(ev).toHaveLength(2);
     expect(ev[1]).toMatchObject({ key: 'session:sess-a', scope: 'session', role: 'coordinator', source: 'transcript', tokens: 2345,
       components: { input: 15, cacheRead: 2200, cacheWrite: 100, output: 30 }, turns: 2, maxContext: 1205, model: 'claude-opus-4-5' });
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(2345);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(2345);
 
     // Not the main coordinator session: a subagent, a process worker, or no coordinator lock.
     const other = transcriptFile(lines([asst('x', usage(1, 1, 1, 1))]));
@@ -174,7 +174,7 @@ describe('Stop hook tracking', () => {
     const db = freshDb();
     expect(track(db, 'sess-a', join(tmp('minions-transcript-'), 'gone.jsonl'))).toMatchObject({ recorded: true, reason: 'transcript missing' });
     expect(usageEvents(db)).toHaveLength(0);
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(0);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(0);
   });
 
   it('two sessions across a reset: separate keys, the first completed with its trigger at the next start', () => {
@@ -195,7 +195,7 @@ describe('Stop hook tracking', () => {
     const b = transcriptFile(lines([user(RECOVERY_PROMPT), asst('b1', usage(10, 20_000, 5000, 50)), user(owner('hi')),
       asst('b2', usage(1, 25_000, 0, 10), { content: [{ type: 'tool_use', name: 'mcp__plugin_telegram_telegram__reply', input: {} }] })]), 'b.jsonl');
     track(db, 'sess-b', b, {}, new Date('2026-10-26T09:32:00Z'));
-    const r = spendReport({ db, config: cfg, billing: 'api-key', now: new Date('2026-10-26T10:00:00Z') });
+    const r = spendReport({ db, config: cfg, now: new Date('2026-10-26T10:00:00Z') });
     const ta = 10 + 40_000 + 2000 + 100 + 10 + 50_000 + 100;
     const tb = 10 + 20_000 + 5000 + 50 + 1 + 25_000 + 10;
     expect(r.coordinator.tokens).toBe(ta + tb);
@@ -279,7 +279,7 @@ describe('work spend and status', () => {
     // A later measured figure does not undo the override.
     appendFileSync(file, lines([asst('m2', usage(100, 12_000, 0, 400))]));
     track(db, 'sess-a', file);
-    expect(spendReport({ db, config: cfg, billing: 'subscription' }).coordinator.tokens).toBe(20_000);
+    expect(spendReport({ db, config: cfg }).coordinator.tokens).toBe(20_000);
 
     const env = makeUnitEnv();
     env.db.acquireCoordinatorLock('coordinator', 4242, () => false);
@@ -292,7 +292,7 @@ describe('work spend and status', () => {
 
   it('without a measured session the baseline says so and the coordinator total stays as recorded', () => {
     const db = freshDb();
-    const r = spendReport({ db, config: cfg, billing: 'subscription' });
+    const r = spendReport({ db, config: cfg });
     expect(r.coordinator).toMatchObject({ tokens: 0, baseline: { sessions: 0, since: null, share: null, tokensPerDeliveredTask: null } });
     expect(humanBaseline(r.coordinator.baseline)).toMatch(/no session measured yet/);
   });

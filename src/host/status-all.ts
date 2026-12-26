@@ -10,7 +10,7 @@
 // - The hourly fleet collection asks a late project whose session runs once more, with STATUS_ALL_RETRY_TIMEOUT_MS: the
 //   host service runs at background priority, where a busy team's status can take longer than the first limit.
 // - project.json is loaded once per project (in projects()) and reused for the status call.
-// - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to billing, today
+// - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to today
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
 import { basename } from 'node:path';
 import { z } from 'zod';
@@ -53,7 +53,7 @@ export interface StatusAllOps {
   runState?(p: StatusAllProject): Promise<RunState>;
 }
 
-export interface StatusAllSpend { billing?: string; today: Pick<SpendFigures, 'tokens' | 'estimatedUsd'>; total: Pick<SpendFigures, 'tokens' | 'estimatedUsd'> }
+export interface StatusAllSpend { today: Partial<SpendFigures> & { tokens: number }; total: Partial<SpendFigures> & { tokens: number } }
 
 export interface StatusAllRow {
   projectId: string; name: string; repoPath: string; runtime: 'docker' | 'host' | 'unknown'; reachable: boolean;
@@ -91,7 +91,7 @@ const PeriodicSchema = z.object({ at: z.string().datetime(), outcome: z.string()
 const DispatcherSchema = z.enum(['live', 'stale', 'none']);
 const HaltSchema = z.object({ at: z.string(), reason: z.string() });
 
-function figures(f: unknown): Pick<SpendFigures, 'tokens' | 'estimatedUsd'> {
+function figures(f: unknown): StatusAllSpend['today'] {
   const o = (f ?? {}) as Partial<SpendFigures>;
   return { tokens: num(o.tokens), ...(typeof o.estimatedUsd === 'number' ? { estimatedUsd: o.estimatedUsd } : {}) };
 }
@@ -120,9 +120,9 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const out = s.outcomes as OutcomesStatus | undefined;
   const outcomes = out && typeof out === 'object' && out.sinceRetro && typeof out.sinceRetro === 'object' ? out : null;
   const fleet = FleetFactsSchema.safeParse(s.fleet).data;
-  const sp = s.spend as { billing?: unknown; today?: unknown; total?: unknown } | undefined;
+  const sp = s.spend as { today?: unknown; total?: unknown } | undefined;
   const spend = sp && typeof sp === 'object'
-    ? { ...(typeof sp.billing === 'string' ? { billing: sp.billing } : {}), today: figures(sp.today), total: figures(sp.total) } : null;
+    ? { today: figures(sp.today), total: figures(sp.total) } : null;
   const queue = s.queue && typeof s.queue === 'object' ? Object.entries(s.queue as Record<string, unknown>)
     .filter(([k]) => QUEUED_STATUSES.has(k as TaskStatus)).reduce<number>((a, [, v]) => a + num(v), 0) : undefined;
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;

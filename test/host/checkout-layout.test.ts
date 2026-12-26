@@ -65,7 +65,7 @@ async function setup() {
     team: { agentsDir: hp.workspace, gate: async () => ({ argv: [] }) }, config: () => cfg, env: { PATH: process.env.PATH }, timing: { pollMs: 50, killGraceMs: 500, reapGraceMs: 500 } });
   /** A worker's git, with the environment the dispatcher gives it. */
   const agentGit = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8',
-    env: workerEnv(hostRuntimeEnv(project), join(env.root, 'claude'), { method: 'login', envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'x', source: 'test' }, { leaseId: 'l', role: 'engineer', tmp: env.root }) }).trim();
+    env: workerEnv(hostRuntimeEnv(project), join(env.root, 'claude'), { envName: 'CLAUDE_CODE_OAUTH_TOKEN', token: 'x', source: 'test' }, { leaseId: 'l', role: 'engineer', tmp: env.root }) }).trim();
   /** Claims a task, commits on it as a worker and queues it for landing. */
   const work = async (id: string) => {
     backlog.add({ id });

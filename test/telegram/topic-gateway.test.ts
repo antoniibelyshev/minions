@@ -70,7 +70,7 @@ describe.skipIf(!(await unixSocketsAllowed()))('the gateway in a topic (needs Un
     const running = runGateway({
       topic: await projectTopic(ID), env: { [LAUNCH_ENV]: 'L1' }, telegramStateDir: channel, logFile: join(state, 'gateway.log'), tickSeconds: 0.01, signal: stop.signal, echo: (l) => logs.push(l),
       db, state, config: async () => defaults(), controlBase: async () => defaults(), knownTasks: async () => [], tasks: async () => [], task: async () => null,
-      fileRoots: { allowed: [state], denied: [] }, billing: 'subscription',
+      fileRoots: { allowed: [state], denied: [] },
       readLaunch: async () => ({ pid: 42, launchId: 'L1' }), proc: { alive: () => true, cmdline: () => null, parentOf: () => 42, startTime: () => 's', kill: () => undefined },
     });
     const sent = (method: string) => calls.filter((c) => c.method === method).map((c) => c.fields);
@@ -122,7 +122,7 @@ describe.skipIf(!(await unixSocketsAllowed()))('the gateway in a topic (needs Un
     const running = runGateway({
       topic: { ...topic, currentThread: () => held.then(topic.currentThread) }, env: { [LAUNCH_ENV]: 'L1' }, telegramStateDir: join(home.root, 'channel'), logFile: join(state, 'gateway.log'), tickSeconds: 0.01, signal: stop.signal,
       db, state, config: async () => defaults(), controlBase: async () => defaults(), knownTasks: async () => [], tasks: async () => [], task: async () => null,
-      fileRoots: { allowed: [state], denied: [] }, billing: 'subscription',
+      fileRoots: { allowed: [state], denied: [] },
       readLaunch: async () => ({ pid: 42, launchId: 'L1' }), proc: { alive: () => true, cmdline: () => null, parentOf: () => 42, startTime: () => 's', kill: () => undefined },
     });
     const heard = () => db.all<{ text: string }>('SELECT text FROM session_inbox ORDER BY id').map((r) => r.text);

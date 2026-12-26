@@ -341,7 +341,6 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     }
   }
 
-  const login = (project.claudeAuth?.method ?? 'login') === 'login';
   const attach = start ? opts.runtime.attachCommand(projectId) : null;
   return {
     dryRun: false, projectId, rerun: priorId !== null, init, steps, localConfig: { path: localPath, changed }, ready,
@@ -349,7 +348,7 @@ export async function runSetup(opts: SetupOptions): Promise<SetupResult> {
     nextSteps: [
       ready ? `Attach to the coordinator: ${cmds.inRepo('minions start')} (or the command below); detach with Ctrl-b d, it keeps running.`
         : `Run ${cmds.inRepo('minions start')} to start the host runtime and attach the coordinator.`,
-      ...(!login ? [] : hostRuntime ? ['The host runtime uses your existing Claude Code login on this Mac.']
+      ...(hostRuntime ? ['The host runtime uses your existing Claude Code login on this Mac.']
         : ['First time only: log in to Claude inside the coordinator session with /login (your host login is not reused).']),
       `Run ${cmds.inRepo('minions doctor')} to check readiness at any time; rerun ${cmds.setup} to keep or change any of these choices.`,
     ],

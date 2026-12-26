@@ -79,7 +79,7 @@ describe('coordinator startup trim: tools', () => {
 });
 
 describe('coordinator startup trim: settings', () => {
-  const opts = { auth: 'login' as const, host: null };
+  const opts = { host: null };
   it('turns tool search on and bundled skills off by default; hooks and permissions are unchanged', () => {
     const s = coordinatorSettings(defaults(), { ...opts, telegram: true });
     expect(s.env).toEqual({ ENABLE_TOOL_SEARCH: 'true' });

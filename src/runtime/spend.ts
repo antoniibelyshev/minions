@@ -18,12 +18,10 @@ import { sessionStates, totalOf, weightedMTok, type CoordinatorRole, type Coordi
  * agent (a resumed agent's notification includes the earlier turns), so the latest figure per lease or
  * session replaces the earlier one: a correction never double-counts.
  *
- * The budget (controls row `budget`) is in tokens, attempts (claims) or, with API-key billing, estimated
- * USD. Claims are refused at 100%; running leases are never touched. The tally and the budget logic are
- * the same for API-key billing and a Claude subscription; only the units and wording differ.
+ * The budget (controls row `budget`) is in tokens or attempts (claims). Claims are refused at 100%; running
+ * leases are never touched. Every USD figure is an estimate at API prices, never a bill: Claude runs on the subscription login.
  */
 
-export type Billing = 'api-key' | 'subscription';
 export type BudgetUnit = 'tokens' | 'usd' | 'attempts';
 /** since-set: spend counted from when the budget was set; day: per UTC day. */
 export type BudgetPeriod = 'since-set' | 'day';
@@ -38,17 +36,11 @@ export interface Budget {
 
 export const THRESHOLDS = [50, 80, 100] as const;
 
-/** Billing from the non-secret MINIONS_AUTH_METHOD (same rule as runtimeAuthMethod in coordinator.ts). */
-export function billingOf(env: NodeJS.ProcessEnv = process.env): Billing {
-  const m = env.MINIONS_AUTH_METHOD;
-  return m === 'api-key' || m === 'helper' ? 'api-key' : 'subscription';
-}
-
 // ---------------------------------------------------------------- estimates
 
 /**
  * Rough USD per million tokens by model family, at the input rate: notification totals do not separate
- * input, output and cache tokens, so any estimate is rough. The Console usage page is authoritative.
+ * input, output and cache tokens, so any estimate is rough. It is never a bill.
  */
 const USD_PER_MTOK: [RegExp, number][] = [
   [/opus-4(-[01])?(-\d{8})?$|opus-4-1/, 15],
@@ -65,8 +57,7 @@ export function usdPerMTok(model: string | null | undefined): number | null {
   return null;
 }
 
-export const ESTIMATE_NOTE = 'USD is a rough estimate: worker notification totals do not separate input, output and cache tokens (priced at the model\'s input rate); measured coordinator tokens are weighted by component. The Console usage page has the authoritative numbers.';
-export const SUBSCRIPTION_NOTE = 'Claude subscription: tokens only. The remaining plan quota (session and weekly limits) is not visible to minions.';
+export const ESTIMATE_NOTE = 'USD is a rough estimate at API prices, never a bill (Claude runs on the subscription login): worker notification totals do not separate input, output and cache tokens (priced at the model\'s input rate); measured coordinator tokens are weighted by component. The remaining plan quota (session and weekly limits) is not visible to minions.';
 
 // ---------------------------------------------------------------- parsing
 
@@ -238,11 +229,10 @@ export function usageEntries(db: RuntimeDb, since?: string, until?: string): (Ke
   return tally(rows, since).map((t) => ({ ...t, ...info.get(t.key)! }));
 }
 
-export interface SpendFigures { tokens: number; attempts: number; estimatedUsd?: number }
+export interface SpendFigures { tokens: number; attempts: number; estimatedUsd: number }
 
-function figures(entries: KeyTally[], attempts: number, billing: Billing, fallbackModel: string | null): SpendFigures {
+function figures(entries: KeyTally[], attempts: number, fallbackModel: string | null): SpendFigures {
   const tokens = entries.reduce((a, e) => a + e.tokens, 0);
-  if (billing !== 'api-key') return { tokens, attempts };
   let usd = 0;
   // Measured figures (components known) are weighted: cache read 0.1x, cache write 1.25x, output 5x the input rate.
   for (const e of entries) usd += (e.components ? weightedMTok(e.components) : e.tokens / 1e6) * (usdPerMTok(e.model) ?? usdPerMTok(fallbackModel) ?? 0);
@@ -251,9 +241,9 @@ function figures(entries: KeyTally[], attempts: number, billing: Billing, fallba
 
 /**
  * Per coordinator session key (`thread:<id>`, `task:<id>`, `general`): its own measured tokens (every claude session it
- * ran, resets included) and, for a task session, its task's workers. USD only with API billing.
+ * ran, resets included) and, for a task session, its task's workers.
  */
-export function sessionSpend(db: RuntimeDb, billing: Billing, fallbackModel: string | null = null): Map<string, { own: SpendFigures; workers: SpendFigures }> {
+export function sessionSpend(db: RuntimeDb, fallbackModel: string | null = null): Map<string, { own: SpendFigures; workers: SpendFigures }> {
   const rows = usageRows(db);
   const keyOf = new Map(rows.filter((r) => r.data.scope === 'session').map((r) => [r.data.key, (r.data as UsageEventData & { sessionKey?: unknown }).sessionKey]));
   const own = new Map<string, KeyTally[]>();
@@ -266,7 +256,7 @@ export function sessionSpend(db: RuntimeDb, billing: Billing, fallbackModel: str
   }
   const out = new Map<string, { own: SpendFigures; workers: SpendFigures }>();
   for (const k of new Set([...own.keys(), ...leases.keys()])) {
-    out.set(k, { own: figures(own.get(k) ?? [], 0, billing, fallbackModel), workers: figures(leases.get(k) ?? [], 0, billing, fallbackModel) });
+    out.set(k, { own: figures(own.get(k) ?? [], 0, fallbackModel), workers: figures(leases.get(k) ?? [], 0, fallbackModel) });
   }
   return out;
 }
@@ -291,7 +281,6 @@ export interface BudgetStatus {
 }
 
 export interface SpendReport {
-  billing: Billing;
   total: SpendFigures;
   /** Since the UTC day start. */
   today: SpendFigures & { since: string };
@@ -331,10 +320,10 @@ export interface CoordinatorBaseline {
   tokensPerOwnerMessage: number | null;
   /** Measured coordinator tokens / all tokens since `since` (0..1; null when nothing is counted). */
   share: number | null;
-  /** API-key billing: USD with the components weighted (cache read 0.1x, cache write 1.25x, output 5x). */
-  estimatedUsd?: number;
-  /** API-key billing: the coordinator's share of the estimated USD since `since`. */
-  usdShare?: number | null;
+  /** Estimated USD with the components weighted (cache read 0.1x, cache write 1.25x, output 5x). */
+  estimatedUsd: number;
+  /** The coordinator's share of the estimated USD since `since`. */
+  usdShare: number | null;
   model: string | null;
   /**
    * Tokens per role (phase 6 of the design): the single coordinator, the router, task and general sessions. Present
@@ -358,7 +347,7 @@ function deliveredSince(db: RuntimeDb, since: string): number {
   return ids.size;
 }
 
-export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fallbackModel: string | null; rows: UsageRow[]; states?: CoordinatorSessionState[] }): CoordinatorBaseline {
+export function coordinatorBaseline(ctx: { db: RuntimeDb; fallbackModel: string | null; rows: UsageRow[]; states?: CoordinatorSessionState[] }): CoordinatorBaseline {
   const states = ctx.states ?? sessionStates(ctx.db);
   const since = states[0]?.firstAt ?? null;
   const components: UsageComponents = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
@@ -384,7 +373,7 @@ export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fall
   let share: number | null = null;
   let usdShare: number | null = null;
   if (since) {
-    const all = figures(tally(ctx.rows, since), 0, 'api-key', ctx.fallbackModel);
+    const all = figures(tally(ctx.rows, since), 0, ctx.fallbackModel);
     share = all.tokens > 0 ? Math.round((Math.min(tokens, all.tokens) / all.tokens) * 1000) / 1000 : null;
     usdShare = all.estimatedUsd ? Math.round((Math.min(usd, all.estimatedUsd) / all.estimatedUsd) * 1000) / 1000 : null;
   }
@@ -396,14 +385,14 @@ export function coordinatorBaseline(ctx: { db: RuntimeDb; billing: Billing; fall
     ownerMessages, deliveredTasks: delivered,
     tokensPerDeliveredTask: ratio(tokens, delivered), tokensPerOwnerMessage: ratio(tokens, ownerMessages),
     share,
-    ...(ctx.billing === 'api-key' ? { estimatedUsd: Math.round(usd * 100) / 100, usdShare } : {}),
+    estimatedUsd: Math.round(usd * 100) / 100, usdShare,
     model: [...states].reverse().find((s) => s.model)?.model ?? null,
     ...(states.some((s) => s.role !== 'coordinator') ? { perRole: Object.fromEntries(Object.entries(perRole).map(([r, { usd, ...v }]) =>
-      [r, { ...v, ...(ctx.billing === 'api-key' ? { estimatedUsd: Math.round(usd * 100) / 100 } : {}) }])) } : {}),
+      [r, { ...v, estimatedUsd: Math.round(usd * 100) / 100 }])) } : {}),
   };
 }
 
-export interface SpendContext { db: RuntimeDb; billing?: Billing; config?: Pick<MinionsConfig, 'models'> & Partial<Pick<MinionsConfig, 'budgets' | 'routine'>>; now?: Date }
+export interface SpendContext { db: RuntimeDb; config?: Pick<MinionsConfig, 'models'> & Partial<Pick<MinionsConfig, 'budgets' | 'routine'>>; now?: Date }
 
 export function readBudget(db: RuntimeDb): Budget | null {
   const v = db.getControl('budget');
@@ -417,8 +406,8 @@ function budgetStatus(ctx: SpendContext, b: Budget, rows: UsageRow[]): BudgetSta
   let used: number;
   if (b.unit === 'attempts') used = attemptsSince(ctx.db, windowStart);
   else {
-    const f = figures(tally(rows, windowStart), 0, 'api-key', ctx.config?.models.default ?? null);
-    used = b.unit === 'usd' ? f.estimatedUsd ?? 0 : f.tokens;
+    const f = figures(tally(rows, windowStart), 0, ctx.config?.models.default ?? null);
+    used = b.unit === 'usd' ? f.estimatedUsd : f.tokens;
   }
   const percent = Math.round((used / b.limit) * 1000) / 10;
   const threshold = [...THRESHOLDS].reverse().find((t) => percent >= t) ?? null;
@@ -434,17 +423,16 @@ export function currentBudget(ctx: SpendContext): BudgetStatus | null {
 }
 
 /**
- * Spend since an instant (any window, not the UTC day): tokens (and the USD estimate under API-key billing) and
+ * Spend since an instant (any window, not the UTC day): tokens, the USD estimate and
  * attempts started since `since`.
  */
 export function spendSince(ctx: SpendContext, since: string): SpendFigures {
-  return figures(tally(usageRows(ctx.db), since), attemptsSince(ctx.db, since), ctx.billing ?? billingOf(), ctx.config?.models.default ?? null);
+  return figures(tally(usageRows(ctx.db), since), attemptsSince(ctx.db, since), ctx.config?.models.default ?? null);
 }
 
 /** The spend block of `minions status --json` (and `minions work spend`). */
 export function spendReport(ctx: SpendContext): SpendReport {
   const now = ctx.now ?? new Date();
-  const billing = ctx.billing ?? billingOf();
   const fallback = ctx.config?.models.default ?? null;
   const rows = usageRows(ctx.db);
   const all = tally(rows);
@@ -453,18 +441,17 @@ export function spendReport(ctx: SpendContext): SpendReport {
     ...all.filter((e) => e.scope === 'lease' && e.taskId).map((e) => e.taskId!),
     ...ctx.db.all<{ task_id: string }>('SELECT DISTINCT task_id FROM leases').map((r) => r.task_id),
   ])].sort();
-  const perTask = taskIds.map((taskId) => ({ taskId, ...figures(all.filter((e) => e.scope === 'lease' && e.taskId === taskId), attemptsSince(ctx.db, undefined, taskId), billing, fallback) }));
+  const perTask = taskIds.map((taskId) => ({ taskId, ...figures(all.filter((e) => e.scope === 'lease' && e.taskId === taskId), attemptsSince(ctx.db, undefined, taskId), fallback) }));
   const b = readBudget(ctx.db);
   const budget = b ? budgetStatus(ctx, b, rows) : null;
-  const notes = [billing === 'api-key' ? ESTIMATE_NOTE : SUBSCRIPTION_NOTE,
+  const notes = [ESTIMATE_NOTE,
     'Worker tokens come from the coordinator (task-notification totals passed with --usage); coordinator tokens are measured from its transcript by the Stop hook (`work spend --session --tokens` overrides a session). Spend not reported is not counted.'];
   return {
-    billing,
-    total: figures(all, attemptsSince(ctx.db), billing, fallback),
-    today: { ...figures(tally(rows, day), attemptsSince(ctx.db, day), billing, fallback), since: day },
+    total: figures(all, attemptsSince(ctx.db), fallback),
+    today: { ...figures(tally(rows, day), attemptsSince(ctx.db, day), fallback), since: day },
     perTask: perTask.filter((t) => t.tokens > 0 || t.attempts > 0),
-    coordinator: { ...figures(all.filter((e) => e.scope === 'session'), 0, billing, fallback), baseline: coordinatorBaseline({ db: ctx.db, billing, fallbackModel: ctx.config?.models.coordinator ?? fallback, rows }) },
-    budget, caps: anyCap(ctx.config) ? spendCaps({ ...ctx, billing, now }) : null,
+    coordinator: { ...figures(all.filter((e) => e.scope === 'session'), 0, fallback), baseline: coordinatorBaseline({ db: ctx.db, fallbackModel: ctx.config?.models.coordinator ?? fallback, rows }) },
+    budget, caps: anyCap(ctx.config) ? spendCaps({ ...ctx, now }) : null,
     percent: budget?.percent ?? null, notes,
   };
 }
@@ -473,7 +460,6 @@ export function spendReport(ctx: SpendContext): SpendReport {
 
 export function setBudget(ctx: SpendContext, text: string, setBy: string | null = null): BudgetStatus | null {
   const parsed = parseBudget(text);
-  const billing = ctx.billing ?? billingOf();
   if (!parsed) {
     ctx.db.transaction(() => {
       ctx.db.exec("DELETE FROM controls WHERE key = 'budget'");
@@ -481,8 +467,8 @@ export function setBudget(ctx: SpendContext, text: string, setBy: string | null 
     });
     return null;
   }
-  if (parsed.unit === 'usd' && billing !== 'api-key') {
-    throw new MinionsError('PRECONDITION', 'A USD budget needs API-key billing; this runtime uses a Claude subscription login.',
+  if (parsed.unit === 'usd') {
+    throw new MinionsError('PRECONDITION', 'A USD budget is not possible: Claude runs on the subscription login, and USD is only an estimate at API prices.',
       'Give the budget in tokens or attempts (e.g. "5M tokens", "20 attempts"); the remaining plan quota is not visible to minions.');
   }
   const b: Budget = { ...parsed, text: String(text).trim(), setAt: (ctx.now ?? new Date()).toISOString(), setBy };
@@ -501,20 +487,18 @@ export function describeBudget(s: BudgetStatus): string {
 }
 
 /**
- * The owner's spend caps (`budgets.*`; docs/design/autonomy.md Decisions 13 and 15). USD caps count the estimate and are
- * enforced only with API-key billing (a subscription has no USD figure); token caps count the recorded tokens and are
- * enforced on any billing. The daily caps count everything (coordinator sessions and workers) since local midnight in
+ * The owner's spend caps (`budgets.*`; docs/design/autonomy.md Decisions 13 and 15). USD caps are shown against
+ * the estimate at API prices and never enforced (the subscription has no bill); token caps count the recorded tokens and
+ * are enforced. The daily caps count everything (coordinator sessions and workers) since local midnight in
  * routine.timezone; the per-task caps count the task's workers over all its attempts.
  */
 export interface SpendCaps {
-  /** The USD caps are enforced (API-key billing). Token caps always are. */
-  enforced: boolean;
   /** The cap day: its start (local midnight) and zone. */
   timezone: string; dayStart: string;
-  day: { capUsd: number | null; usedUsd: number; capTokens: number | null; tokens: number; usdReached: boolean; tokensReached: boolean; exhausted: boolean };
+  day: { capUsd: number | null; usedUsd: number; capTokens: number | null; tokens: number; exhausted: boolean };
   /**
-   * The per-task caps; with a task id, that task's worker spend. `atCap`: tasks whose workers reached a cap (USD shown
-   * even when not enforced), with their spend in `atCapUsd` / `atCapTokens`; `blocked`: those an enforced cap stops.
+   * The per-task caps; with a task id, that task's worker spend. `atCap`: tasks whose workers reached a cap (USD is
+   * shown only), with their spend in `atCapUsd` / `atCapTokens`; `blocked`: those the token cap stops.
    */
   task: {
     capUsd: number | null; capTokens: number | null; taskId?: string; usedUsd?: number; usedTokens?: number; exhausted: boolean;
@@ -533,11 +517,10 @@ export function spendCaps(ctx: SpendContext, taskId?: string): SpendCaps {
   const now = ctx.now ?? new Date();
   const fallback = ctx.config?.models.default ?? null;
   const caps = capsOf(ctx.config);
-  const enforced = (ctx.billing ?? billingOf()) === 'api-key';
   const { timezone } = routineSettings({ routine: ctx.config?.routine });
   const dayStart = localDayStart(now, timezone);
   const rows = usageRows(ctx.db);
-  const usd = (e: KeyTally[]) => figures(e, 0, 'api-key', fallback).estimatedUsd ?? 0;
+  const usd = (e: KeyTally[]) => figures(e, 0, fallback).estimatedUsd;
   const tokens = (e: KeyTally[]) => e.reduce((a, x) => a + x.tokens, 0);
   const today = tally(rows, dayStart);
   const dayUsd = usd(today);
@@ -549,16 +532,14 @@ export function spendCaps(ctx: SpendContext, taskId?: string): SpendCaps {
   const usdAt = (id: string) => caps.taskUsd !== null && taskUsd(id) >= caps.taskUsd;
   const tokensAt = (id: string) => caps.taskTokens !== null && taskTokens(id) >= caps.taskTokens;
   const atCap = [...perTask.keys()].filter((id) => usdAt(id) || tokensAt(id)).sort();
-  const blocked = atCap.filter((id) => (enforced && usdAt(id)) || tokensAt(id));
-  const usdReached = caps.dailyUsd !== null && dayUsd >= caps.dailyUsd;
-  const tokensReached = caps.dailyTokens !== null && dayTokens >= caps.dailyTokens;
+  const blocked = atCap.filter(tokensAt);
   return {
-    enforced, timezone, dayStart,
-    day: { capUsd: caps.dailyUsd, usedUsd: dayUsd, capTokens: caps.dailyTokens, tokens: dayTokens, usdReached, tokensReached, exhausted: (enforced && usdReached) || tokensReached },
+    timezone, dayStart,
+    day: { capUsd: caps.dailyUsd, usedUsd: dayUsd, capTokens: caps.dailyTokens, tokens: dayTokens, exhausted: caps.dailyTokens !== null && dayTokens >= caps.dailyTokens },
     task: {
       capUsd: caps.taskUsd, capTokens: caps.taskTokens,
       ...(taskId !== undefined ? { taskId, usedUsd: taskUsd(taskId), usedTokens: taskTokens(taskId) } : {}),
-      exhausted: taskId !== undefined && ((enforced && usdAt(taskId)) || tokensAt(taskId)),
+      exhausted: taskId !== undefined && tokensAt(taskId),
       atCap, atCapUsd: Object.fromEntries(atCap.map((id) => [id, taskUsd(id)])), atCapTokens: Object.fromEntries(atCap.map((id) => [id, taskTokens(id)])), blocked,
     },
   };
@@ -569,24 +550,13 @@ export const shortTokens = (n: number) => (n >= 1e6 ? `${Math.round(n / 1e5) / 1
 
 const CAP_HINT = 'Record returning workers and tell the owner; the owner changes the caps with /budget in Telegram or `minions settings set budgets.<key>` (the coordinator cannot).';
 
-/** What reached the daily caps, in words ("~$6.00 of $5 (estimated)", "21M of 20M tokens"). */
-export function dayCapText(c: SpendCaps): string {
-  const parts = [
-    ...(c.day.tokensReached ? [`${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens!)} tokens`] : []),
-    ...(c.enforced && c.day.usdReached ? [`~$${c.day.usedUsd.toFixed(2)} of $${c.day.capUsd} (estimated)`] : []),
-  ];
-  return `${parts.join(', ')} today (since ${c.dayStart}, ${c.timezone} midnight)`;
-}
+/** What reached the daily cap, in words ("21M of 20M tokens"). */
+export const dayCapText = (c: SpendCaps): string =>
+  `${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens ?? 0)} tokens today (since ${c.dayStart}, ${c.timezone} midnight)`;
 
-/** What reached a task's caps, in words. */
-export function taskCapText(c: SpendCaps, taskId: string): string {
-  const tok = c.task.atCapTokens[taskId] ?? c.task.usedTokens ?? 0;
-  const usd = c.task.atCapUsd[taskId] ?? c.task.usedUsd ?? 0;
-  return [
-    ...(c.task.capTokens !== null && tok >= c.task.capTokens ? [`${shortTokens(tok)} of ${shortTokens(c.task.capTokens)} tokens`] : []),
-    ...(c.enforced && c.task.capUsd !== null && usd >= c.task.capUsd ? [`~$${usd.toFixed(2)} of $${c.task.capUsd} (estimated)`] : []),
-  ].join(', ');
-}
+/** What reached a task's cap, in words. */
+export const taskCapText = (c: SpendCaps, taskId: string): string =>
+  `${shortTokens(c.task.atCapTokens[taskId] ?? c.task.usedTokens ?? 0)} of ${shortTokens(c.task.capTokens ?? 0)} tokens`;
 
 /** The `/budget` command that raises a token cap: double it (again while the spend is not clearly below), always with a unit. */
 function raiseTokensCommand(which: 'day' | 'task', cap: number, used: number): string {
@@ -595,17 +565,10 @@ function raiseTokensCommand(which: 'day' | 'task', cap: number, used: number): s
   return `/budget ${which} ${shortTokens(n)}${n < 1e3 ? ' tokens' : ''}`;
 }
 
-/** The `/budget` commands that raise the reached caps: the daily ones, or (with a task id) that task's. */
-export function raiseCapText(c: SpendCaps, taskId?: string): string {
-  const which = taskId === undefined ? 'day' : 'task';
-  const { capTokens, capUsd } = taskId === undefined ? c.day : c.task;
-  const tokens = taskId === undefined ? c.day.tokens : c.task.atCapTokens[taskId] ?? c.task.usedTokens ?? 0;
-  const usd = taskId === undefined ? c.day.usedUsd : c.task.atCapUsd[taskId] ?? c.task.usedUsd ?? 0;
-  return [
-    ...(capTokens !== null && tokens >= capTokens ? [`e.g. ${raiseTokensCommand(which, capTokens, tokens)}`] : []),
-    ...(c.enforced && capUsd !== null && usd >= capUsd ? [`/budget ${which} $<amount>`] : []),
-  ].join(' and ');
-}
+/** The `/budget` command that raises the reached cap: the daily one, or (with a task id) that task's. */
+export const raiseCapText = (c: SpendCaps, taskId?: string): string => (taskId === undefined
+  ? `e.g. ${raiseTokensCommand('day', c.day.capTokens ?? 0, c.day.tokens)}`
+  : `e.g. ${raiseTokensCommand('task', c.task.capTokens ?? 0, c.task.atCapTokens[taskId] ?? c.task.usedTokens ?? 0)}`);
 
 /**
  * Refuses a new claim when the budget is used up, or (with a task id) when the owner's daily or per-task cap is
@@ -629,19 +592,14 @@ export function assertBudgetAllowsStart(ctx: SpendContext, taskId?: string): voi
 }
 
 /**
- * The 50% / 80% warnings of the enforced daily caps (highest reached first, null below 50% or at the cap): the
- * dispatcher queues one owner notice per threshold, cap value and day.
+ * The 50% / 80% warnings of the daily token cap (null below 50% or at the cap): the dispatcher queues one owner notice
+ * per threshold, cap value and day.
  */
 export function dayCapWarning(c: SpendCaps): { threshold: 50 | 80; key: string; text: string } | null {
-  if (c.day.exhausted) return null;
-  const shares: { what: string; key: string; share: number; raise: string }[] = [
-    ...(c.day.capTokens !== null ? [{ what: `${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens)} tokens`, key: `tokens:${c.day.capTokens}`, share: c.day.tokens / c.day.capTokens, raise: `e.g. ${raiseTokensCommand('day', c.day.capTokens, c.day.tokens)}` }] : []),
-    ...(c.enforced && c.day.capUsd !== null ? [{ what: `~$${c.day.usedUsd.toFixed(2)} of $${c.day.capUsd} (estimated)`, key: `usd:${c.day.capUsd}`, share: c.day.usedUsd / c.day.capUsd, raise: '/budget day $<amount>' }] : []),
-  ].sort((a, b) => b.share - a.share);
-  const top = shares[0];
-  if (!top || top.share < 0.5) return null;
-  const threshold = top.share >= 0.8 ? 80 : 50;
-  return { threshold, key: `${top.key}:${threshold}`, text: `Daily spend cap ${threshold}% reached: ${top.what} today (${c.timezone}). At the cap new stages wait; change it with ${top.raise}.` };
+  const cap = c.day.capTokens;
+  if (cap === null || c.day.exhausted || c.day.tokens / cap < 0.5) return null;
+  const threshold = c.day.tokens / cap >= 0.8 ? 80 : 50;
+  return { threshold, key: `tokens:${cap}:${threshold}`, text: `Daily spend cap ${threshold}% reached: ${shortTokens(c.day.tokens)} of ${shortTokens(cap)} tokens today (${c.timezone}). At the cap new stages wait; change it with e.g. ${raiseTokensCommand('day', cap, c.day.tokens)}.` };
 }
 
 export interface BudgetNotice extends BudgetStatus {
@@ -670,11 +628,11 @@ export function budgetNotice(ctx: SpendContext): BudgetNotice | null {
 }
 
 export function humanSpend(r: SpendReport): string {
-  const usd = (f: SpendFigures) => (f.estimatedUsd !== undefined ? `, ~$${f.estimatedUsd.toFixed(2)} est.` : '');
+  const usd = (f: SpendFigures) => `, ~$${f.estimatedUsd.toFixed(2)} est.`;
   const tok = (f: SpendFigures) => `${f.tokens.toLocaleString('en-US')} tokens${usd(f)}, ${f.attempts} attempt(s)`;
   const c = r.coordinator;
   return [
-    `spend (${r.billing}): total ${tok(r.total)}; today ${tok(r.today)}`,
+    `spend: total ${tok(r.total)}; today ${tok(r.today)}`,
     `coordinator: ${c.tokens.toLocaleString('en-US')} tokens${usd(c)}; workers: ${Math.max(0, r.total.tokens - c.tokens).toLocaleString('en-US')} tokens`,
     ...(r.caps ? [humanCaps(r.caps)] : []),
     ...(r.budget ? [`budget: ${describeBudget(r.budget)}${r.budget.exhausted ? ' - new starts refused' : ''}`] : r.caps ? [] : ['budget: none']),
@@ -688,10 +646,10 @@ function humanCaps(c: SpendCaps): string {
   const usdCaps = c.day.capUsd !== null || c.task.capUsd !== null;
   if (!tokenCaps) {
     // USD caps only: the line as before.
-    const day = `daily ~$${c.day.usedUsd.toFixed(2)} of ${capUsd(c.day.capUsd)}${c.day.exhausted ? ' (reached: new stages wait)' : ''}`;
+    const day = `daily ~$${c.day.usedUsd.toFixed(2)} of ${capUsd(c.day.capUsd)}`;
     const reached = c.task.atCap.map((id) => `${id} ~$${c.task.atCapUsd[id]!.toFixed(2)}`).join(', ');
     const task = `per-task ${capUsd(c.task.capUsd)}${reached ? ` (reached: ${reached})` : ''}`;
-    return `spend caps: ${day}; ${task}${c.enforced ? '' : ' (not enforced: subscription billing)'}`;
+    return `spend caps: ${day}; ${task} (not enforced: estimates at API prices)`;
   }
   const dayCaps = [
     ...(c.day.capTokens !== null ? [`${shortTokens(c.day.tokens)} of ${shortTokens(c.day.capTokens)} tokens`] : []),
@@ -704,7 +662,7 @@ function humanCaps(c: SpendCaps): string {
     ...(c.task.capUsd !== null ? [`~$${c.task.atCapUsd[id]!.toFixed(2)}`] : []),
   ].join(' ')).join(', ');
   const task = `per-task ${taskCaps.length ? taskCaps.join(', ') : 'off'}${reached ? ` (reached: ${reached})` : ''}`;
-  const note = c.enforced || !usdCaps ? 'enforced' : 'token caps enforced; USD not enforced: subscription billing';
+  const note = usdCaps ? 'token caps enforced; USD not enforced: estimates at API prices' : 'enforced';
   return `spend caps (day from ${c.timezone} midnight): ${day}; ${task} (${note})`;
 }
 
@@ -720,6 +678,6 @@ export function humanBaseline(b: CoordinatorBaseline): string {
     `coordinator baseline since ${b.since}: ${b.sessions} session(s) (${b.open} open; ended: ${ended}${resets ? `; resets by trigger: ${resets}` : ''}), ${b.turns.total} turns (${b.turns.perSession ?? '-'}/session)`,
     `  context/turn mean ${k(b.contextPerTurn.mean)}, max ${k(b.contextPerTurn.max)}; tokens/delivered task ${k(b.tokensPerDeliveredTask)} (${b.deliveredTasks} delivered); tokens/owner message ${k(b.tokensPerOwnerMessage)} (${b.ownerMessages})`,
     ...(b.perRole ? [`  per role: ${Object.entries(b.perRole).map(([r, v]) => `${r} ${k(v.tokens)} tokens (${v.sessions} session(s), ${v.turns} turns${v.estimatedUsd !== undefined ? `, ~$${v.estimatedUsd.toFixed(2)}` : ''})`).join('; ')}`] : []),
-    `  coordinator share ${pct(b.share)} of tokens${b.estimatedUsd !== undefined ? `, ~$${b.estimatedUsd.toFixed(2)} weighted est. (${pct(b.usdShare)} of USD)` : ''}`,
+    `  coordinator share ${pct(b.share)} of tokens, ~$${b.estimatedUsd.toFixed(2)} weighted est. (${pct(b.usdShare)} of USD)`,
   ].join('\n');
 }
