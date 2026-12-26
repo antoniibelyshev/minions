@@ -445,9 +445,10 @@ Every gate run starts with an empty `HOME`, so rustup installed the toolchain ag
   runs outside the gate, in the store, and takes only validated names from the candidate, never through a link. A Cargo
   project without the file gets `stable`, rustup's own default. Without `rustup` on `PATH` nothing is installed.
 - **Read-only for commands.** The gate profile opens the store for reading and denies writing. Anything a command could
-  write there would reach the next candidate's run. A job has no gate profile; once the store exists its command runs
-  under a profile that denies only writes to the store and launchd jobs. As under any Seatbelt profile, `ps` and a nested
-  `sandbox-exec` fail there.
+  write there would reach the next candidate's run. A job has no gate profile; its command always runs under a
+  profile that denies only writes to the store and launchd jobs, in every project and also before the store exists:
+  otherwise the command could create and fill it. As under any Seatbelt profile, `ps` and a nested `sandbox-exec` fail
+  there.
 - **Present means untouched.** `minions-installed.json` in the store lists what was installed. When it covers the
   checkout, rustup is not called, so no file is created. A present `stable` or `nightly` is therefore never updated;
   pin a version, or run the install command by hand while no gate runs. A lock file allows one install at a time.

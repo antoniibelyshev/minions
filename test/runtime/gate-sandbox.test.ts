@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { seatbeltGate } from '../../src/runtime/gate-sandbox.js';
+import { seatbeltGate, storeGuard } from '../../src/runtime/gate-sandbox.js';
 import { worktreeVerifier } from '../../src/runtime/verify-step.js';
 import { gitSync, initRepo, sandboxed, tmp } from './fixtures.js';
 
@@ -66,4 +66,18 @@ it.skipIf(!READY)('a command cannot write the owner\'s .git or read the working 
   expect(gated.unchanged).toBe(true);
   const open = await probe(false);
   expect(open.worked).toEqual(open.all);
+});
+
+it.skipIf(!READY)('a job command cannot create, change or link into the Rust store, and can write elsewhere', () => {
+  const root = tmp('minions job é-');
+  const store = join(root, 'rust');
+  const works = (cmd: string) => spawnSync('/bin/sh', ['-c', cmd], { cwd: root }).status === 0;
+  const guarded = (cmd: string) => { const [bin, ...args] = [...storeGuard(store), 'sh', '-c', cmd]; return spawnSync(bin!, args, { cwd: root }).status === 0; };
+  expect(guarded('echo x > other')).toBe(true);
+  expect(guarded('mkdir rust')).toBe(false);
+  expect(works('mkdir rust && echo tool > rust/cargo')).toBe(true);
+  expect(guarded('cat rust/cargo')).toBe(true);
+  expect(guarded('echo x > rust/new')).toBe(false);
+  expect(guarded('ln rust/cargo link && echo x >> link')).toBe(false);
+  expect(readFileSync(join(store, 'cargo'), 'utf8')).toBe('tool\n');
 });

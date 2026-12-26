@@ -315,6 +315,11 @@ describe('runIntegrator: the verify step and unverified work (docs/design/autono
     const missing = await verify(['cargo 1.70.0']);
     if (missing.state !== 'transient') throw new Error(missing.state);
     expect(missing.detail.split('\n')[0]).toMatch(/setup problem, not a code failure.*rustup toolchain install 1\.70\.0-aarch64-apple-darwin --profile minimal/);
+
+    // A flaky first run hides the missing toolchain until the rerun.
+    const onRerun = await verify([`[ -e "$HOME/ran" ] || { touch "$HOME/ran"; echo flaky; exit 1; }; cargo 1.70.0`]);
+    if (onRerun.state !== 'transient') throw new Error(onRerun.state);
+    expect(onRerun.detail.split('\n')[0]).toMatch(/failed on its rerun: .*setup problem, not a code failure.*rustup toolchain install 1\.70\.0-/);
   });
 
   it('refuses to land anything without verification commands (transient at once: the task is blocked with the hint)', async () => {

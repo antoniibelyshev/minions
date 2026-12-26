@@ -26,7 +26,7 @@ import { appendFile, mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { spawn as nodeSpawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { jobSpecOf, type JobSpec } from '../backlog/job-spec.js';
 import type { Task, TaskStatus } from '../backlog/types.js';
 import { dependencyDoneStatuses } from '../config/delivery.js';
@@ -214,7 +214,7 @@ export async function runJobShim(state: string, jobId: string, d: ShimDeps): Pro
       .catch((e: unknown) => ({ problem: `the Rust toolchain could not be installed: ${(e as Error).message}` }));
     if (rust && 'problem' in rust) log.write(`minions job: ${rust.problem}\n`);
     out = rust ? { code: null, signal: null, stopped: 'stopped' in rust ? 'cancel' : null, stderrTail: '', spawnError: null } : await sup(
-      { argv: [...(existsSync(d.rustStore) ? storeGuard(d.rustStore) : []), 'sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
+      { argv: [...storeGuard(d.rustStore), 'sh', '-c', `exec 2>&1\n${input.command}`], cwd: input.cwd, env: input.env, stdin: null },
       { timeoutMs: Math.max(1_000, input.wallMinutes * 60_000 - Math.floor((Date.now() - begin) / 1_000) * 1_000), pollMs: d.pollMs ?? 2_000, killGraceMs: d.killGraceMs ?? 15_000, interruptGraceMs: 0, drainGraceMs: 0 },
       {
         onSpawn,

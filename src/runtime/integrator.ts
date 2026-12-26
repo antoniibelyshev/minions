@@ -414,6 +414,8 @@ export async function runVerification(input: VerifyInput): Promise<VerifyResult>
       if (again.state === 'stopped') return again;
       if (again.state === 'passed') { flaky.push({ command: cmd, detail: first }); continue; }
       if (isCommandNotFound(again)) return { state: 'transient', detail: clipDetail(commandNotFound(cmd, i.setupCommands), tail) };
+      const missingAgain = again.state === 'failed' ? await rustProblem(tail, i.rustStore, i.dir) : null;
+      if (missingAgain) return { state: 'transient', detail: clipDetail(`\`${cmd}\` failed on its rerun: ${missingAgain}`, tail) };
       const why = again.state === 'failed' ? `failed again on its rerun (${again.signal ?? `exit ${again.code}`})` : again.state === 'timeout' ? `timed out on its rerun after ${minutes}` : `could not start on its rerun: ${again.message}`;
       return { state: 'red', command: cmd, detail: clip(`\`${cmd}\` failed twice: ${why}\n${tail.join('\n')}`) };
     }
