@@ -1,4 +1,4 @@
-// Host-side credential provisioning, shared by every credential kind (Telegram bot token, OpenAI API key,
+// Host-side credential provisioning, shared by every credential kind (Telegram bot token,
 // headless Claude token). Per project:
 //
 // - The token is entered on the host only (non-echoing TTY prompt or piped stdin), never as argv.
@@ -28,34 +28,6 @@ export { BOTFATHER_URL, checkTelegramTokenFormat };
 import type { Runner } from '../core/exec.js';
 
 export type Fetch = typeof fetch;
-
-// ---------------------------------------------------------------- OpenAI API key (Codex harness)
-
-export const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
-const OPENAI_KEY = /^sk-[A-Za-z0-9_-]{20,500}$/;
-
-/** Validates an OpenAI API key's shape (no whitespace or quotes, so it is safe on a `security -i` line). */
-export function checkOpenAiKeyFormat(raw: string): { token: string } {
-  const token = raw.trim();
-  if (!token) throw new MinionsError('INVALID_CONFIG', 'No key entered.', 'Paste the key at the prompt.');
-  // An Anthropic key (sk-ant-…) also matches the OpenAI shape; it would only fail at Codex's first request.
-  if (token.startsWith('sk-ant-')) {
-    throw new MinionsError('INVALID_CONFIG', 'That is an Anthropic API key (sk-ant-…), not an OpenAI API key.',
-      `Codex needs an OpenAI project API key from ${OPENAI_API_KEYS_URL}; Claude keys are set with \`minions auth set\`.`);
-  }
-  if (!OPENAI_KEY.test(token)) throw new MinionsError('INVALID_CONFIG', 'That does not look like an OpenAI API key (expected sk-…).', `Create a project API key at ${OPENAI_API_KEYS_URL}.`);
-  return { token };
-}
-
-/** Key creation guidance for the Codex harness (agent-runtimes D5). Contains no secret. */
-export function codexKeyGuidance(): string[] {
-  return [
-    'Codex process workers (agent-runtimes D5) use an OpenAI API key, billed at API prices.',
-    `  Create a key for a dedicated OpenAI project at ${OPENAI_API_KEYS_URL} and set a usage limit on that project.`,
-    '  Only the minions process runner reads it; it reaches `codex exec` as CODEX_API_KEY, never as an argument.',
-    'Store it with `minions auth codex` (prompted without echo, or --stdin).',
-  ];
-}
 
 // ---------------------------------------------------------------- Claude token
 
@@ -149,10 +121,10 @@ export const TELEGRAM_CREDENTIAL: CredentialKind = {
   name: 'telegram', label: 'Telegram bot token', keychainService: 'minions.telegram', keychainLabel: 'minions-telegram-bot-token',
   fileName: 'telegram-bot-token', check: (raw) => checkTelegramCredential(raw).token, command: 'minions auth telegram',
 };
-/** OpenAI API key for the Codex process harness (agent-runtimes D5); the runner reads the `codex-api-key` file. */
+/** OpenAI API key an earlier version stored for Codex workers: nothing stores or reads it any more, only `auth remove codex` deletes it. */
 export const CODEX_CREDENTIAL: CredentialKind = {
   name: 'codex', label: 'OpenAI API key (Codex)', keychainService: 'minions.codex', keychainLabel: 'minions-codex-api-key',
-  fileName: 'codex-api-key', check: (raw) => checkOpenAiKeyFormat(raw).token, command: 'minions auth codex',
+  fileName: 'codex-api-key', check: (raw) => raw.trim(), command: 'minions auth remove codex',
 };
 /**
  * Headless Claude token of the `login` method (task-96): a `claude setup-token` OAuth token (or an Anthropic API key) for
@@ -393,7 +365,7 @@ export async function moveKeychainTokensToFileStore(runner: Runner = run): Promi
         await keychain.delete(projectId);
         moved.push({ projectId, kind: kind.name });
       } catch (e) {
-        warnings.push(`The ${kind.label} of project ${projectId} is still in ${backendLabel(ref.backend)} (${redact((e as Error).message).split('\n')[0]}); agents of a host-runtime project could read it with ${ref.backend === 'keychain' ? '/usr/bin/security' : 'secret-tool'}. Re-provision it with \`${kind.command}\`.`);
+        warnings.push(`The ${kind.label} of project ${projectId} is still in ${backendLabel(ref.backend)} (${redact((e as Error).message).split('\n')[0]}); agents of a host-runtime project could read it with ${ref.backend === 'keychain' ? '/usr/bin/security' : 'secret-tool'}. Replace or remove it with \`${kind.command}\`.`);
       }
     }
   }
@@ -470,7 +442,7 @@ function assertOutsideRepo(projectId: string, repoPath: string): void {
 }
 
 /** Stores the token in the selected backend and deletes a copy left in a previous backend. */
-async function storeToken(opts: TelegramProvisionOptions | CodexProvisionOptions | ClaudeHeadlessProvisionOptions, kind: CredentialKind, token: string, runner: Runner): Promise<{ backend: Backend; ref: string }> {
+async function storeToken(opts: TelegramProvisionOptions | ClaudeHeadlessProvisionOptions, kind: CredentialKind, token: string, runner: Runner): Promise<{ backend: Backend; ref: string }> {
   const store = opts.store ?? await selectStore({ ...opts, runner, kind });
   const prev = (await loadCredentialRefs(opts.projectId))[kind.name];
   await store.set(opts.projectId, token);
@@ -567,53 +539,7 @@ export async function provisionTelegramToken(opts: TelegramProvisionOptions): Pr
 export const readTelegramToken = (projectId: string, runner: Runner = run) => readToken(projectId, TELEGRAM_CREDENTIAL, runner);
 export const removeTelegramToken = (projectId: string, runner: Runner = run) => removeToken(projectId, TELEGRAM_CREDENTIAL, runner);
 
-// ---------------------------------------------------------------- Codex (OpenAI API key) provisioning
-
-export interface CodexProvisionOptions extends StoreOptions {
-  projectId: string;
-  token: string;
-  repoPath: string;
-  store?: SecretStore;
-}
-export interface CodexProvisionResult { projectId: string; backend: Backend; ref: string; warnings: string[] }
-
-/** Validates the key shape, stores it and records the reference. No network call (the key is checked by its first run). */
-export async function provisionCodexKey(opts: CodexProvisionOptions): Promise<CodexProvisionResult> {
-  const runner = opts.runner ?? run;
-  const { token } = checkOpenAiKeyFormat(opts.token);
-  assertOutsideRepo(opts.projectId, opts.repoPath);
-  const { backend, ref } = await storeToken(opts, CODEX_CREDENTIAL, token, runner);
-  const refs = await loadCredentialRefs(opts.projectId);
-  await saveCredentialRefs(opts.projectId, { ...refs, codex: { backend, ref, updatedAt: new Date().toISOString() } });
-  return { projectId: opts.projectId, backend, ref, warnings: [] };
-}
-
-export const readCodexKey = (projectId: string, runner: Runner = run) => readToken(projectId, CODEX_CREDENTIAL, runner);
 export const removeCodexKey = (projectId: string, runner: Runner = run) => removeToken(projectId, CODEX_CREDENTIAL, runner);
-
-/** Codex key: presence, format and file mode. No network call; never includes the key. */
-export async function codexCredentialStatus(projectId: string, opts: { runner?: Runner } = {}): Promise<CredentialStatus> {
-  const runner = opts.runner ?? run;
-  let refs: CredentialsJson;
-  try { refs = await loadCredentialRefs(projectId); } catch (e) {
-    return { state: 'invalid', detail: `credential reference file is invalid: ${redact((e as Error).message).split('\n')[0]}` };
-  }
-  const ref = refs.codex;
-  if (!ref) return { state: 'missing', detail: 'no OpenAI API key provisioned for Codex' };
-  let token: string | null;
-  try { token = await storeFor(ref.backend, runner, CODEX_CREDENTIAL).get(projectId); } catch (e) {
-    return { state: 'invalid', backend: ref.backend, detail: redact((e as Error).message) };
-  }
-  if (!token) return { state: 'missing', backend: ref.backend, detail: `reference ${ref.ref} exists but the key is gone` };
-  const problems: string[] = [];
-  try { checkOpenAiKeyFormat(token); } catch { problems.push('stored value is not an OpenAI API key'); }
-  if (ref.backend === 'file') {
-    const p = await fileModeProblem(CODEX_CREDENTIAL, projectId);
-    if (p) problems.push(p);
-  }
-  const where = shortWhere(ref.backend);
-  return { state: problems.length ? 'invalid' : 'ok', backend: ref.backend, detail: [`stored in ${where}`, ...problems].join('; ') };
-}
 
 // ---------------------------------------------------------------- headless Claude token (login method, task-96)
 
@@ -684,7 +610,7 @@ export async function materializeSecrets(projectId: string, runner: Runner = run
   for (const kind of CREDENTIAL_KINDS) {
     const file = secretFile(projectId, kind);
     let token: string | null;
-    try { token = topic && kind === TELEGRAM_CREDENTIAL ? null : await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
+    try { token = kind === CODEX_CREDENTIAL || (topic && kind === TELEGRAM_CREDENTIAL) ? null : await readToken(projectId, kind, runner); } catch (e) { failure ??= e; continue; }
     if (!token) { await rm(file, { force: true }); continue; }
     await atomicWrite(file, token + '\n', { mode: SECRET_FILE_MODE });
     out[kind.name] = true;

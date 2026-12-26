@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { RunOptions, RunResult } from '../../src/core/exec.js';
-import { buildProgram } from '../../src/program.js';
 import {
   PROCESS_HARNESSES, formatWorkProbe, harnessView, listenersOnAllowedPorts, loopbackListeners, parseProcNetTcp, probeHarnessBinary, workProbe,
 } from '../../src/runtime/sandbox/probe.js';
@@ -130,14 +129,5 @@ console.log(['minions-sandbox-selftest\\t1', 'version\\t1.0.0', 'arch\\taarch64'
     const none = await workProbe({ ...base, config: {} });
     expect(none.harnesses).toEqual([]);
     expect(calls).not.toContain('codex');
-  });
-});
-
-describe('CLI surface', () => {
-  it('`minions work probe` is an internal work subcommand with --refresh', () => {
-    const work = buildProgram().commands.find((c) => c.name() === 'work')!;
-    const probe = work.commands.find((c) => c.name() === 'probe');
-    expect(probe?.description()).toMatch(/no credentials/);
-    expect(probe?.options.map((o) => o.long)).toEqual(['--refresh']);
   });
 });

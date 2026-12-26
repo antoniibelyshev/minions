@@ -12,8 +12,8 @@
 //   coordinator acts. It clears itself when the task's status changes or a lease the dispatcher did not take starts
 //   after it; `minions work autopilot resume <taskId>` clears it by hand. Each hold is also a `dispatch-decision`
 //   event and is handed to the coordinator (deps.notify: the task session's inbox, else a routine wake reason).
-// - Workers are started through deps.launch (production: ./dispatch-launch.ts, `claude -p --agent minions:<role>` or
-//   the process-harness runner); the dispatcher supervises them with runner/supervise.ts and keeps one run record per
+// - Workers are started through deps.launch (production: ./dispatch-launch.ts, `claude -p --agent minions:<role>`);
+//   the dispatcher supervises them with runner/supervise.ts and keeps one run record per
 //   lease (<state>/run/dispatch/<leaseId>.json) so a restarted dispatcher recovers its leases instead of losing them.
 // - Leases it claims have holder `dispatcher`; the coordinator's restart and wake rules ignore them (they are not its
 //   subagents).

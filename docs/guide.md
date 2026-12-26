@@ -25,7 +25,6 @@ The team runs on your Mac in the **host runtime**: its own worktrees of your rep
 - [Sensitive changes](#sensitive-changes)
 - [Configuration](#configuration)
 - [Models and budgets](#models-and-budgets)
-- [Other agents (OpenAI Codex)](#other-agents-openai-codex)
 - [Communication](#communication)
 - [Claude authorization](#claude-authorization)
 - [Security model](#security-model)
@@ -526,7 +525,7 @@ minions settings --explain        # the raw effective config, every value with i
 
 ### Changing settings
 
-`minions settings` (or `minions settings --list`) lists every setting in grouped sections (Delivery, Verification, Reporting, Models, Concurrency, Policy, Permissions, Integrations, Pause, Agents) with its current value, where it comes from and how a change takes effect. `settings set` changes one:
+`minions settings` (or `minions settings --list`) lists every setting in grouped sections (Delivery, Verification, Reporting, Models, Concurrency, Policy, Permissions, Integrations, Pause) with its current value, where it comes from and how a change takes effect. `settings set` changes one:
 
 ```sh
 minions settings --list [--json]                      # every setting, value, source, restart/loosening flags
@@ -540,7 +539,7 @@ minions settings restart                              # graceful coordinator res
 - **Where it is saved.** Changes go to the host-only `config.local.json` of the project. On a shared install, `--shared` writes the committed `.minions/config.json` instead (with a `configRevision` bump; commit it yourself). A local override can't lift a `deny` set in the project config.
 - **No silent loosening.** A change that widens what the team may do (more concurrency or turns, skipping the reviewer or tester, automatic local integration, starting tasks without asking, a looser capability or permission mode) shows what it allows and needs a yes; `set` needs `--yes` without a terminal.
 - **Taking effect.** Each save regenerates the runtime config and the mounted plugin. Concurrency (max active tasks and engineers), repair cycles, context resets and pause/resume take effect on the runtime's next command. Settings the coordinator and worker definitions read at session start (delivery, verification, reporting, models including the default model, the per-attempt turn limit, permissions) and launch settings (channel, coordinator model, effort, permission mode, the coordinator tool trim, tool search and bundled skills) need a coordinator restart: `settings set` offers it (`set --restart` / `--no-restart` decide up front). The restart is graceful: it is refused while workers are active, and `minions settings restart` retries it later.
-- **Tokens.** The Telegram and OpenAI (Codex) key items show only provisioned/missing; store or remove them with `minions auth telegram` / `minions auth codex`.
+- **Tokens.** The Telegram token item shows only provisioned/missing; store or remove it with `minions auth telegram`. An OpenAI API key that an earlier version stored for Codex is no longer used: delete it with `minions auth remove codex`.
 
 Each change is classified by when it takes effect (`minions settings --list --json` reports it per setting as `apply` and `class`, plus `hostOwned`; `settings set` prints the matching line, and its `--json` envelope has `class`, `hostOwned`, `takesEffect` (`now` / `restart`, null when nothing changed) and `needsRestart`). Every key of the config schema has a class (`live`, `restart` or `fixed`) and a host-owned flag (`src/config/setting-classes.ts`, docs/design/host-manager.md):
 
@@ -587,27 +586,6 @@ The full shape is defined by the JSON Schema shipped with the package. Unknown f
 - Each attempt is capped at 80 turns, and a task replans after 3 repair cycles. These are attempt limits; they don't cancel the task.
 - Spend caps are optional and off by default, and only you change them (`minions settings set budgets.<key>` or `/budget` in Telegram). Token caps (`budgets.dailyTokens`, `budgets.taskTokens`) are enforced on any billing, including a Claude subscription. The daily cap counts the coordinator and workers since midnight in `routine.timezone`; the per-task cap counts the task's workers over all its attempts. USD caps (`budgets.dailyUsd`, `budgets.taskUsd`) count the estimate and are enforced with API-key billing only. minions checks before each stage starts, so a running stage can overshoot. You get a notice at 50% and 80% of the daily cap and when a cap stops work; a task at its per-task cap is held for the coordinator to block, split or narrow, or to ask you for more ([design](design/autonomy.md), Decision 15).
 - minions tracks completion time, attempts, repairs, human interventions, and available usage per task.
-
-## Other agents (OpenAI Codex)
-
-By default every worker is a Claude Code subagent. minions can also run workers on another agent harness as a separate, sandboxed process: OpenAI Codex CLI. The design is in [docs/design/agent-runtimes.md](design/agent-runtimes.md).
-
-**What this version allows (phase 1, option b).** Codex runs only as a read-only extra reviewer: a project role `codex-reviewer` (contract `gate`, harness `codex`) is added as a stage after the Claude reviewer in one workflow you pick, and both must approve. Engineering, testing, the built-in review and coordination stay on Claude Code, so Claude credentials are still needed. Nothing a Codex worker writes reaches a branch: a gate on a process harness has a review worktree, no edits and no commits.
-
-**Turning it on.** `minions setup` asks "Which agent should do the work?" (Claude Code, OpenAI Codex CLI, or later). Choosing Codex:
-
-1. stores an OpenAI API key (prompted without echo; the same as `minions auth codex`). Use a key of a dedicated OpenAI project with a usage limit: it is billed at API prices;
-2. asks for the Codex model (an OpenAI model id your key can use) and writes `harnesses.codex.models`;
-3. sets `harnesses.default: "codex"`. It applies only to the roles this version allows on a process harness (project gate roles); every other role stays on Claude Code;
-4. adds the `codex-reviewer` role and its stage after the reviewer in the workflow you choose (`default` writes the derived default stages out explicitly, so `verification.reviewerRequired` no longer reshapes it).
-
-Everything goes to the host-only `config.local.json` and is validated before it is written.
-
-**Not available on the host runtime.** A process harness runs only under the `minions-sandbox` isolation helper, which was built into the removed Docker image. The host runtime has no such helper, so it refuses process harnesses and setup does not ask the question; Codex workers cannot run until a host isolation for them exists (see [Security model](#security-model), point 6). The rest of this section describes the design. If a Codex stage is started anyway, it ends without a result (the runner reports it as `blocked` with the exit status), and the coordinator tells you. `minions doctor` (`harness.codex`, `harness.network`) and `minions work probe` in the runtime show the binary, its version and the sandbox self-test.
-
-**Changing it later.** `minions settings` (Agents) has `harnesses.default`, the OpenAI key, and one `roles.<role>.harness` item per worker role. A process harness is refused where this version does not allow it (for example `roles.engineer.harness codex`), with the reason. `minions settings set roles.codex-reviewer.harness claude` keeps the second review but runs it on Claude Code; `harnesses.default claude` (or rerunning setup and choosing Claude) turns the squad-wide choice off. Harness changes need a coordinator restart, which `settings` offers.
-
-**How the coordinator runs it.** For a Codex stage `minions work next` returns `launch: {kind: "run", command: "minions work run <leaseId> --json", ...}` instead of an Agent to spawn. The coordinator claims the stage, runs that command in the background and records the result when it exits (the runner submits the result and records the token usage itself). The runner gives the worker a private clone of the branch, runs it under `minions-sandbox` (Landlock and seccomp: no access to `/state`, the secrets mount or the Telegram bot), enforces a wall clock (`harnesses.codex.timeoutMinutes`, default 60) and checks the result before it is submitted.
 
 ## Communication
 
@@ -732,7 +710,7 @@ first or pass `--base-url <url>`.
 minions auth set helper --refresh-minutes 15 -- /usr/local/bin/print-anthropic-key --profile work
 minions auth set api-key --keychain-service anthropic --keychain-account "$USER"
 minions auth refresh            # re-run the helper / re-read the source now
-minions auth show [--json]      # method, source, masked env, key file status, last refresh and the Codex key status; never a key
+minions auth show [--json]      # method, source, masked env, key file status, last refresh; never a key
 ```
 
 **Headless runs (live checks in a fresh config dir):** when a task needs a live Claude Code run, the
@@ -779,7 +757,6 @@ host-side configuration (`project.json`, `defaults.json`), outside the agents' w
 3. **No CPU, memory or process limits.** A runaway test or a fork bomb competes with your own work. `execution.maxActiveTasks` is the only cap.
 4. **No offline mode.** The sandbox has a domain allowlist (npm plus `coordinator.allowedDomains`). For shell commands that is stricter than open internet, but an allowed domain can be abused, and nothing turns the network off fully.
 5. **macOS only.** The sandbox profile is written for macOS; Linux is not supported until a Linux host runtime exists ([compatibility](compatibility.md)).
-6. **No Codex workers.** Process harnesses needed the `minions-sandbox` helper built into the Docker image, so they cannot run now ([Other agents](#other-agents-openai-codex)).
 
 **What you keep:** the agents work in their own worktrees (your working tree is not touched while you have changes there), approvals are signed on the host, tokens are kept in 0600 files, Telegram runs through the minions channel server, and approved work lands through local integration. Keep `coordinator.sandbox` on (the default), and use minions on repositories and tasks you trust: prompt injection in repository, issue or web content could act on your machine within what the rules above allow.
 

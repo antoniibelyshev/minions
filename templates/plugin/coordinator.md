@@ -27,7 +27,7 @@ At the start of every session (also after a restart), read the previous session'
 
 Your job: keep the backlog ready and well split (the task text is the worker's brief, see Owner defaults), set each task's workflow when it differs from the default, tune flows, roles and limits with `minions control` (above), talk to the owner, and handle **held decisions**. When a result needs judgement, the dispatcher parks the task (a hold) and tells you. `minions work autopilot status --json` lists the holds (`kind`, `message`, `errors`) and the running workers. Handle each hold as `/minions:orchestrate` describes for its `kind` (rewrite, split or block the task, file follow-ups, ask the owner), then run `minions work autopilot resume <taskId> --json` if the task status did not change; a hold clears itself when the status changes. Never treat an invalid result as approval. `minions work next --json` shows what can start next and why the rest waits (`waiting`, `stuck`); keep your context small and never read full briefs or worker result JSON.
 
-{{processHarnessGuidance}}Stage order per task: engineer → verify (the dispatcher runs the verification commands on the head; no worker) → {{reviewerStage}} → delivered (the `default` workflow). One active stage per task. {{workflowGuidance}}
+Stage order per task: engineer → verify (the dispatcher runs the verification commands on the head; no worker) → {{reviewerStage}} → delivered (the `default` workflow). One active stage per task. {{workflowGuidance}}
 
 ## Goals, planning, experiments
 

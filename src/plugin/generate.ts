@@ -4,7 +4,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAPABILITIES, can, type Capability } from '../config/capabilities.js';
 import { localIntegrationEnabled } from '../config/delivery.js';
-import { HARNESSES, isProcessHarness } from '../config/harnesses.js';
 import { engineerDeepEffort, roleEffort } from '../config/models.js';
 import {
   BUILTIN_TOOLS, customRoles, deepVariantEffort, DEEP_SUFFIX, ENGINEER_ROLE, registeredRoleNames, roleLimit, workerRole, workerRoleNames,
@@ -31,11 +30,6 @@ const ROLE_TEMPLATE = 'agents/_role.md';
 export const PROJECT_PROMPT_MARKER = '<!-- minions:project-prompt -->';
 /** Largest role prompt (file or inline) the plugin accepts. */
 export const MAX_ROLE_PROMPT_BYTES = 64 * 1024;
-/**
- * Plugin subdirectory with the resolved project prompts of process-harness roles (`<role>.md`). They have no agent
- * definition; the process runner reads the prompt from here, because prompt files are resolved on the host only.
- */
-export const HARNESS_PROMPTS_DIR = 'harness-prompts';
 /** Never in a worker's tool list: spawning or messaging agents (`Task` is the Agent tool's old name). MCP tools are removed too. */
 const NEVER_WORKER_TOOLS = new Set(['agent', 'task', 'sendmessage']);
 /** Removed when a role may not edit (edits `none` or a review worktree). */
@@ -433,25 +427,6 @@ function workflowGuidance(cfg: MinionsConfig): string {
   return `Configured workflows: ${named.map((n) => `${code(n)} (${stages(n)})`).join('; ')}. A task runs the workflow assigned at creation (\`--workflow <name>\`, see \`/minions:orchestrate\`), else the default.${own}`;
 }
 
-/** Worker roles that run on a process harness (agent-runtimes D1): the dispatcher runs them through `minions work run`. */
-function processRoles(cfg: MinionsConfig): RoleDef[] {
-  return workerRoleNames(cfg).flatMap((n) => { const d = workerRole(cfg, n); return d && isProcessHarness(d.harness) ? [d] : []; });
-}
-
-/**
- * Coordinator prompt and orchestrate skill (agent-runtimes D8): what the holds of process-harness stages mean. Empty
- * when every role runs on Claude Code, so Claude-only projects keep their prompt unchanged.
- */
-function processHarnessGuidance(cfg: MinionsConfig): string {
-  const roles = processRoles(cfg);
-  if (!roles.length) return '';
-  return [
-    `Roles on a process harness here: ${roles.map((d) => `${code(d.name)} on ${HARNESSES[d.harness].label}`).join(', ')}. The dispatcher runs them through the process runner (\`minions work run\`), which hands the worker only the brief and its role prompt and records its own usage.`,
-    'A `blocked` hold whose findings start with `harness-violation:` is a security event (the worker tried to leave its sandbox or break its branch rule): tell the owner and keep that role out of the flows until they have looked.',
-    'A `launch-failed` hold (a failed sandbox self-test, a missing key) or a `blocked` result whose findings name the exit status (the harness CLI is not installed in the runtime image) is fixed by the owner on the host (install the harness, `minions auth codex` for the key): report it and resume once it is fixed.',
-  ].join(' ') + '\n\n';
-}
-
 /** Worker roles with a concurrency limit (execution.maxByRole / maxEngineers); the others only count against the task limit. */
 function roleLimits(cfg: MinionsConfig): string {
   const roles = workerRoleNames(cfg);
@@ -514,7 +489,6 @@ function baseVars(cfg: MinionsConfig, runtime: PluginRuntime = 'docker'): Record
     maxRepairCyclesBeforeReplan: String(cfg.execution.maxRepairCyclesBeforeReplan),
     roleLimits: roleLimits(cfg),
     workflowGuidance: workflowGuidance(cfg),
-    processHarnessGuidance: processHarnessGuidance(cfg),
     workflowNames: inlineList(workflowNames(cfg).filter((n) => n !== DEFAULT_WORKFLOW), 'none configured yet'),
     deliveryGuidance: `${deliveryGuidance(cfg)}\n\n${publishGuidance(cfg)}`,
     baseBranch: cfg.git.baseBranch,
@@ -679,9 +653,7 @@ export async function generatePlugin(cfg: MinionsConfig, outDir: string, opts: G
     const prompt = await resolveRolePrompt(def, opts.configDir);
     const fileVars = {
       ...vars, policySummary: renderPolicySummary(cfg, role), workerRole: role, workerEffortLine: effortLine(roleEffort(cfg, role)),
-      // A built-in on a process harness (a later phase, agent-runtimes D9) keeps its file, which the pre-agent hook
-      // refuses to spawn; its model is a harness-native id, so the file gets models.default instead.
-      workerModel: (isProcessHarness(def.harness) ? undefined : def.model) ?? cfg.models.default, attemptMaxTurns: String(def.maxTurns),
+      workerModel: def.model ?? cfg.models.default, attemptMaxTurns: String(def.maxTurns),
     };
     const render = (name: string, v: Record<string, string>) => withProjectPrompt(withTools(renderTemplate(tpl, v, partials, { name }), builtin, def.tools), prompt);
     await emit(f, render(f, fileVars));
@@ -703,9 +675,6 @@ export async function generatePlugin(cfg: MinionsConfig, outDir: string, opts: G
       if (!def || def.builtin || def.name !== name) throw new MinionsError('INVALID_CONFIG', `roles.${name}: not a valid project role name.`);
       const prompt = await resolveRolePrompt(def, opts.configDir);
       if (prompt === undefined) throw promptError(name, 'set exactly one of prompt and promptText');
-      // A project role on a process harness is not a Claude subagent (agent-runtimes D1): no agent definition (its
-      // prompt is still checked above). The harness instructions are rendered by the runner's adapter (child tasks 3-4).
-      if (isProcessHarness(def.harness)) { await emit(`${HARNESS_PROMPTS_DIR}/${name}.md`, prompt + '\n'); continue; }
       const tools = roleTools(def);
       if (!tools.length) throw promptError(name, 'no usable tools left after removing Agent, SendMessage, MCP, pattern and (read-only role) edit tools');
       const readOnly = def.edits === 'none' || def.worktree === 'review';

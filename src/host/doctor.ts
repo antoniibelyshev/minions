@@ -26,9 +26,7 @@ import { realStatusAllOps, type StatusAllProject } from './status-all.js';
 import { displayText } from '../core/control-chars.js';
 import { serviceHost, serviceState, type ServiceHost } from './publisher-service.js';
 import { publishingChecks, serverChecks, type PublishCheck } from './publisher-cli.js';
-import { harnessChecks, harnessSkipChecks, parseWorkProbe } from './harness-checks.js';
 import { hostOrphanHelperCheck, listHelperProcesses, type HelperProcess } from './helper-orphans.js';
-import { harnessView } from '../runtime/sandbox/probe.js';
 import { hostHardeningFromEnv } from '../runtime/coordinator.js';
 import { gateRefusal, seatbeltGate } from '../runtime/gate-sandbox.js';
 import { runtimePaths } from '../runtime/paths.js';
@@ -384,11 +382,8 @@ export async function runDoctor(opts: {
     }
     let tgPlugin: Check | undefined;
 
-    // Process harnesses (D7): only when the config assigns one; Claude-only projects get no harness.* checks.
-    const harnesses = harnessView(config);
     if (hostMode) {
       tgPlugin = await hostRuntimeChecks(project, auth, baseUrl, wantsTelegram, runner, add, checks, !!config, opts.helperProcesses);
-      checks.push(...harnessSkipChecks(harnesses, 'host-runtime'));
     }
     // Overall Telegram readiness: ok / missing / unavailable (never fail; terminal is the baseline).
     if (channel) {

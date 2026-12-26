@@ -73,7 +73,7 @@ describe('control overlay', () => {
   });
 
   it('refuses to set a removed key (REMOVED_KEYS) as an unknown field; unset may clear one', async () => {
-    for (const key of REMOVED_KEYS) {
+    for (const key of REMOVED_KEYS.map((k) => k.replace('*', 'engineer'))) {
       await expect(controlSet(deps(), key, 'x', 'old key')).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(`${key}: unknown field`) });
     }
     await expect(controlApply(deps(), { permissionMode: 'default' }, 'old key')).rejects.toMatchObject({ code: 'INVALID_CONFIG' });

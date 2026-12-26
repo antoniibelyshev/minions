@@ -92,7 +92,7 @@ describe('minions setup', () => {
     const r = await runSetup({ mode: 'independent', path: repo, yes: true, runtime: rt.runtime });
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'done'],
-      ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'], ['container', 'done'], ['coordinator', 'done'],
+      ['telegram', 'skipped'], ['publish', 'done'], ['container', 'done'], ['coordinator', 'done'],
     ]);
     expect((await loadEffectiveConfig(await loadProjectJson(r.projectId))).config.delivery.merge).toBe('auto-when-eligible');
   });
@@ -224,7 +224,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
 
     // Final state: project registered, config written, runtime started once, coordinator up.
     expect(r.steps.map((s) => [s.id, s.status])).toEqual([
-      ['init', 'done'], ['telegram', 'skipped'], ['publish', 'done'], ['harness', 'skipped'],
+      ['init', 'done'], ['telegram', 'skipped'], ['publish', 'done'],
       ['container', 'done'], ['coordinator', 'done'],
     ]);
     expect(Object.keys((await loadRegistry()).projects)).toEqual([r.projectId]);
@@ -304,7 +304,7 @@ describe('minions setup: scripted onboarding walkthrough', () => {
     expect(r.projectId).toBe(first.projectId);
     expect(w.printed()).toContain(`minions is already set up for this repository (project ${r.projectId}).`);
     expect(formatSetup(r)).toContain('(rerun: existing installation detected)');
-    expect(r.steps.filter((s) => s.id !== 'harness').map((s) => [s.id, s.status])).toEqual([
+    expect(r.steps.map((s) => [s.id, s.status])).toEqual([
       ['init', 'kept'], ['telegram', 'skipped'], ['publish', 'kept'], ['container', 'kept'], ['coordinator', 'kept'],
     ]);
     expect(step(r, 'container').detail).toBe('already running; reused');
