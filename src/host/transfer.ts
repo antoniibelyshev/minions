@@ -10,6 +10,7 @@ import { hostRuntimePaths, projectPaths } from '../core/paths.js';
 import type { Runner } from '../core/exec.js';
 import { parseStateBackup, stateBackupName, type StateExportResult, type StateImportResult, type StateManifest } from '../runtime/state-backup.js';
 import { hardenedGit } from '../runtime/git-hardening.js';
+import { scrub } from '../runtime/observation.js';
 import { repoState, type RepoProblem } from '../runtime/team-base.js';
 import type { ProjectJson } from './project.js';
 
@@ -44,9 +45,9 @@ export interface TransferTarget {
 const discard = async (target: TransferTarget, remote: string) => { await target.removeFile?.(remote).catch(() => undefined); };
 
 interface Envelope<T> { ok: boolean; data?: T; error?: { code: string; message: string; hint?: string; details?: unknown } }
-/** The exit code and a short stderr tail of a failed runtime command (empty for a clean exit without stderr). */
+/** The exit code and a short stderr tail, masked before the cut, of a failed runtime command (empty for a clean exit without stderr). */
 function runDetail(r: RunResult): string {
-  const err = r.stderr.replace(/\s+/g, ' ').trim();
+  const err = scrub(r.stderr).replace(/\s+/g, ' ').trim();
   const tail = err.length > 120 ? '…' + err.slice(-120) : err;
   const parts = [...(r.code !== 0 ? [`exit ${r.code}${r.timedOut ? ', timed out' : ''}`] : []), ...(tail ? [tail] : [])];
   return parts.length ? ` (${parts.join(': ')})` : '';

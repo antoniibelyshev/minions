@@ -11,6 +11,7 @@
 // - Only the parts the view needs are kept: `outcomes` as the runtime returned it, `spend` reduced to billing, today
 //   and total (per-task and coordinator details stay in the project's own `minions status`).
 import { basename } from 'node:path';
+import { z } from 'zod';
 import type { RunResult } from '../core/exec.js';
 import { MinionsError } from '../core/errors.js';
 import { displayText } from '../core/control-chars.js';
@@ -18,6 +19,7 @@ import type { TaskStatus } from '../backlog/types.js';
 import { FleetFactsSchema, type FleetFacts } from '../runtime/fleet.js';
 import { QUEUED_STATUSES } from '../runtime/goals.js';
 import type { IntegrationStatus } from '../runtime/integration-status.js';
+import { scrub } from '../runtime/observation.js';
 import { OUTCOMES, outcomeLine, type Outcome, type OutcomesStatus } from '../runtime/outcomes.js';
 import type { SpendFigures } from '../runtime/spend.js';
 import { loadProjectJson, type ProjectJson } from './project.js';
@@ -60,7 +62,14 @@ export interface StatusAllRow {
   activeWorkers?: number;
   /** The integration base and what holds landings up, when local integration is or was used. */
   base?: string;
+  /** What the fleet watch (fleet-watch.ts) reads; absent when the runtime does not report it. */
+  periodic?: z.infer<typeof PeriodicSchema>;
+  dispatcher?: z.infer<typeof DispatcherSchema>;
+  /** Only when the queue is halted, or a stale lock blocks work that may run. */
+  integration?: { halted?: z.infer<typeof HaltSchema>; blocked?: string };
   sleep?: StatusAllProject['sleep'];
+  /** Whether the coordinator's session runs; absent when unknown or not asked. */
+  running?: boolean;
   /** Why the check of the coordinator's session could not run: whether the team runs is then unknown. */
   unchecked?: string;
   error?: string;
@@ -72,11 +81,24 @@ export interface StatusAllReport {
 }
 
 const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
-const shortError = (s: string) => displayText(s.replace(/\s+/g, ' ').trim()).slice(0, 200);
+/** Masked whole, then cut: a cut must not split a token from the prefix its pattern needs. */
+const shortError = (s: string) => scrub(displayText(s)).replace(/\s+/g, ' ').trim().slice(0, 200);
+const PeriodicSchema = z.object({ at: z.string().datetime(), outcome: z.string().max(40) });
+const DispatcherSchema = z.enum(['live', 'stale', 'none']);
+const HaltSchema = z.object({ at: z.string(), reason: z.string() });
 
 function figures(f: unknown): Pick<SpendFigures, 'tokens' | 'estimatedUsd'> {
   const o = (f ?? {}) as Partial<SpendFigures>;
   return { tokens: num(o.tokens), ...(typeof o.estimatedUsd === 'number' ? { estimatedUsd: o.estimatedUsd } : {}) };
+}
+
+/** The integration's halt, or what a stale lock blocks while starts are allowed and no drain runs. */
+function integrationFault(s: Record<string, unknown>): StatusAllRow['integration'] {
+  const it = s.integration as Partial<IntegrationStatus> | null | undefined;
+  if (it?.halted) { const halted = HaltSchema.safeParse(it.halted).data; return halted && { halted }; }
+  const waiting = (it?.current ? 1 : 0) + (Array.isArray(it?.queue) ? it.queue.length : 0);
+  if (it?.lock?.state !== 'stale' || !waiting || (s.paused as { starts?: unknown } | undefined)?.starts !== false || s.draining) return undefined;
+  return { blocked: `stale integration lock (pid ${it.lock.pid ?? '?'} since ${it.lock.at ?? '?'}), ${waiting} waiting` };
 }
 
 /** One row from the runtime's status run (null run: not running). */
@@ -102,7 +124,11 @@ export function statusRow(p: StatusAllProject, r: RunResult | null): StatusAllRo
   const activeWorkers = Array.isArray(s.activeLeases) ? s.activeLeases.length : undefined;
   const it = s.integration as Partial<IntegrationStatus> | undefined;
   const held = it?.halted ? ' (halted)' : it?.problems?.length ? ` (${it.problems.map((x) => x.name).join(', ')})` : '';
-  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}) };
+  const periodic = PeriodicSchema.safeParse(s.periodic).data;
+  const dispatcher = DispatcherSchema.safeParse(s.dispatcher).data;
+  const integration = integrationFault(s);
+  return { ...base, ...(it ? { base: `${it.base?.slice(0, 12) ?? '-'}${held}` } : {}), reachable: true, outcomes, ...(fleet ? { fleet } : {}), spend, ...(queue !== undefined ? { queue } : {}), ...(activeWorkers !== undefined ? { activeWorkers } : {}),
+    ...(periodic ? { periodic } : {}), ...(dispatcher ? { dispatcher } : {}), ...(integration ? { integration } : {}) };
 }
 
 /** ops.status(p), rejected with a short message when it does not answer within timeoutMs. */
@@ -130,14 +156,16 @@ export async function collectStatusAll(
       let r: RunResult | null = null;
       let error: string | undefined;
       let unchecked: string | undefined;
+      let running: boolean | undefined;
       if (!p.error) {
         const state = ops.runState?.(p).catch(() => null);
         try { r = await statusWithin(ops, p, timeoutMs); } catch (e) { error = e instanceof Error ? e.message : String(e); }
         const s = await state;
         if (s?.state === 'unknown') unchecked = s.reason;
+        else if (s) running = s.state === 'running';
         if (!r) error ??= unchecked;
       }
-      const row = statusRow(error ? { ...p, error } : p, r);
+      const row = { ...statusRow(error ? { ...p, error } : p, r), ...(running !== undefined ? { running } : {}) };
       projects[i] = row.reachable && unchecked ? { ...row, unchecked } : row;
     }
   };

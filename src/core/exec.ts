@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { MinionsError } from './errors.js';
 import { redact } from './output.js';
+import { scrubCredentials } from './redact.js';
 
 export interface RunOptions {
   cwd?: string; input?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; allowFailure?: boolean;
@@ -101,7 +102,7 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
       if (outputLimited) { result.outputLimited = true; if (!timedOut && !aborted) result.code = 125; }
       if (result.code === 0 || opts.allowFailure) return resolve(result);
       const why = timedOut ? `timed out after ${opts.timeoutMs}ms` : aborted ? 'was aborted' : outputLimited ? `wrote more than ${opts.maxOutputBytes} bytes of output` : `exited with code ${result.code}`;
-      reject(new MinionsError('INTERNAL', `${cmd} ${why}${stderr.trim() ? `: ${redact(tail(stderr.trim()))}` : ''}`,
+      reject(new MinionsError('INTERNAL', `${cmd} ${why}${stderr.trim() ? `: ${tail(scrubCredentials(stderr.trim()).text)}` : ''}`,
         undefined, { cmd, args: args.map(redact), code: result.code, timedOut, ...(aborted ? { aborted } : {}) }));
     }));
     child.stdin.on('error', () => {}); // child may exit before reading stdin

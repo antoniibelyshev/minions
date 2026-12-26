@@ -95,7 +95,7 @@ import { prepareStartup } from './startup-prompts.js';
 import { runSupervisor, startSupervisorWatch, supervisorEnv, supervisorLockState, type SupervisorReport, type SupervisorTaskDeps } from './supervisor.js';
 import { adoptIntegrationBase, runIntegrator, startIntegratorDetached, type IntegratorReport } from './integrator.js';
 import { seatbeltGate } from './gate-sandbox.js';
-import { worktreeVerifier } from './verify-step.js';
+import { periodicRecord, worktreeVerifier, type PeriodicRecord } from './verify-step.js';
 import { checkMerge } from './integration.js';
 import { activeJobs, cancelJob, findJob, humanJobStatus, jobLog, jobStatus, queueJob, recentJobs, runJobShim, systemJobHost, type JobStatus } from './jobs.js';
 import { humanIsolation, isolationStatus, type IsolationStatus } from './isolation.js';
@@ -465,6 +465,9 @@ export interface StatusReport {
   outcomes?: OutcomesStatus;
   /** What the host's fleet snapshot shows of this project (src/runtime/fleet.ts). */
   fleet?: FleetFacts;
+  /** The last run of verification.periodic; absent without periodic commands or before the first run. */
+  periodic?: PeriodicRecord;
+  dispatcher?: 'live' | 'stale' | 'none';
   /** Running process experiments (Decision 29); absent when none runs. */
   experiments?: ExperimentRecord[];
   /** Open upgrade requests (proposed, confirmed, failed) waiting for the host (`minions upgrade` there). */
@@ -558,6 +561,8 @@ export async function collectStatus(deps: { db: RuntimeDb; config: MinionsConfig
   }
   try { report.outcomes = outcomesStatus(d, retroAt, tasks); } catch { /* an older DB without task_outcomes: omit */ }
   try { if (deps.state !== undefined) report.fleet = fleetFacts(d, deps.state, tasks, new Date()); } catch { /* an older DB without task_outcomes: omit */ }
+  try { const p = cfg.verification.periodic?.commands.length ? periodicRecord(d) : null; if (p) report.periodic = p; } catch { /* status never fails on the periodic record */ }
+  try { report.dispatcher = dispatcherLockState(d).state; } catch { /* status never fails on the dispatcher lock */ }
   if (deps.integration) {
     try { const i = await deps.integration(tasks); if (i) report.integration = i; } catch { /* status never fails on the integration block */ }
   }

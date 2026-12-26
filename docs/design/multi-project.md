@@ -423,7 +423,7 @@ have to ask the other project, which it cannot reach.
 
 ### Implementation tasks of part 7
 
-1. **Fleet watch evaluation.** The `status --json` and `StatusAllRow` fields, and the pure evaluation in
+1. **Fleet watch evaluation.** **Built (task-328).** The `status --json` and `StatusAllRow` fields, and the pure evaluation in
    src/host/fleet-watch.ts. AC: a fake status report per cause gives exactly that one breach, and a healthy one none; 4 landed
    tasks give no metric breach and 5 do; each relative threshold is tested at and just below its limit, including
    0.70 against 0.50; no relative breach when the recent window is not inside the 30 days; a stopped project and a row
