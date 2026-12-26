@@ -66,8 +66,9 @@ starts.
 
 **Two per-project switches** keep the old path working until migration, both host-written in `project.json`:
 `layout: "checkout"` (absent: the private clone) and the registry's `topicId` (absent: the project's own bot). The
-migration sets both; new projects start with both. The last tasks delete the absent branches.
-**Built (task-316.4):** on the host `layout` is always `checkout` and selects nothing; a project on the hub has no `topicId`.
+migration sets both; new projects start with both.
+**Built (task 33):** `layout` is always `checkout` on the host and selects nothing. The `topicId` branches stay (autonomy.md
+Decision 33): a project of a bound group has a `topicId`, a project on the hub or with a bot of its own has none.
 
 **What happens to [multi-project.md](multi-project.md).** Parts 1, 4 and 5 are reused (`runFleetDoctor`,
 `runFleetUpgrade`, the start pass, `/observe`). Part 2 (shared budget) stays out of scope. Part 3 option A (host bot
@@ -231,7 +232,7 @@ stay. Until a group is bound it keeps using the private chat.
 **Files and size.** New `src/host/topic-hub.ts` (+270: gate, routing, queues, poll map, socket, pacing), new
 `src/host/general.ts` (+110: command table and answers), `src/host/publisher.ts` (+35), `src/host/defaults-cli.ts` and
 `auth.ts` (+15), `src/runtime/gateway.ts`, `router.ts`, `db.ts`, `src/telegram/channel-config.ts` (+60). **About +490.** In the
-package, outside `src/`: about +60. The per-project bot code this replaces goes in [tasks 28 to 32](#implementation-tasks), about -640.
+package, outside `src/`: about +60. The per-project bot code stays: [tasks 28 to 32](#implementation-tasks) were cancelled.
 
 **Open points.**
 
@@ -723,15 +724,16 @@ that checkout. No other self-update flow is needed. And it runs with `coordinato
 
 ### Removed afterwards
 
-The bundle import and export of the clone, `minions pull`, `upgrade --from-container`, the per-project bot tokens, `auth
-telegram`, pairing, `channel set`, the bot guard, `--server` and the two old branches of the switches. The owner deletes the
+The bundle import and export of the clone, `minions pull`, `upgrade --from-container`, `--server`, `upgrade --all` and the
+branches on an absent `layout`. Kept by autonomy.md Decision 33, because hub projects and bots of their own need them: the
+`topicId` branches, the stored per-project tokens, `auth telegram`, pairing, `channel set` and the bot guard. The owner deletes the
 old bots in BotFather and, when satisfied, the retired workspaces with the command `minions doctor` prints.
 (Not built: `doctor` does not check for retired workspaces, so it prints no command and sends no reminder.)
 
 **Rejected.** (a) *Migrate all three at once in `minions upgrade`*: no proof, and a fault would stop every team.
 (b) *Convert the clone in place*: its worktree metadata and config belong to another repository.
 
-**Files and size.** New `src/host/migrate-server.ts` (+190), deleted again by tasks 24 and 25 (-190). **Net 0.**
+**Files and size.** New `src/host/migrate-server.ts`, deleted again by tasks 24 and 25. **Net -4**, measured ([Size](#size)).
 
 **Open point.** How long to keep retired workspaces? *Recommended:* until the owner removes them; `doctor` reminds
 after 14 days.
@@ -805,7 +807,7 @@ Checked by one function, `repoState()`, used at start, before each claim batch, 
 
 ## Size
 
-Non-test lines under `src/`, estimated from the files as they are. Current size by command 1 of
+Non-test lines under `src/`. S1 to S6 are the design's estimates; S7 and the clean-up rows are measured. Size before the build by command 1 of
 [smaller-minions.md](smaller-minions.md#baseline-2026-11-14): **39,589** (task-210 included),
 against the baseline of 40,848 (-1,259, 3.1%).
 
@@ -817,30 +819,41 @@ against the baseline of 40,848 (-1,259, 3.1%).
 | S4 new project | 125 | 0 | +125 |
 | S5 sleep and wake | 95 | 10 | +85 |
 | S6 commands, `update` trigger | 70 | 45 | +25 |
-| S7 migration command (temporary) | 190 | 190 | 0 |
-| Clean-up of the private clone (tasks 21 to 23, 26, 27) | 0 | 570 | -570 |
-| Clean-up of the per-project bots (tasks 28 to 32) | 0 | 640 | -640 |
-| **Total** | **1,615** | **1,485** | **+130** |
+| S7 migration command (temporary; tasks 15, 16, 24, 25), measured | 328 | 332 | -4 |
+| Clean-up of the private clone (tasks 21 to 23, 26, 27), measured | 248 | 788 | -540 |
+| Clean-up of the per-project bots (tasks 28 to 32), cancelled | 0 | 0 | 0 |
+| Clean-up of the `layout` switch and `upgrade --all` (task 33), measured | 205 | 460 | -255 |
+| **Total** (estimates and measurements) | **2,206** | **1,665** | **+541** |
 
-What the removals are:
+What the removals are, measured with `git diff --stat <merge>^1 <merge>` on `main`, limited to `src` and to `test`. Docs and
+scripts are not counted.
 
-| Removal | Where | Lines |
-| - | - | -: |
-| **Private clone**: bundle import and export | `host/transfer.ts` 125, `runtime/workspace.ts` 85, `host/commands.ts` and `setup.ts` import steps 70 | 280 |
-| **`minions pull`** | `host/pull.ts` 85 of 117 (`untrackedInTheWay` stays), the command 40 | 125 |
-| **`upgrade --from-container`** | sync half of `host/upgrade-source.ts` 140, `change-requests.ts` and wiring 25 | 165 |
-| **`status`/`doctor`/`upgrade --all`** | options, refusals, texts; the fleet code itself is reused | 45 |
-| **Per-project bots** | see below | 640 |
+| Task | Merge | `src` added | `src` removed | Tests added | Tests removed |
+| - | - | -: | -: | -: | -: |
+| 21 `minions pull` (task-234) | `244fbaab1` | 100 | 142 | 52 | 30 |
+| 22 `upgrade --from-container` (task-235) | `263507bc6` | 72 | 160 | 59 | 262 |
+| 23 the sync code behind it (task-236) | `a0047bdba` | 0 | 136 | 2 | 175 |
+| 24 `--server`, the switch (task-237) | `3406770ee` | 20 | 134 | 32 | 168 |
+| 25 `--server`, the rest (task-238) | `4830a7955` | 1 | 170 | 2 | 190 |
+| 26 bundle import (task-239) | `b34a1c961` | 55 | 203 | 61 | 138 |
+| 27 bundle export (task-240) | `5c8a228d2` | 21 | 147 | 38 | 115 |
+| 28 to 32 per-project bots (task-241 to task-245) | cancelled | 0 | 0 | 0 | 0 |
+| 33a `upgrade --all` (task-316.1) | `adf0220da` | 16 | 46 | 21 | 40 |
+| 33b start pass of the host service (task-316.2) | `9b4a2d7f2` | 14 | 94 | 27 | 112 |
+| 33c other host branches (task-316.4) | `9037f1672` | 51 | 94 | 66 | 137 |
+| 33d integrator without a team base (task-316.3) | `73e4db9d0` | 40 | 68 | 10 | 24 |
+| 33e runtime switches (task-316.5.1) | `7eb313b78` | 84 | 158 | 124 | 268 |
+| **Tasks 21 to 27** | | **269** | **1,092** | **246** | **1,078** |
+| **Tasks 28 to 33** | | **205** | **460** | **248** | **581** |
 
-Per-project bots, 640 lines: `bot-guard.ts` 95 of 122, `channel-cli.ts` 150 of 185, `telegram/channel.ts` and `probe.ts`
-90 of 120, token storage in `credentials.ts` 90, `auth telegram` and its texts 60, doctor checks 85, the setup step 60, and
-`telegram access` and poller status 10.
+The build half of S7, tasks 15 and 16 (merges `2cb593376` and `d7e81347d`), added 307 and removed 28 lines in `src`.
+`upgrade --all` is also part of the estimate of S6, so the total counts up to 45 removed lines twice.
 
-**Verdict.** The removals pay for about 92% of the additions; the goal ends about **+130 lines (0.3%)**, at roughly 39,720,
-still 2.8% below the baseline. It does not advance "A smaller minions" in lines. It does remove two top-level commands
-(`pull`, `channel`) and several options, one clone and one bot per project. During the build the size peaks near +1,530,
-because the old path must keep working; tasks 21 to 33 are therefore part of this goal, not a follow-up. The package outside
-`src/` grows by about 60 lines. The script task-211 removes is outside `src/` and not counted. These are estimates: each task records its measured numbers.
+**Verdict.** The design expected tasks 28 to 32 to remove 640 lines. They removed none: autonomy.md Decision 33 keeps bots of
+their own next to the hub. The removals pay for about 75% of the additions, and the goal ends about **+540 lines** instead of
+the estimated +130, as far as the estimates of S1 to S6 hold. It does not advance "A smaller minions" in lines. It does remove
+the top-level command `pull`, several options and one clone per project; `channel` stays. The package outside `src/` grows by
+about 60 lines (estimate). The script task-211 removes is outside `src/` and not counted.
 
 ## Implementation tasks
 
@@ -1122,6 +1135,9 @@ change becomes its own task.
   linked checkout whose project has the old layout: it now builds without the agents' work, and its report says so with
   `LAST_CLONE_COMMIT` (until task-316.4).
 
+**Tasks 28 to 32 were cancelled** (task-241 to task-245, 2026-12-25): autonomy.md Decision 33 keeps bots of their own, and a hub
+key uses the same token store. Nothing of them was built; the entries stay as the record.
+
 **28. Remove the bot step from setup and doctor.** Depends: 19, 20. Size: src 145, tests 170.
 - `setup` asks for no token and `doctor` checks the server's bot, group and topic instead.
 
@@ -1138,18 +1154,21 @@ change becomes its own task.
 **32. Remove channel resolution and pairing.** Depends: 30, 31. Size: src 100, tests 200.
 - The channel resolution and `telegram access` are gone; the standalone Telegram plugin still passes its tests.
 
-**33. Remove the two switches and `upgrade --all`.** Depends: 14, 19, 27, 32. Size: src about 30, tests 150.
-- Every branch on an absent `layout` is gone. An absent `topicId` still means the hub, so those branches stay.
-- Built, host side (task-316.4): `init` always writes `layout: "checkout"`. The field stays optional in `ProjectJsonSchema`,
+**33. Remove the `layout` switch and `upgrade --all`.** Depends: 14, 19, 27. Size: src about 30, tests 150 (measured: [Size](#size)).
+- Every branch on an absent `layout` is gone. The `topicId` branches stay (autonomy.md Decision 33): a
+  project of a bound group has one, a project on the hub or with a bot of its own has none.
+- Built in five parts: `upgrade --all` (task-316.1), the once-per-boot start pass (task-316.2), the integrator without a team
+  base (task-316.3), the other host branches (task-316.4) and the runtime switches (task-316.5.1).
+- Host side: `init` always writes `layout: "checkout"`. The field stays optional in `ProjectJsonSchema`,
   because status, doctor and uninstall read Docker projects, which have none. `CLONE_LAYOUT_REFUSED` and `LAST_CLONE_COMMIT`
   are gone: `addRepoWorktree()` refuses a leftover clone at the start, and the guide names the last version that can move it.
 - The installed service has task 14 before `upgrade --all` goes, and one `update` onto the new CLI succeeds without a
-  rollback.
+  rollback. (The installed service has task 14; the live `update` is still open, the owner runs it.)
 - The size table is updated with measured numbers.
 
 Order: 1; then two lines, 2 to 6 and 7 to 14 (7 waits for 5); 15 and 16; **17 (mailmind, chess-bot)**; 18 and 19;
-**20 (minions)**; 21 to 33. The `src/` numbers add up to the [size table](#size) within a few lines;
-task 33's 30 lines are edits and the end of `upgrade --all`, already counted under S6.
+**20 (minions)**; 21 to 33. The sizes in the entries are the estimates from before the build;
+the [size table](#size) has the measured removals.
 
 ## Points for the coordinator
 
