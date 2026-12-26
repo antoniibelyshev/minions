@@ -248,7 +248,7 @@ is then the hub project `fleet`, and the hub does what this section describes: i
 - `src/host/server-hub.ts` turns the publisher's messages, edits and buttons into hub calls, and hub events into the updates
   `PublisherCore` and `handleGeneral` already read. Neither has a second version. `topic-hub.ts` does not run.
 - A project on the hub has its own hub key and no `topicId`; `layout: "checkout"` alone marks it as the server's.
-- `new project`, `minions setup` and `minions upgrade --server` accept "the server is on the hub" where they need a bound
+- `new project`, `minions setup` and `minions upgrade --server` (removed by task 24) accept "the server is on the hub" where they need a bound
   group. The first two register the project with the hub; the migration requires that it is registered.
 - An event is acknowledged before it is handled, so a crash can lose a tap but never repeat one. The owner taps again.
 
@@ -686,7 +686,7 @@ minions last.
 
 ### What `minions upgrade --server` does
 
-`--server` is a temporary option of an existing command; the last task deletes it.
+`--server` was a temporary option of an existing command. Task 24 removed it, with steps 5 to 7.
 
 1. **Preflight, no writes.** The server runs, a group is bound (or the server and the project use telegram-hub), the repository passes the
    [checks](#unsafe-states), the sandbox probe passes, and there is room for the backup.
@@ -1101,6 +1101,8 @@ change becomes its own task.
 
 **24. Remove `--server`: the switch.** Depends: 20. Size: src 80, tests 230.
 - The option and the switch half of `migrate-server.ts` are gone.
+- Built: the switch half is steps 5 to 7. Steps 1 to 4 have no caller until task 25 removes them. The guide's way back is
+  gone too: it leads to a private clone, which only the version at `LAST_CLONE_COMMIT` can publish or move again.
 
 **25. Remove `--server`: the rest.** Depends: 24. Size: src 110, tests 220.
 - `migrate-server.ts` is gone.

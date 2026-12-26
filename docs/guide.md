@@ -410,47 +410,10 @@ If a step fails, General says why: send the same command again and it goes on fr
 
 ### Moving a project onto the server
 
-Once the server is on [telegram-hub](#one-bot-for-every-project-telegram-hub) and the project too (`minions auth telegram --hub` in its repository), or once the group is bound, run this in the project's repository, for one project at a time:
+This minions version no longer moves a project that still has a private clone. The last version that can is `github:antoniibelyshev/minions#a57cd68dac0fbf5d3284653d502cc79dfeeebe0d`: install it with `npm install -g`, follow this section of [its guide](https://github.com/antoniibelyshev/minions/blob/a57cd68dac0fbf5d3284653d502cc79dfeeebe0d/docs/guide.md#moving-a-project-onto-the-server) (`minions upgrade --server` in the project's repository), then install the current version again and run `minions upgrade --all`.
 
-```sh
-minions upgrade --server --dry-run   # only checks
-minions upgrade --server
-```
-
-It asks first, because agents will be able to read all committed history of your repository. Then it waits until the running work has finished, stops the team, writes backups into the project's `exports/` folder, copies the agents' commits into your repository (`minions/<base>` and `agent/<slug>`), creates the topic in the group (on telegram-hub the project keeps the one it has) and starts the team. Your checkout and your branches do not change; finished work follows as described under [The runtime](#the-runtime). Backlog, notes, spend and history stay where they are.
-
-- **When the project is minions itself**, the installed CLI must not be a link into the checkout (`npm link`, `npm install -g <checkout>`): agents cannot read the checkout, so their `minions` command would fail. Install a packed copy first, in the checkout: `npm ci && tgz="$(MINIONS_BUILD_KIND=packed npm pack --silent | tail -n 1)" && [ -f "$tgz" ] && npm uninstall -g minions && npm install -g "./$tgz"`, then `minions upgrade --all`. Also turn the sandbox on with `minions settings set coordinator.sandbox true`.
-- If a step fails before the switch, everything is put back and the old team starts again. If the command itself was killed, look for `host/retired-workspace` in the project folder: when it exists, follow the way back below, otherwise run `minions start`.
-- The old workspace stays in `host/retired-workspace`. The command lists the files in it that were never committed.
-- A topic that was already created stays in Telegram after a failure; delete it by hand. The next try creates another.
-- In group mode, the project's old bot no longer answers. Keep its token until you are sure that you will not go back.
-
-### Back to the old setup
-
-A project that moved can go back by hand while its `host/retired-workspace` exists. First run `minions down` in the repository. If it prints "Falling asleep", wait until `minions status`, run outside a repository, shows the project as asleep. Check out the base branch without uncommitted changes. Then run these commands there, one at a time, and stop at the first one that fails. The project folder is the one that holds `host/retired-workspace`, as `minions upgrade --server` printed it; the base branch here is `main`.
-
-The merge brings the agents' landed work into your branch; when both have new commits, it makes a merge commit. If it reports conflicts, resolve and commit them before you go on. Or run `git merge --abort` and `minions start`: nothing has changed yet, and the project stays on the server.
-
-```sh
-P='<project folder>'
-git merge --no-edit minions/main
-[ ! -e "$P/host/workspace" ] || mv "$P/host/workspace" "$P/host/server-workspace"
-git worktree prune
-mv "$P/host/retired-workspace" "$P/host/workspace"
-[ ! -e "$P/host/workspace/worktrees" ] || mv "$P/host/workspace/worktrees" "$P/host/old-worktrees"
-git -C "$P/host/workspace/repo" worktree prune
-git -C "$P/host/workspace/repo" fetch "$PWD" '+refs/heads/agent/*:refs/heads/agent/*'
-node -e '
-  const fs = require("fs"), path = require("path"), dir = process.argv[1];
-  const edit = (file, change) => { const j = JSON.parse(fs.readFileSync(file)); change(j); fs.writeFileSync(file, JSON.stringify(j, null, 2) + "\n"); };
-  edit(path.join(dir, "project.json"), (j) => { delete j.layout; });
-  edit(path.join(dir, "..", "..", "registry.json"), (j) => { delete j.projects[path.basename(dir)].topicId; });
-' "$P"
-git -C "$P/host/workspace/repo" pull --ff-only "$PWD" main
-minions start
-```
-
-The old bot answers again, and the work done since the move is in the old clone. Files that were not committed are in `host/server-workspace` and `host/old-worktrees`. The topic stays in the group; delete it by hand. The `agent/*` branches also stay in your repository; the old clone has them too, so delete yours before you move the project again, or `minions upgrade --server` may refuse them. The backups in `exports/` are not needed for this: they are for the case that the state or a repository is damaged (`minions import --state <archive>`, `git clone <bundle>`).
+- **When the project is minions itself**, the installed CLI must not be a link into the checkout (`npm link`, `npm install -g <checkout>`): agents cannot read the checkout, so their `minions` command would fail. Install a packed copy, in the checkout: `npm ci && tgz="$(MINIONS_BUILD_KIND=packed npm pack --silent | tail -n 1)" && [ -f "$tgz" ] && npm uninstall -g minions && npm install -g "./$tgz"`, then `minions upgrade --all`. The sandbox must be on (`minions settings set coordinator.sandbox true`).
+- The old workspace of a project that moved stays in `host/retired-workspace` in the project folder, with the files that were never committed. Delete it when you no longer need it. The way back to the old setup is in the guide of that older version too, and needs that version: this one does not publish from a private clone.
 
 ## Publishing
 
@@ -696,7 +659,7 @@ The minions server can use the same bot, instead of a publisher bot and a group:
 minions auth publisher --hub       # once per Mac: registers the server as "fleet" and starts it
 ```
 
-Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key. `minions upgrade --server` then needs no group, only that the project itself is on the hub.
+Its topic **fleet** takes the fleet commands (`help` lists them) and shows the publish and approval questions with their buttons. A project cannot press or change them: the hub gives a tap only to the project that sent the button, and agents cannot read the server's key.
 
 The server then no longer serves a Telegram group, so the command first moves every project that has a topic there to the hub, and names it: restart its team if it is running. If one cannot move, the server is not switched; a project whose folder is missing is skipped with a warning. `minions doctor` reports a project that still uses the group; `minions auth telegram --hub` in its repository moves it.
 
