@@ -62,6 +62,7 @@ import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
 import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
+import { cleanArtifacts } from './artifacts.js';
 import { cleanWorktreesStep } from './worktree-cleanup.js';
 import { ENGINEER_ROLE, baseRoleName } from '../config/roles.js';
 import type { MergeTreeResult } from './isolated-git.js';
@@ -333,13 +334,18 @@ export class Dispatcher {
     return report;
   }
 
-  /** Starts one worktree cleanup step in the background (./worktree-cleanup.ts), tracked like an exit. */
+  /** Starts one worktree cleanup step (./worktree-cleanup.ts) and the artifacts cleanup in the background, tracked like an exit. */
   private cleanWorktrees(cfg: MinionsConfig, sched: Scheduler, tasks: Task[]): void {
     if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
     this.cleaning = true;
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
     const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
       .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
+      .then(async () => {
+        const removed = await cleanArtifacts(this.d.db, this.d.paths, tasks, this.now());
+        if (removed.length) this.log(`dispatch: removed the artifacts of ${removed.join(', ')}`);
+      })
+      .catch((e) => this.log(`dispatch: artifacts cleanup failed: ${(e as Error).message}`))
       .finally(() => { this.cleaning = false; this.settling.delete(p); });
     this.settling.add(p);
   }

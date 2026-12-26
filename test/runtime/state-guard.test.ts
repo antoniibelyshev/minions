@@ -53,7 +53,7 @@ describe('protectedStatePath', () => {
   });
 
   it('leaves the worktree, the scratch dir and the host tool caches open', () => {
-    for (const p of [join(worktree, 'src', 'a.ts'), 'src/a.ts', join(state, 'cache', 'tmp', 'leases', 'lease-1', 'r.json'), join(state, 'cache', 'npm', 'x'), `${state}ful/x`]) {
+    for (const p of [join(worktree, 'src', 'a.ts'), 'src/a.ts', join(state, 'cache', 'tmp', 'leases', 'lease-1', 'r.json'), join(state, 'cache', 'npm', 'x'), join(state, 'cache', 'artifacts', 'task-1', 'fix.patch'), `${state}ful/x`]) {
       expect(protectedStatePath(p, worktree, host)).toBe(false);
     }
   });

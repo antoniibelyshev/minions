@@ -154,7 +154,8 @@ export async function collectFootprint(o: FootprintOptions = {}): Promise<Footpr
 
     const caches: Usage[] = [];
     for (const path of await subdirs(join(state, 'cache'))) {
-      if (path === join(state, 'cache', 'tmp')) continue; // the running workers' temporary files
+      // The running workers' temporary files, and deliverables the dispatcher removes itself.
+      if (path === join(state, 'cache', 'tmp') || path === join(state, 'cache', 'artifacts')) continue;
       const u = await measure(path, skip, o);
       if (!u) continue;
       apart.add(path);

@@ -246,6 +246,8 @@ export interface TaskBrief {
    * for test runs and tools. Removed when the lease ends and on coordinator start; absent = use the inherited TMPDIR.
    */
   scratchDir?: string;
+  /** The task's artifacts dir (set by claimWithBrief): deliverables that are not commits; it outlives the lease. */
+  artifactsDir?: string;
   /** The workflow stage this lease runs (absent for a QA sweep, which ignores workflows). */
   stage?: { workflow: string; position: number; count: number; role: string; model?: string };
   /**

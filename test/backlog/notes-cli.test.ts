@@ -1,7 +1,10 @@
 // task-98: workers read a task's notes through `minions backlog show <id> --json` (and the work brief);
 // listings and exports stay without notes, and long notes keep only the most recent part.
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { NOTES_MAX_CHARS, boundNotes, toTask } from '../../src/backlog/backlogmd.js';
+import { runtimePaths } from '../../src/runtime/paths.js';
 import { cliState, runCli as cli } from './harness.js';
 
 // The CLI runs in-process against an in-memory backlog (no Backlog.md subprocess); see harness.ts.
@@ -66,5 +69,14 @@ describe('backlog show --json returns notes (in-memory backlog)', () => {
     expect(listed.every((t) => !('notes' in t))).toBe(true);
     const exported = data<{ tasks: Record<string, unknown>[] }>((await cli(['backlog', 'export'])).out).tasks;
     expect(exported.every((t) => !('notes' in t))).toBe(true);
+  });
+
+  it('lists the files workers left in the task\'s artifacts dir (task-339)', async () => {
+    const id = data<{ task: { id: string } }>((await cli(['backlog', 'create', '--title', 'Patch', '--key', 'artifacts-1'])).out).task.id;
+    expect(data<object>((await cli(['backlog', 'show', id])).out)).not.toHaveProperty('artifacts');
+    const dir = join(runtimePaths().artifacts!, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'fix.patch'), 'diff');
+    expect(data<{ artifacts?: string[] }>((await cli(['backlog', 'show', id])).out).artifacts).toEqual([join(dir, 'fix.patch')]);
   });
 });

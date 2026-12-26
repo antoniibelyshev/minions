@@ -31,6 +31,10 @@ describe('worker launch: per-lease sandbox fences', () => {
     expect(fs.denyRead).toEqual(expect.arrayContaining([join(l.secretsDir, 'env'), join(l.secretsDir, 'anthropic-api-key'), join(l.secretsDir, 'telegram-bot-token'), join(l.secretsDir, CLAUDE_HEADLESS_TOKEN_FILE)]));
     // Nothing of another lease is re-opened (the temp root itself may be in a lease-b… scratch dir).
     expect([...fs.allowRead, ...fs.allowWrite].some((p) => p.replace(l.root, '').includes('lease-b'))).toBe(false);
+    // The artifacts dirs stay open: written under the state dir, inside no fence (task-339).
+    expect(fs.allowWrite).toContain(l.state);
+    expect(fs.allowRead).toContain(l.state);
+    expect([...fs.denyRead, ...fs.denyWrite].some((p) => `${l.paths.artifacts}/`.startsWith(`${p.replace('/**/*', '')}/`) && p !== l.root)).toBe(false);
     // The lease's results subdir exists before the worker starts (private).
     expect(statSync(join(l.state, 'results', 'lease-a')).mode & 0o777).toBe(0o700);
   });
