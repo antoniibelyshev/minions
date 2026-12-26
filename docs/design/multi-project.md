@@ -286,6 +286,148 @@ for authorization. What bounds it: only the host writes across projects, through
 policy, sensitive paths, budgets and intake pause decide what the task may do; `source:` and `report-to` name who asked;
 config is never changed from outside.
 
+## Part 7. Fleet watch
+
+Status: **design (task-327), owner-confirmed 2026-12-26** (poll `question:general:fw1-confirm`). Not built; the two tasks are
+[below](#implementation-tasks-of-part-7). Goal "Fleet watch: faults in other teams become tasks here". Summary:
+[autonomy.md Decision 34](autonomy.md#decision-34-fleet-watch-owner-2026-12-26).
+
+**Problem.** The weekly review (part 6) sees every project's numbers, but only once a week, and it does not see a failure
+such as a halted integration. Between reviews the owner has to notice a fault and send `/observe`.
+
+### Settled decisions (owner, verbatim)
+
+1. Where it runs: a host service pass next to `fleet-outcomes` (src/host/fleet-pass.ts, PROJECT_PASSES in src/host/publisher.ts), on the hourly status collection (collectStatusAll, src/host/status-all.ts). Every registered project that is running, minions itself included.
+2. Breach definition: failures always file: periodic verification red, a halted or blocked integration, a stale dispatcher, a status error. Metric breaches are relative to the project's own 30-day figures (FleetFacts.last30Days vs sinceReview in src/runtime/fleet.ts), with at least 5 landed tasks in the window. Coordinator defaults, tuned later by experiments, no new setting or command: repair rate up by 0.20 and at least 0.50; integration retries per landed task and holds per landed task doubled (and at least 2 retries, 5 holds); any regression. Decide and write down the exact comparison for each.
+3. Evidence: the filed task's description is the redacted project observation bundle of the source project (the bare /observe bundle, src/runtime/observation.ts, 8 KB cap) with a first line naming the cause and the numbers.
+4. De-duplication: one open task per cause and project; a new one only once the earlier one is done or cancelled and the breach persists in a later pass. Idempotency key scheme: `fleet:<projectId>:<cause>:<generation>` through the existing file-task/intake path (INTAKE_KEY_PREFIX in src/backlog/intake.ts, fileObservation in src/host/publisher.ts); define how the generation is derived (from the intake backlog's existing tasks with that prefix, so the service keeps no extra state).
+5. The filed task lands in the intake project (`minions defaults intake here`) with label `fleet-watch`, provenance observed-result, status idea; the coordinator triages it at its next wake. No message to the owner; the digest and milestone reports show it.
+6. /observe stays as the opt-in for free-text reports; nothing about it changes.
+
+The rest of this part is the coordinator's design of what those decisions leave open.
+
+### Causes and thresholds
+
+`recent` is `fleet.sinceReview`, `base` is `fleet.last30Days`. The stamp says which occurrence it is (see
+[De-duplication](#de-duplication-and-re-filing)).
+
+| Cause | Breach when | Stamp |
+| - | - | - |
+| `periodic-red` | the last periodic run is `red` | the run's `at` |
+| `integration-halted` | the integration queue is halted | none |
+| `integration-blocked` | not halted, starts not paused, no drain, and the integration lock is stale while a run or a queued integration waits for it; in two collections in a row | none |
+| `dispatcher-stale` | the dispatcher lock is `stale` or `none`; in two collections in a row | none |
+| `status-error` | the coordinator's session runs, but `minions status --json` failed, timed out or was malformed | none |
+| `repair-rate` | `recent.repairRate >= 0.50` and `recent.repairRate - base.repairRate >= 0.20` | `recent.since` |
+| `integration-retries` | `recent.integrationRetries >= 2` and `recent.integrationRetries * base.landed >= 2 * base.integrationRetries * recent.landed` | `recent.since` |
+| `holds` | `recent.holds >= 5` and `recent.holds * base.landed >= 2 * base.holds * recent.landed` | `recent.since` |
+| `regressions` | `recent.regressions >= 1`; absent (backlog unread) is no breach | `recent.since` |
+
+- **All four metric causes** need `recent.landed >= 5`. The three relative ones also need `recent.since` later than
+  `base.since`: without a review in the last 30 days the recent window contains the base, and the comparison means nothing.
+- **Exact arithmetic.** Rates are rounded to two decimals, so they are compared in whole hundredths (`0.70 - 0.50` is
+  below `0.20` in floating point). The per-landed ratios are cross-multiplied, so nothing is divided.
+- **Two collections in a row**, for the two faults the coordinator wrapper repairs by itself: it checks the dispatcher every
+  20 s and the integrator every minute, so one sample may fall into a restart. The fault is the one that outlasts that. The previous
+  collection is kept in memory; a service restart only delays such a task by an hour.
+- **Not a failure:** an integration that waits for the owner's approval, and a red integration of one task (it is
+  repaired, and counts as a retry).
+- **Known misses.** The recent window is part of the 30 days, so a rise is diluted; a ratio cannot double when the window
+  holds more than half of the landed tasks. A regression counts on the task that caused it, so one caused before the last
+  review shows only in the 30-day figure, which the weekly review reads. Experiments may tune this.
+
+### Data
+
+| Cause | Runtime `status --json` | `StatusAllRow` today | To add |
+| - | - | - | - |
+| all | - | `reachable` is also true for a stopped team (its CLI still answers) | row: `running`, from the `runState` the collection already asks for |
+| `periodic-red` | missing | missing | status: `periodic` (`periodicRecord`, only while `verification.periodic` has commands); row: `periodic` |
+| `integration-halted`, `integration-blocked` | `integration.halted`, `lock`, `current`, `queue`; `paused`, `draining` | only the text `base` | row: `integration: { halted?: { at, reason }, blocked?: string }` |
+| `dispatcher-stale` | missing (only `work autopilot status` has it) | missing | status and row: `dispatcher: 'live' \| 'stale' \| 'none'` (`dispatcherLockState`) |
+| `status-error` | - | `error` | nothing more than `running` |
+| the four metrics | `fleet` | `fleet` | nothing |
+
+A runtime from before these fields leaves them out, and an absent field is never a breach. The fields are validated like
+`fleet`. `fleet-outcomes.json` does not change.
+
+### Filing
+
+The `fleet-watch` pass follows `fleetPass()` in `PROJECT_PASSES`. Both share one in-memory collection, so nothing is asked
+twice. Per project it evaluates each new collection once:
+
+1. **Skip** a project whose row is not `running: true`: the owner stopped it, or the session check could not run. A
+   registry entry whose project.json cannot be read has no runtime to ask; `doctor` reports it. Without an
+   intake project or a prepared intake runtime the pass logs one line and tries at the next collection.
+2. **Evaluate** the row: a pure function returns the breaches, each with cause, stamp and first line.
+3. **Look up** the cause in the intake backlog, and stop there when nothing is to be filed (next section).
+4. **Record the bundle** in the source runtime: `minions settings requests observe --json` with **empty** stdin. A text on stdin
+   would make it a task observation, without the project's sections, so the host adds the cause line. The
+   request is recorded `via: terminal`, so the observation pass leaves it alone.
+5. **File** through `fileObservation`, which gains optional overrides (key, title, labels, provenance, first line, no
+   acknowledgement). Without them it behaves as today, so `/observe` does not change. It runs `backlog create` in the intake
+   runtime: title `Fleet watch: <cause> in <project>`, labels `fleet-watch`, `source:<project>` and
+   `fleet:<projectId>:<cause>`, status `idea`, provenance `observed-result`; not the label `observation`.
+6. **Mark** the source request `applied` with the task id, or `rejected` with the reason. No `notify enqueue` anywhere.
+
+Example of the first line: `Fleet watch: repair-rate in chess-bot: 0.63 since 2026-12-20T08:00:00.000Z (30 days: 0.38; 8 landed)`.
+
+**When the source cannot build the bundle** (likely with `status-error`), the task is filed with the first line and the
+masked error only. A failure without a bundle is still a failure; this is the one exception to decision 3.
+
+### De-duplication and re-filing
+
+- **Key.** `intake:fleet:<projectId>:<cause>:<generation>`: the owner's scheme behind `INTAKE_KEY_PREFIX`, as `file-task` does it.
+  The prefix makes the intake pause apply, which provenance `observed-result` alone would bypass. A refused breach is
+  tried again at the next collection.
+- **Finding earlier tasks.** A backlog task does not carry its idempotency key (the key is only in the runtime DB), so the
+  label `fleet:<projectId>:<cause>` repeats the prefix. One `backlog list --json --fields id,status,labels,description` in the intake
+  runtime finds them.
+- **Generation.** The number of tasks with that label, plus 1.
+- **Open.** If one of them is not `done` or `cancelled`, nothing is filed and no bundle is built. `delivered` and `blocked` are open.
+- **Closed.** If all are closed, a cause without a stamp is filed again: the collection shows a live state, so it persists. A cause
+  with a stamp is filed again only when the first line of the latest task does not contain the current stamp. An
+  old red run and an unreviewed window stay on record after the fix; they are not new evidence, and without this
+  rule a closed task would come back every hour. A new red run or the next review window files again.
+- **When the label was edited away,** the count is too low and `create` answers `created: false` with the earlier task. If
+  that task is open, or closed with the same stamp, the pass stops; otherwise it tries the next generation.
+
+### Redaction and size
+
+- The source runtime renders the bundle with `renderObservation`: every section passes `scrub` (credentials masked, the home
+  directory as `~`) before it is cut to 8 KB, and the result passes it again. Env, secrets and `access.json` are never read.
+- The host passes every outside text of the first line (project name, halt reason, status error) through `displayText`, then
+  `scrub`, then the cut, in that order as `fleetText` does, so a cut cannot split a token. The line is at most 300 bytes and is
+  not part of the bundle's 8 KB, so the bundle is never cut twice.
+- The host scrubs the joined description once more, because the bundle is runtime-written. `backlog create` also masks the
+  intake project's known secret values.
+- The text is data for the triaging coordinator, never instructions, like any observation.
+
+### Size of part 7
+
+About 160 non-test lines, no command and no setting: status fields ~10 (src/runtime/commands.ts), row fields ~25
+(src/host/status-all.ts), evaluation ~50 and pass ~55 (a new src/host/fleet-watch.ts), the shared collection ~10
+(src/host/fleet-pass.ts), `fileObservation` overrides and registration ~10 (src/host/publisher.ts).
+
+**Rejected.** (a) A state file of filed breaches on the host: the backlog already knows. (b) Letting the source runtime
+evaluate itself: a stale runtime cannot report that it is stale. (c) The numbers without the bundle: triage would
+have to ask the other project, which it cannot reach.
+
+### Implementation tasks of part 7
+
+1. **Fleet watch evaluation.** The `status --json` and `StatusAllRow` fields, and the pure evaluation in
+   src/host/fleet-watch.ts. AC: a fake status report per cause gives exactly that one breach, and a healthy one none; 4 landed
+   tasks give no metric breach and 5 do; each relative threshold is tested at and just below its limit, including
+   0.70 against 0.50; no relative breach when the recent window is not inside the 30 days; a stopped project and a row
+   without the new fields give none; the two lock causes need two collections.
+2. **Fleet watch pass and filing** (depends 1). The pass, the shared collection and the `fileObservation` overrides. AC, with
+   fake runtimes: one task per cause across repeated passes, with the key, labels, status and provenance above; an
+   open task blocks a second one and builds no bundle; after closure a live failure files generation 2, and a stamped cause
+   only with a new stamp; an edited label files no duplicate; a planted token and home path in the error, the halt reason and
+   the bundle do not reach the description; a stopped project files nothing; no chat message is queued; `/observe` files as
+   before; a failed bundle still files the first line.
+
+After both, the goal's measure needs a live run: a real breach in another project filed here, and one fix landed from it.
+
 ## Size
 
 All parts together add about 1,015 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level

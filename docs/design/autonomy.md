@@ -1338,3 +1338,15 @@ runs telegram-hub, with one bot for every project, and wants no second bot and n
 - **Projects with a topic in the group move along (task-283).** The gateway prefers `topicId`, which nothing serves once the
   server is on the hub. So `minions auth publisher --hub` first gives each such project a hub key and clears its `topicId`,
   and does not switch when one fails (a project whose folder is missing is skipped with a warning); storing a hub key for a project always clears it. `minions doctor` reports a leftover.
+
+## Decision 34. Fleet watch (owner, 2026-12-26)
+
+Status: **design, owner-confirmed; not built.** [multi-project.md Part 7](multi-project.md#part-7-fleet-watch) has the owner's
+decisions verbatim, the thresholds and the tasks. Extends Decision 29 point 7 from a weekly look to an hourly watch.
+
+- **What.** A host service pass checks every running project, minions included, on the hourly status collection.
+- **Breaches.** Failures always file; the repair rate, integration retries, holds and regressions file against the
+  project's own 30-day figures, from 5 landed tasks on. The thresholds are defaults in code, tuned by experiments.
+- **Result.** One open `fleet-watch` idea per cause and project in the intake project, with the redacted observation bundle.
+  No message to the owner. `/observe` stays for free-text reports.
+- **No new state, setting or command.** The intake backlog's own tasks decide whether a cause is filed again.
