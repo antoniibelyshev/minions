@@ -477,7 +477,10 @@ trusted host process does the push, out of every agent's reach.
   on the base with no tracked changes is fast-forwarded (src/host/pull.ts rules; untracked files never block).
 - **Pull-request mode.** `publish.mode: direct | pull-request` (default direct). pull-request pushes
   `minions/publish-<sha12>` and runs `gh pr create --base <base>` in the owner's checkout with the owner's `gh`
-  login; the base and the checkout are left alone. `publish.*` (with `publish.deployKey`) is owner-only: `control`
+  login; the base and the checkout are left alone. An open publish pull request for the same base whose head is an
+  ancestor of the approved commit is updated instead (plain push to its branch, new title and body), so one stays
+  open. Others that are still open are never closed or changed, only named to the owner. If `gh pr list` fails,
+  nothing is pushed. `publish.*` (with `publish.deployKey`) is owner-only: `control`
   refuses it (Decision 13's list), and the host reads it from the project and local config, never from the overlay.
   The mode shown in the question is the mode used, even if the setting changes before the press.
 - **Credentials.** The owner's own by default: the credential helper for HTTPS, the ssh-agent for SSH. A launchd agent

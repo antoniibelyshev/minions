@@ -48,7 +48,8 @@ function harness(o: { requests?: ChangeRequestView[] | null; plan?: (sha: string
     publish: async (_p, pl, mode): Promise<PublishResult> => {
       published.push({ sha: pl.sha, mode });
       return { mode, base: 'main', sha: pl.sha, ref: mode === 'direct' ? 'refs/heads/main' : `refs/heads/minions/publish-${pl.sha.slice(0, 12)}`, prUrl: mode === 'direct' ? null : 'https://github.com/o/shop/pull/9',
-        checkout: mode === 'direct' ? { action: 'fast-forward', reason: 'ok', base: 'main', from: null, to: pl.sha, applied: true } : null };
+        checkout: mode === 'direct' ? { action: 'fast-forward', reason: 'ok', base: 'main', from: null, to: pl.sha, applied: true } : null,
+        ...(mode === 'direct' ? {} : { note: 'still open and not updated: https://github.com/o/shop/pull/8' }) };
     },
   };
   const bot = {
@@ -161,7 +162,8 @@ describe('publisher: who may press, and what a press publishes', () => {
     mode = 'direct';
     await h.core.handleUpdate(press(callbackData('pub', nonce)));
     expect(h.published).toEqual([{ sha: SHA, mode: 'pull-request' }]);
-    expect(h.marks.at(-1)![2]).toMatch(/pull request https:\/\/github.com\/o\/shop\/pull\/9/);
+    expect(h.marks.at(-1)![2]).toMatch(/pull request https:\/\/github.com\/o\/shop\/pull\/9; still open and not updated/);
+    expect(h.edits.at(-1)!.text).toMatch(/pull\/9; still open and not updated: .*pull\/8/);
   });
 
   it('a second press while publishing does nothing; "Not now" rejects the request', async () => {

@@ -438,7 +438,7 @@ In a repository, `minions doctor` reports the `publish*` checks: the remote, the
 | `publish.mode` | What an approved publish does |
 | - | - |
 | `direct` (default) | Push the approved commit to `origin/<base>` (fast-forward only) |
-| `pull-request` | Push it as `minions/publish-<sha>` and open a pull request against the base with `gh` (install the GitHub CLI and run `gh auth login` on the host); the base and your checkout are left alone |
+| `pull-request` | Push it as `minions/publish-<sha>` and open a pull request against the base with `gh` (install the GitHub CLI and run `gh auth login` on the host). If a pull request that minions opened for the same base is still open and the approved commit fast-forwards it, push to its branch and update its title and body instead. Any other publish pull request that is still open (for example one that diverged) is left alone and named in the message to you; close it yourself. Never forced; the base and your checkout are left alone |
 
 Set it with `minions settings set publish.mode pull-request`. Both publish settings are yours only: the coordinator's `minions control` refuses `publish.*`, and the publisher never reads the coordinator's control layer.
 
