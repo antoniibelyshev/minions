@@ -613,9 +613,9 @@ function humanChangeRequests(c: NonNullable<StatusReport['changeRequests']>): st
   ];
 }
 
-/** One status line for the Telegram poller; a problem carries the recovery hint. */
+/** One status line for the Telegram poller; a problem carries the recovery hint. `unknown` is not a problem: the check could not look. */
 export function humanPoller(p: PollerCheck): string {
-  return `telegram poller: ${p.state === 'ok' ? 'ok' : `PROBLEM (${p.state})`}: ${p.detail}${p.hint ? `\n  hint: ${p.hint}` : ''}`;
+  return `telegram poller: ${p.state === 'ok' || p.state === 'unknown' ? p.state : `PROBLEM (${p.state})`}: ${p.detail}${p.hint ? `\n  hint: ${p.hint}` : ''}`;
 }
 
 export interface PauseOptions { intake?: boolean; starts?: boolean; drain?: boolean; reason?: string }

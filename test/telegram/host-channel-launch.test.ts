@@ -1,6 +1,6 @@
 // Task-6: the host runtime coordinator launch with the minions Telegram channel server. Fakes only (spawn,
 // claude --version, shim); no tmux, claude, Telegram or network.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
@@ -9,7 +9,8 @@ import {
   TELEGRAM_HOOK_COMMAND, TELEGRAM_TOKEN_ENV, type LaunchRecord, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../packages/telegram-channel/src/channel/launch.js';
-import { LAUNCH_ENV, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/channel/server.js';
+import { LAUNCH_ENV, readChannelLock, TOKEN_FILE_ENV } from '../../packages/telegram-channel/src/channel/server.js';
+import { humanPoller } from '../../src/runtime/commands.js';
 import { preTelegramHook } from '../../src/runtime/hooks.js';
 import { telegramCredentialCheck, telegramReadiness } from '../../src/host/doctor.js';
 import { resolveChannel } from '../../src/telegram/channel.js';
@@ -126,6 +127,25 @@ describe('host runtime: hook, poller status and doctor readiness', () => {
     expect(await minionsChannelPollerStatus(rec, { telegramStateDir: dir }, proc)).toMatchObject({ state: 'missing', detail: expect.stringMatching(/another coordinator launch/) });
     lock({ pid: 30 });
     expect(await minionsChannelPollerStatus(rec, { telegramStateDir: dir }, proc)).toMatchObject({ state: 'dead', pid: 30 });
+  });
+
+  it('an unreadable channel.lock is unknown with the error and no restart hint, not missing', async (ctx) => {
+    if (process.getuid?.() === 0) ctx.skip('running as root: root ignores the file permission that induces the failure');
+    const dir = tmp('minions-host-lock-');
+    const file = join(dir, 'channel.lock');
+    const rec: LaunchRecord = { version: 1, pid: 10, startedAt: '', fingerprint: '', channel: 'telegram', telegram: { enabled: true, server: 'minions', reason: '' }, launchId: 'L1' };
+    const status = () => minionsChannelPollerStatus(rec, { telegramStateDir: dir }, { alive: () => true, startTime: () => 'S' });
+    expect(await readChannelLock(file)).toBeNull(); // absent
+    writeFileSync(file, JSON.stringify({ version: 1, pid: 20, start: 'S', launchId: 'L1', kills: 0 }));
+    chmodSync(file, 0o000);
+    await expect(readChannelLock(file)).rejects.toThrow(/EACCES|EPERM/);
+    const p = await status();
+    expect(p).toMatchObject({ state: 'unknown', detail: expect.stringMatching(/cannot read channel\.lock.*(EACCES|EPERM)/) });
+    expect(p.hint).toBeUndefined();
+    expect(humanPoller(p)).toMatch(/^telegram poller: unknown: /);
+    chmodSync(file, 0o600);
+    writeFileSync(file, 'not json');
+    expect(await status()).toMatchObject({ state: 'unknown', detail: expect.stringMatching(/not a valid channel lock/) });
   });
 
   it('doctor names the minions channel server on the host, or terminal with the precise reason', () => {
