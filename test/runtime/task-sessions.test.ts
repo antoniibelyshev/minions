@@ -96,6 +96,16 @@ describe('taskSessionPass: close (decision 4)', () => {
     expect((await taskSessionPass(deps(e))).closed).toEqual([{ key: 'task:task-1', taskId: 'task-1', reason: 'the task is delivered' }]);
   });
 
+  it('a blocked task: the session stays open until the dispatcher\'s hold was delivered, then closes', async () => {
+    const e = env();
+    e.backlog.add({ id: 'task-1' });
+    setStatus(e, 'task-1', 'blocked');
+    openFor(e, 'task-1');
+    expect((await taskSessionPass(deps(e))).closed).toEqual([]);
+    deliverAll(e, 'task:task-1');
+    expect((await taskSessionPass(deps(e))).closed.map((c) => c.reason)).toEqual(['the task is blocked']);
+  });
+
   it('awaiting-human with a handoff: a session reopened by send stays open while the owner answer is pending, then closes', async () => {
     const e = env();
     e.backlog.add({ id: 'task-1' });

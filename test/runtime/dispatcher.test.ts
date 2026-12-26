@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
+import { sandboxRefusal } from '../../src/runtime/advance.js';
 import { DISPATCH_HOLDER, Dispatcher, clearHold, readHolds, workerPrompt, type DispatchHold, type DispatcherDeps, type LaunchInput, type WorkerExit, type WorkerHandle } from '../../src/runtime/dispatcher.js';
 import { claimWithBrief, submitResult, type HandoffPaths } from '../../src/runtime/handoff.js';
 import { Scheduler, VERIFY_FULL_LABEL } from '../../src/runtime/scheduler.js';
@@ -197,10 +198,75 @@ describe('dispatcher: the automatic flow', () => {
     await drive(disp);
     const h = readHolds(env.db)['task-1'];
     expect(h?.kind).toBe('blocked');
+    expect(h?.message).not.toContain('Sandbox refusal');
+    expect(pending(env.db, { includeWaiting: true })).toEqual([]);
     const t = await env.backlog.getTask('task-1');
     await env.backlog.updateTask('task-1', t.version, { status: 'ready' }); // the coordinator unblocked it
     const r = await disp.pass();
     expect(r.cleared).toEqual(['task-1']);
+  });
+
+  it('blocked by a sandbox refusal: the hold names it and the ways to the evidence, the owner is told once per task', async () => {
+    const refusal = 'listen EPERM: operation not permitted /tmp/hub.sock';
+    const { env, disp, notified } = setup(() => ({ status: 'blocked', findings: ['25 socket tests skipped', refusal] }));
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    const head = env.db.all<{ head_sha: string }>('SELECT head_sha FROM leases')[0]!.head_sha;
+    expect(notified).toHaveLength(1); // the coordinator is woken
+    expect(notified[0]!.kind).toBe('blocked');
+    for (const part of ['Sandbox refusal', refusal, head, '"ref":"task:task-1"', 'minions work job start', 'the owner runs the command on the host']) expect(notified[0]!.message).toContain(part);
+    const notices = () => pending(env.db, { includeWaiting: true }).filter((n) => n.taskId === 'task-1');
+    expect(notices()).toEqual([expect.objectContaining({ key: 'sandbox-refusal:task-1', kind: 'blocker', text: expect.stringContaining(refusal) })]);
+    // The next attempt is refused too: held again, but no second notice.
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'ready' });
+    await drive(disp);
+    expect(notified).toHaveLength(2);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it('a review that waits only for sandbox evidence is held, not repaired; with the record noted it runs again on the same head', async () => {
+    const pendingLine = 'evidence pending: npx vitest run test/host/topic-hub.test.ts at the head';
+    let reviews = 0;
+    const { env, disp, launches, notified } = setup((i) => {
+      if (i.claim.role !== 'reviewer') return {};
+      return ++reviews === 1 ? { status: 'needs_changes', verdict: 'request-changes', findings: [pendingLine] } : { verdict: 'approve' };
+    });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer']);
+    expect(notified).toEqual([expect.objectContaining({ kind: 'blocked', status: 'changes-requested' })]);
+    for (const part of ['Sandbox refusal', pendingLine, launches[1]!.claim.expectedHead, 'set its status to `reviewing`']) expect(notified[0]!.message).toContain(part);
+    expect(pending(env.db, { includeWaiting: true }).map((n) => n.key)).toContain('sandbox-refusal:task-1');
+    await env.backlog.updateTask('task-1', (await env.backlog.getTask('task-1')).version, { status: 'reviewing' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer', 'reviewer']);
+    expect(launches[2]!.claim.expectedHead).toBe(launches[1]!.claim.expectedHead);
+    expect((await env.backlog.getTask('task-1')).status).toBe('delivered');
+  });
+
+  it('a review with a code finding next to pending evidence goes to the normal repair, not to a hold', async () => {
+    const findings = ['src/a.ts:3 drops the error', 'evidence pending: npm test at the head'];
+    let reviews = 0;
+    const { env, disp, launches, notified } = setup((i) => {
+      if (i.claim.role !== 'reviewer') return {};
+      return ++reviews === 1 ? { status: 'needs_changes', verdict: 'request-changes', findings } : { verdict: 'approve' };
+    });
+    env.backlog.add({ id: 'task-1' });
+    await drive(disp);
+    expect(launches.map((l) => l.stage.role)).toEqual(['engineer', 'reviewer', 'engineer', 'reviewer']);
+    expect(notified).toEqual([]);
+    expect(pending(env.db, { includeWaiting: true }).map((n) => n.key)).not.toContain('sandbox-refusal:task-1');
+  });
+
+  it('sandboxRefusal: a blocked result that names a refusal, or a request that waits for evidence', () => {
+    const of = (finding: string, status = 'blocked') => sandboxRefusal({ status, summary: 'stuck', findings: [finding], nextAction: 'decide' });
+    for (const f of ['bind: Operation not permitted', 'Error: listen EPERM 127.0.0.1:0', 'the macOS sandbox refuses listen on Unix sockets']) expect(of(f), f).toBe(f);
+    for (const f of ['needs a key', 'EACCES: permission denied, open config', 'the sandbox docs contradict the brief']) expect(of(f), f).toBeNull();
+    expect(of('listen EPERM', 'partial')).toBeNull();
+    expect(of('evidence pending: npm test at abc', 'needs_changes')).toBe('evidence pending: npm test at abc');
+    expect(sandboxRefusal({ status: 'needs_changes', summary: 'evidence pending: npm test', findings: [] })).toBeNull();
+    expect(of('add a test for listen EPERM', 'needs_changes')).toBeNull(); // an ordinary repair
+    expect(of(`EPERM ${'x'.repeat(400)}`)).toHaveLength(300);
   });
 
   it('an invalid result gets one automatic correction on the same lease, with the errors', async () => {
