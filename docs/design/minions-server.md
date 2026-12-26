@@ -686,7 +686,7 @@ minions last.
 
 ### What `minions upgrade --server` does
 
-`--server` was a temporary option of an existing command. Task 24 removed it, with steps 5 to 7.
+`--server` was a temporary option of an existing command. Task 24 removed it, with steps 5 to 7; task 25 removed the rest.
 
 1. **Preflight, no writes.** The server runs, a group is bound (or the server and the project use telegram-hub), the repository passes the
    [checks](#unsafe-states), the sandbox probe passes, and there is room for the backup.
@@ -1101,11 +1101,12 @@ change becomes its own task.
 
 **24. Remove `--server`: the switch.** Depends: 20. Size: src 80, tests 230.
 - The option and the switch half of `migrate-server.ts` are gone.
-- Built: the switch half is steps 5 to 7. Steps 1 to 4 have no caller until task 25 removes them. The guide's way back is
+- Built: the switch half is steps 5 to 7. Steps 1 to 4 had no caller until task 25 removed them. The guide's way back is
   gone too: it leads to a private clone, which only the version at `LAST_CLONE_COMMIT` can publish or move again.
 
 **25. Remove `--server`: the rest.** Depends: 24. Size: src 110, tests 220.
 - `migrate-server.ts` is gone.
+- Built: as written, with its test file. Everything it imported has another caller.
 
 **26. Remove the bundle import.** Depends: 19, 20. Size: src 145, tests 130.
 - The clone's import code, `minions import` without `--state` and the setup import step are gone; `import --state`

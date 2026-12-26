@@ -22,7 +22,7 @@ export interface TeamState {
   shared: string | null;
 }
 
-export const TEAM_META = 'team_base';
+const TEAM_META = 'team_base';
 export interface TeamRecord {
   shared: string | null;
   /** The last commit a landing or a verified merge gave minions/<branch>. */
