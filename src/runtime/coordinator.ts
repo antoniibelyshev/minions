@@ -845,17 +845,9 @@ export interface RunCoordinatorDeps {
   claudeRuns?: (running: boolean) => void;
 }
 
-/** Placeholder for the launch id in `minions coordinator --print-command` (each launch makes its own). */
-export const PRINT_LAUNCH_ID = '<launch-id>';
-
 /** The channel server parameters of a launch from the runtime paths (launchId: this launch's id). */
 export function channelServerLaunch(paths: Pick<RuntimePaths, 'minionsShim' | 'telegramTokenFile' | 'telegramStateDir'>, launchId: string): ChannelServerLaunch | undefined {
   return { command: paths.minionsShim ?? 'minions', launchId, tokenFile: paths.telegramTokenFile, stateDir: paths.telegramStateDir };
-}
-
-/** `--print-command` on the host: the argv with a placeholder launch id (shim missing: the plain `minions` command). */
-export function printChannelServer(paths: Pick<RuntimePaths, 'minionsShim' | 'telegramTokenFile' | 'telegramStateDir'>): ChannelServerLaunch {
-  return channelServerLaunch(paths, PRINT_LAUNCH_ID) ?? { command: 'minions', launchId: PRINT_LAUNCH_ID, tokenFile: paths.telegramTokenFile, stateDir: paths.telegramStateDir };
 }
 
 /** `claude --version`, or null when it fails. */

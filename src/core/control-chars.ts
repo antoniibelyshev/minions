@@ -88,13 +88,6 @@ export function stripTerminalEscapes(s: string): string {
   return st.push(s) + st.end();
 }
 
-/** Relays `from` to `to` through a control-character stripper (stream end flushes; `to` is not ended). */
-export function relayStripped(from: NodeJS.ReadableStream, to: Pick<NodeJS.WritableStream, 'write'>): void {
-  const st = createControlStripper();
-  from.on('data', (chunk: Buffer | string) => { const s = st.push(chunk); if (s) to.write(s); });
-  from.on('end', () => { const s = st.end(); if (s) to.write(s); });
-}
-
 /**
  * Unicode format and invisible characters: general category Cf (bidi embeddings/overrides/isolates, zero-width
  * space/joiners, BOM, ...), tag characters (U+E0000..U+E007F, including unassigned ones) and the line/paragraph

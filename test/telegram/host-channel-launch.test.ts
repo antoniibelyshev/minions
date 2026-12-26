@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MinionsConfig } from '../../src/config/schema.js';
 import {
-  buildClaudeCommand, channelServerLaunch, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, PRINT_LAUNCH_ID, printChannelServer, runCoordinator,
+  buildClaudeCommand, channelServerLaunch, hostSettings, minionsChannelPollerStatus, hostHardeningFromEnv, MINIONS_TELEGRAM_HOOK_MATCHER, runCoordinator,
   TELEGRAM_HOOK_COMMAND, TELEGRAM_TOKEN_ENV, type LaunchRecord, type SpawnLike,
 } from '../../src/runtime/coordinator.js';
 import { DEV_CHANNELS_FLAG, MINIONS_CHANNEL_SPEC } from '../../packages/telegram-channel/src/channel/launch.js';
@@ -85,15 +85,6 @@ describe('host coordinator launch with the minions channel server', () => {
       expect(rec.launchId).toBeUndefined();
       expect(logs.join('\n')).toMatch(reason);
     }
-  });
-
-  it('--print-command on the host: placeholder launch id instead of an INTERNAL error', async () => {
-    const paths = hostLayout(TOKEN);
-    const c = await buildClaudeCommand(telegramCfg(), paths, { telegram: true, permissionModes: await modes(), channelServer: printChannelServer(paths) });
-    expect(argAfter(c.args, '--mcp-config')).toContain(PRINT_LAUNCH_ID);
-    expect(JSON.stringify(c.args)).not.toContain(TOKEN);
-    // Without a shim path the plain command is shown.
-    expect(printChannelServer({ ...paths, minionsShim: null }).command).toBe('minions');
   });
 
   it('sandboxed commands cannot read the token file or the channel state dir', () => {
