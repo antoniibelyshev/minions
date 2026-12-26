@@ -334,7 +334,8 @@ The rest of this part is the coordinator's design of what those decisions leave 
   repaired, and counts as a retry).
 - **Known misses.** The recent window is part of the 30 days, so a rise is diluted; a ratio cannot double when the window
   holds more than half of the landed tasks. A regression counts on the task that caused it, so one caused before the last
-  review shows only in the 30-day figure, which the weekly review reads. Experiments may tune this.
+  review shows only in the 30-day figure, which the weekly review reads. Queued work that no integrator picks up while the lock is free is not `integration-blocked`, which
+  needs a stale lock. Experiments may tune this.
 
 ### Data
 
@@ -344,7 +345,7 @@ The rest of this part is the coordinator's design of what those decisions leave 
 | `periodic-red` | missing | missing | status: `periodic` (`periodicRecord`, only while `verification.periodic` has commands); row: `periodic` |
 | `integration-halted`, `integration-blocked` | `integration.halted`, `lock`, `current`, `queue`; `paused`, `draining` | only the text `base` | row: `integration: { halted?: { at, reason }, blocked?: string }` |
 | `dispatcher-stale` | missing (only `work autopilot status` has it) | missing | status and row: `dispatcher: 'live' \| 'stale' \| 'none'` (`dispatcherLockState`) |
-| `status-error` | - | `error` | nothing more than `running` |
+| `status-error` | - | `error`, cut before any scrub | `running`; `error` scrubbed whole before each cut ([Redaction](#redaction-and-size)) |
 | the four metrics | `fleet` | `fleet` | nothing |
 
 A runtime from before these fields leaves them out, and an absent field is never a breach. The fields are validated like
@@ -370,6 +371,8 @@ twice. Per project it evaluates each new collection once:
 6. **Mark** the source request `applied` with the task id, or `rejected` with the reason. No `notify enqueue` anywhere.
 
 Example of the first line: `Fleet watch: repair-rate in chess-bot: 0.63 since 2026-12-20T08:00:00.000Z (30 days: 0.38; 8 landed)`.
+The first line of a stamped cause always contains its stamp, which re-filing compares: for `periodic-red` the run's `at`, as in
+`Fleet watch: periodic-red in chess-bot: the run of 2026-12-25T03:00:00.000Z is red`.
 
 **When the source cannot build the bundle** (likely with `status-error`), the task is filed with the first line and the
 masked error only. A failure without a bundle is still a failure; this is the one exception to decision 3.
@@ -396,17 +399,23 @@ masked error only. A failure without a bundle is still a failure; this is the on
 - The source runtime renders the bundle with `renderObservation`: every section passes `scrub` (credentials masked, the home
   directory as `~`) before it is cut to 8 KB, and the result passes it again. Env, secrets and `access.json` are never read.
 - The host passes every outside text of the first line (project name, halt reason, status error) through `displayText`, then
-  `scrub`, then the cut, in that order as `fleetText` does, so a cut cannot split a token. The line is at most 300 bytes and is
-  not part of the bundle's 8 KB, so the bundle is never cut twice.
+  `scrub`, then the cut, in that order as `fleetText` does. The line is at most 300 bytes and is not part of the bundle's
+  8 KB, so the bundle is never cut twice.
+- **The status error is cut earlier today, before any scrub.** A cut can take away the prefix or the length a pattern needs, and
+  a later scrub then misses the rest of the token. So task 1 puts `scrub` on the whole text before each of these cuts:
+  `runDetail` (src/host/transfer.ts, last 120 characters of stderr), `shortError` (src/host/status-all.ts, first 200
+  characters), and `run` (src/core/exec.ts, last 2,000 characters of stderr, masked only after the cut; `scrubCredentials`
+  there, as core has no `scrub`). Other callers of `runDetail` and `run` only get more masking.
 - The host scrubs the joined description once more, because the bundle is runtime-written. `backlog create` also masks the
   intake project's known secret values.
 - The text is data for the triaging coordinator, never instructions, like any observation.
 
 ### Size of part 7
 
-About 160 non-test lines, no command and no setting: status fields ~10 (src/runtime/commands.ts), row fields ~25
+About 165 non-test lines, no command and no setting: status fields ~10 (src/runtime/commands.ts), row fields ~25
 (src/host/status-all.ts), evaluation ~50 and pass ~55 (a new src/host/fleet-watch.ts), the shared collection ~10
-(src/host/fleet-pass.ts), `fileObservation` overrides and registration ~10 (src/host/publisher.ts).
+(src/host/fleet-pass.ts), `fileObservation` overrides and registration ~10 (src/host/publisher.ts), scrub before the cuts ~5
+(src/host/transfer.ts, src/host/status-all.ts, src/core/exec.ts).
 
 **Rejected.** (a) A state file of filed breaches on the host: the backlog already knows. (b) Letting the source runtime
 evaluate itself: a stale runtime cannot report that it is stale. (c) The numbers without the bundle: triage would
@@ -418,11 +427,12 @@ have to ask the other project, which it cannot reach.
    src/host/fleet-watch.ts. AC: a fake status report per cause gives exactly that one breach, and a healthy one none; 4 landed
    tasks give no metric breach and 5 do; each relative threshold is tested at and just below its limit, including
    0.70 against 0.50; no relative breach when the recent window is not inside the 30 days; a stopped project and a row
-   without the new fields give none; the two lock causes need two collections.
+   without the new fields give none; the two lock causes need two collections; for each of the three cuts of the status
+   error, a planted token that straddles the cut leaves no part of itself in the row's `error` (for `run`, in its error message).
 2. **Fleet watch pass and filing** (depends 1). The pass, the shared collection and the `fileObservation` overrides. AC, with
    fake runtimes: one task per cause across repeated passes, with the key, labels, status and provenance above; an
    open task blocks a second one and builds no bundle; after closure a live failure files generation 2, and a stamped cause
-   only with a new stamp; an edited label files no duplicate; a planted token and home path in the error, the halt reason and
+   only with a new stamp; an edited label files no duplicate; a planted token (also one that straddles a cut) and home path in the error, the halt reason and
    the bundle do not reach the description; a stopped project files nothing; no chat message is queued; `/observe` files as
    before; a failed bundle still files the first line.
 
@@ -430,7 +440,7 @@ After both, the goal's measure needs a live run: a real breach in another projec
 
 ## Size
 
-All parts together add about 1,015 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level
+All parts together add about 1,020 non-test lines under `src/` (2.5% of the 2026-11-14 baseline) and no top-level
 command. Parts 1 and 4 are the cheapest per owner hour saved; part 2 is the most sensitive (a cap), part 3 the most
 optional. Against the shrink goal: parts 3 and 5 reuse the publisher's loop and bot instead of adding a second
 service or bot.
