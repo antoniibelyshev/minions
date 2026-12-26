@@ -22,7 +22,7 @@ import { applyDoctorExit, formatDoctor, formatFleetDoctor, realFleetDoctorOps, r
 import { checkPlugin, formatInit, goalsSourcePath, pluginMismatch, refreshDerived, refreshForUpgrade, runInit } from './install.js';
 import { LAST_CLONE_COMMIT, loadEffectiveConfig, loadHostProject, loadProjectJson, requireHostProject, type ProjectJson } from './project.js';
 import { connectTeam, projectOnHub } from './new-project.js';
-import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf, type ProjectRef } from './registry.js';
+import { loadRegistry, outsideRepo, projectForPath, setAutostart, setSleeping, topicIdOf } from './registry.js';
 import { installPublisherService, removePublisherService, serviceHost, serviceState } from './publisher-service.js';
 import { endSleep, parkStep, sleepAll } from './sleep.js';
 import { realStatusAllOps } from './status-all.js';
@@ -433,18 +433,16 @@ export function register(program: Command): void {
     .option('--now', 'release workers still active when the wait ends (reported as interrupted, re-dispatched after)')
     .option('--rebuild-cli', 'in a minions checkout: allow rebuilding/reinstalling the global CLI from it (runs its npm scripts and build on the host; review it first)')
     .option('--dry-run', 'list the steps without changing anything')
-    .option('--all', 'the same as outside a repository (kept for the update of an older minions)')
-    .action(action(async (o: UpgradeFlags & { all?: boolean }, cmd: Command) => {
+    .action(action(async (o: UpgradeFlags, cmd: Command) => {
       const { json, dryRun } = globalOpts(cmd);
       if (runtimeMode() !== 'host') {
         throw new MinionsError('INCOMPATIBLE_RUNTIME', '`minions upgrade` runs only on the host.', 'In the runtime, record a request for the owner: `minions settings requests add upgrade --reason <text>`.');
       }
       const outside = await outsideRepo();
-      const fleet = !!o.all || outside;
-      if (fleet) refuseFleetFlags(o);
+      if (outside) refuseFleetFlags(o);
       const timeoutSec = upgradeTimeout(o.timeout, !!o.now);
-      const ref = outside ? null : await projectForPath(process.cwd());
-      if (fleet || !ref) { await upgradeAll(ref, o, { json, dryRun, timeoutSec }); return; }
+      if (outside) { await upgradeAll(o, { json, dryRun, timeoutSec }); return; }
+      const ref = await projectForPath(process.cwd());
       const r = await upgradeProject(await loadProjectJson(ref.projectId), ref.repoPath, o, { json, dryRun, timeoutSec, source: true });
       emit(r, { json, human: formatUpgrade });
       if (!r.ok) process.exitCode = 1;
@@ -481,18 +479,10 @@ export function register(program: Command): void {
     });
   }
 
-  /** Every registered project in turn; with --all in a repository the source phase of that checkout first, once. */
-  async function upgradeAll(cwdRef: ProjectRef | null, o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number }): Promise<void> {
-    const cwdProject = cwdRef ? await loadProjectJson(cwdRef.projectId).catch(() => null) : null;
-    const flags = ['--all', ...(o.timeout !== undefined ? ['--timeout', String(g.timeoutSec)] : []), ...(o.now ? ['--now'] : [])];
+  /** Every registered project in turn. */
+  async function upgradeAll(o: UpgradeFlags, g: { json: boolean; dryRun: boolean; timeoutSec: number }): Promise<void> {
     const r = await runFleetUpgrade({
       ...realFleetDoctorOps(process.cwd()),
-      source: async () => !cwdRef ? null : runSourcePhase({
-        dryRun: g.dryRun, handoff: process.env[HANDOFF_ENV] === '1', rebuildCli: false, runningRoot: packageRoot(), log: (m) => say(g.json, m),
-        checkout: isMinionsCheckout(cwdRef.repoPath) ? cwdRef.repoPath : null,
-        ...(cwdProject?.runtime === 'host' ? { agentWritable: agentWritableDirs(cwdProject.projectId) } : {}),
-        continueArgs: ['--json', 'upgrade', ...flags], rerun: ['minions', 'upgrade', ...flags].join(' '),
-      }),
       running: async (p) => new HostRuntime(requireHostProject(p.project!)).isRunning(),
       current: async () => false, // no restart check for the host runtime: always upgraded
       upgrade: (p) => upgradeProject(p.project!, p.repoPath, o, { ...g, source: false }),

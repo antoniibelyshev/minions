@@ -225,7 +225,7 @@ export async function updateFromGeneral(projects: PublisherProject[]): Promise<s
     parseEnvelope(await exec(['minions', 'settings', 'requests', 'add', 'upgrade', '--reason', 'owner: update from General', '--json']), 'settings requests add');
     return `Recorded. ${await waitText(o, projects)}`;
   }
-  return 'Not recorded: no project was ever started. Run `minions upgrade --all` on the host.';
+  return 'Not recorded: no project was ever started. Run `minions upgrade` on the host, outside a repository.';
 }
 
 const newUpdate = (o: UpdateDeps, projectId: string, requestId: string | null, chat: string | null, watch: Update['watch']): Update => ({
@@ -431,7 +431,7 @@ class Updater {
       await this.must('npm', ['install', '-g', '--no-audit', '--no-fund', git], hostRoot());
       u.notes.push(`Source: ${sanitizeRemoteUrl(git)}`);
     } else if (i.realPath && (i.kind === 'link' || i.kind === 'packed')) await this.fromCheckout(i, i.realPath, i.kind, agentWritable);
-    else throw new Error(`minions cannot tell where the CLI was installed from (${i.kind} install at ${i.path ?? 'an unknown path'}). Update it by hand: npm uninstall -g minions && npm install -g github:antoniibelyshev/minions (or ./install.sh in your checkout), then minions upgrade --all`);
+    else throw new Error(`minions cannot tell where the CLI was installed from (${i.kind} install at ${i.path ?? 'an unknown path'}). Update it by hand: npm uninstall -g minions && npm install -g github:antoniibelyshev/minions (or ./install.sh in your checkout), then minions upgrade outside a repository`);
     const after = await o.installed();
     u.to = label(after);
     await this.must(process.execPath, [cliOf(after), '--version'], hostRoot());

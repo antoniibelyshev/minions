@@ -51,7 +51,7 @@ import { projectPaths } from '../core/paths.js';
 import type { RunOptions, RunResult } from '../core/exec.js';
 import { materializeSecrets } from './credentials.js';
 import { parseEnvelope } from './transfer.js';
-import type { CliCheck, SourcePhase, SourceStep, SourceStop } from './upgrade-source.js';
+import type { CliCheck, SourcePhase, SourceStop } from './upgrade-source.js';
 import type { StatusAllProject } from './status-all.js';
 import { isChangeRequestId, ownerApproved } from '../runtime/change-requests.js';
 import type { HelperKind, SupervisorLock } from '../runtime/db.js';
@@ -650,7 +650,7 @@ export function formatUpgrade(r: UpgradeResult): string {
   ].join('\n');
 }
 
-// `minions upgrade` outside a repository, or with --all (docs/design/multi-project.md Part 1): the CLI source phase once, then the per-project
+// `minions upgrade` outside a repository (docs/design/multi-project.md Part 1): the per-project
 // upgrade (runUpgrade, unchanged) for every registered project, one after another, never two at once. Each project
 // runs in its own try/catch: a failure is reported with its step and the next project still runs. A stopped runtime
 // is skipped, never started; a drain that times out without --now is `busy` (runUpgrade's abort already resumed the
@@ -665,13 +665,10 @@ export interface FleetUpgradeProject {
   /** The upgrade waited for the terminal coordinator's turn: how that ended. */
   turnWait?: string;
 }
-export interface FleetUpgradeReport { ok: boolean; dryRun: boolean; source: SourceStep[]; stopped: SourceStop | null; projects: FleetUpgradeProject[] }
+export interface FleetUpgradeReport { ok: boolean; dryRun: boolean; projects: FleetUpgradeProject[] }
 export interface FleetUpgradeOps {
   projects(): Promise<StatusAllProject[]>;
   exists(path: string): Promise<boolean>;
-  currentProjectId(): Promise<string | null>;
-  /** The CLI source phase (no rebuild), run once before any project; null: none. */
-  source(): Promise<SourcePhase<unknown> | null>;
   /** The project's runtime is running (a stopped one is skipped, never started). */
   running(p: StatusAllProject): Promise<boolean>;
   /** Nothing to do: the runtime matches the installed minions and has no open upgrade request. */
@@ -689,11 +686,6 @@ export function refuseFleetFlags(o: { rebuildCli?: boolean }): void {
   }
 }
 
-/** Current directory's project first, then by repository name. */
-export function fleetOrder<T extends { projectId: string; name: string }>(list: T[], current: string | null): T[] {
-  return [...list].sort((a, b) => Number(b.projectId === current) - Number(a.projectId === current) || a.name.localeCompare(b.name));
-}
-
 /** A throw of runUpgrade: `busy` when the drain timed out (and the pause was lifted), else `failed` at its step. */
 function thrownOutcome(e: unknown): Pick<FleetUpgradeProject, 'outcome' | 'detail' | 'step' | 'steps'> {
   const raw = e instanceof MinionsError ? (e.details as { steps?: unknown } | undefined)?.steps : undefined;
@@ -709,16 +701,8 @@ function thrownOutcome(e: unknown): Pick<FleetUpgradeProject, 'outcome' | 'detai
 export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boolean } = {}): Promise<FleetUpgradeReport> {
   const dryRun = !!opts.dryRun;
   const log = ops.log ?? (() => undefined);
-  const src = await ops.source();
-  const report: FleetUpgradeReport = { ok: !src || src.ok, dryRun, source: src?.steps ?? [], stopped: src?.stop ?? null, projects: [] };
-  if (report.stopped) { // the installed CLI must be updated first: no project is touched
-    report.ok = false;
-    // --all refuses --rebuild-cli: point the rebuild at the checkout, then the plain --all rerun.
-    const rerun = report.stopped.rerun.replace(/ --rebuild-cli\b/g, '');
-    if (rerun !== report.stopped.rerun) report.stopped = { ...report.stopped, rerun: `minions upgrade --rebuild-cli (in the minions checkout), then ${rerun}` };
-    return report;
-  }
-  const list = fleetOrder(await ops.projects(), await ops.currentProjectId());
+  const report: FleetUpgradeReport = { ok: true, dryRun, projects: [] };
+  const list = [...await ops.projects()].sort((a, b) => a.name.localeCompare(b.name));
   for (const p of list) {
     const add = (x: Omit<FleetUpgradeProject, 'projectId' | 'name'>) => { report.projects.push({ projectId: p.projectId, name: p.name, ...x }); if (x.outcome === 'failed') report.ok = false; };
     if (!dryRun) log(`== ${p.name} (${p.projectId}) ==`);
@@ -744,11 +728,7 @@ export async function runFleetUpgrade(ops: FleetUpgradeOps, opts: { dryRun?: boo
 
 export function formatFleetUpgrade(r: FleetUpgradeReport): string {
   const mark: Record<UpgradeStepStatus, string> = { done: 'ok  ', skipped: 'skip', failed: 'FAIL', planned: 'plan' };
-  const L = r.source.filter((s) => s.status !== 'skipped').map((s) => `[${mark[s.status]}] ${s.id}: ${s.detail}`);
-  if (r.stopped) {
-    L.push(`Stopped before any project (nothing changed): ${r.stopped.reason}.`, 'Run:', `  ${r.stopped.command}`, 'then:', `  ${r.stopped.rerun}`);
-    return L.join('\n');
-  }
+  const L: string[] = [];
   if (!r.projects.length) L.push('No projects registered on this machine (`minions init` in a repository registers one).');
   for (const p of r.projects) {
     const head = `${displayText(p.name)} (${p.projectId}): `;
