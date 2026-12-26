@@ -614,7 +614,7 @@ and start. A sleeping team stays asleep across a reboot. `minions start` in a te
 - `--all` goes from `status` and `doctor` at once, with no hidden alias. `upgrade --all` goes in two steps, because
   task-210's pass runs it: the *old* service drives the *new* CLI, so a CLI that rejects `--all` would make every update
   roll back. Task 14 makes the pass run plain `minions upgrade` in the minions home and still accepts the flag; task 33
-  removes it, once the installed service has task 14.
+  removed it, once the installed service had task 14.
 - `upgrade --rebuild-cli` still needs a minions checkout.
 - Removing the server keeps each project's awake mark, so a later `minions start` outside a repo brings back the
   teams that were awake.

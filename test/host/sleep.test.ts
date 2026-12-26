@@ -393,24 +393,26 @@ describe('outside a repository', () => {
     expect([shop.stops, blog.stops, fake.service, (await entry(shop)).autostart, (await entry(blog)).autostart]).toEqual([1, 1, ['removed'], true, undefined]);
   });
 
-  it('status and doctor cover every project and have no --all; upgrade does in the minions home, with and without --all', async () => {
+  it('status and doctor cover every project and upgrade does in the minions home, and in a repository only that project with the CLI source phase; none has --all', async () => {
     await cli(teams.blog, 'down');
     const status = await cli(home.root, 'status');
     expect(status).toMatch(/shop \(host\): awake: [^]*blog \(host\): asleep: [^]*total: 2 projects/);
     const doctor = await cli(home.root, 'doctor');
     expect(doctor).toMatch(/blog \([^]*shop \(/);
     expect(doctor.match(/\] node:/g)).toHaveLength(1);
-    for (const command of ['status', 'doctor']) await expect(cli(home.root, command, '--all')).rejects.toThrow("unknown option '--all'");
-    for (const flag of [[], ['--all']]) {
-      const { projects } = JSON.parse(await cli(home.home, '--json', 'upgrade', '--dry-run', ...flag)).data;
-      expect(projects.map((p: { name: string; outcome: string }) => [p.name, p.outcome])).toEqual([['blog', 'skipped'], ['shop', 'planned']]);
-    }
+    for (const command of ['status', 'doctor', 'upgrade']) await expect(cli(home.root, command, '--all')).rejects.toThrow("unknown option '--all'");
+    await expect(cli(teams.shop, 'upgrade', '--all')).rejects.toThrow("unknown option '--all'");
+    const { projects } = JSON.parse(await cli(home.home, '--json', 'upgrade', '--dry-run')).data;
+    expect(projects.map((p: { name: string; outcome: string }) => [p.name, p.outcome])).toEqual([['blog', 'skipped'], ['shop', 'planned']]);
+    expect(projects[1].steps.map((s: { id: string }) => s.id)).not.toContain('cli');
+    const one = JSON.parse(await cli(teams.shop, '--json', 'upgrade', '--dry-run')).data;
+    expect([one.projectId, one.steps[0].id]).toEqual([teams.shop.id, 'cli']);
   });
 
   it('a repository that is not registered, or that git cannot read, gives the setup hint and never a fleet action; nor does the service\'s start of a team whose repository is gone', async () => {
     const repo = makeRepo(home.root, 'other');
     const before = await loadRegistry();
-    for (const args of [['status'], ['upgrade'], ['upgrade', '--all'], ['start'], ['down'], ['down', '--now']]) {
+    for (const args of [['status'], ['upgrade'], ['start'], ['down'], ['down', '--now']]) {
       await expect(cli(repo, ...args), args.join(' ')).rejects.toThrow(/No minions project is registered[^]*minions setup/);
     }
     const doctor = await cli(repo, 'doctor');

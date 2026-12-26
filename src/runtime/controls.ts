@@ -25,7 +25,7 @@ export const CONTROLS: readonly Control[] = [
   { id: 'status', phrases: ['status', 'progress'], argv: ['status'], description: 'queue, workers, pause state, pending notifications' },
   { id: 'cancel', phrases: ['cancel <task>', 'stop <task>'], argv: ['work', 'cancel', '<task>', '--reason', 'owner cancelled'], description: 'release the task\'s worker leases (best effort; worktree kept) and mark it blocked so the dispatcher does not start it again (it stops the running workers)' },
   { id: 'cancel-all', phrases: ['cancel all', 'stop all workers'], argv: ['work', 'cancel', '--all', '--reason', 'owner cancelled'], description: 'release every worker lease (best effort; worktrees kept) and mark those tasks blocked' },
-  { id: 'update', phrases: ['update', 'update minions', 'upgrade'], argv: [], description: 'answer in one line: send `/update` in this Telegram chat (it pulls, builds and upgrades every project; only the owner\'s own message starts it), or run `minions upgrade --all` in the host terminal. Record no upgrade request' },
+  { id: 'update', phrases: ['update', 'update minions', 'upgrade'], argv: [], description: 'answer in one line: send `/update` in this Telegram chat (it pulls, builds and upgrades every project; only the owner\'s own message starts it), or run `minions upgrade` outside a repository in the host terminal. Record no upgrade request' },
 ];
 
 const shellWord = (w: string) => (/^[A-Za-z0-9._:/@=+-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`);
