@@ -174,18 +174,12 @@ export function containerPaths(root = process.env.MINIONS_CONTAINER_ROOT ?? '') 
 }
 export const CONTAINER = containerPaths('');
 
-/** In-container path of the Telegram bot token (read-only; read only by `minions coordinator run`). */
-export const TELEGRAM_TOKEN_CONTAINER_PATH = CONTAINER.telegramTokenFile;
-
-export const SERVICE_NAME = 'app';
 export const shortId = (projectId: string) => projectId.slice(0, 8).toLowerCase();
 export const composeProjectName = (projectId: string) => `minions-${shortId(projectId)}`;
 export function volumeNames(projectId: string) {
   const b = composeProjectName(projectId);
   return { workspace: `${b}-workspace`, state: `${b}-state`, claude: `${b}-claude`, cache: `${b}-cache`, tools: `${b}-tools` };
 }
-
-export const imageTag = (packageVersion: string) => `minions-runtime:${packageVersion}`;
 
 /** Package root (directory with package.json named "minions"), resolved from the running CLI file. */
 export function packageRoot(from: string = fileURLToPath(import.meta.url)): string {

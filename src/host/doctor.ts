@@ -13,7 +13,6 @@ import type { MinionsConfig } from '../config/schema.js';
 import { clearStaleSecrets, telegramCredentialStatus, type TelegramCredentialStatus } from './credentials.js';
 import type { Runner } from '../core/exec.js';
 import { telegramDoctorCheck } from '../telegram/probe.js';
-import { fastPathHint } from '../backlog/taskfile.js';
 import { resolveChannel, type ChannelResolution } from '../telegram/channel.js';
 import { configDirChanged, waitingText, withConfigDir, type CoordinatorReady } from '../runtime/coordinator-ready.js';
 import { DOCKER_RUNTIME_REFUSED, dockerMigrationHint, loadEffectiveConfig, loadProjectJson } from './project.js';
@@ -300,21 +299,6 @@ export function integrationDoctorChecks(r: { code: number; stdout: string }): Ch
     const queued = Array.isArray(i.queue) ? i.queue.length : 0;
     return [{ name: 'integration', status: 'ok', detail: `local integration ${i.enabled ? 'on' : 'off'}; ${i.lock?.state === 'live' ? 'integrator running' : 'integrator idle'}; ${queued} queued` }];
   } catch { return []; }
-}
-
-/**
- * The `backlog.cli` check from `backlog --version` in the runtime. A release outside the line the
- * in-process task reader was validated against is a warning, not a failure: listings still work, through
- * one `backlog task view` per task (task-24.9).
- */
-export function backlogCliCheck(r: { code: number; stdout: string; stderr: string }): Check {
-  const name = 'backlog.cli';
-  if (r.code !== 0) return { name, status: 'fail', detail: `backlog CLI not usable: ${short(r.stderr || r.stdout)}` };
-  const v = short(r.stdout);
-  const note = fastPathHint(v);
-  return note
-    ? { name, status: 'warn', detail: `backlog.md ${v}: ${note}`, hint: 'Install the tested release on the host (`npm install -g backlog.md@1.54.0`), or ignore if listings are fast enough.' }
-    : { name, status: 'ok', detail: `backlog.md ${v}` };
 }
 
 /** The generated plugin (read by the coordinator and workers) against what the installed package renders. */
