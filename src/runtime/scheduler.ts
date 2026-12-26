@@ -29,9 +29,8 @@ import { briefMaturity, maturityReport, type MaturityReport } from './maturity.j
 import { activeJobs, exclusiveJobBlock, isJobTask } from './jobs.js';
 import { CONFLICT_CHECK_EVIDENCE, enqueueIntegration, FLAKY_OUTCOME, integrationRows, openIntegration, startIntegratorDetached, verifiedTree, VERIFY_EVIDENCE, type IntegrationRow, type VerifyResult } from './integrator.js';
 import { enqueue as enqueueNotice } from './outbox.js';
-import { runtimeProjectFacts } from './change-requests.js';
 import { claimBase, teamRecord } from './team-base.js';
-import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, resolveBaseBranch, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
+import { BRANCH_PREFIX, branchFor, ensureBranchWorktree, ensureReviewWorktree, headOf, taskSlug, workspaceLayout, type WorkspaceLayout } from './worktree.js';
 import { USAGE_LIMIT_EVENT, usageLimitPause, usageLimitText } from './usage-limit.js';
 
 /** Backlog statuses a role may be claimed from. */
@@ -69,8 +68,6 @@ export interface SchedulerDeps {
    * integration on). Default: integrator.ts startIntegratorDetached. Tests inject one.
    */
   startIntegrator?: () => void;
-  /** `layout: "checkout"`: claims start from the team base (default: the runtime's project.json). */
-  checkout?: boolean;
   /** The component maturity table of the briefs (default: read from the workspace repository). Tests inject one. */
   maturity?: () => Promise<MaturityReport>;
 }
@@ -324,7 +321,6 @@ export class Scheduler {
   private readonly now: () => Date;
   private readonly runs: RunControl | null;
   private readonly startIntegratorFn: () => void;
-  readonly checkout: boolean;
   private readonly readMaturity: () => Promise<MaturityReport>;
   /** Read once per scheduler: the dispatcher makes one per pass. */
   private maturity?: Promise<MaturityReport | null>;
@@ -332,13 +328,12 @@ export class Scheduler {
   constructor(deps: SchedulerDeps) {
     this.startIntegratorFn = deps.startIntegrator ?? (() => { startIntegratorDetached({ log: join(runtimePaths().logs, 'integration', 'integrator.log'), cwd: this.layout.repo }); });
     this.runs = deps.runs ?? null;
-    this.checkout = deps.checkout ?? !!runtimeProjectFacts().checkout;
     this.db = deps.db; this.backlog = deps.backlog; this.config = deps.config;
     this.layout = deps.layout ?? workspaceLayout();
     this.handoff = deps.handoff ?? null;
     this.approvalPublicKeyFile = deps.approvalPublicKeyFile ?? runtimePaths().approvalPublicKey;
     this.now = deps.now ?? (() => new Date());
-    this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now(), this.checkout ? teamRecord(this.db) : null));
+    this.readMaturity = deps.maturity ?? (() => maturityReport(this.layout.repo, this.config, this.now(), teamRecord(this.db)));
     this.billing = deps.billing ?? billingOf();
     this.phase = deps.phase ?? CURRENT_PHASE;
   }
@@ -607,9 +602,9 @@ export class Scheduler {
       && this.db.repairCycles(task.id) < this.config.execution.maxRepairCyclesBeforeReplan && this.openConflict(task.id)?.since.length === 0;
   }
 
-  /** The team base of a checkout project (throws CAPACITY while there is none); null without the layout. */
-  async teamHead(): Promise<{ branch: string; sha: string } | null> {
-    return this.checkout ? claimBase(this.layout.repo, this.config.git.baseBranch, teamRecord(this.db)) : null;
+  /** The team base a claim starts from (throws CAPACITY while there is none). */
+  async teamHead(): Promise<{ branch: string; sha: string }> {
+    return claimBase(this.layout.repo, this.config.git.baseBranch, teamRecord(this.db));
   }
 
   /** The brief's `merge` block: for a merge stage, and for a gate on its result while the approved head's approval still counts. */
@@ -617,8 +612,8 @@ export class Scheduler {
     const open = this.openConflict(task.id);
     if (!open) return undefined;
     const base = claimed.branch;
-    // In a checkout project the owner's branch can be behind the team base, so the claim's commit is named.
-    const target = this.checkout ? claimed.sha : base;
+    // The owner's branch can be behind the team base, so the claim's commit is named.
+    const target = claimed.sha;
     const conflict = open.detail ?? '(no detail)';
     if (open.source === 'pre-review') {
       if (!this.isMergeStage(task, def)) return undefined;
@@ -927,7 +922,7 @@ export class Scheduler {
     const allTasks = await listing();
     const team = await this.teamHead();
     // A QA sweep's lease is on the base branch itself; its worktree is detached at the base head.
-    const sweepBase = sweep ? team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch) : null;
+    const sweepBase = sweep ? team : null;
     const { branch, slug } = sweepBase ? { branch: cfg.git.baseBranch, slug: `qa-${taskSlug(task.id, task.title)}` } : this.branchForTask(task);
     const leaseId = newLeaseId();
     const mergeStage = !!plan && this.isMergeStage(task, def);
@@ -979,11 +974,10 @@ export class Scheduler {
       }
       // Worktree kind from the role (D4): review = detached at the exact head (read-only); branch = the task branch.
       if (def.worktree === 'review') {
-        const b = team ?? await resolveBaseBranch(this.layout.repo, cfg.git.baseBranch);
-        baseBranch = b.branch; baseSha = b.sha; head = (await headOf(this.layout.repo, branch))!;
+        baseBranch = team.branch; baseSha = team.sha; head = (await headOf(this.layout.repo, branch))!;
         worktree = (await ensureReviewWorktree(this.layout, slug, head)).worktree;
       } else {
-        const wt = await ensureBranchWorktree(this.layout, slug, team?.branch ?? cfg.git.baseBranch, team?.sha);
+        const wt = await ensureBranchWorktree(this.layout, slug, team);
         baseBranch = wt.baseBranch; baseSha = wt.baseSha; head = wt.head; worktree = wt.worktree;
       }
       this.db.exec('UPDATE leases SET worktree = ?, base_sha = ?, head_sha = ? WHERE id = ?', worktree, baseSha, head, leaseId);
@@ -1025,8 +1019,8 @@ export class Scheduler {
         const r = JSON.parse(l.result_json!) as WorkerResult;
         return { leaseId: l.id, role: l.role, status: r.status, findings: r.findings, nextAction: r.nextAction };
       });
-    // A checkout project's owner branch can be behind the team base, so the claim's commit is named.
-    const target = this.checkout ? `${x.baseBranch} (\`git merge ${x.baseSha}\`)` : null;
+    // The owner's branch can be behind the team base, so the claim's commit is named.
+    const target = `${x.baseBranch} (\`git merge ${x.baseSha}\`)`;
     const integ = this.integratorFinding(task.id, target);
     if (integ) priorFindings.push(integ);
     const conflict = this.preReviewFinding(task.id, target);
@@ -1524,29 +1518,29 @@ export class Scheduler {
     return resp('queued', 'merging', `Queued the integration of ${pub.branch} at ${head} into ${cfg.git.baseBranch}; the runtime merges, verifies and lands it.`);
   }
 
-  /** The integrator finding of a task's latest integration when it failed (conflict, red, refused): repair brief input. `target`: the team base to merge (checkout project). */
-  private integratorFinding(taskId: string, target: string | null): TaskBrief['priorFindings'][number] | null {
+  /** The integrator finding of a task's latest integration when it failed (conflict, red, refused): repair brief input. `target`: the team base to merge. */
+  private integratorFinding(taskId: string, target: string): TaskBrief['priorFindings'][number] | null {
     const last = integrationRows(this.db, taskId).at(-1);
     if (!last || !['conflict', 'red', 'refused'].includes(last.phase)) return null;
     return {
       leaseId: `integration-${last.id}`, role: 'integrator', status: 'needs_changes',
       findings: [
         `integration ${last.phase}: ${last.detail ?? '(no detail)'}`,
-        `base ${target ? '' : `${this.config.git.baseBranch} at `}${last.base_sha ?? '(unknown)'}; approved head ${last.head_sha}`,
+        `base ${last.base_sha ?? '(unknown)'}; approved head ${last.head_sha}`,
       ],
       nextAction: last.phase === 'refused'
         ? 'Follow the refusal (for example revert the named revert on the branch), re-test, and record the new head.'
-        : `Merge ${target ?? this.config.git.baseBranch} into the branch, fix the ${last.phase === 'conflict' ? 'conflicts' : 'failing verification'}, re-test, and record the new head.`,
+        : `Merge ${target} into the branch, fix the ${last.phase === 'conflict' ? 'conflicts' : 'failing verification'}, re-test, and record the new head.`,
     };
   }
 
   /** The conflict found before the review, until a complete result follows it: repair brief input. */
-  private preReviewFinding(taskId: string, target: string | null): TaskBrief['priorFindings'][number] | null {
+  private preReviewFinding(taskId: string, target: string): TaskBrief['priorFindings'][number] | null {
     const open = this.openConflict(taskId);
     if (open?.source !== 'pre-review' || open.since.some((l) => l.result_valid === 1 && (JSON.parse(l.result_json!) as WorkerResult).status === 'complete')) return null;
     return {
       leaseId: 'conflict-check', role: 'conflict-check', status: 'needs_changes', findings: [`conflict before the review: ${open.detail ?? '(no detail)'}`],
-      nextAction: `Merge ${target ?? 'the base'} into the branch, fix the conflicts, re-test, and record the new head.`,
+      nextAction: `Merge ${target} into the branch, fix the conflicts, re-test, and record the new head.`,
     };
   }
 
@@ -1572,7 +1566,7 @@ export class Scheduler {
     let base: string | null = null;
     let r: MergeTreeResult;
     try {
-      ({ branch, sha: base } = await this.teamHead() ?? await resolveBaseBranch(this.layout.repo, branch));
+      ({ branch, sha: base } = await this.teamHead());
       r = await merge(base, head);
     } catch (e) { r = { state: 'error', message: (e as Error).message }; }
     const task = await this.backlog.getTask(taskId);

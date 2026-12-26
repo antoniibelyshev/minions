@@ -7,6 +7,7 @@ import { credentialStoreDir, projectPaths } from '../../src/core/paths.js';
 import { approvalPublicKeyFile, approvalSigningKeyFile, approveOnHost, ensureApprovalKey, issueApproval, removeApprovalKeys } from '../../src/host/approvals.js';
 import { hostSettings } from '../../src/runtime/coordinator.js';
 import { approvalPublicKeyPath, CONTAINER_APPROVAL_PUBLIC_KEY, missingApprovalKeyReason, runtimePaths } from '../../src/runtime/paths.js';
+import { ownerCheckout } from '../helpers.js';
 import { withHome } from './fixtures.js';
 
 const HEAD = 'a1'.repeat(20);
@@ -97,7 +98,7 @@ describe('host-held approval key', () => {
     const pp = projectPaths(ID);
     const s = hostSettings({
       home: '/nonexistent-home', workspace: `${pp.dir}/host/workspace`, state: `${pp.dir}/host/state`, secretsDir: pp.secretsDir,
-      credentialsDir: credentialStoreDir(), projectDir: pp.dir, pluginDir: pp.pluginDir,
+      credentialsDir: credentialStoreDir(), projectDir: pp.dir, pluginDir: pp.pluginDir, checkout: ownerCheckout(),
     });
     const fs = s.sandbox.filesystem as { denyRead: string[]; allowRead: string[] };
     const keyFile = approvalSigningKeyFile(ID);

@@ -251,6 +251,10 @@ export function fakeGit(cwd0: string, args0: string[]): RunResult {
       return ok(`${repo.commits.get(sha)!.message}\n`);
     }
     case 'update-ref': {
+      if (flags.includes('-d')) {
+        const branch = pos[0]!.replace(/^refs\/heads\//, '');
+        return repo.branches.get(branch) === pos[1] && repo.branches.delete(branch) ? ok() : fail(`fatal: cannot delete ref '${pos[0]}'`, 128);
+      }
       const sha = resolveRef(repo, wt, pos[1]!);
       if (!sha || !pos[0]!.startsWith('refs/remotes/')) return fail(`fatal: cannot update ref '${pos[0]}'`, 128);
       repo.refs.set(pos[0]!, sha);

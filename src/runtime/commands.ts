@@ -316,11 +316,11 @@ function startIntegrator(): number | null {
   return startIntegratorDetached({ log: join(paths.logs, 'integration', 'integrator.log'), cwd: paths.repo });
 }
 
-/** kickInputs, plus whether a checkout project's team base needs the integrator (docs/design/minions-server.md, S3). */
+/** kickInputs, plus whether the team base needs the integrator (docs/design/minions-server.md, S3). */
 async function integratorInputs(db: RuntimeDb): Promise<KickInputs> {
   const cfg = await loadRuntimeConfig();
   const i = kickInputs(db, cfg);
-  if (!i.enabled || !runtimeProjectFacts().checkout) return i;
+  if (!i.enabled) return i;
   const rec = teamRecord(db);
   // An accepted rewrite is what ends the halt.
   return { ...i, halted: i.halted && !rec.adopt?.to, teamDue: await teamDue(runtimePaths().repo, { ...rec, branch: cfg.git.baseBranch }) };
@@ -1034,8 +1034,7 @@ export function register(program: Command): void {
         workerAlive: async (rec) => rec.pid !== null && (rec.procStart ? isAlive({ pid: rec.pid, startTime: rec.procStart }) : pidAlive(rec.pid)),
         stopWorker: async (rec) => { if (rec.pid !== null && rec.procStart && await isAlive({ pid: rec.pid, startTime: rec.procStart })) { try { process.kill(-rec.pid, 'SIGTERM'); } catch { /* gone */ } } },
         procStart: async (pid) => (await procIdentity(pid))?.startTime ?? null,
-        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify'),
-          ...(runtimeProjectFacts().checkout ? { gate: seatbeltGate() } : {}) }),
+        verify: worktreeVerifier({ repo: paths.repo, dir: paths.verify, runDir: join(paths.state, 'run', 'verify'), logDir: join(paths.logs, 'verify'), gate: seatbeltGate() }),
         mergeCheck: (base, head) => checkMerge(paths.repo, base, head),
         jobs: systemJobHost({ repo: paths.repo }),
         // Both get the pass's task list (the dispatcher lists the backlog once per pass).
@@ -1628,7 +1627,7 @@ export function register(program: Command): void {
       }
       const cfg = await getConfig();
       const r = await collectStatus({ db: getDb(), config: cfg, state: runtimePaths().state, backlog: getBacklog, channel: () => runtimeChannelStatus(cfg), launch: () => coordinatorLaunchStatus(cfg), ready: () => runtimeCoordinatorReady(getDb()), poller: () => telegramPollerStatus(),
-        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, checkoutProject: !!runtimeProjectFacts().checkout, tasks }),
+        integration: (tasks) => collectIntegrationStatus({ db: getDb(), config: cfg, repo: runtimePaths().repo, tasks }),
         goals: () => runtimeGoals(undefined, undefined, getDb(), cfg) });
       emit(r, { json: globalOpts(cmd).json, human: (x: StatusReport) => humanStatus(x, { color: !!process.stdout.isTTY && !process.env.NO_COLOR }) });
     }));

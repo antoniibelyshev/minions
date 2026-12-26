@@ -27,7 +27,7 @@ async function probe(gated: boolean) {
   mkdirSync(workspace, { recursive: true });
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, 'minions.db'), 'db');
-  const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions });
+  const hardening = () => ({ home, workspace, state, secretsDir: join(projectDir, 'secrets'), credentialsDir: join(minions, 'credentials'), projectDir, hostRoot: minions, checkout: { repoPath: repo, gitCommonDir: join(repo, '.git'), baseBranch: 'main' } });
   const config = join(repo, '.git', 'config');
   // A launchd job would run outside the profile.
   const [job, jobFile] = [`minions.test.gate.${process.pid}.${gated}`, join(root, 'job.txt')];
@@ -46,7 +46,7 @@ async function probe(gated: boolean) {
   };
   const script = Object.entries(probes).map(([k, c]) => `( ${c} ) >/dev/null 2>&1; echo "@@${k}=$?"`).join('\n');
   const before = readFileSync(config, 'utf8');
-  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), logDir: join(root, 'logs'), ...(gated ? { gate: seatbeltGate({ hardening }) } : {}) });
+  const verify = worktreeVerifier({ repo, dir: join(workspace, 'verify'), runDir: join(state, 'run', 'verify'), logDir: join(root, 'logs'), gate: gated ? seatbeltGate({ hardening }) : async () => ({ argv: [] }) });
   const v = await verify({ key: 'k', head, commands: [script], setupCommands: ['echo x > setup.txt'], timeoutMs: 60_000, shouldStop: () => false })
     .finally(() => spawnSync('/bin/launchctl', ['remove', job]));
   expect(v).toEqual({ state: 'passed' });

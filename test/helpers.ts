@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { modeDefaults } from '../src/config/modes.js';
 import type { Mode } from '../src/config/schema.js';
+import type { HostHardening } from '../src/runtime/coordinator.js';
 import { HANG_GUARD_TIMEOUT_TEST, HOOK_WRAPPER_TIMEOUT_S } from '../src/runtime/hook-guard.js';
 
 export const ctx = {
@@ -21,6 +22,20 @@ export const defaults = (m: Mode = 'independent', c = ctx) => {
   const { coordinator: _c, routine: _r, ...cfg } = modeDefaults(m, c);
   return { ...cfg, delivery: { merge: 'disabled' as const }, budgets: { taskUsd: null, dailyUsd: null } } as ReturnType<typeof modeDefaults>;
 };
+
+/** An owner's repository with the directories the sandbox rules read (no git runs). */
+export function ownerCheckout(repoPath = mkdtempSync(join(tmpdir(), 'minions-owner-repo-'))): HostHardening['checkout'] {
+  const gitCommonDir = join(repoPath, '.git');
+  mkdirSync(join(gitCommonDir, 'refs', 'heads'), { recursive: true });
+  return { repoPath, gitCommonDir, baseBranch: 'main' };
+}
+/** The paths of the repository's git directory that the sandbox opens for writing. */
+export const ownerWritable = (c: HostHardening['checkout']) => ['objects', 'refs/heads/agent', 'logs/refs/heads/agent'].map((p) => join(c.gitCommonDir, p));
+/** The runtime's project.json beside `configJson`, naming an ownerCheckout(). */
+export function writeProjectFacts(configJson: string): void {
+  mkdirSync(dirname(configJson), { recursive: true });
+  writeFileSync(join(dirname(configJson), 'project.json'), JSON.stringify({ layout: 'checkout', ...ownerCheckout() }));
+}
 
 /**
  * Whether this host has the Linux /proc the runtime's process code reads. Container-only code (the process runner and

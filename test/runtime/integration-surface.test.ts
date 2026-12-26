@@ -60,15 +60,12 @@ describe('status integration block', () => {
     });
   });
 
-  it('a stopped landing with a dirty checkout is a crashed merge, but in a checkout project the owner\'s own edits', async () => {
+  it('a stopped landing with a dirty checkout is no problem: the changes are the owner\'s own edits', async () => {
     const { db, config } = makeUnitEnv((c) => { c.delivery = { merge: 'auto-when-eligible' }; });
     enqueueIntegration(db, { taskId: 'task-1', branch: 'agent/task-1', head });
     db.exec("UPDATE integrations SET phase = 'landing'");
     const dirty = async () => ({ path: '/repo', state: 'dirty' as const, paths: ['README.md'] });
-    const problems = async (checkoutProject?: boolean) =>
-      (await collectIntegrationStatus({ db, config, repo: '/repo', inspect: dirty, ...(checkoutProject ? { checkoutProject } : {}) }))!.problems;
-    expect(await problems()).toEqual([expect.objectContaining({ name: 'integration.checkout', status: 'fail', hint: expect.stringContaining('git checkout --force main') })]);
-    expect(await problems(true)).toEqual([]);
+    expect((await collectIntegrationStatus({ db, config, repo: '/repo', inspect: dirty }))!.problems).toEqual([]);
   });
 
   it('doctor: a halted queue warns with --adopt-base; a healthy block is one ok line; no block, no checks', () => {

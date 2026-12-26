@@ -379,7 +379,7 @@ export async function recordFromRuntime(kind: string, o: AddFlags, dryRun = fals
   if (!facts.baseBranch) throw new MinionsError('PRECONDITION', 'The runtime does not know its base branch (project.json is missing).', 'Ask the owner to rerun `minions start` on the host.');
   const repo = runtimePaths().repo;
   const base = facts.baseBranch;
-  const ref = `${facts.checkout ? 'refs/remotes/minions' : 'refs/heads'}/${base}`;
+  const ref = `refs/remotes/minions/${base}`;
   let sha = o.sha?.trim().toLowerCase();
   if (!sha) {
     sha = (await revParse(repo, ref)) ?? undefined;

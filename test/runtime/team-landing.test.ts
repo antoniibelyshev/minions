@@ -48,7 +48,7 @@ function setup(commands = ['true']) {
   /** The owner has an uncommitted change, so main waits. */
   const dirty = () => writeFileSync(join(repo, 'README.md'), 'mine\n');
   const backlog = new FakeBacklog();
-  const sched = new Scheduler({ db, backlog, config: cfg, checkout: true, layout: { root: agents, repo, worktrees: join(agents, 'worktrees'), review: join(agents, 'review') } });
+  const sched = new Scheduler({ db, backlog, config: cfg, layout: { root: agents, repo, worktrees: join(agents, 'worktrees'), review: join(agents, 'review') } });
   const claim = (id: string) => { backlog.add({ id }); return sched.claim(id, 'engineer'); };
   const adopt = () => adoptIntegrationBase(db, repo, 'main');
   return { root, repo, init, db, deps, ref, main, minions, has, queue, row, notices, due, dirty, claim, adopt, backlog, sched };
@@ -121,7 +121,6 @@ describe('landing on minions/main', () => {
     // The table counts the landing that main does not have yet.
     const at = new Date(Date.now() + 1000);
     expect((await maturityReport(s.repo, await s.deps.config(), at, teamRecord(s.db))).components).toMatchObject([{ name: 'src/a', tasks: ['task-1'] }]);
-    expect((await maturityReport(s.repo, await s.deps.config(), at)).components).toEqual([]);
 
     const approve = async (head: string) => {
       await s.backlog.updateTask('task-2', (await s.backlog.getTask('task-2')).version, { status: 'merging' });

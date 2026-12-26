@@ -563,7 +563,7 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.order).toEqual(['minions:engineer', 'check', 'minions:engineer', 'check', 'verify', 'minions:reviewer']);
     const [first] = s.env.db.leases({ taskId: 'task-1', all: true });
     expect(s.calls[0]).toEqual([gitSync(s.env.layout.repo, 'rev-parse', 'main'), first!.head_sha]);
-    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', conflict: expect.stringMatching(/conflicts in: src\/a\.ts, docs\/b\.md$/), instruction: expect.stringContaining('git merge main') });
+    expect(s.briefs[1]!.merge).toMatchObject({ source: 'pre-review', conflict: expect.stringMatching(/conflicts in: src\/a\.ts, docs\/b\.md$/), instruction: expect.stringContaining(`git merge ${s.calls[0]![0]}`) });
     expect(s.briefs[1]!.merge).not.toHaveProperty('approvedHead');
     // Nothing was approved before the merge: a full review, without the resolved finding.
     expect(s.briefs[2]!.merge).toBeUndefined();
@@ -596,8 +596,8 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.notified.map((h) => h.kind)).toEqual(['replan']);
   });
 
-  /** A checkout project whose minions/main has a landed commit that the owner's main does not have yet. */
-  function checkoutProject(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}, mutate?: (c: MinionsConfig) => void, more: Partial<DispatcherDeps> = {}) {
+  /** A project whose minions/main has a landed commit that the owner's main does not have yet. */
+  function aheadOfMain(mergeCheck: DispatcherDeps['mergeCheck'], onLaunch: (env: Env) => void = () => {}, mutate?: (c: MinionsConfig) => void, more: Partial<DispatcherDeps> = {}) {
     const briefs: Brief[] = [];
     const s = setup((i) => {
       briefs.push(JSON.parse(readFileSync(join(paths(s.env).briefs, `${i.claim.leaseId}.json`), 'utf8')) as Brief);
@@ -605,7 +605,7 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
       return {};
     }, mutate, undefined, {
       ...more, mergeCheck,
-      scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env), checkout: true }),
+      scheduler: async (cfg) => new Scheduler({ db: s.env.db, backlog: s.env.backlog, config: cfg, layout: s.env.layout, handoff: paths(s.env) }),
     });
     const { repo } = s.env.layout;
     const main = gitSync(repo, 'rev-parse', 'main');
@@ -618,9 +618,9 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     return { ...s, briefs, main, minions };
   }
 
-  it('a checkout project: the check uses minions/main when it is ahead of main, and the merge stage names that commit', async () => {
+  it('the check uses minions/main when it is ahead of main, and the merge stage names that commit', async () => {
     const bases: string[] = [];
-    const s = checkoutProject(async (base) => {
+    const s = aheadOfMain(async (base) => {
       bases.push(base);
       // Only the landed commit conflicts; main itself merges cleanly.
       return base === s.minions ? { state: 'conflict', files: ['landed.txt'] } : { state: 'clean', tree: 't' };
@@ -634,10 +634,10 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(s.briefs[1]!.priorFindings.find((f) => f.role === 'conflict-check')!.nextAction).toContain(`Merge minions/main (\`git merge ${s.minions}\`) into the branch`);
   });
 
-  it('a checkout project: periodic verification runs on minions/main while main waits, and not without a common base', async () => {
+  it('periodic verification runs on minions/main while main waits, and not without a common base', async () => {
     const runs: VerifyRun[] = [];
     const verify: DispatcherDeps['verify'] = async (r) => { runs.push(r); return { state: 'red', command: 'npm run slow', detail: 'it broke' }; };
-    const s = checkoutProject(undefined, undefined, (c) => { c.verification.periodic = { commands: ['npm run slow'] }; }, { verify });
+    const s = aheadOfMain(undefined, undefined, (c) => { c.verification.periodic = { commands: ['npm run slow'] }; }, { verify });
     saveTeam(s.env.db, { swap: { to: 'x', shared: null } }); // a landing is being recorded
     await s.disp.pass(); await s.disp.settled();
     expect(runs).toEqual([]);
@@ -648,9 +648,9 @@ describe('dispatcher: the conflict check before the review (docs/design/local-au
     expect(filed!.description).toContain(`failed on minions/main at ${s.minions}`);
   });
 
-  it('a checkout project without a common base: recorded as an error, the task goes on to the review', async () => {
+  it('without a common base: recorded as an error, the task goes on to the review', async () => {
     let checks = 0;
-    const s = checkoutProject(async () => { checks++; return { state: 'clean', tree: 't' }; },
+    const s = aheadOfMain(async () => { checks++; return { state: 'clean', tree: 't' }; },
       (env) => saveTeam(env.db, { swap: { to: 'x', shared: null } })); // a landing is being recorded when the engineer ends
     await s.disp.pass(); await s.disp.settled();
     expect(checks).toBe(0);

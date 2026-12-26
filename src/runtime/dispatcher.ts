@@ -62,7 +62,6 @@ import { hostIdentity, procIdentity } from './runner/record.js';
 import { verifyTimeoutMs } from './integrator.js';
 import { periodicDue, settlePeriodic, type Verifier } from './verify-step.js';
 import { exclusiveJobBlock, JobRunner, type JobHost, type JobPass } from './jobs.js';
-import { headOf } from './worktree.js';
 import { cleanWorktreesStep } from './worktree-cleanup.js';
 import { ENGINEER_ROLE, baseRoleName } from '../config/roles.js';
 import type { MergeTreeResult } from './isolated-git.js';
@@ -339,7 +338,7 @@ export class Dispatcher {
     if (this.cleaning || this.d.db.drain() || exclusiveJobBlock(this.d.db, tasks, cfg, this.now())) return;
     this.cleaning = true;
     const busy = new Set([...this.active().map((r) => r.taskId), ...this.recording, ...(this.verifying ? [this.verifying] : [])]);
-    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, checkout: sched.checkout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
+    const p = cleanWorktreesStep({ db: this.d.db, layout: sched.layout, baseBranch: cfg.git.baseBranch, tasks, busy, now: this.now(), log: this.log })
       .catch((e) => this.log(`dispatch: worktree cleanup failed: ${(e as Error).message}`))
       .finally(() => { this.cleaning = false; this.settling.delete(p); });
     this.settling.add(p);
@@ -536,11 +535,11 @@ export class Dispatcher {
   private async startPeriodicIfDue(cfg: MinionsConfig, sched: Scheduler): Promise<boolean> {
     const p = cfg.verification.periodic;
     if (!p || this.d.db.drain()) return false;
-    // Null while a checkout project has no team base.
+    // Null while there is no team base.
     const team = await sched.teamHead().catch(() => null);
-    const branch = team?.branch ?? cfg.git.baseBranch;
-    const base = sched.checkout ? team?.sha : await headOf(sched.layout.repo, branch).catch(() => null);
-    if (!base || !periodicDue(this.d.db, cfg, base, this.now())) return false;
+    if (!team) return false;
+    const { branch, sha: base } = team;
+    if (!periodicDue(this.d.db, cfg, base, this.now())) return false;
     this.log(`dispatch: periodic verification of ${branch} at ${base.slice(0, 12)} (${p.commands.join('; ')})`);
     this.occupy('periodic', async () => {
       const v = await this.d.verify!({ key: 'periodic', head: base, commands: p.commands, setupCommands: cfg.verification.setupCommands ?? [], timeoutMs: verifyTimeoutMs(cfg), shouldStop: () => !!this.d.db.drain() });

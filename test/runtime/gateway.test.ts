@@ -15,7 +15,7 @@ import { enqueue } from '../../src/runtime/outbox.js';
 import { getSession, pendingInbox } from '../../src/runtime/session-store.js';
 import { readJournal, withControl } from '../../src/runtime/control.js';
 import { outboundChunks } from '../../packages/telegram-channel/src/index.js';
-import { defaults } from '../helpers.js';
+import { defaults, writeProjectFacts } from '../helpers.js';
 import { tmp } from './fixtures.js';
 
 let db: RuntimeDb;
@@ -551,8 +551,9 @@ it.each([['task:task-57', 'task:task-290.1', TASK_SESSION_NOTE], ['thread:100', 
   writeFileSync(join(root, 'bin', 'claude'), '', { mode: 0o755 }); // looked up, never started
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'session prompt\n');
   const env = { PATH: join(root, 'bin'), HOME: join(root, 'home'), MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'),
-    MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch') };
+    MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'), MINIONS_SCRATCH_DIR: join(root, 'scratch'), MINIONS_CONFIG: join(root, 'runtime', 'config.json') };
   const paths = runtimePaths(env);
+  writeProjectFacts(paths.configJson);
   writeFileSync(paths.claudeHeadlessTokenFile, `sk-ant-oat01-${'A'.repeat(80)}`, { mode: 0o600 });
   const build = (key: string) => buildSessionCommand(defaults(), key, { method: 'login', paths, env, hostRuntime: true, host: hostHardeningFromEnv(env, paths) });
   const [x, y] = [await build(a), await build(b)];

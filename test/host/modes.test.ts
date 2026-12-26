@@ -88,8 +88,9 @@ describe('minions defaults', () => {
 
   it('init writes `layout: "checkout"`, and the runtime reads it', async () => {
     const { projectId } = (await runInit({ mode: 'independent', path: makeRepo(env.root), yes: true, visibility: 'private' })).plan;
-    expect((await loadProjectJson(projectId)).layout).toBe('checkout');
-    expect(runtimeProjectFacts(join(projectPaths(projectId).runtimeDir, 'config.json')).checkout).toBe(true);
+    const { layout, repoPath, gitCommonDir } = await loadProjectJson(projectId);
+    expect(layout).toBe('checkout');
+    expect(runtimeProjectFacts(join(projectPaths(projectId).runtimeDir, 'config.json'))).toMatchObject({ repoPath, gitCommonDir });
   });
 });
 

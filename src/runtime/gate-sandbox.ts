@@ -1,4 +1,4 @@
-// The Seatbelt profile of the verification gate in a `layout: "checkout"` project (docs/design/minions-server.md, S3
+// The Seatbelt profile of the verification gate (docs/design/minions-server.md, S3
 // "Sandbox"). The commands run agent-written code from a worktree of the owner's repository, so they may write only
 // their worktree and run directory, never the shared git directory, and read neither the owner's working trees nor
 // what worker Bash is denied. Fail closed: a gate without a working profile runs nothing. The network stays open

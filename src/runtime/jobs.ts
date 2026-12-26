@@ -227,7 +227,7 @@ export async function runJobShim(state: string, jobId: string, d: ShimDeps = {})
 /** Process and git effects of the job machine; tests inject a fake. */
 export interface JobHost {
   /** The full SHA a ref resolves to now (`base`: the base head; `task:<id>`: that task's branch head). Throws when unresolvable. */
-  resolveRef(ref: string, sched: Scheduler, cfg: MinionsConfig): Promise<string>;
+  resolveRef(ref: string, sched: Scheduler): Promise<string>;
   /** Creates the detached worktree at `sha`; an error message, or null. */
   prepare(sha: string, tree: string): Promise<string | null>;
   /** Spawns the shim detached (stdio to the log); its pid. */
@@ -251,9 +251,9 @@ export function systemJobHost(o: { repo: string; env?: NodeJS.ProcessEnv }): Job
   };
   const isSame = async (pid: number, startTime: string | null) => (startTime ? isAlive({ pid, startTime }) : false);
   return {
-    async resolveRef(ref, sched, cfg) {
+    async resolveRef(ref, sched) {
       let sha: string | null;
-      if (ref === 'base') sha = (await sched.teamHead())?.sha ?? await headOf(o.repo, cfg.git.baseBranch);
+      if (ref === 'base') sha = (await sched.teamHead()).sha;
       else {
         const t = await sched.backlog.getTask(ref.slice('task:'.length));
         sha = await headOf(o.repo, sched.branchForTask(t).branch);
@@ -415,7 +415,7 @@ export class JobRunner {
       return false;
     };
     let sha: string;
-    try { sha = await this.d.host.resolveRef(spec.ref, sched, cfg); } catch (e) {
+    try { sha = await this.d.host.resolveRef(spec.ref, sched); } catch (e) {
       // No team base now (claims wait too): the job stays queued.
       if (e instanceof MinionsError && e.code === 'CAPACITY') { db.exec("UPDATE jobs SET state = 'queued', started_at = NULL WHERE id = ?", row.id); return false; }
       return fail(`ref ${spec.ref}: ${(e as Error).message}`);

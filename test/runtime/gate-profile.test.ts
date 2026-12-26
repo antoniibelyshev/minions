@@ -2,6 +2,7 @@
 // gate-sandbox.test.ts.
 import { afterEach, expect, it, vi } from 'vitest';
 import type { HostHardening } from '../../src/runtime/coordinator.js';
+import { ownerCheckout } from '../helpers.js';
 
 const git = vi.hoisted(() => ({ common: '/o/repo/.git' }));
 vi.mock('../../src/runtime/git-hardening.js', async (original) => ({ ...await original<object>(), gateGit: async (_cwd: string, args: string[]) =>
@@ -9,7 +10,7 @@ vi.mock('../../src/runtime/git-hardening.js', async (original) => ({ ...await or
 const { seatbeltGate } = await import('../../src/runtime/gate-sandbox.js');
 
 const W = '/m/projects/p/host/workspace';
-const h: HostHardening = { home: '/h', workspace: W, state: '/m/projects/p/host/state', secretsDir: '/m/projects/p/secrets', credentialsDir: '/m/credentials', projectDir: '/m/projects/p', hostRoot: '/m', readable: ['/h/.nvm'] };
+const h: HostHardening = { home: '/h', workspace: W, state: '/m/projects/p/host/state', secretsDir: '/m/projects/p/secrets', credentialsDir: '/m/credentials', projectDir: '/m/projects/p', hostRoot: '/m', readable: ['/h/.nvm'], checkout: ownerCheckout() };
 const dirs = { repo: `${W}/repo`, dir: `${W}/integration`, runDir: '/m/projects/p/host/state/run/integration' };
 const gate = (code: number, stderr = '') => seatbeltGate({ hardening: () => h, exec: async () => ({ code, stdout: '', stderr }) })(dirs);
 afterEach(() => { git.common = '/o/repo/.git'; vi.unstubAllEnvs(); });
