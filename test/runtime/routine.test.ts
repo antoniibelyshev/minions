@@ -17,6 +17,8 @@ import {
   ROUTINE_EVENT, routineLast, routineSettings, runRoutinePass, startRoutineClock, WAKE_EVENT,
   type CoordinatorView, type RoutinePassDeps, type RoutineSettings, type WakeInputs, type WakeReason,
 } from '../../src/runtime/routine.js';
+import { pending } from '../../src/runtime/outbox.js';
+import type { StallBlocker } from '../../src/backlog/ready.js';
 import { makeUnitEnv, tmp } from './fixtures.js';
 import { recordOwnerMessageViaStop } from './transcript-shapes.js';
 
@@ -300,6 +302,59 @@ describe('the weekly review (Decision 29)', () => {
       expect(prompts).toEqual([PLAN_PROMPT]);
       expect(t.env.db.eventsOfKindSince(REVIEW_WAKE_EVENT, ago(1))).toHaveLength(0);
     }
+  });
+});
+
+describe('a stalled queue (every ready task behind a blocked one)', () => {
+  const at = (min: number) => new Date(T0.getTime() + min * 60_000);
+  const STALL: StallBlocker[] = [{ taskId: 'task-237', status: 'blocked', blocks: ['task-238', 'task-240'] }];
+  function stallEnv(over: Partial<RoutinePassDeps> = {}) {
+    const prompts: string[] = [];
+    let stall: StallBlocker[] | null = STALL;
+    const t = passEnv({ mtime: () => Date.parse(ago(40)), stallFacts: async () => stall, planSession: async (p) => { prompts.push(p); return 'queued'; }, ...over });
+    const pass = (min: number) => { t.setNow(at(min)); return runRoutinePass(t.deps, { trigger: 'clock' }); };
+    return { ...t, prompts, pass, setStall: (s: StallBlocker[] | null) => { stall = s; }, notices: () => pending(t.env.db) };
+  }
+
+  it('wakes the coordinator once, naming the blocking task, then tells the owner once a day', async () => {
+    const t = stallEnv();
+    expect(await t.pass(0)).toMatchObject({ reasons: [{ kind: 'stall' }], decision: { action: 'wake', why: expect.stringMatching(/task-237 is blocked and blocks task-238, task-240/) }, outcome: { ok: true } });
+    expect(t.prompts).toEqual([expect.stringMatching(/^\/minions:orchestrate wake\n\nminions routine: .*task-237 is blocked/)]);
+    expect(t.env.db.eventsOfKindSince(PLAN_WAKE_EVENT, ago(1))).toHaveLength(0); // the plan cap is untouched
+    expect(t.notices()).toEqual([]);
+
+    expect(await t.pass(15)).toMatchObject({ decision: { action: 'none', why: expect.stringMatching(/task-237 is blocked .* woken for it at 2026-10-27T12:00/) } });
+    await t.pass(30);
+    expect(t.prompts).toHaveLength(1);
+    expect(t.notices()).toEqual([expect.objectContaining({ key: 'stall:task-237:2026-10-27', kind: 'blocker', taskId: 'task-237',
+      text: expect.stringMatching(/^Nothing runs: task-237 is blocked and blocks task-238, task-240\. The coordinator was woken/) })]);
+    await t.pass(24 * 60);
+    expect(t.notices().map((n) => n.key)).toEqual(['stall:task-237:2026-10-27', 'stall:task-237:2026-10-28']);
+  });
+
+  it('a stall that ended is forgotten: nothing is sent, and a new one wakes again', async () => {
+    const t = stallEnv();
+    await t.pass(0);
+    t.setStall(null);
+    expect((await t.pass(15)).decision!.why).toBe('nothing needs a model');
+    t.setStall(STALL);
+    expect((await t.pass(30)).decision!.action).toBe('wake');
+    expect(t.notices()).toEqual([]);
+  });
+
+  it('a wake that stays impossible is told to the owner on the second pass, without claiming a wake', async () => {
+    const t = stallEnv();
+    t.setCoordinator(down());
+    await t.pass(0);
+    expect(t.notices()).toEqual([]);
+    await t.pass(15);
+    expect(t.prompts).toEqual([]);
+    expect(t.notices()).toEqual([expect.objectContaining({ text: expect.stringMatching(/could not be woken: the coordinator is not running/) })]);
+  });
+
+  it('is not held back by the plan wake cap', () => {
+    const stall: WakeReason = { kind: 'stall', detail: 'task-237 is blocked' };
+    expect(decideWake(inputs({ reasons: [stall], planWakesToday: 4, lastPlanWakeAt: ago(5) })).action).toBe('wake');
   });
 });
 

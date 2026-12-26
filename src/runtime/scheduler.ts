@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { BacklogAdapter, ScopeFilter, Task, TaskStatus } from '../backlog/types.js';
 import { can, matchesAny } from '../config/capabilities.js';
 import { autoMergeConfigReasons, dependencyDoneStatuses, localIntegrationEnabled } from '../config/delivery.js';
-import { isSmall, notReadyReason, sortByPriority } from '../backlog/ready.js';
+import { dependencyBlock, dependencyStall, isSmall, notReadyReason, sortByPriority, type StallBlocker } from '../backlog/ready.js';
 import { CURRENT_PHASE, HARNESSES, harnessModels, isHarnessId, isProcessHarness, phaseAllows, type HarnessId, type PhaseRules } from '../config/harnesses.js';
 import { launchFor, type Launch } from '../config/launch.js';
 import { suggestModel, type ModelSuggestion } from '../config/models.js';
@@ -160,10 +160,13 @@ export interface WaitingStage extends NextStage {
   /**
    * starts: paused, draining, the owner budget or a daily spend cap; budget: the task reached a per-task spend cap; capacity: active task limit; role-capacity: execution.maxByRole;
    * harness-capacity: the phase cap on process-harness producers (agent-runtimes D9); requires: a stage capability not allowed;
-   * small-task-slot: the last engineer slot is kept for a runnable `small` task (task-97).
+   * small-task-slot: the last engineer slot is kept for a runnable `small` task (task-97);
+   * dependency-blocked: a ready task behind a blocked or cancelled dependency (`blockedOn`).
    */
-  waitingOn: 'starts' | 'budget' | 'capacity' | 'role-capacity' | 'harness-capacity' | 'requires' | 'small-task-slot';
+  waitingOn: 'starts' | 'budget' | 'capacity' | 'role-capacity' | 'harness-capacity' | 'requires' | 'small-task-slot' | 'dependency-blocked';
   why: string;
+  /** With dependency-blocked: the blocked or cancelled task ids. */
+  blockedOn?: string[];
 }
 
 /** A task in a stage status without a lease from which no stage can be claimed (or whose workflow is not configured). */
@@ -173,6 +176,8 @@ export interface NextReport {
   runnable: NextStage[];
   waiting: WaitingStage[];
   stuck: StuckTask[];
+  /** Nothing runs or can start because every ready task waits on these blocked or cancelled tasks; else null. */
+  stall: StallBlocker[] | null;
   /** Why nothing may start (the error a claim would return), or null. */
   startsBlocked: { code: string; message: string; hint?: string } | null;
   capacity: Capacity;
@@ -657,15 +662,20 @@ export class Scheduler {
         if (task.job === null) stuck.push({ taskId: task.id, status: task.status, reason: 'job task with an invalid job spec in its meta block; fix or cancel it' });
         continue;
       }
-      if (task.status === 'ready' && notReadyReason(task, readyCtx) !== null) continue;
+      const notReady = task.status === 'ready' ? notReadyReason(task, readyCtx) : null;
+      const blockedOn = notReady === 'dependency' ? dependencyBlock(task, readyCtx).blockers : [];
+      if (notReady !== null && !blockedOn.length) continue;
+      const waitsOnBlocked = (entry: NextStage) => waiting.push({ ...entry, waitingOn: 'dependency-blocked', blockedOn,
+        why: `dependency-blocked: ${blockedOn.map((id) => `${id} (${byId.get(id)!.status})`).join(', ')}` });
       if (isQaSweep(task)) {
         // A QA sweep has no stage plan: a tester checks the base branch, claimed from ready only.
         if (task.status !== 'ready') { stuck.push({ taskId: task.id, status: task.status, reason: `QA sweep in "${task.status}" without a lease; a sweep is only claimed from ready` }); continue; }
         const def = workerRole(cfg, TESTER_ROLE)!;
         const m = this.stageSuggestion(def, { roleModel: def.model, contract: def.contract, labels: task.labels, deepVariant: def.deepVariant, harness: def.harness, repairAfterFailure: this.attemptFailed(task, TESTER_ROLE, def) });
         if ('stuck' in m) { stuck.push({ taskId: task.id, status: task.status, reason: m.stuck }); continue; }
-        candidates.push(this.nextEntry(task, def, m, { kind: 'qa-sweep', position: null, count: null, workflow: null },
-          `QA sweep of ${cfg.git.baseBranch}: a tester checks the base branch head`));
+        const entry = this.nextEntry(task, def, m, { kind: 'qa-sweep', position: null, count: null, workflow: null },
+          `QA sweep of ${cfg.git.baseBranch}: a tester checks the base branch head`);
+        if (blockedOn.length) waitsOnBlocked(entry); else candidates.push(entry);
         continue;
       }
       let preview: Awaited<ReturnType<Scheduler['previewStage']>>;
@@ -697,6 +707,7 @@ export class Scheduler {
         reset ? `workflow changed: the claim resets the position by evidence at the head${status !== task.status ? ` and moves the task to ${status}` : ''}` : null,
       ].filter(Boolean).join('; ');
       const entry = this.nextEntry(task, def, m, { kind: 'task', position: plan.position, count: plan.stages.length, workflow: plan.workflow }, why);
+      if (blockedOn.length) { waitsOnBlocked(entry); continue; }
       const refused = def.requires.find((cap) => can(cfg, cap, { role: def.name }) !== 'allow');
       if (refused) {
         const effect = can(cfg, refused, { role: def.name });
@@ -764,7 +775,8 @@ export class Scheduler {
           : 'Nothing runnable: no ready task and no task waiting for its next stage.';
     const warnings = defaultMovedGates(cfg, this.phase).map(({ role, harness }) =>
       `harnesses.default moves the gate role ${role} onto ${HARNESSES[harness].label} (harness ${harness}); set roles.${role}.harness to claude on the host to keep it on Claude Code, or to ${harness} to make it explicit`);
-    return { runnable, waiting, stuck, startsBlocked, capacity: cap, caps, message, ...(warnings.length ? { warnings } : {}) };
+    const stall = leases.length || runnable.length || startsBlocked ? null : dependencyStall(tasks, readyCtx);
+    return { runnable, waiting, stuck, stall, startsBlocked, capacity: cap, caps, message, ...(warnings.length ? { warnings } : {}) };
   }
 
   private nextEntry(task: Task, def: RoleDef, m: ModelSuggestion, at: Pick<NextStage, 'kind' | 'position' | 'count' | 'workflow'>, reason: string): NextStage {

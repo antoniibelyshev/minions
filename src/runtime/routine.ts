@@ -3,11 +3,11 @@
 // One deterministic pass, no model call anywhere in it:
 //   1. the routine lock (meta `routine_lock`, {pid, start}: a dead or reused pid is taken over) and the interval
 //      (at most once per half tick unless --force; the watchdog only when the last pass is older than 2 ticks);
-//   2. the wake decision (decideWake, a pure function) and its action: the planning (or weekly review) message to the
-//      general session;
+//   2. the wake decision (decideWake, a pure function) and its action: the planning (or weekly review, or stall)
+//      message to the general session; a stall that outlives its wake is told to the owner (outbox);
 //   3. a `routine` event with the counts, the decision and the reasons (`--last` reads it back).
 // The autopilot dispatcher runs every stage (docs/design/autonomy.md Decision 10); a hold goes to its task session,
-// so only planning is left for the pass. No claude is ever restarted to wake it
+// so only planning and a stalled queue are left for the pass. No claude is ever restarted to wake it
 // (docs/design/one-coordinator-context.md, option 1).
 // Every external effect (clock, process table, files, sessions) is an injected dependency, so tests run it with a
 // fake clock.
@@ -16,7 +16,9 @@ import type { MinionsConfig } from '../config/schema.js';
 import type { RuntimeDb, RoutineLock } from './db.js';
 import { lastOwnerMessageAt } from './coordinator-usage.js';
 import { TRANSCRIPT_META } from './context-reset.js';
-import { localDate, localDayStart, zonedTimeToUtc } from './zoned-time.js';
+import { localDate, localDayStart, localStamp, zonedTimeToUtc } from './zoned-time.js';
+import { enqueue } from './outbox.js';
+import type { StallBlocker } from '../backlog/ready.js';
 import { blockedSummary, type GoalsState, type GoalsView } from './goals.js';
 import { outcomeAggregate, type OutcomeAggregate, type RegressionLinks } from './outcomes.js';
 
@@ -44,6 +46,10 @@ export const PLAN_PROMPT = '/minions:orchestrate plan';
  */
 export const REVIEW_WAKE_EVENT = 'routine-review-wake';
 export const REVIEW_PROMPT = '/minions:orchestrate review';
+/** The stall message to the general session: the wake step, then the reason (which names the blocking tasks). */
+export const STALL_PROMPT = '/minions:orchestrate wake';
+/** The stall the last pass saw: {key, wokenAt}. Empty: none. */
+const STALL_META = 'routine_stall';
 /** A review needs this many landed tasks since the last one. */
 export const REVIEW_MIN_LANDED = 3;
 
@@ -87,9 +93,9 @@ export const ROUTINE_TRIGGERS: readonly RoutineTrigger[] = ['clock', 'watchdog',
 
 /**
  * Why the general session gets a message: the queue is empty and a goal is open (Decision 16; planReason), or the
- * weekly review is due (Decision 29; reviewReason).
+ * weekly review is due (Decision 29; reviewReason), or every ready task waits on a blocked one (stallCheck).
  */
-export type WakeReason = { kind: 'plan' | 'review'; detail: string };
+export type WakeReason = { kind: 'plan' | 'review' | 'stall'; detail: string };
 
 /** How the coordinator stands, as the pass reads it. */
 export interface CoordinatorView {
@@ -116,11 +122,13 @@ export interface WakeInputs {
   /** Plan wakes today and the last one (a `plan` reason's own cap and gap). */
   planWakesToday?: number;
   lastPlanWakeAt?: string | null;
+  /** A stall the coordinator was already woken for (or unreadable stall facts): why there is no reason, not "nothing". */
+  stallNote?: string | null;
 }
 
 export type WakeDecision =
   | { action: 'none'; why: string }
-  /** The planning or review message goes to the general session (never a restart). */
+  /** The planning, review or stall message goes to the general session (never a restart). */
   | { action: 'wake'; why: string };
 
 const minutesSince = (now: Date, at: string | null) => (at ? (now.getTime() - Date.parse(at)) / 60_000 : Infinity);
@@ -128,7 +136,7 @@ const minutesSince = (now: Date, at: string | null) => (at ? (now.getTime() - Da
 /**
  * The wake decision (decision 3), pure: the plan or review reason goes to the general session when the coordinator runs and is
  * idle, with no active lease, no drain, starts open, no owner message for 30 minutes, within the budget and the plan
- * cap and gap. A coordinator that is not running is never started or restarted here.
+ * cap and gap (a stall has neither: it wakes once). A coordinator that is not running is never started or restarted here.
  */
 export function decideWake(i: WakeInputs): WakeDecision {
   const none = (why: string): WakeDecision => ({ action: 'none', why });
@@ -136,9 +144,9 @@ export function decideWake(i: WakeInputs): WakeDecision {
   const c = i.coordinator;
   if (!c.running) return none('the coordinator is not running: the routine never starts it');
   const reasons = i.reasons;
-  if (!reasons.length) return none('nothing needs a model');
+  if (!reasons.length) return none(i.stallNote ?? 'nothing needs a model');
   if (i.budgetExhausted) return none('the budget is used up: no plan wake');
-  const planBlock = planCapBlock(i);
+  const planBlock = reasons.every((r) => r.kind === 'stall') ? null : planCapBlock(i);
   if (planBlock) return none(planBlock);
   if (i.startsPaused) return none('starts are paused');
   if (i.activeLeases.length) return none(`${i.activeLeases.length} active worker lease(s) (${i.activeLeases.join(', ')}): the coordinator is busy`);
@@ -281,7 +289,9 @@ export interface RoutinePassDeps {
   planFacts?: () => Promise<PlanFacts>;
   /** The weekly review (Decision 29). Default: never reviews. */
   reviewFacts?: () => Promise<ReviewFacts>;
-  /** Hands PLAN_PROMPT or REVIEW_PROMPT to the general session. */
+  /** The blocked tasks every ready task waits on while nothing runs (Scheduler.next `stall`). Default: never a stall. */
+  stallFacts?: () => Promise<StallBlocker[] | null>;
+  /** Hands PLAN_PROMPT, REVIEW_PROMPT or the stall message to the general session. */
   planSession?: (prompt: string) => Promise<string>;
 }
 
@@ -351,29 +361,33 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     report.coordinator = coordinatorLine(c);
     const since = c.running ? coordinatorIdleSince(deps.db, c, deps.mtime) : null;
     const reasons: WakeReason[] = [];
-    report.review = await reviewCheck(deps, settings, c, reasons);
-    // One message per pass: a due review goes first, and it ends with the plan step.
-    const review = reasons.length > 0;
-    report.plan = review ? 'the review is due (it ends with the plan step)' : await planCheck(deps, settings, c, reasons);
+    // One message per pass: a new stall goes first, then a due review, which ends with the plan step.
+    const stall = await stallCheck(deps, settings, reasons);
+    const stalled = reasons.length > 0;
+    report.review = stalled ? 'the queue is stalled' : await reviewCheck(deps, settings, c, reasons);
+    const review = !stalled && reasons.length > 0;
+    report.plan = stalled ? 'the queue is stalled' : review ? 'the review is due (it ends with the plan step)' : await planCheck(deps, settings, c, reasons);
     const day = localDayStart(deps.now(), settings.timezone);
     const decision = decideWake({
       now: deps.now(), settings, coordinator: c, activeLeases: await deps.activeLeases(), drain: drainOrUpgrade(deps), startsPaused: deps.db.paused().starts,
       budgetExhausted: deps.budgetExhausted(), reasons, idleSince: since, lastOwnerMessageAt: lastOwnerMessageAt(deps.db),
       planWakesToday: deps.db.eventsOfKindSince(PLAN_WAKE_EVENT, day).length, lastPlanWakeAt: deps.db.lastEventOfKind(PLAN_WAKE_EVENT)?.at ?? null,
+      stallNote: stall.note,
     });
     report.reasons = reasons;
     report.decision = decision;
     if (decision.action === 'wake') {
       try {
         if (!deps.planSession) throw new Error('no session to plan in');
-        const detail = await deps.planSession(review ? REVIEW_PROMPT : PLAN_PROMPT);
+        const detail = await deps.planSession(stalled ? `${STALL_PROMPT}\n\nminions routine: ${reasons[0]!.detail}` : review ? REVIEW_PROMPT : PLAN_PROMPT);
         report.outcome = { ok: true, detail };
         const at = deps.now().toISOString();
         deps.db.addEvent(WAKE_EVENT, null, { reasons: reasons.map((r) => r.kind), detail }, at);
-        deps.db.addEvent(PLAN_WAKE_EVENT, null, { via: 'session', detail }, at);
+        if (!stalled) deps.db.addEvent(PLAN_WAKE_EVENT, null, { via: 'session', detail }, at);
         if (review) deps.db.addEvent(REVIEW_WAKE_EVENT, null, { via: 'session', detail }, at);
       } catch (e) { report.outcome = { ok: false, detail: msg(e) }; }
     }
+    if (stall.blockers) settleStall(deps, settings, stall, stalled && report.outcome?.ok === true, report.outcome?.detail ?? decision.why);
     report.why = decision.why;
     report.durationMs = deps.now().getTime() - now.getTime();
     report.nextAt = settings.enabled ? plusMinutes(at, settings.tickMinutes) : null;
@@ -384,6 +398,52 @@ export async function runRoutinePass(deps: RoutinePassDeps, opts: { trigger: Rou
     return report;
   } finally {
     try { deps.db.releaseRoutineLock(lock); } catch { /* a dead holder is taken over next time */ }
+  }
+}
+
+interface StallCheck {
+  blockers: StallBlocker[] | null;
+  /** The blocking task ids: the same stall as long as they do not change. */
+  key: string;
+  /** The previous pass saw the same stall. */
+  seen: boolean;
+  wokenAt: string | null;
+  note: string | null;
+}
+
+const taskIds = (ids: string[]) => `${ids.slice(0, 5).join(', ')}${ids.length > 5 ? ` and ${ids.length - 5} more` : ''}`;
+
+/** Adds the stall reason unless the coordinator was already woken for this stall. Never throws. */
+async function stallCheck(deps: Pick<RoutinePassDeps, 'stallFacts' | 'db'>, s: RoutineSettings, reasons: WakeReason[]): Promise<StallCheck> {
+  const none = { blockers: null, key: '', seen: false, wokenAt: null, note: null };
+  if (!s.enabled || !deps.stallFacts) return none;
+  let blockers: StallBlocker[] | null;
+  try { blockers = await deps.stallFacts(); } catch (e) { return { ...none, note: `stall facts unreadable: ${msg(e)}` }; }
+  if (!blockers) { deps.db.setMeta(STALL_META, ''); return none; }
+  const key = blockers.map((b) => b.taskId).join(',');
+  const last = JSON.parse(deps.db.getMeta(STALL_META) || 'null') as { key: string; wokenAt: string | null } | null;
+  const seen = last?.key === key;
+  const wokenAt = seen ? last.wokenAt : null;
+  const detail = `nothing runs: every ready task waits on a blocked dependency (${blockers.map((b) => `${b.taskId} is ${b.status} and blocks ${taskIds(b.blocks)}`).join('; ')})`;
+  if (!wokenAt) reasons.push({ kind: 'stall', detail: `${detail}: release the blocking task or ask the owner again` });
+  return { blockers, key, seen, wokenAt, note: wokenAt ? `${detail}; the coordinator was woken for it at ${wokenAt}` : null };
+}
+
+/**
+ * Remembers the stall and whether this pass woke the coordinator for it. A stall that a wake did not end by the next
+ * pass, or for which no wake was possible in two passes, is told to the owner once per blocking task and local day.
+ */
+function settleStall(deps: Pick<RoutinePassDeps, 'db' | 'now'>, s: RoutineSettings, stall: StallCheck, woke: boolean, refusal: string): void {
+  const now = deps.now();
+  deps.db.setMeta(STALL_META, JSON.stringify({ key: stall.key, wokenAt: stall.wokenAt ?? (woke ? now.toISOString() : null) }));
+  if (!stall.seen || woke && !stall.wokenAt) return;
+  const coordinator = stall.wokenAt ? `The coordinator was woken for it at ${localStamp(new Date(stall.wokenAt), s.timezone)}, but it still stands.`
+    : `The coordinator could not be woken: ${refusal}.`;
+  for (const b of stall.blockers ?? []) {
+    try {
+      enqueue(deps.db, { key: `stall:${b.taskId}:${localStamp(now, s.timezone).slice(0, 10)}`, kind: 'blocker', taskId: b.taskId,
+        text: `Nothing runs: ${b.taskId} is ${b.status} and blocks ${taskIds(b.blocks)}. ${coordinator}` }, () => now);
+    } catch (e) { deps.db.addEvent('routine-notice-error', b.taskId, { error: msg(e) }, now.toISOString()); }
   }
 }
 

@@ -412,6 +412,26 @@ describe('dispatcher: the verify step and periodic verification (docs/design/aut
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it('at the daily cap: a gate stage behind a blocked dependency is not verified', async () => {
+    vi.stubEnv('MINIONS_AUTH_METHOD', 'api-key');
+    try {
+      const v = verifier();
+      const { env, disp } = setup(approve, (c) => { unit(c); c.workflows = { ...c.workflows, review: ['reviewer'] }; c.budgets = { dailyUsd: 5, taskUsd: null }; }, () => exit({ tokens: 3_000_000 }), { verify: v.verify });
+      env.backlog.add({ id: 'task-1' });
+      await drive(disp); // reaches the cap
+      v.runs.length = 0;
+      env.backlog.add({ id: 'task-2', status: 'blocked' });
+      env.backlog.add({ id: 'task-3', workflow: 'review', branch: env.db.leases({ taskId: 'task-1', all: true })[0]!.branch, dependencies: ['task-2'] });
+      const pass = async () => { const r = await disp.pass(); await disp.settled(); return r; };
+      expect((await pass()).blocked).toMatch(/^Daily spend cap reached/);
+      expect(v.runs).toEqual([]);
+      // The same stage is verified once only the cap holds it.
+      await env.backlog.closeTask('task-2', 'done');
+      await pass();
+      expect(v.runs.map((r) => r.key)).toEqual(['task-3']);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('red: back to the engineer as a counted repair with the failing command and output tail in its brief', async () => {
     let n = 0;
     const v = verifier(() => (++n === 1 ? { state: 'red', command: 'npm run test:unit', detail: '`npm run test:unit` failed twice\nexpected 2 to be 3' } : { state: 'passed' }));

@@ -410,8 +410,8 @@ export class Dispatcher {
     const exclusiveJob = next.startsBlocked?.code === 'EXCLUSIVE_JOB';
     if (next.startsBlocked) {
       // Verification spends no tokens: a stage held only by the daily cap is still verified (not while paused or draining,
-      // nor while an exclusive job waits for or uses the machine).
-      if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting, holds, busy);
+      // nor while an exclusive job waits for or uses the machine). A stage behind a blocked dependency is not held by the cap.
+      if (next.caps.day.exhausted && !exclusiveJob && !this.d.db.paused().starts) report.verifying = await this.verifyCapped(cfg, sched, next.waiting.filter((w) => w.waitingOn !== 'dependency-blocked'), holds, busy);
       report.blocked = next.startsBlocked.message;
       return { report, tasks, cfg, sched };
     }

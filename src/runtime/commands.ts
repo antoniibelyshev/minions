@@ -233,6 +233,7 @@ async function routineDeps(): Promise<Parameters<typeof runRoutinePass>[0]> {
     activeLeases: async () => leases(),
     budgetExhausted: () => { try { return (currentBudget({ db: d, config: cfg })?.exhausted ?? false) || spendCaps({ db: d, config: cfg }).day.exhausted; } catch { return false; } },
     upgradeInProgress: () => upgradeInProgress(d),
+    stallFacts: async () => (await (await scheduler()).next()).stall,
     planFacts: async () => planFacts(d, cfg, paths, await getBacklog()),
     reviewFacts: async () => ({
       ...reviewStatus(d, routineSettings(cfg), readGoalsState(paths.state).review, new Date()),

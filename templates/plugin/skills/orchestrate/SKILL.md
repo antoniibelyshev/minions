@@ -9,14 +9,14 @@ The autopilot dispatcher claims, runs and records every stage. What is left for 
 
 ## 0. Woken by the routine (`/minions:orchestrate wake`)
 
-The runtime started this fresh session because its routine pass found work only a model can do (`routine.enabled`). Read why: `minions sync --routine --last --json` (`last.reasons`: `dispatch-decision` for a held task, `plan` when the queue is empty and a goal is open). Handle exactly those (step 2 for the holds, step 4 for `plan`), then stop. Do not greet the owner or send a status message for the wake itself; report only what the reporting rule asks for. The handoff of the previous session is there when you need it (`minions coordinator handoff --read --json`). Never restart the coordinator from a wake session unless a context reset is due.
+The runtime started this fresh session because its routine pass found work only a model can do (`routine.enabled`). Read why: `minions sync --routine --last --json` (`last.reasons`: `dispatch-decision` for a held task, `stall` when every ready task waits on a blocked or cancelled one (the message itself names it), `plan` when the queue is empty and a goal is open). Handle exactly those (step 2 for the holds, step 4 for `plan`), then stop. For a `stall`: release the blocking task when the owner already released it or its cause is gone, else ask the owner again; replan the dependents of a cancelled one. Do not greet the owner or send a status message for the wake itself; report only what the reporting rule asks for. The handoff of the previous session is there when you need it (`minions coordinator handoff --read --json`). Never restart the coordinator from a wake session unless a context reset is due.
 
 ## 1. Check state
 
 {{outboxCheck}}
 
 1. `minions status --json`. Paused, draining (an upgrade winds workers down) or the budget used up (`spend.budget.exhausted`): the dispatcher starts nothing new; report it once, handle only holds that cannot wait, and stop.
-2. `minions work autopilot status --json`: the dispatcher process (`live`; `stale` or `none` after a minute: tell the owner), its running workers and the holds. `minions work next --json` shows what can start (`runnable`, in dispatch order, limits {{roleLimits}} applied), what waits (`waiting`, with `waitingOn`: `starts`, `capacity`, `role-capacity`, `harness-capacity`, `requires`, `small-task-slot`: the last engineer slot is kept for a ready `small` task) and `stuck` (a stage status without a lease that no stage can be claimed from: `/minions:recover`).
+2. `minions work autopilot status --json`: the dispatcher process (`live`; `stale` or `none` after a minute: tell the owner), its running workers and the holds. `minions work next --json` shows what can start (`runnable`, in dispatch order, limits {{roleLimits}} applied), what waits (`waiting`, with `waitingOn`: `starts`, `capacity`, `role-capacity`, `harness-capacity`, `requires`, `small-task-slot`: the last engineer slot is kept for a ready `small` task; `dependency-blocked`: it waits on the blocked or cancelled task in `blockedOn`) and `stuck` (a stage status without a lease that no stage can be claimed from: `/minions:recover`).
 
 If nothing is held or stuck, stop with a terminal end-of-turn note at most (not a channel message; report only what the reporting rule asks for). Do not loop or wait for workers.
 
