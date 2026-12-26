@@ -45,7 +45,7 @@ function world(kind: InstalledCli['kind'], o: { requests?: Req[]; resolved?: str
     applyError: '', checkouts: [] as string[], backups: [] as { only?: string[] }[], fail: (_cmd: string) => false, sendFails: false, bot: true, dirty: '',
   };
   const deps: UpdateDeps = {
-    exportAgents: async () => true,
+    agentsMissing: async () => null,
     handle: async (p) => async (args, input) => {
       const verb = args.slice(1, 4).join(' ');
       if (verb === 'status --json') return ok(w.status(p));

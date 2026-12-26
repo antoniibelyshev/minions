@@ -16,8 +16,8 @@ const { hostRuntimePaths, projectPaths, registryPath } = await import('../../src
 const { projectJsonBytes, runInit, writeGenerated } = await import('../../src/host/install.js');
 const { loadProjectJson } = await import('../../src/host/project.js');
 const { realOps } = await import('../../src/host/publisher.js');
-const { HostRuntime, hostRuntimeEnv, prepareHostRuntime } = await import('../../src/host/runtime.js');
-const { addRepoWorktree, exportRepo, ownerRepoProblem } = await import('../../src/host/transfer.js');
+const { hostRuntimeEnv, prepareHostRuntime } = await import('../../src/host/runtime.js');
+const { addRepoWorktree, ownerRepoProblem } = await import('../../src/host/transfer.js');
 const { buildProgram } = await import('../../src/program.js');
 const { runDoctor } = await import('../../src/host/doctor.js');
 const { realAutostartDeps } = await import('../../src/host/autostart.js');
@@ -224,7 +224,4 @@ it('publishes from minions/main and moves the owner\'s main with moveMain(); the
   expect(git(origin, 'rev-parse', 'main')).toBe(landed);
   expect(git(s.repo, 'rev-parse', 'main')).toBe(landed);
   expect(readFileSync(join(s.repo, 'README.md'), 'utf8')).toBe('mine\n');
-
-  await expect(exportRepo(s.project, { target: new HostRuntime(s.project).transferTarget() })).rejects.toMatchObject({ code: 'PRECONDITION' });
-  expect(git(s.repo, 'rev-parse', 'minions/main')).toBe(landed);
 });

@@ -1117,6 +1117,9 @@ change becomes its own task.
 
 **27. Remove the bundle export.** Depends: 21, 23, 25. Size: src 135, tests 110.
 - `exportRepo` and `exportWorkspace` are gone, with no caller left; `export --state` works.
+- Built: `minions workspace export` and the `minions/task-<id>` refs went with them. The last caller was `/update` of a
+  linked checkout whose project has the old layout: it now builds without the agents' work, and its report says so with
+  `LAST_CLONE_COMMIT`.
 
 **28. Remove the bot step from setup and doctor.** Depends: 19, 20. Size: src 145, tests 170.
 - `setup` asks for no token and `doctor` checks the server's bot, group and topic instead.
