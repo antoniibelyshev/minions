@@ -23,7 +23,7 @@ import { scrub } from '../runtime/observation.js';
 import { loadProjectJson } from './project.js';
 import { markIn, realOps, runtimeHandle, type ProjectPass, type PublisherProject, type RuntimeHandle } from './publisher.js';
 import { HostRuntime, runtimeOf, type RunState } from './runtime.js';
-import { collectStatusAll, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
+import { collectStatusAll, STATUS_ALL_RETRY_TIMEOUT_MS, STATUS_ALL_TIMEOUT_MS, type StatusAllReport, type StatusAllRow } from './status-all.js';
 import { readRuntime } from './tick-reads.js';
 import { parseEnvelope } from './transfer.js';
 
@@ -60,7 +60,7 @@ export function fleetProject(row: StatusAllRow): FleetProject {
 }
 
 export function fleetPass(deps: Partial<FleetDeps> = {}, shared: FleetCollection = {}): ProjectPass {
-  const d: FleetDeps = { collect: () => collectStatusAll(), running: async (p) => (await projectState(p)).state === 'running', now: () => new Date(), ...deps };
+  const d: FleetDeps = { collect: () => collectStatusAll(undefined, { retryTimeoutMs: STATUS_ALL_RETRY_TIMEOUT_MS }), running: async (p) => (await projectState(p)).state === 'running', now: () => new Date(), ...deps };
   let last: FleetSnapshot | null = null;
   const fresh = (s: FleetSnapshot | null): s is FleetSnapshot => {
     const age = s ? d.now().getTime() - Date.parse(s.writtenAt) : -1;

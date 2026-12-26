@@ -69,6 +69,27 @@ describe('fleet watch breaches', () => {
     expect(fleetBreaches([await row(null, 'stopped')])).toEqual([]);
   });
 
+  it('status-error: a late project whose session runs is asked once more, with the longer limit; slow is no breach, no answer twice is one', async () => {
+    const collect = async (answers: (RunResult | 'never')[], state: State = 'running') => {
+      const limits: number[] = [];
+      const { projects } = await collectStatusAll({
+        projects: async () => [{ projectId: 'p1', name: 'chess-bot', repoPath: '/repo', runtime: 'host' }],
+        status: (_p, ms) => { const a = answers[limits.push(ms) - 1]!; return a === 'never' ? new Promise(() => {}) : Promise.resolve(a); },
+        runState: async () => (state === 'unknown' ? { state, reason: 'no tmux' } : { state }),
+      }, { timeoutMs: 10, retryTimeoutMs: 20 });
+      return { limits, row: projects[0]!, causes: fleetBreaches(projects).map((b) => b.cause) };
+    };
+    const killed: RunResult = { code: 124, stdout: '', stderr: '', timedOut: true };
+    for (const first of ['never', killed] as const) {
+      const slow = await collect([first, answer(healthy)]);
+      expect(slow).toMatchObject({ limits: [10, 20], causes: [], row: { reachable: true, running: true } });
+      expect(slow.row.error).toBeUndefined();
+    }
+    expect(await collect(['never', 'never'])).toMatchObject({ limits: [10, 20], causes: ['status-error'], row: { reachable: false, error: expect.stringMatching(/timed out/) } });
+    expect(await collect([{ code: 3, stdout: '', stderr: 'broken' }])).toMatchObject({ limits: [10], causes: ['status-error'] });
+    for (const state of ['stopped', 'unknown'] as const) expect(await collect(['never'], state)).toMatchObject({ limits: [10], causes: [], row: { reachable: false } });
+  });
+
   it('a healthy project and a runtime without the new fields have none', async () => {
     expect(await breaches({})).toEqual([]);
     const old = await row(answer({ integration: STALE }));
