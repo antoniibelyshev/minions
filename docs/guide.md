@@ -547,7 +547,7 @@ Each change is classified by when it takes effect (`minions settings --list --js
 | Impact | Example |
 | - | - |
 | immediate (`live`) | Lowering concurrency stops new starts; running work continues. Pause/resume, repair cycles, context resets |
-| restart-required (`prompt`, `launch`) | Changing the default model or the per-attempt turn limit: workers run the `model` and `maxTurns` of their definitions, which the coordinator session loads at start (a brief's `model` / `maxTurns` fields already show the new value at the next claim, but they are informational). Updated prompts or tool permissions, coordinator launch settings, Telegram changes (`minions channel set`, `minions auth telegram`). The git identity of agent commits: `minions settings restart` also reruns the workspace setup |
+| restart-required (`prompt`, `launch`) | Changing the default model or the per-attempt turn limit: workers run the `model` and `maxTurns` of their definitions, which the coordinator session loads at start (a brief's `model` / `maxTurns` fields already show the new value at the next claim, but they are informational). Updated prompts or tool permissions, coordinator launch settings, Telegram changes (`minions settings set communication.channel`, `minions auth telegram`). The git identity of agent commits: `minions settings restart` also reruns the workspace setup |
 | migration (`fixed`) | Switching backlog backend, switching private and shared visibility |
 
 Tightening permissions suspends the affected external actions immediately. A worker still running on an older config revision is blocked from sensitive external operations. The coordinator changes configuration itself with `minions control set <key> <json> --reason <text>` (validated, journaled, undoable with `minions control undo`; a change to a host-owned key also notifies you), and adds worker roles the same way (see [Custom roles](#custom-roles)). For a newer minions it records an upgrade request (`minions settings requests add upgrade --reason <text>` in the runtime) that the host service applies (see [Update from Telegram](#update-from-telegram)), or you with `minions upgrade` on the host. Only tokens and other secrets stay with you (`minions auth ...`).
@@ -629,10 +629,10 @@ Photos and documents you send are saved in `telegram-inbox/` in the runtime stat
 
 ```sh
 minions status                            # configured vs effective channel, and why
-minions channel set auto|terminal|telegram [--dry-run] [--yes]
+minions settings set communication.channel auto|terminal|telegram
 ```
 
-`channel set` edits the project configuration the install uses (shared `.minions/config.json` or the private config), bumps `configRevision`, validates the result, and never overwrites a file that fails to parse. It doesn't commit: for a shared install, commit `.minions/config.json` yourself. The change is restart-required (`minions down && minions start`). `minions status` also shows the configured and the effective channel.
+It is written like every other setting: validated first, to the host-only `config.local.json`, or with `--shared` (shared installs) to `.minions/config.json`, which you commit yourself. The change is restart-required: `settings set` offers the coordinator restart, or run `minions down && minions start`. `minions status` also shows the configured and the effective channel.
 
 Turning Telegram on:
 
@@ -646,8 +646,8 @@ Turning Telegram on:
 telegram-hub is a separate local service that owns one bot and gives each project its own topic in your chat with it. Set it up once (`telegram-hub setup`, then `telegram-hub service install`). Then, in each project:
 
 ```sh
-minions auth telegram --hub        # registers this repository with the hub and stores its key
-minions channel set auto           # only if the command says the channel is "terminal"
+minions auth telegram --hub                          # registers this repository with the hub and stores its key
+minions settings set communication.channel auto      # only if the command says the channel is "terminal"
 minions down && minions start
 ```
 

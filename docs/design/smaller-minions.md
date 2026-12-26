@@ -483,11 +483,12 @@ Items of [Inventory round 2](#inventory-round-2-2026-12). "Lines" is the differe
 |---|---|---|---|
 | R3 | Deleted the unreachable non-host branches of `minions setup`: the bot question, the non-host dry-run branch and `PAIRING_STEPS`, with the helpers and the `pairing` result field only they used (task-324.1). Command 1: 47,192 before, 47,116 after (180 files) | host/setup.ts | -76 |
 | R4 | Deleted the exports without a caller in src (startBotCheck, backlogCliCheck, relayStripped, printChannelServer, SERVICE_NAME, TELEGRAM_TOKEN_CONTAINER_PATH, imageTag), what only they used, and the tests that only covered them (task-324.2). Command 1: 47,192 before, 47,132 after, against the same base as R3 | core/control-chars.ts, core/paths.ts, host/bot-guard.ts, host/doctor.ts, runtime/coordinator.ts | -60 |
-| R9 | Deleted `minions mode set`, the whole top-level `mode` command, with `MODE_KEYS`, which only it used (task-324.4). `init --mode` and the mode defaults stay; the keys are changed one by one with `settings set` (`sensitivePaths` and `coordinator.sessions` in the project config). Command 1: 47,285 before, 47,194 after (180 files). Command 3: 28 before, **27** after, `help` included (10 advanced) | host/mode-cli.ts, config/modes.ts, host/commands.ts, surface.ts | -91 |
+| R8 | Deleted `minions channel set`, the twin of `settings set communication.channel` (owner vote 2026-12-26); `auth telegram` writes `auto` through `applySetting`, and host/channel-cli.ts keeps what other modules import (task-324.3). Command 1: 47,285 before, 47,152 after (181 files). Command 3: 28 before, **27** after (`help` included; 10 advanced) | host/channel-cli.ts, host/commands.ts, host/settings-cli.ts, surface.ts | -133 |
+| R9 | Deleted `minions mode set`, the whole top-level `mode` command, with `MODE_KEYS`, which only it used (task-324.4). `init --mode` and the mode defaults stay; the keys are changed one by one with `settings set` (`sensitivePaths` and `coordinator.sessions` in the project config). Command 1: 47,152 before, 47,061 after (180 files), on top of R8. Command 3: 27 before, **26** after (`help` included; 9 advanced) | host/mode-cli.ts, config/modes.ts, host/commands.ts, surface.ts | -91 |
 
 ## Inventory round 2 (2026-12)
 
-Status: **R3, R4 and R9 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
+Status: **R3, R4, R8 and R9 removed** (see [Removals (round 2)](#removals-round-2)), the other rows are inventory only (task-324).
 Measured on `main` at `bef76356` (2026-12-26) with commands 1, 3 and 6 above, after `npm ci` (it also builds).
 
 | Measure | Command | Now | Limit for 2027-04-01 | Gap |
