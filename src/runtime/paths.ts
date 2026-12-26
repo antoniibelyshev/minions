@@ -76,6 +76,11 @@ export function runtimePaths(env: NodeJS.ProcessEnv = process.env) {
     scratch: join(tmp, 'leases'),
     /** The minions-owned TMPDIR root the start-time stale sweep may clean: only the default, never an overridden (possibly shared) MINIONS_SCRATCH_DIR. */
     tmpRoot: env.MINIONS_SCRATCH_DIR ? undefined : tmp,
+    /**
+     * Per-task artifacts dirs `<artifacts>/<taskId>` (./artifacts.ts), next to the scratch root: <state>/cache/artifacts on
+     * the host, open to workers and never swept with the scratch. Like tmpRoot, not beside an overridden MINIONS_SCRATCH_DIR.
+     */
+    artifacts: env.MINIONS_SCRATCH_DIR ? undefined : join(dirname(tmp), 'artifacts'),
     /** Flag file present while a drain is requested (`minions pause --drain`); the worker drain hook tests only for it. */
     drainFlag: join(state, 'run', 'drain'),
     /** Host runtime: MINIONS_LOG_DIR (<project>/host/logs) keeps the unsandboxed hooks' log out of agent-writable dirs. */

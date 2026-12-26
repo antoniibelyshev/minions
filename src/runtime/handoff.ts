@@ -6,6 +6,7 @@ import type { MinionsConfig } from '../config/schema.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, writeJson } from '../core/fsutil.js';
 import { maskJsonText } from '../core/redact.js';
+import { ensureArtifactsDir } from './artifacts.js';
 import type { Lease, LeaseRole, RuntimeDb } from './db.js';
 import type { RecordResponse, Scheduler, TaskBrief, UsageFlag } from './scheduler.js';
 
@@ -39,6 +40,8 @@ export interface HandoffPaths {
    * the entry's tree; 10 s budget), except `leases/`. Omitted: no root sweep.
    */
   tmpRoot?: string | undefined;
+  /** Parent of the per-task artifacts dirs (./artifacts.ts). They outlive the lease: nothing here removes them. Omitted: none. */
+  artifacts?: string | undefined;
 }
 
 const LEASE_ID = /^lease-[A-Za-z0-9_-]+$/;
@@ -243,11 +246,12 @@ export async function saveBrief(p: HandoffPaths, brief: TaskBrief): Promise<stri
   return path;
 }
 
-/** Claims a task, creates its scratch dir and stores its brief; releases the lease again if the brief cannot be stored. */
+/** Claims a task, creates its scratch and artifacts dirs and stores its brief; releases the lease again if the brief cannot be stored. */
 export async function claimWithBrief(sched: Scheduler, p: HandoffPaths, taskId: string, role: LeaseRole | undefined, opts: { holder?: string } = {}): Promise<TaskBrief> {
   const claimed = await sched.claim(taskId, role, opts);
   const scratchDir = await ensureScratchDir(p, claimed.leaseId);
-  const brief: TaskBrief = scratchDir ? { ...claimed, scratchDir } : claimed;
+  const artifactsDir = await ensureArtifactsDir(p, claimed.task.id);
+  const brief: TaskBrief = { ...claimed, ...(scratchDir ? { scratchDir } : {}), ...(artifactsDir ? { artifactsDir } : {}) };
   try {
     await saveBrief(p, brief);
   } catch (e) {

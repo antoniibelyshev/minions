@@ -62,6 +62,7 @@ describe('footprint', () => {
     put(join(retired, 'repo/.env'), 3);
     put(join(cache, 'npm/x'), 4);
     put(join(cache, 'tmp/leases/y'), 5);
+    put(join(cache, 'artifacts/task-1/fix.patch'), 5);
     put(join(projects, GONE, 'host/state/minions.db'), 6);
     put(join(projects, 'not-a-project', 'z'));
 
