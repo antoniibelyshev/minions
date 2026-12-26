@@ -33,7 +33,7 @@ const { hookLog } = await import('../../src/runtime/hooks.js');
 const { copyRegularFileNoFollow, ensureRealDir } = await import('../../src/core/fsutil.js');
 const Cred = await import('../../src/host/credentials.js');
 const { ClaudeAuthSchema } = await import('../../src/host/auth.js');
-const { defaults, shq, ownerCheckout, ownerWritable } = await import('../helpers.js');
+const { defaults, shq, ownerCheckout, ownerWritable, writeProjectFacts } = await import('../helpers.js');
 const { makeRepo, withHome } = await import('./fixtures.js');
 
 let env: ReturnType<typeof withHome>;
@@ -63,7 +63,9 @@ describe('host runtime claude launch (H1, M8)', () => {
     const dir = env.root;
     mkdirSync(join(dir, 'plugin'), { recursive: true });
     writeFileSync(join(dir, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
-    return { MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
+    const configJson = join(dir, 'runtime', 'config.json');
+    writeProjectFacts(configJson);
+    return { MINIONS_CONFIG: configJson, MINIONS_PLUGIN_DIR: join(dir, 'plugin'), MINIONS_STATE_DIR: join(dir, 'state'), MINIONS_WORKSPACE: join(dir, 'ws'), MINIONS_SECRETS_DIR: join(dir, 'secrets') };
   }
 
   it('host: no user/project/local settings, no MCP servers, workspace+state as working dirs, permission mode as configured', async () => {

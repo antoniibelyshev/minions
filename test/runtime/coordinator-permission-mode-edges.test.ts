@@ -13,7 +13,7 @@ import {
   claudePermissionModes, coordinatorWrapper, decidePermissionMode, parsePermissionModes, runCoordinator,
 } from '../../src/runtime/coordinator.js';
 import { runtimePaths } from '../../src/runtime/paths.js';
-import { defaults } from '../helpers.js';
+import { defaults, writeProjectFacts } from '../helpers.js';
 
 // Terminal-mode launches always note that sessions need Telegram; these tests check only the permission-mode logs.
 const SINGLE_COORDINATOR_LOG = /coordinator sessions need Telegram/;
@@ -105,6 +105,8 @@ function pluginPaths() {
   const root = mkTmp('minions-perm-edge-');
   mkdirSync(join(root, 'plugin'), { recursive: true });
   writeFileSync(join(root, 'plugin', 'coordinator.md'), 'coordinator prompt\n');
+  process.env.MINIONS_CONFIG = join(root, 'config.json'); // the sandbox rules read project.json beside it
+  writeProjectFacts(process.env.MINIONS_CONFIG);
   return runtimePaths({ MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets') });
 }
 const fakeSpawn = (calls: string[][]) => ((_c: string, args: string[]) => {
@@ -149,6 +151,7 @@ describe('minions coordinator --print-command with a broken claude --help (stub 
     writeFileSync(join(bin, 'claude'), `#!/bin/sh\n${claudeBody}\n`);
     chmodSync(join(bin, 'claude'), 0o755);
     writeFileSync(join(root, 'config.json'), JSON.stringify(cfg));
+    writeProjectFacts(join(root, 'config.json'));
     Object.assign(process.env, {
       MINIONS_PLUGIN_DIR: join(root, 'plugin'), MINIONS_STATE_DIR: join(root, 'state'), MINIONS_WORKSPACE: join(root, 'ws'), MINIONS_SECRETS_DIR: join(root, 'secrets'),
       MINIONS_CONFIG: join(root, 'config.json'), MINIONS_RUNTIME: runtime, PATH: `${bin}${delimiter}${process.env.PATH}`, MARK: join(root, 'called'),

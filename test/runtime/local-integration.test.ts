@@ -112,7 +112,7 @@ describe('repair hand-back', () => {
     expect(integ!.findings.join('\n')).toMatch(/integration conflict: .*shared\.txt/);
     expect(integ!.findings.join('\n')).toContain(B);
     expect(integ!.findings.join('\n')).toContain(head);
-    expect(integ!.nextAction).toMatch(/Merge main into the branch, fix the conflicts/);
+    expect(integ!.nextAction).toContain(`Merge main (\`git merge ${B}\`) into the branch, fix the conflicts`);
 
     // The whole loop (from local-integration-qa): the engineer merges main, the new head is re-approved, queued and lands.
     gitSync(eng.worktree, 'merge', '-q', '-X', 'ours', '-m', 'merge main', 'main');
