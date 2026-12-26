@@ -26,7 +26,7 @@ const HEALTHY = { paused: { intake: false, starts: false }, draining: null, disp
 const HALTED = { integration: { ...HEALTHY.integration, halted: { at: REVIEW, reason: `main moved ${TOKEN} in ${homedir()}/x` } } };
 const red = (at: string) => ({ periodic: { at, outcome: 'red' } });
 const figures = { landed: 20, medianTokens: 1, medianWallMs: 1, repairRate: 0.2, holds: 2, integrationRetries: 1, regressions: 0 };
-const METRICS = { fleet: { sinceReview: { ...figures, since: REVIEW, landed: 5, repairRate: 0.8, holds: 5, integrationRetries: 2, regressions: 1 }, last30Days: { ...figures, since: '2026-11-26T00:00:00.000Z' }, experiments: [], controlExperiments: [] } };
+const METRICS = { fleet: { sinceReview: { ...figures, since: REVIEW, landed: 5, repairRate: 0.8, holds: 5, integrationRetries: 2, regressions: 2 }, last30Days: { ...figures, since: '2026-11-26T00:00:00.000Z' }, experiments: [], controlExperiments: [] } };
 
 interface FakeTask { id: string; key: string; title: string; status: string; provenance: string; labels: string[]; description: string }
 

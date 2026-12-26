@@ -42,7 +42,7 @@ const FAULTS = {
   'repair-rate': { fleet: fleet({ repairRate: 0.7 }, { repairRate: 0.5 }) }, // 0.7 - 0.5 < 0.2 in floating point
   'integration-retries': { fleet: fleet({ integrationRetries: 2 }, { integrationRetries: 4 }) },
   holds: { fleet: fleet({ holds: 5 }, { holds: 10 }) },
-  regressions: { fleet: fleet({ regressions: 1 }, { regressions: 1 }) },
+  regressions: { fleet: fleet({ regressions: 2 }, { regressions: 2 }) },
 };
 
 describe('fleet watch breaches', () => {
@@ -54,7 +54,7 @@ describe('fleet watch breaches', () => {
     ['repair-rate', REVIEW, `0.70 since ${REVIEW} (30 days: 0.50; 5 landed)`],
     ['integration-retries', REVIEW, `2 over 5 landed since ${REVIEW} (30 days: 4 over 20 landed)`],
     ['holds', REVIEW, `5 over 5 landed since ${REVIEW} (30 days: 10 over 20 landed)`],
-    ['regressions', REVIEW, `1 over 5 landed since ${REVIEW} (30 days: 1 over 20 landed)`],
+    ['regressions', REVIEW, `2 over 5 landed since ${REVIEW} (30 days: 2 over 20 landed)`],
   ] as const)('%s alone, with its numbers; none when the project is stopped or its state is unknown', async (cause, stamp, text) => {
     expect(await breaches(FAULTS[cause])).toEqual([{ projectId: 'p1', cause, ...(stamp ? { stamp } : {}), summary: `Fleet watch: ${cause} in chess-bot: ${text}` }]);
     expect(await breaches(FAULTS[cause], 'stopped')).toEqual([]);
@@ -83,11 +83,18 @@ describe('fleet watch breaches', () => {
       [{ repairRate: 0.69 }, { repairRate: 0.5 }], [{ repairRate: 0.49 }, { repairRate: 0.1 }],
       [{ integrationRetries: 2 }, { integrationRetries: 5 }], [{ integrationRetries: 1 }, { integrationRetries: 1 }],
       [{ holds: 5 }, { holds: 11 }], [{ holds: 4 }, { holds: 4 }], [{ regressions: undefined }, {}],
+      [{ regressions: 1 }, { regressions: 0 }], [{ regressions: 2 }, { regressions: 8 }],
     ]) expect(await causes({ fleet: fleet(recent, base) }), JSON.stringify(recent)).toEqual([]);
     const same = { landed: 20, repairRate: 0.9, integrationRetries: 9, holds: 9, regressions: 0 };
     expect(await causes({ fleet: fleet(same, same) })).toEqual([]);
-    // No review in the last 30 days: the recent window contains the base, so only a regression counts.
-    expect(await causes({ fleet: fleet({ ...worse, since: MONTH }) })).toEqual(['regressions']);
+    // No review in the last 30 days: the recent window contains the base, so nothing is compared.
+    expect(await causes({ fleet: fleet({ ...worse, since: MONTH }) })).toEqual([]);
+  });
+
+  it('regressions: relative to the 30-day rate, and never a single one', async () => {
+    const base = { landed: 35, regressions: 1 };
+    expect(await causes({ fleet: fleet({ landed: 27, regressions: 1 }, base) })).toEqual([]);
+    expect(await causes({ fleet: fleet({ landed: 20, regressions: 3 }, base) })).toEqual(['regressions']);
   });
 
   it('the two lock causes need two collections in a row; the lock blocks nothing while starts are paused, a drain runs or nothing waits', async () => {
